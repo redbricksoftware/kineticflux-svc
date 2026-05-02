@@ -2,6 +2,7 @@ import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  ChangePasswordDTO,
   LoginDTO,
   LoginResponseDTO,
   RefreshTokenSession,
@@ -70,6 +71,20 @@ export class AuthService {
 
     await this.sessionRepo.delete({ refreshTokenSessionId: matched.refreshTokenSessionId });
     return this.buildSession(user);
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordDTO): Promise<void> {
+    const user = await this.userService.findActiveById(userId);
+    if (!user || !user.hashedPassword) throw new UnauthorizedException();
+    const ok = await bcrypt.compare(dto.oldPassword, user.hashedPassword);
+    if (!ok) throw new UnauthorizedException();
+
+    const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
+    await this.userRepo.update(
+      { userId },
+      { hashedPassword, tokenVersion: user.tokenVersion + 1 },
+    );
+    await this.sessionRepo.delete({ userId });
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {

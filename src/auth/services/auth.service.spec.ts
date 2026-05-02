@@ -162,3 +162,49 @@ describe('AuthService.logout', () => {
     expect(sessionRepo.delete).not.toHaveBeenCalled();
   });
 });
+
+describe('AuthService.changePassword', () => {
+  beforeEach(() => {
+    fakeBcrypt.compare.mockReset();
+    fakeBcrypt.hash.mockReset();
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+  });
+
+  const u: User = {
+    userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+    hashedPassword: 'bc(old-pw)', tokenVersion: 3, isAccountActive: true,
+  } as User;
+
+  it('updates hashedPassword, bumps tokenVersion, deletes sessions', async () => {
+    const userSvc = new FakeUserService(); userSvc.user = u;
+    const userRepo = repoStub<User>([u]);
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo,
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d');
+
+    await sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'new-pw' });
+
+    expect(userRepo.update).toHaveBeenCalledWith(
+      { userId: 'u1' },
+      { hashedPassword: 'bc(new-pw)', tokenVersion: 4 },
+    );
+    expect(sessionRepo.delete).toHaveBeenCalledWith({ userId: 'u1' });
+  });
+
+  it('throws Unauthorized when old password mismatches', async () => {
+    const userSvc = new FakeUserService(); userSvc.user = u;
+    const sut = new AuthService(userSvc as any, repoStub<User>([u]), repoStub<RefreshTokenSession>([]),
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d');
+    await expect(sut.changePassword('u1', { oldPassword: 'wrong', newPassword: 'new-pw' }))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('throws Unauthorized when user not found/inactive', async () => {
+    const userSvc = new FakeUserService(); userSvc.user = null;
+    const sut = new AuthService(userSvc as any, repoStub<User>([]), repoStub<RefreshTokenSession>([]),
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d');
+    await expect(sut.changePassword('u1', { oldPassword: 'x', newPassword: 'new-pw' }))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
