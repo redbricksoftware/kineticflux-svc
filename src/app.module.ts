@@ -3,6 +3,8 @@ import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
+  Flow,
+  FlowRun,
   Organization,
   Permission,
   RefreshTokenSession,
@@ -16,7 +18,7 @@ import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { runLevel } from './shared/config/runLevel';
 
-const ENTITIES = [Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
+const ENTITIES = [Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
 
 @Module({
   imports: [

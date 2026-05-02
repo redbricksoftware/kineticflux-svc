@@ -1,6 +1,8 @@
 import { DataSource } from 'typeorm';
 import { config as loadEnv } from 'dotenv';
 import {
+  Flow,
+  FlowRun,
   Organization,
   Permission,
   RefreshTokenSession,
@@ -19,7 +21,7 @@ export const AppDataSource = new DataSource({
   username: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
   database: process.env.DB_NAME ?? 'integrationbuilder',
-  entities: [Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User],
+  entities: [Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User],
   migrations: ['src/migrations/*.ts'],
   synchronize: false,
   logging: false,
