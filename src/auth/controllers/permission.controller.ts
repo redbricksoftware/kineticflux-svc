@@ -1,12 +1,13 @@
-import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '@integrationbuilder/shared-dto';
+import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { RolesAndPermissionService } from '../services/rolesAndPermission.service';
 
 @ApiTags('permissions')
 @Controller('permissions')
+@UseGuards(AccessTokenGuard)
 export class PermissionController {
-  // Phase 2 will add @UseGuards
   constructor(private readonly service: RolesAndPermissionService) {}
 
   @Get()
