@@ -23,7 +23,7 @@
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/data-source.ts"
   },
   "dependencies": {
-    "@integrationbuilder/shared-dto": "github:redbricksoftware/integration-builder-shared-dto#9ddd7bf7a94aabb366f4b315db6078e22aa3ffa3",
+    "@integrationbuilder/shared-dto": "github:redbricksoftware/integration-builder-shared-dto#58c904e37a6754f1bcc974667219961b82ba7858",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",
