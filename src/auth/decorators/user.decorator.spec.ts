@@ -1,0 +1,33 @@
+import { ExecutionContext } from '@nestjs/common';
+import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
+import { CurrentUser, RequestUser } from './user.decorator';
+
+function buildCtx(user: unknown): ExecutionContext {
+  return {
+    switchToHttp: () => ({ getRequest: () => ({ user }) }),
+  } as unknown as ExecutionContext;
+}
+
+// Param decorators stash a factory under metadata; we extract & invoke it.
+function getDecoratorFactory(decorator: ReturnType<typeof CurrentUser>) {
+  class TestClass {
+    handler(@decorator value: unknown) { /* noop */ void value; }
+  }
+  const args = Reflect.getMetadata(ROUTE_ARGS_METADATA, TestClass, 'handler');
+  const key = Object.keys(args)[0];
+  return args[key].factory as (data: unknown, ctx: ExecutionContext) => unknown;
+}
+
+describe('@CurrentUser', () => {
+  const user: RequestUser = { sub: 'u1', username: 'a@b', tokenVersion: 0, userPermissions: [] };
+
+  it('returns the entire request.user when called without a key', () => {
+    const factory = getDecoratorFactory(CurrentUser());
+    expect(factory(undefined, buildCtx(user))).toEqual(user);
+  });
+
+  it('returns request.user[key] when called with a key', () => {
+    const factory = getDecoratorFactory(CurrentUser('sub'));
+    expect(factory('sub', buildCtx(user))).toBe('u1');
+  });
+});
