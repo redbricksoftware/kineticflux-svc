@@ -14,6 +14,7 @@ import {
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
+import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
 
@@ -29,7 +30,9 @@ const ENTITIES = [Organization, Permission, RefreshTokenSession, Role, RoleMembe
       password: process.env.DB_PASSWORD ?? 'postgres',
       database: process.env.DB_NAME ?? 'integrationbuilder',
       entities: ENTITIES,
-      synchronize: false,
+      synchronize: runLevel === 'LOCAL',
+      migrationsRun: runLevel !== 'LOCAL',
+      migrations: [`${__dirname}/migrations/*{.ts,.js}`],
       logging: false,
     }),
     TypeOrmModule.forRoot({
