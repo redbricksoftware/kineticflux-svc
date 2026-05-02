@@ -1,0 +1,153 @@
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { Role, RoleMembership, User } from '@integrationbuilder/shared-dto';
+import { RoleENUM } from '@integrationbuilder/shared-dto';
+import { Repository } from 'typeorm';
+import { AdminUserService } from './adminUser.service';
+
+jest.mock('bcrypt', () => ({
+  hash: jest.fn(async (plain: string) => `bc(${plain})`),
+}));
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const fakeBcrypt = require('bcrypt') as { hash: jest.Mock };
+void fakeBcrypt;
+
+function matches(rowVal: unknown, expected: unknown): boolean {
+  // Treat any FindOperator (e.g. IsNull()) as a null/undefined match.
+  if (expected !== null && typeof expected === 'object' && expected !== undefined && '@instanceof' in (expected as object)) {
+    return rowVal === null || rowVal === undefined;
+  }
+  return rowVal === expected;
+}
+
+function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
+  const out: any = { rows };
+  out.find = jest.fn(async () => rows);
+  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) =>
+    Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
+  out.save = jest.fn(async (entity: any) => { rows.push(entity); return entity; });
+  out.create = jest.fn((dto: any) => ({ ...dto }));
+  out.update = jest.fn(async (where: any, patch: any) => {
+    const r: any = rows.find((row: any) =>
+      Object.entries(where).every(([k, v]) => row[k] === v));
+    if (r) Object.assign(r, patch);
+    return { affected: r ? 1 : 0 };
+  });
+  return out;
+}
+
+describe('AdminUserService', () => {
+  const adminRoles: Role[] = [
+    { roleId: 'r-platform', roleENUM: RoleENUM.PLATFORM_ADMIN, name: 'Platform Admin' } as Role,
+    { roleId: 'r-super', roleENUM: RoleENUM.SUPER_ADMIN, name: 'Super Admin' } as Role,
+    { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
+  ];
+
+  function build(users: User[] = [], memberships: RoleMembership[] = []) {
+    const userRepo = repoStub<User>([]);
+    const userReadRepo = repoStub<User>(users);
+    const roleReadRepo = repoStub<Role>(adminRoles);
+    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipReadRepo = repoStub<RoleMembership>(memberships);
+    const sut = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo);
+    return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo };
+  }
+
+  it('create hashes password, sets userVerified=true, saves, returns user', async () => {
+    const { sut, userRepo, userReadRepo } = build();
+    userReadRepo.findOne = jest.fn(async () => null) as any; // no email collision
+
+    const out = await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'longenough' });
+
+    expect(userRepo.save).toHaveBeenCalled();
+    const saved = (userRepo.save as jest.Mock).mock.calls[0][0];
+    expect(saved.hashedPassword).toBe('bc(longenough)');
+    expect(saved.userVerified).toBe(true);
+    expect(saved.emailOrUserName).toBe('new@b');
+    expect(out.emailOrUserName).toBe('new@b');
+  });
+
+  it('create throws Conflict on duplicate email', async () => {
+    const existing: User = { userId: 'u-existing', emailOrUserName: 'new@b' } as User;
+    const { sut } = build([existing]);
+    await expect(sut.create({ emailOrUserName: 'new@b', name: 'X', temporaryPassword: 'longenough' }))
+      .rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('get throws NotFound when missing', async () => {
+    const { sut } = build([]);
+    await expect(sut.get('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('update patches name and isAccountActive', async () => {
+    const u: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true } as User;
+    const { sut, userRepo } = build([u]);
+
+    await sut.update('u1', { name: 'A2', isAccountActive: false });
+
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', isAccountActive: false });
+  });
+
+  it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const { sut } = build([u]);
+    await expect(sut.grantPlatformRole('u1', RoleENUM.MEMBER))
+      .rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('grantPlatformRole 404 when user missing', async () => {
+    const { sut } = build([]);
+    await expect(sut.grantPlatformRole('missing', RoleENUM.PLATFORM_ADMIN))
+      .rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('grantPlatformRole creates a membership with organizationId=null', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const { sut, membershipRepo } = build([u]);
+
+    await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
+
+    expect(membershipRepo.save).toHaveBeenCalled();
+    const saved = (membershipRepo.save as jest.Mock).mock.calls[0][0];
+    expect(saved.userId).toBe('u1');
+    expect(saved.roleId).toBe('r-platform');
+    expect(saved.organizationId).toBeNull();
+    expect(saved.isActive).toBe(true);
+  });
+
+  it('grantPlatformRole conflicts when an active grant of the same role already exists', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const existing = {
+      roleMembershipId: 'rm1', userId: 'u1', roleId: 'r-platform',
+      organizationId: undefined, isActive: true,
+    } as unknown as RoleMembership;
+    const { sut } = build([u], [existing]);
+    await expect(sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN))
+      .rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('revokePlatformRole sets isActive=false and stamps deactivatedAt', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const m: RoleMembership = {
+      roleMembershipId: 'rm1', userId: 'u1', roleId: 'r-platform',
+      organizationId: undefined, isActive: true,
+    } as unknown as RoleMembership;
+    const { sut, membershipRepo } = build([u], [m]);
+
+    await sut.revokePlatformRole('u1', 'rm1');
+
+    expect(membershipRepo.update).toHaveBeenCalledWith(
+      { roleMembershipId: 'rm1' },
+      expect.objectContaining({ isActive: false, deactivatedAt: expect.any(Date) }),
+    );
+  });
+
+  it('revokePlatformRole 404 when membership not found or org-scoped', async () => {
+    const orgMembership: RoleMembership = {
+      roleMembershipId: 'rm-org', userId: 'u1', roleId: 'r-member',
+      organizationId: 'org-A', isActive: true,
+    } as unknown as RoleMembership;
+    const { sut } = build([{ userId: 'u1' } as User], [orgMembership]);
+    await expect(sut.revokePlatformRole('u1', 'rm-org')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.revokePlatformRole('u1', 'rm-missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
