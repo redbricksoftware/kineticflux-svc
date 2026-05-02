@@ -7,12 +7,29 @@ import {
   RoleMembership,
   UpdateUserDTO,
   User,
+  UserSummaryDTO,
 } from '@integrationbuilder/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 const PASSWORD_BCRYPT_ROUNDS = 10;
+
+/**
+ * Map a User entity to its safe summary projection. Drops `hashedPassword`,
+ * `verificationCode`, `tokenVersion`, OAuth provider IDs, and other
+ * internal/sensitive fields. Use whenever a User leaves the controller layer.
+ */
+function toUserSummary(u: User): UserSummaryDTO {
+  return {
+    userId: u.userId,
+    emailOrUserName: u.emailOrUserName,
+    name: u.name,
+    preferredLanguage: u.preferredLanguage ?? undefined,
+    preferredTheme: u.preferredTheme ?? undefined,
+    isAccountActive: u.isAccountActive,
+  };
+}
 
 @Injectable()
 export class AdminUserService {
@@ -24,17 +41,18 @@ export class AdminUserService {
     @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
-  list(): Promise<User[]> {
-    return this.userReadRepo.find();
+  async list(): Promise<UserSummaryDTO[]> {
+    const rows = await this.userReadRepo.find();
+    return rows.map(toUserSummary);
   }
 
-  async get(userId: string): Promise<User> {
+  async get(userId: string): Promise<UserSummaryDTO> {
     const row = await this.userReadRepo.findOne({ where: { userId } });
     if (!row) throw new NotFoundException(`User not found: ${userId}`);
-    return row;
+    return toUserSummary(row);
   }
 
-  async create(dto: CreateUserDTO): Promise<User> {
+  async create(dto: CreateUserDTO): Promise<UserSummaryDTO> {
     const existing = await this.userReadRepo.findOne({ where: { emailOrUserName: dto.emailOrUserName } });
     if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
 
@@ -47,11 +65,12 @@ export class AdminUserService {
       isAccountActive: true,
       tokenVersion: 0,
     });
-    return this.userRepo.save(entity);
+    const saved = await this.userRepo.save(entity);
+    return toUserSummary(saved);
   }
 
-  async update(userId: string, dto: UpdateUserDTO): Promise<User> {
-    await this.get(userId); // 404 guard
+  async update(userId: string, dto: UpdateUserDTO): Promise<UserSummaryDTO> {
+    await this.requireUser(userId); // 404 guard
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
@@ -59,11 +78,17 @@ export class AdminUserService {
     return this.get(userId);
   }
 
+  /** Internal 404 guard — reads the raw row but does not return it. */
+  private async requireUser(userId: string): Promise<void> {
+    const row = await this.userReadRepo.findOne({ where: { userId } });
+    if (!row) throw new NotFoundException(`User not found: ${userId}`);
+  }
+
   async grantPlatformRole(userId: string, roleENUM: RoleENUM): Promise<RoleMembership> {
     if (!PLATFORM_ROLES.has(roleENUM)) {
       throw new BadRequestException(`Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`);
     }
-    await this.get(userId); // 404 guard
+    await this.requireUser(userId); // 404 guard
     const role = await this.roleReadRepo.findOne({ where: { roleENUM } });
     if (!role) throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
 

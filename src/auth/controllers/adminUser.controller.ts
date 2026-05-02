@@ -18,7 +18,7 @@ import {
   PermissionENUM,
   RoleMembership,
   UpdateUserDTO,
-  User,
+  UserSummaryDTO,
 } from '@integrationbuilder/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
@@ -33,25 +33,25 @@ export class AdminUserController {
 
   @Get()
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
-  list(): Promise<User[]> {
+  list(): Promise<UserSummaryDTO[]> {
     return this.service.list();
   }
 
   @Get(':userId')
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
-  get(@Param('userId', ParseUUIDPipe) userId: string): Promise<User> {
+  get(@Param('userId', ParseUUIDPipe) userId: string): Promise<UserSummaryDTO> {
     return this.service.get(userId);
   }
 
   @Post()
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
-  create(@Body() dto: CreateUserDTO): Promise<User> {
+  create(@Body() dto: CreateUserDTO): Promise<UserSummaryDTO> {
     return this.service.create(dto);
   }
 
   @Patch(':userId')
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
-  update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO): Promise<User> {
+  update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO): Promise<UserSummaryDTO> {
     return this.service.update(userId, dto);
   }
 
