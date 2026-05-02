@@ -63,7 +63,7 @@ export class MembershipService {
       throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
     }
 
-    const patch: Partial<RoleMembership> = {};
+    const patch: { roleId?: string; isActive?: boolean; deactivatedAt?: Date } = {};
     if (dto.roleENUM !== undefined) {
       if (PLATFORM_ROLES.has(dto.roleENUM)) {
         throw new BadRequestException(`Role ${dto.roleENUM} is platform-scoped.`);

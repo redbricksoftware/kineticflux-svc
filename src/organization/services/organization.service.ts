@@ -69,7 +69,7 @@ export class OrganizationService {
         throw new ConflictException(`Organization slug already taken: ${dto.slug}`);
       }
     }
-    const patch: Partial<Organization> = {};
+    const patch: { name?: string; slug?: string; isActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.slug !== undefined) patch.slug = dto.slug;
     if (dto.isActive !== undefined) patch.isActive = dto.isActive;

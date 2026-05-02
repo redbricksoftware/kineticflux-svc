@@ -1,0 +1,21 @@
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Organization, Role, RoleMembership, User } from '@integrationbuilder/shared-dto';
+import { AuthModule } from '../auth/auth.module';
+import { MembershipController } from './controllers/membership.controller';
+import { OrganizationController } from './controllers/organization.controller';
+import { MembershipService } from './services/membership.service';
+import { OrganizationService } from './services/organization.service';
+
+const ENTITIES = [Organization, RoleMembership, Role, User];
+
+@Module({
+  imports: [
+    AuthModule,
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+  ],
+  providers: [OrganizationService, MembershipService],
+  controllers: [OrganizationController, MembershipController],
+})
+export class OrganizationModule {}
