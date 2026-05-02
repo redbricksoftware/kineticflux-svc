@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { RefreshTokenSession, User } from '@integrationbuilder/shared-dto';
+import { RefreshTokenSession, RoleMembership, User } from '@integrationbuilder/shared-dto';
 import { Repository } from 'typeorm';
 import { AuthService } from './auth.service';
 
@@ -43,7 +43,8 @@ describe('AuthService.login', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = { signAsync: jest.fn(async (payload, opts) => `signed:${JSON.stringify(payload)}:${opts?.secret}`) } as unknown as JwtService;
-    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access-secret', 'refresh-secret', '15m', '30d');
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access-secret', 'refresh-secret', '15m', '30d',
+      repoStub<RoleMembership>([]));
     return { sut, userSvc, sessionRepo, userRepo, jwt };
   }
 
@@ -100,7 +101,8 @@ describe('AuthService.refresh', () => {
     const sessionRepo = repoStub<RefreshTokenSession>(sessionRows);
     const userRepo = repoStub<User>([u]);
     const jwt = { signAsync: jest.fn(async () => 'new-token') } as unknown as JwtService;
-    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d');
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d',
+      repoStub<RoleMembership>([]));
     return { sut, sessionRepo };
   }
 
@@ -126,7 +128,8 @@ describe('AuthService.refresh', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = { signAsync: jest.fn(async () => 'x') } as unknown as JwtService;
-    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d');
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]));
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
@@ -143,6 +146,7 @@ describe('AuthService.logout', () => {
     const sut = new AuthService(
       new FakeUserService() as any, repoStub<User>([]), sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]),
     );
 
     await sut.logout({ sub: 'u1', jti: 'theJti' });
@@ -156,6 +160,7 @@ describe('AuthService.logout', () => {
     const sut = new AuthService(
       new FakeUserService() as any, repoStub<User>([]), sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]),
     );
 
     await expect(sut.logout({ sub: 'u1', jti: 'theJti' })).resolves.toBeUndefined();
@@ -181,7 +186,8 @@ describe('AuthService.changePassword', () => {
     const userRepo = repoStub<User>([u]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const sut = new AuthService(userSvc as any, userRepo, sessionRepo,
-      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d');
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]));
 
     await sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'new-pw' });
 
@@ -195,7 +201,8 @@ describe('AuthService.changePassword', () => {
   it('throws Unauthorized when old password mismatches', async () => {
     const userSvc = new FakeUserService(); userSvc.user = u;
     const sut = new AuthService(userSvc as any, repoStub<User>([u]), repoStub<RefreshTokenSession>([]),
-      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d');
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]));
     await expect(sut.changePassword('u1', { oldPassword: 'wrong', newPassword: 'new-pw' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -203,8 +210,73 @@ describe('AuthService.changePassword', () => {
   it('throws Unauthorized when user not found/inactive', async () => {
     const userSvc = new FakeUserService(); userSvc.user = null;
     const sut = new AuthService(userSvc as any, repoStub<User>([]), repoStub<RefreshTokenSession>([]),
-      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d');
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]));
     await expect(sut.changePassword('u1', { oldPassword: 'x', newPassword: 'new-pw' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
+  const u: User = {
+    userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+    isAccountActive: true, tokenVersion: 0,
+  } as User;
+
+  function build() {
+    const userSvc = new FakeUserService(); userSvc.user = u;
+    const userRepo = repoStub<User>([u]);
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo,
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+      repoStub<RoleMembership>([]));
+    return { sut, userSvc, userRepo };
+  }
+
+  it('updateProfile patches the row and returns updated summary', async () => {
+    const { sut, userSvc, userRepo } = build();
+    // After update, the user-service lookup should see the patch.
+    userSvc.user = { ...u, name: 'A2', preferredTheme: 'dark' } as User;
+
+    const out = await sut.updateProfile('u1', { name: 'A2', preferredTheme: 'dark' });
+
+    expect(userRepo.update).toHaveBeenCalledWith(
+      { userId: 'u1' },
+      { name: 'A2', preferredTheme: 'dark' },
+    );
+    expect(out.name).toBe('A2');
+    expect(out.preferredTheme).toBe('dark');
+  });
+
+  it('getProfile returns user + memberships', async () => {
+    const { sut, userSvc } = build();
+    // Stub computeUserPermissions on the fake (or just spy)
+    const memberships = [
+      { roleMembershipId: 'm1', roleId: 'r1', userId: 'u1', organizationId: 'org-A', isActive: true } as any,
+      { roleMembershipId: 'm2', roleId: 'r-platform', userId: 'u1', organizationId: undefined, isActive: true } as any,
+    ];
+    userSvc.user = u;
+    (sut as any).membershipReadRepoForProfile = { find: jest.fn(async () => memberships) };
+    // The service uses an injected membershipReadRepo; override below for assertion clarity.
+    jest.spyOn(sut as any, 'loadMembershipsForProfile').mockResolvedValue(memberships);
+
+    const out = await sut.getProfile('u1');
+
+    expect(out.user.userId).toBe('u1');
+    expect(out.memberships).toHaveLength(2);
+    expect(out.memberships[0].roleMembershipId).toBe('m1');
+    expect(out.memberships[1].organizationId).toBeNull(); // undefined is normalized to null on the DTO
+  });
+
+  it('getUserAccess returns the userPermissions shape', async () => {
+    const { sut, userSvc } = build();
+    userSvc.user = u;
+    (userSvc as any).computeUserPermissions = jest.fn(async () => [
+      { organizationId: 'org-A', permissions: ['FLOW_READ'] },
+    ]);
+
+    const out = await sut.getUserAccess('u1');
+
+    expect(out.userPermissions).toEqual([{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]);
   });
 });

@@ -1,17 +1,22 @@
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   ChangePasswordDTO,
   LoginDTO,
   LoginResponseDTO,
+  ProfileResponseDTO,
   RefreshTokenSession,
+  RoleMembership,
+  UpdateProfileDTO,
   User,
+  UserAccessResponseDTO,
   UserSummaryDTO,
 } from '@integrationbuilder/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
+import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy';
 import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy';
 import { UserService } from './user.service';
@@ -45,6 +50,7 @@ export class AuthService {
     @Inject(REFRESH_TOKEN_SECRET_INJECT) private readonly refreshSecret: string,
     @Inject(JWT_ACCESS_EXPIRES_IN_INJECT) private readonly accessExpiresIn: string,
     @Inject(JWT_REFRESH_EXPIRES_IN_INJECT) private readonly refreshExpiresIn: string,
+    @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
   async login(dto: LoginDTO): Promise<LoginResponseDTO> {
@@ -102,13 +108,13 @@ export class AuthService {
 
     const accessToken = await this.jwt.signAsync(
       { sub: user.userId, username: user.emailOrUserName, tokenVersion: user.tokenVersion, userPermissions },
-      { secret: this.accessSecret, expiresIn: this.accessExpiresIn },
+      { secret: this.accessSecret, expiresIn: this.accessExpiresIn } as JwtSignOptions,
     );
 
     const jti = randomUUID();
     const refreshToken = await this.jwt.signAsync(
       { sub: user.userId, jti },
-      { secret: this.refreshSecret, expiresIn: this.refreshExpiresIn },
+      { secret: this.refreshSecret, expiresIn: this.refreshExpiresIn } as JwtSignOptions,
     );
 
     const refreshTokenHash = await bcrypt.hash(jti, REFRESH_BCRYPT_ROUNDS);
@@ -125,6 +131,36 @@ export class AuthService {
       refreshToken,
       user: this.toSummary(user),
     };
+  }
+
+  async updateProfile(userId: string, dto: UpdateProfileDTO): Promise<UserSummaryDTO> {
+    await this.userRepo.update({ userId }, { ...dto } as unknown as QueryDeepPartialEntity<User>);
+    const refreshed = await this.userService.findActiveById(userId);
+    if (!refreshed) throw new UnauthorizedException();
+    return this.toSummary(refreshed);
+  }
+
+  async getProfile(userId: string): Promise<ProfileResponseDTO> {
+    const user = await this.userService.findActiveById(userId);
+    if (!user) throw new UnauthorizedException();
+    const memberships = await this.loadMembershipsForProfile(userId);
+    return {
+      user: this.toSummary(user),
+      memberships: memberships.map((m) => ({
+        roleMembershipId: m.roleMembershipId,
+        roleId: m.roleId,
+        organizationId: m.organizationId ?? null,
+        isActive: m.isActive,
+      })),
+    };
+  }
+
+  protected async loadMembershipsForProfile(userId: string): Promise<RoleMembership[]> {
+    return this.membershipReadRepo.find({ where: { userId } });
+  }
+
+  async getUserAccess(userId: string): Promise<UserAccessResponseDTO> {
+    return { userPermissions: await this.userService.computeUserPermissions(userId) };
   }
 
   toSummary(user: User): UserSummaryDTO {
