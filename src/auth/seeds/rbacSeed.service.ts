@@ -114,7 +114,7 @@ export class RbacSeedService implements OnApplicationBootstrap {
         if (!perm) continue;
 
         const existing = await this.rolePermissionRepo.findOne({
-          where: { roleId: role.roleId, permissionId: perm.permissionId },
+          where: { role: { roleId: role.roleId }, permission: { permissionId: perm.permissionId } },
         });
         if (!existing) {
           await this.rolePermissionRepo.save(this.rolePermissionRepo.create({ role, permission: perm }));

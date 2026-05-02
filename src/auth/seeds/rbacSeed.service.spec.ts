@@ -8,9 +8,16 @@ function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> &
   return {
     rows,
     findOne: jest.fn(async (opts: { where: Partial<T> }) => {
-      return rows.find((r) =>
-        Object.entries(opts.where).every(([k, v]) => (r as Record<string, unknown>)[k] === v),
-      ) ?? null;
+      const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+        Object.entries(where).every(([k, v]) => {
+          const rv = row[k];
+          if (v !== null && typeof v === 'object') {
+            // Nested relation filter, e.g. { role: { roleId: ... } }.
+            return rv !== null && typeof rv === 'object' && matches(rv as Record<string, unknown>, v as Record<string, unknown>);
+          }
+          return rv === v;
+        });
+      return rows.find((r) => matches(r as Record<string, unknown>, opts.where as Record<string, unknown>)) ?? null;
     }),
     find: jest.fn(async () => [...rows]),
     create: jest.fn((dto: Partial<T>) => ({ ...dto } as T)),
