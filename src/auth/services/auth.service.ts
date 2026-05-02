@@ -83,7 +83,11 @@ export class AuthService {
       { userId },
       { hashedPassword, tokenVersion: user.tokenVersion + 1 },
     );
-    await this.sessionRepo.delete({ userId });
+    await this.sessionRepo
+      .createQueryBuilder()
+      .delete()
+      .where('"userId" = :userId', { userId })
+      .execute();
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {
@@ -94,7 +98,7 @@ export class AuthService {
   }
 
   private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
-    const sessions = await this.sessionRepo.find({ where: { userId } });
+    const sessions = await this.sessionRepo.find({ where: { user: { userId } } });
     for (const s of sessions) {
       if (await bcrypt.compare(jti, s.refreshTokenHash)) return s;
     }

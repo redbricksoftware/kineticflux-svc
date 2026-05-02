@@ -20,7 +20,7 @@ class FakeUserService {
   async computeUserPermissions(): Promise<any[]> { return []; }
 }
 
-function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
+function repoStub<T>(rows: T[]): Repository<T> & { rows: T[]; deleteQueryBuilder: { execute: jest.Mock; where: jest.Mock } } {
   const out: any = { rows };
   out.findOne = jest.fn(async (opts: any) => rows.find((r: any) =>
     Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null);
@@ -29,6 +29,13 @@ function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
   out.create = jest.fn((dto: any) => ({ ...dto }));
   out.delete = jest.fn(async () => ({ affected: 0 }));
   out.update = jest.fn(async () => ({ affected: 1 }));
+  // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
+  const dqb: any = { execute: jest.fn(async () => ({ affected: 0, raw: [] })) };
+  dqb.where = jest.fn(() => dqb);
+  dqb.andWhere = jest.fn(() => dqb);
+  dqb.from = jest.fn(() => dqb);
+  out.deleteQueryBuilder = dqb;
+  out.createQueryBuilder = jest.fn(() => ({ delete: jest.fn(() => dqb) }));
   return out;
 }
 
@@ -195,7 +202,8 @@ describe('AuthService.changePassword', () => {
       { userId: 'u1' },
       { hashedPassword: 'bc(new-pw)', tokenVersion: 4 },
     );
-    expect(sessionRepo.delete).toHaveBeenCalledWith({ userId: 'u1' });
+    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
+    expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
   });
 
   it('throws Unauthorized when old password mismatches', async () => {
