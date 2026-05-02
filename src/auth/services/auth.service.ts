@@ -72,6 +72,16 @@ export class AuthService {
     return this.buildSession(user);
   }
 
+  async logout(payload: { sub: string; jti: string }): Promise<void> {
+    const sessions = await this.sessionRepo.find({ where: { userId: payload.sub } });
+    for (const s of sessions) {
+      if (await bcrypt.compare(payload.jti, s.refreshTokenHash)) {
+        await this.sessionRepo.delete({ refreshTokenSessionId: s.refreshTokenSessionId });
+        return;
+      }
+    }
+  }
+
   async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<LoginResponseDTO> {
     const userPermissions = await this.userService.computeUserPermissions(user.userId);
 

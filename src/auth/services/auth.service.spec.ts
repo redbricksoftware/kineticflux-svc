@@ -130,3 +130,35 @@ describe('AuthService.refresh', () => {
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
+
+describe('AuthService.logout', () => {
+  beforeEach(() => {
+    fakeBcrypt.compare.mockReset();
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+  });
+
+  it('deletes the matched session row', async () => {
+    const session = { refreshTokenSessionId: 's1', userId: 'u1', refreshTokenHash: 'bc(theJti)' } as RefreshTokenSession;
+    const sessionRepo = repoStub<RefreshTokenSession>([session]);
+    const sut = new AuthService(
+      new FakeUserService() as any, repoStub<User>([]), sessionRepo,
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+    );
+
+    await sut.logout({ sub: 'u1', jti: 'theJti' });
+
+    expect(sessionRepo.delete).toHaveBeenCalledWith({ refreshTokenSessionId: 's1' });
+  });
+
+  it('is a no-op when no session matches (idempotent)', async () => {
+    const session = { refreshTokenSessionId: 's1', userId: 'u1', refreshTokenHash: 'bc(other)' } as RefreshTokenSession;
+    const sessionRepo = repoStub<RefreshTokenSession>([session]);
+    const sut = new AuthService(
+      new FakeUserService() as any, repoStub<User>([]), sessionRepo,
+      { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
+    );
+
+    await expect(sut.logout({ sub: 'u1', jti: 'theJti' })).resolves.toBeUndefined();
+    expect(sessionRepo.delete).not.toHaveBeenCalled();
+  });
+});
