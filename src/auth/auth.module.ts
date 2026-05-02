@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { JwtModule, JwtService } from '@nestjs/jwt';
+import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -85,7 +85,7 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
   exports: [
     RolesAndPermissionService,
     UserService,
-    JwtService,
+    JwtModule,
     AccessTokenGuard,
     RefreshTokenGuard,
     PermissionsRESTGuard,
