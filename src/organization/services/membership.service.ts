@@ -13,6 +13,55 @@ import { Repository } from 'typeorm';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
+/**
+ * Org-membership row shape returned by `GET /organizations/:orgId/memberships`.
+ * Joins user (name, email) and role (roleENUM, name) so the org Members page
+ * doesn't need N+1 fetches per row. Sensitive User fields are dropped.
+ */
+export interface OrgMembershipResponse {
+  roleMembershipId: string;
+  userId: string;
+  user: {
+    userId: string;
+    emailOrUserName: string;
+    name: string;
+    isAccountActive: boolean;
+  };
+  roleId: string;
+  role: {
+    roleId: string;
+    roleENUM: RoleENUM | null;
+    name: string;
+  };
+  organizationId: string | null;
+  isActive: boolean;
+  deactivatedAt: Date | null;
+  createdAt: Date | null;
+}
+
+function toMembershipResponse(m: RoleMembership): OrgMembershipResponse {
+  return {
+    roleMembershipId: m.roleMembershipId,
+    userId: m.userId,
+    user: {
+      userId: m.user.userId,
+      emailOrUserName: m.user.emailOrUserName,
+      name: m.user.name,
+      isAccountActive: m.user.isAccountActive,
+    },
+    roleId: m.roleId,
+    role: {
+      roleId: m.role.roleId,
+      roleENUM: m.role.roleENUM ?? null,
+      name: m.role.name,
+    },
+    organizationId: m.organizationId ?? null,
+    isActive: m.isActive,
+    deactivatedAt: m.deactivatedAt ?? null,
+    createdAt: m.standardFields?.createdDate ?? null,
+  };
+}
+
 @Injectable()
 export class MembershipService {
   constructor(
@@ -23,8 +72,12 @@ export class MembershipService {
     @InjectRepository(Role, 'read') private readonly roleReadRepo: Repository<Role>,
   ) {}
 
-  async list(organizationId: string): Promise<RoleMembership[]> {
-    return this.membershipReadRepo.find({ where: { organizationId } });
+  async list(organizationId: string): Promise<OrgMembershipResponse[]> {
+    const rows = await this.membershipReadRepo.find({
+      where: { organizationId },
+      relations: { user: true, role: true },
+    });
+    return rows.map(toMembershipResponse);
   }
 
   async create(organizationId: string, dto: CreateMembershipDTO): Promise<RoleMembership> {

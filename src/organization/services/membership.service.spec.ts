@@ -45,12 +45,17 @@ describe('MembershipService', () => {
     return { sut, membershipRepo };
   }
 
-  it('list returns memberships for the given org', async () => {
-    const m1 = { roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', roleId: 'r-member', isActive: true } as RoleMembership;
-    const m2 = { roleMembershipId: 'm2', userId: 'u2', organizationId: 'org-X', roleId: 'r-member', isActive: true } as RoleMembership;
+  it('list returns memberships for the given org with joined user + role', async () => {
+    const u1 = { userId: 'u1', emailOrUserName: 'u1@x', name: 'User One', isAccountActive: true } as User;
+    const u2 = { userId: 'u2', emailOrUserName: 'u2@x', name: 'User Two', isAccountActive: true } as User;
+    const memberRole = { roleId: 'r-member', name: 'Member', roleENUM: RoleENUM.MEMBER } as Role;
+    const m1 = { roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', roleId: 'r-member', isActive: true, user: u1, role: memberRole } as RoleMembership;
+    const m2 = { roleMembershipId: 'm2', userId: 'u2', organizationId: 'org-X', roleId: 'r-member', isActive: true, user: u2, role: memberRole } as RoleMembership;
     const { sut } = build([m1, m2]);
     const out = await sut.list('org-A');
     expect(out.map((m) => m.roleMembershipId)).toEqual(['m1']);
+    expect(out[0].user.emailOrUserName).toBe('u1@x');
+    expect(out[0].role.roleENUM).toBe(RoleENUM.MEMBER);
   });
 
   it('create rejects platform-scoped role with 400', async () => {

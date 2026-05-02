@@ -21,7 +21,7 @@ import {
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { MembershipService } from '../services/membership.service';
+import { MembershipService, OrgMembershipResponse } from '../services/membership.service';
 
 @ApiTags('memberships')
 @Controller('organizations/:orgId/memberships')
@@ -31,7 +31,7 @@ export class MembershipController {
   constructor(private readonly service: MembershipService) {}
 
   @Get()
-  list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<RoleMembership[]> {
+  list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<OrgMembershipResponse[]> {
     return this.service.list(orgId);
   }
 
