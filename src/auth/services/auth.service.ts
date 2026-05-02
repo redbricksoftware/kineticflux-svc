@@ -65,14 +65,7 @@ export class AuthService {
     const user = await this.userService.findActiveById(payload.sub);
     if (!user) throw new UnauthorizedException();
 
-    const sessions = await this.sessionRepo.find({ where: { userId: payload.sub } });
-    let matched: RefreshTokenSession | null = null;
-    for (const s of sessions) {
-      if (await bcrypt.compare(payload.jti, s.refreshTokenHash)) {
-        matched = s;
-        break;
-      }
-    }
+    const matched = await this.findSessionByJti(payload.sub, payload.jti);
     if (!matched) throw new UnauthorizedException();
 
     await this.sessionRepo.delete({ refreshTokenSessionId: matched.refreshTokenSessionId });
@@ -94,13 +87,18 @@ export class AuthService {
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {
-    const sessions = await this.sessionRepo.find({ where: { userId: payload.sub } });
-    for (const s of sessions) {
-      if (await bcrypt.compare(payload.jti, s.refreshTokenHash)) {
-        await this.sessionRepo.delete({ refreshTokenSessionId: s.refreshTokenSessionId });
-        return;
-      }
+    const matched = await this.findSessionByJti(payload.sub, payload.jti);
+    if (matched) {
+      await this.sessionRepo.delete({ refreshTokenSessionId: matched.refreshTokenSessionId });
     }
+  }
+
+  private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
+    const sessions = await this.sessionRepo.find({ where: { userId } });
+    for (const s of sessions) {
+      if (await bcrypt.compare(jti, s.refreshTokenHash)) return s;
+    }
+    return null;
   }
 
   async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<LoginResponseDTO> {
