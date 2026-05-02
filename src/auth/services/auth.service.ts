@@ -54,6 +54,24 @@ export class AuthService {
     return this.buildSession(user);
   }
 
+  async refresh(payload: { sub: string; jti: string }): Promise<LoginResponseDTO> {
+    const user = await this.userService.findActiveById(payload.sub);
+    if (!user) throw new UnauthorizedException();
+
+    const sessions = await this.sessionRepo.find({ where: { userId: payload.sub } });
+    let matched: RefreshTokenSession | null = null;
+    for (const s of sessions) {
+      if (await bcrypt.compare(payload.jti, s.refreshTokenHash)) {
+        matched = s;
+        break;
+      }
+    }
+    if (!matched) throw new UnauthorizedException();
+
+    await this.sessionRepo.delete({ refreshTokenSessionId: matched.refreshTokenSessionId });
+    return this.buildSession(user);
+  }
+
   async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<LoginResponseDTO> {
     const userPermissions = await this.userService.computeUserPermissions(user.userId);
 

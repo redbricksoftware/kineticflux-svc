@@ -80,3 +80,53 @@ describe('AuthService.login', () => {
     await expect(sut.login({ emailOrUserName: 'a@b', password: 'right-password' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
+
+describe('AuthService.refresh', () => {
+  const u: User = {
+    userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+    hashedPassword: 'unused', tokenVersion: 0, isAccountActive: true,
+  } as User;
+
+  beforeEach(() => {
+    fakeBcrypt.compare.mockReset();
+    fakeBcrypt.hash.mockReset();
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+  });
+
+  function build(sessionRows: RefreshTokenSession[] = []) {
+    const userSvc = new FakeUserService();
+    userSvc.user = u;
+    const sessionRepo = repoStub<RefreshTokenSession>(sessionRows);
+    const userRepo = repoStub<User>([u]);
+    const jwt = { signAsync: jest.fn(async () => 'new-token') } as unknown as JwtService;
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d');
+    return { sut, sessionRepo };
+  }
+
+  it('rotates session when jti matches a stored hash', async () => {
+    const session = { refreshTokenSessionId: 's1', userId: 'u1', refreshTokenHash: 'bc(theJti)' } as RefreshTokenSession;
+    const { sut, sessionRepo } = build([session]);
+
+    const out = await sut.refresh({ sub: 'u1', jti: 'theJti' });
+
+    expect(out.accessToken).toBe('new-token');
+    expect(sessionRepo.delete).toHaveBeenCalledWith({ refreshTokenSessionId: 's1' });
+  });
+
+  it('throws Unauthorized when no session matches', async () => {
+    const session = { refreshTokenSessionId: 's1', userId: 'u1', refreshTokenHash: 'bc(otherJti)' } as RefreshTokenSession;
+    const { sut } = build([session]);
+    await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('throws Unauthorized when user is missing/inactive', async () => {
+    const userSvc = new FakeUserService();
+    userSvc.user = null;
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const userRepo = repoStub<User>([]);
+    const jwt = { signAsync: jest.fn(async () => 'x') } as unknown as JwtService;
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d');
+    await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
