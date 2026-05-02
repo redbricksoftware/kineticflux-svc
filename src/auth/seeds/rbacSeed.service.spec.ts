@@ -1,0 +1,62 @@
+import { Permission, Role, RolePermission } from '@integrationbuilder/shared-dto';
+import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
+import { Repository } from 'typeorm';
+import { RbacSeedService } from './rbacSeed.service';
+
+function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
+  const rows = [...initialRows];
+  return {
+    rows,
+    findOne: jest.fn(async (opts: { where: Partial<T> }) => {
+      return rows.find((r) =>
+        Object.entries(opts.where).every(([k, v]) => (r as Record<string, unknown>)[k] === v),
+      ) ?? null;
+    }),
+    find: jest.fn(async () => [...rows]),
+    create: jest.fn((dto: Partial<T>) => ({ ...dto } as T)),
+    save: jest.fn(async (dto: T) => {
+      // Assign a fake id if missing.
+      const out = { ...dto } as Record<string, unknown>;
+      if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
+      if (!out.permissionId && (dto as Record<string, unknown>).permissionENUM !== undefined) out.permissionId = `perm-${rows.length}`;
+      if (!out.rolePermissionId && (dto as Record<string, unknown>).role !== undefined) out.rolePermissionId = `rp-${rows.length}`;
+      // Backfill scalar FKs the seeder reads.
+      if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
+      if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
+      rows.push(out as T);
+      return out as T;
+    }),
+  } as unknown as Repository<T> & { rows: T[] };
+}
+
+describe('RbacSeedService', () => {
+  it('seeds the expected permission, role, and grant counts', async () => {
+    const roleRepo = buildRepoMock<Role>();
+    const permRepo = buildRepoMock<Permission>();
+    const rpRepo = buildRepoMock<RolePermission>();
+    const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+
+    await sut.onApplicationBootstrap();
+
+    expect(permRepo.rows.length).toBe(Object.keys(PermissionENUM).length);
+    expect(roleRepo.rows.length).toBe(Object.keys(RoleENUM).length);
+    expect(rpRepo.rows.length).toBeGreaterThan(0);
+  });
+
+  it('is idempotent — second run does not insert duplicates', async () => {
+    const roleRepo = buildRepoMock<Role>();
+    const permRepo = buildRepoMock<Permission>();
+    const rpRepo = buildRepoMock<RolePermission>();
+    const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+
+    await sut.onApplicationBootstrap();
+    const permsAfterFirst = permRepo.rows.length;
+    const rolesAfterFirst = roleRepo.rows.length;
+    const rpsAfterFirst = rpRepo.rows.length;
+
+    await sut.onApplicationBootstrap();
+    expect(permRepo.rows.length).toBe(permsAfterFirst);
+    expect(roleRepo.rows.length).toBe(rolesAfterFirst);
+    expect(rpRepo.rows.length).toBe(rpsAfterFirst);
+  });
+});
