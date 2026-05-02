@@ -13,6 +13,7 @@ import {
 } from '@integrationbuilder/shared-dto';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AuthModule } from './auth/auth.module';
 
 const ENTITIES = [Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
 
@@ -43,6 +44,7 @@ const ENTITIES = [Organization, Permission, RefreshTokenSession, Role, RoleMembe
       synchronize: false,
       logging: false,
     }),
+    AuthModule,
   ],
   controllers: [AppController],
   providers: [AppService],
