@@ -3,14 +3,26 @@ import type { Request } from 'express';
 import type { TemplateCaller } from '../services/template.service';
 
 /**
- * Map from RoleENUM to a "characteristic" permission that only that role and
- * above possess in an org context. Used to infer org roles from the JWT's
- * permission entries without needing an extra DB query.
+ * KNOWN-LIMITATION proxy from RoleENUM to a characteristic permission.
  *
- * ADMIN and OWNER both hold MEMBERSHIP_MANAGE; no lower role does.
- * OWNER exclusively holds ORGANIZATION_DELETE but ADMIN doesn't — however for
- * the ORG_EDIT_ROLES check in templatePermissions.ts (ADMIN | OWNER) we only
- * need a single proxy that covers both.
+ * ⚠️ This is NOT a true role check. It returns true when the caller holds the
+ * proxy permission for the requested role — which is correct for the only
+ * current caller (`canEditTemplate` querying `[ADMIN, OWNER]`, both of which
+ * uniquely hold `MEMBERSHIP_MANAGE` per the seeded grant matrix in
+ * `svc/src/auth/seeds/rbacSeed.service.ts`).
+ *
+ * For the lower roles the mapping is loose: `FLOW_EDIT` is held by ADMIN +
+ * OWNER as well, so `hasOrgRole(orgId, [MEMBER])` returns true for an ADMIN.
+ * That is the "is at least MEMBER" semantic, not "is exactly a MEMBER".
+ *
+ * If a future caller passes any role outside `[ADMIN, OWNER]`, audit the
+ * mapping for that role first and confirm the semantic matches the caller's
+ * intent — OR refactor this helper to load the user's RoleMembership rows
+ * (extra DB query) for a true role check.
+ *
+ * If `MEMBERSHIP_MANAGE` is ever granted to a lower role in
+ * `rbacSeed.service.ts`, the `[ADMIN, OWNER]` proxy here breaks silently —
+ * grep for `ROLE_TO_ORG_PERMISSION` when changing the grant matrix.
  */
 const ROLE_TO_ORG_PERMISSION: Partial<Record<RoleENUM, PermissionENUM>> = {
   [RoleENUM.OWNER]: PermissionENUM.MEMBERSHIP_MANAGE,
@@ -66,6 +78,12 @@ export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
       return permsByOrg.get(null)?.has(p) ?? false;
     },
 
+    /**
+     * Returns true when the caller holds the proxy permission for ANY of the
+     * supplied roles in the given org. See ROLE_TO_ORG_PERMISSION above for
+     * the limitation — this is reliable today only for `[ADMIN, OWNER]`.
+     * Always returns true for PLATFORM_ADMIN (short-circuit at top).
+     */
     hasOrgRole(orgId: string, roles: RoleENUM[]): boolean {
       // Platform-admin short circuit
       if (permsByOrg.get(null)?.has(PermissionENUM.PLATFORM_ADMIN)) return true;
