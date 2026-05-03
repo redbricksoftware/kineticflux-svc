@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { plainToInstance } from 'class-transformer';
 import {
   Category,
   CreateTemplateDTO,
@@ -164,12 +165,15 @@ describe('TemplateService', () => {
       sendMessage: jest.fn().mockResolvedValue(undefined),
     } as unknown as jest.Mocked<IBEventEmitterV2>;
 
-    // Simple transaction mock that runs the callback with a fake EntityManager
+    // Simple transaction mock that runs the callback with a fake EntityManager.
+    // Tests that need custom em behaviour override with mockImplementationOnce.
     dataSource = {
       transaction: jest.fn().mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
           save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => entity),
+          find: jest.fn().mockResolvedValue([]),
+          delete: jest.fn().mockResolvedValue({ affected: 1, raw: {} }),
         };
         return cb(fakeEm);
       }),
@@ -497,8 +501,8 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
       flowRead.findOne.mockResolvedValue(makeFlow());
       categoryRead.findByIds.mockResolvedValue([]);
-      templateWrite.save.mockImplementation(async (entity) => entity as Template);
       templateRead.findOne.mockResolvedValue(makeTemplate());
+      // update() goes through dataSource.transaction — default mock suffices
     });
 
     it('re-sources nodes from sourceFlowId and emits template.updated', async () => {
@@ -524,9 +528,14 @@ describe('TemplateService', () => {
       categoryRead.findByIds.mockResolvedValue([cat]);
 
       let savedEntity: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
-        savedEntity = entity as Template;
-        return entity as Template;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
+            savedEntity = entity as Template;
+            return entity;
+          }),
+        };
+        return cb(fakeEm);
       });
 
       await service.update(TPL_ID, makeUpdateDTO({ categoryIds: [CAT_ID] }), caller);
@@ -536,13 +545,51 @@ describe('TemplateService', () => {
     it('updates updatedBy to caller.userId', async () => {
       const caller = makePlatformAdminCaller();
       let savedEntity: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
-        savedEntity = entity as Template;
-        return entity as Template;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
+            savedEntity = entity as Template;
+            return entity;
+          }),
+        };
+        return cb(fakeEm);
       });
 
       await service.update(TPL_ID, makeUpdateDTO(), caller);
       expect(savedEntity?.updatedBy).toBe(USER_ID);
+    });
+
+    it('name collision in update → ConflictException', async () => {
+      const caller = makePlatformAdminCaller();
+      const err = Object.assign(new QueryFailedError('', [], new Error()), {
+        message: `duplicate key value violates unique constraint "uq_template_name_per_scope"`,
+      });
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockRejectedValue(err),
+        };
+        return cb(fakeEm);
+      });
+
+      await expect(service.update(TPL_ID, makeUpdateDTO(), caller)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('wraps save in a transaction (em.save called, not templateWrite.save)', async () => {
+      const caller = makePlatformAdminCaller();
+      let emSaveCalled = false;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
+            emSaveCalled = true;
+            return entity;
+          }),
+        };
+        return cb(fakeEm);
+      });
+
+      await service.update(TPL_ID, makeUpdateDTO(), caller);
+      expect(emSaveCalled).toBe(true);
+      expect(templateWrite.save).not.toHaveBeenCalled();
     });
   });
 
@@ -615,6 +662,47 @@ describe('TemplateService', () => {
       await service.patch(TPL_ID, { categoryIds: [CAT_ID] }, makePlatformAdminCaller());
       expect(saved?.categories).toEqual([cat]);
     });
+
+    it('patch only mutates the supplied keys when DTO comes through ValidationPipe (plainToInstance)', async () => {
+      // Simulate what NestJS ValidationPipe (transform:true) does: plainToInstance materializes
+      // every declared property as undefined — only the wire keys should mutate.
+      const dto = plainToInstance(PatchTemplateDTO, { name: 'New Name' });
+
+      const existing = makeTemplate({ description: 'keep me', icon: 'orig-icon', gradient: '7' });
+      templateWrite.findOne.mockResolvedValue(existing);
+      templateRead.findOne.mockResolvedValue(existing);
+
+      let savedArg: Partial<Template> | undefined;
+      templateWrite.save.mockImplementation(async (entity) => {
+        savedArg = entity as Template;
+        return entity as Template;
+      });
+
+      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
+
+      expect(savedArg?.name).toBe('New Name');
+      expect(savedArg?.description).toBe('keep me');
+      expect(savedArg?.icon).toBe('orig-icon');
+      expect(savedArg?.gradient).toBe('7');
+    });
+
+    it('patch CLEARS description when explicit null is provided via ValidationPipe', async () => {
+      const dto = plainToInstance(PatchTemplateDTO, { description: null });
+
+      const existing = makeTemplate({ description: 'old' });
+      templateWrite.findOne.mockResolvedValue(existing);
+      templateRead.findOne.mockResolvedValue(existing);
+
+      let savedArg: Partial<Template> | undefined;
+      templateWrite.save.mockImplementation(async (entity) => {
+        savedArg = entity as Template;
+        return entity as Template;
+      });
+
+      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
+
+      expect(savedArg?.description).toBeNull();
+    });
   });
 
   // ─── archive / unarchive ──────────────────────────────────────────────────
@@ -670,18 +758,35 @@ describe('TemplateService', () => {
   describe('delete()', () => {
     it('hard-deletes when no referencing flows and emits template.deleted', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
-      flowRead.find.mockResolvedValue([]);
-      templateWrite.delete.mockResolvedValue({ affected: 1, raw: {} });
+      // Default dataSource mock: em.find returns [] and em.delete succeeds
+
+      let emDeleteArgs: unknown;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          find: jest.fn().mockResolvedValue([]),
+          delete: jest.fn().mockImplementation(async (_cls: unknown, args: unknown) => {
+            emDeleteArgs = args;
+            return { affected: 1, raw: {} };
+          }),
+        };
+        return cb(fakeEm);
+      });
 
       await service.delete(TPL_ID, makePlatformAdminCaller());
 
-      expect(templateWrite.delete).toHaveBeenCalledWith({ templateId: TPL_ID });
+      expect(emDeleteArgs).toEqual({ templateId: TPL_ID });
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_DELETED, expect.objectContaining({ actorUserId: USER_ID }));
     });
 
     it('throws ConflictException with referencingFlowIds when flows reference the template', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
-      flowRead.find.mockResolvedValue([makeFlow({ flowId: FLOW_ID })]);
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          find: jest.fn().mockResolvedValue([makeFlow({ flowId: FLOW_ID })]),
+          delete: jest.fn(),
+        };
+        return cb(fakeEm);
+      });
 
       await expect(service.delete(TPL_ID, makePlatformAdminCaller())).rejects.toMatchObject({
         response: expect.objectContaining({ referencingFlowIds: [FLOW_ID] }),
@@ -690,7 +795,13 @@ describe('TemplateService', () => {
 
     it('ConflictException is instance of ConflictException', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
-      flowRead.find.mockResolvedValue([makeFlow()]);
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          find: jest.fn().mockResolvedValue([makeFlow()]),
+          delete: jest.fn(),
+        };
+        return cb(fakeEm);
+      });
 
       await expect(service.delete(TPL_ID, makePlatformAdminCaller())).rejects.toBeInstanceOf(ConflictException);
     });
@@ -704,6 +815,25 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
       const caller = makeCaller({ hasPlatformPermission: jest.fn().mockReturnValue(false) });
       await expect(service.delete(TPL_ID, caller)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('wraps read + delete in a transaction (em.find and em.delete called, not flowRead / templateWrite)', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
+      let emFindCalled = false;
+      let emDeleteCalled = false;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          find: jest.fn().mockImplementation(async () => { emFindCalled = true; return []; }),
+          delete: jest.fn().mockImplementation(async () => { emDeleteCalled = true; return { affected: 1, raw: {} }; }),
+        };
+        return cb(fakeEm);
+      });
+
+      await service.delete(TPL_ID, makePlatformAdminCaller());
+      expect(emFindCalled).toBe(true);
+      expect(emDeleteCalled).toBe(true);
+      expect(flowRead.find).not.toHaveBeenCalled();
       expect(templateWrite.delete).not.toHaveBeenCalled();
     });
   });
