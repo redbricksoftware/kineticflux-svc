@@ -8,22 +8,13 @@ import {
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
 
-type FindOneWhere = {
-  roleId?: string;
-  permissionId?: string;
-  roleMembershipId?: string;
-};
-
 export function repoStub<T>(rows: T[]): Repository<T> {
   return {
     find: jest.fn(async () => rows),
-    findOne: jest.fn(async (opts: { where: FindOneWhere; relations?: string[] }) =>
-      rows.find((r: any) => {
-        if (opts.where.roleId !== undefined) return r.roleId === opts.where.roleId;
-        if (opts.where.permissionId !== undefined) return r.permissionId === opts.where.permissionId;
-        if (opts.where.roleMembershipId !== undefined) return r.roleMembershipId === opts.where.roleMembershipId;
-        return false;
-      }) ?? null,
+    findOne: jest.fn(async (opts: { where: Record<string, unknown>; relations?: string[] }) =>
+      rows.find((r: any) =>
+        Object.entries(opts.where).every(([k, v]) => r[k] === v),
+      ) ?? null,
     ),
     count: jest.fn(async () => 0),
     save: jest.fn(async (entity: any) => entity),
@@ -74,7 +65,7 @@ function makeSut(opts: {
     membershipReadRepo,
     ds,
   );
-  return { sut, roleRepo, roleReadRepo, rolePermissionRepo, permReadRepo, membershipReadRepo };
+  return { sut, roleRepo, roleReadRepo, rolePermissionRepo, permReadRepo, membershipReadRepo, ds };
 }
 
 describe('RolesAndPermissionService — read methods', () => {
