@@ -42,3 +42,6 @@ lerna-debug.log*
 
 # misc
 .npmrc
+
+# e2e fixture compiled output
+test/helpers/*.js

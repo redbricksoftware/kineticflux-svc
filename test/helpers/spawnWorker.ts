@@ -1,0 +1,87 @@
+import { spawn, type ChildProcess } from 'child_process';
+import { resolve } from 'path';
+
+export interface SpawnedWorker {
+  proc: ChildProcess;
+  stop(): Promise<void>;
+}
+
+const RUNNER_CLI = resolve(__dirname, '../../../runner/dist/cli.js');
+
+export interface SpawnWorkerOpts {
+  databaseUrl?: string;
+  redisUrl?: string;
+  queue: string;
+  concurrency?: number;
+  componentBootstrap?: string; // path to a JS file that registers components into defaultRegistry
+}
+
+export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker> {
+  // Build a DATABASE_URL from the same env vars svc reads, so the worker
+  // child connects to the same DB the test's Nest app is using.
+  const dbUrl =
+    opts.databaseUrl ??
+    `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'integrationbuilder'}`;
+
+  const args: string[] = [
+    '--enable-source-maps',
+    ...(opts.componentBootstrap ? ['--import', opts.componentBootstrap] : []),
+    RUNNER_CLI,
+    'worker',
+    '--queue', opts.queue,
+    '--concurrency', String(opts.concurrency ?? 1),
+  ];
+
+  const proc = spawn('node', args, {
+    env: {
+      ...process.env,
+      DATABASE_URL: dbUrl,
+      REDIS_URL: opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379',
+      WORKER_QUEUE: opts.queue,
+      WORKER_CONCURRENCY: String(opts.concurrency ?? 1),
+      WORKER_HEARTBEAT_INTERVAL_S: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  // Wait for the worker_started log line so callers can queue.add() with
+  // confidence the consumer is wired up.
+  await new Promise<void>((resolveStart, reject) => {
+    let timer: NodeJS.Timeout;
+    const onErr = (chunk: Buffer): void => {
+      process.stderr.write(`[worker stderr] ${chunk.toString()}`);
+    };
+    const onOut = (chunk: Buffer): void => {
+      const txt = chunk.toString();
+      process.stderr.write(`[worker stdout] ${txt}`);
+      if (txt.includes('worker_started')) {
+        clearTimeout(timer);
+        proc.stdout?.off('data', onOut);
+        proc.stderr?.off('data', onErr);
+        resolveStart();
+      }
+    };
+    proc.stdout?.on('data', onOut);
+    proc.stderr?.on('data', onErr);
+    proc.once('exit', (code) => reject(new Error(`worker exited before starting (code=${code})`)));
+    timer = setTimeout(() => reject(new Error('timed out waiting for worker_started')), 30_000);
+  });
+
+  return {
+    proc,
+    async stop() {
+      if (proc.exitCode !== null) return;
+      proc.kill('SIGTERM');
+      await new Promise<void>((res) => {
+        const timer = setTimeout(() => {
+          proc.kill('SIGKILL');
+          res();
+        }, 10_000);
+        proc.once('exit', () => {
+          clearTimeout(timer);
+          res();
+        });
+      });
+    },
+  };
+}

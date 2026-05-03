@@ -1,0 +1,90 @@
+import { JwtService } from '@nestjs/jwt';
+import {
+  PermissionENUM,
+  Permission,
+  Role,
+  RoleENUM,
+  RoleMembership,
+  RolePermission,
+  User,
+} from '@integrationbuilder/shared-dto';
+import { DataSource } from 'typeorm';
+
+export interface BootstrappedUser {
+  user: User;
+  roleMembershipId: string;
+  accessToken: string;
+}
+
+/**
+ * Mints a user, an Operator-role membership in the given org, and an
+ * access-token JWT carrying the org-scoped FLOW_EXECUTE + FLOW_READ
+ * permissions. Returns the bootstrapped artifacts so the test's
+ * cleanup can delete them.
+ *
+ * Pass `perms: []` to mint a user with NO permissions — useful for
+ * 403 assertions.
+ */
+export async function bootstrapTestUser(
+  ds: DataSource,
+  organizationId: string,
+  jwt: JwtService,
+  perms: PermissionENUM[] = [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ],
+): Promise<BootstrappedUser> {
+  const userRepo = ds.getRepository(User);
+  const roleRepo = ds.getRepository(Role);
+  const permRepo = ds.getRepository(Permission);
+  const rolePermRepo = ds.getRepository(RolePermission);
+  const memRepo = ds.getRepository(RoleMembership);
+
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const user = await userRepo.save(userRepo.create({
+    username: `e2e-user-${stamp}`,
+    email: `${stamp}@e2e.test`,
+    isActive: true,
+    tokenVersion: 1,
+  }));
+
+  // Operator role grants FLOW_EXECUTE + FLOW_READ. RBAC seeder runs
+  // OnApplicationBootstrap so the role exists by the time AppModule is up.
+  const operator = await roleRepo.findOneOrFail({ where: { roleENUM: RoleENUM.OPERATOR } });
+  const membership = await memRepo.save(memRepo.create({
+    userId: user.userId,
+    organizationId,
+    roleId: operator.roleId,
+    isActive: true,
+  }));
+
+  // Resolve permission rows for the JWT payload. Intersect requested perms
+  // with what the Operator role actually grants.
+  const allPerms = await permRepo.find();
+  const permByEnum = new Map(allPerms.map((p) => [p.permissionENUM, p]));
+  const grantedRolePerms = await rolePermRepo.find({
+    where: { role: { roleId: operator.roleId } },
+    relations: ['permission'],
+  });
+  const grantedPermIds = new Set(
+    grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id),
+  );
+  const granted = perms.filter((p) => {
+    const row = permByEnum.get(p);
+    return row !== undefined && grantedPermIds.has(row.permissionId);
+  });
+
+  const accessToken = jwt.sign(
+    {
+      sub: user.userId,
+      username: user.username,
+      tokenVersion: user.tokenVersion,
+      userPermissions: [{ organizationId, permissions: granted }],
+    },
+    { expiresIn: '15m' },
+  );
+
+  return { user, roleMembershipId: membership.roleMembershipId, accessToken };
+}
+
+export async function deleteBootstrappedUser(ds: DataSource, b: BootstrappedUser): Promise<void> {
+  await ds.getRepository(RoleMembership).delete({ roleMembershipId: b.roleMembershipId });
+  await ds.getRepository(User).delete({ userId: b.user.userId });
+}
