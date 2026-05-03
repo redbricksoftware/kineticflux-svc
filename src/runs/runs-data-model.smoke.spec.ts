@@ -63,10 +63,11 @@ describe('runs data model — smoke', () => {
 
   it('Flow + FlowRun round-trip with parent-rerun chain', async () => {
     const org = await orgRepo.save(orgRepo.create({ name: 'smoke-org-2', slug: `smoke2-${Date.now()}` }));
+    const flowData = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const flow = await flowRepo.save(flowRepo.create({
       organizationId: org.organizationId,
       name: 'smoke-flow',
-      data: { vertices: [], edges: [] },
+      data: flowData,
     }));
 
     const original = await runRepo.save(runRepo.create({
@@ -79,6 +80,7 @@ describe('runs data model — smoke', () => {
       maxRetries: 3,
       autoRetry: true,
       inputs: { hello: 'world' },
+      flowSnapshot: flowData,
       error: { type: 'BoomError', message: 'kaboom' },
     }));
 
@@ -93,6 +95,7 @@ describe('runs data model — smoke', () => {
       maxRetries: 3,
       autoRetry: true,
       inputs: { hello: 'world' },
+      flowSnapshot: flowData,
     }));
 
     const reread = await runRepo.findOneOrFail({ where: { flowRunId: rerun.flowRunId } });
