@@ -38,9 +38,13 @@ export class RunEventsService {
 
     while (!res.writableEnded && Date.now() - startedAt < IDLE_TIMEOUT_MS) {
       // XREAD BLOCK <ms> COUNT <n> STREAMS <stream> <cursor>
-      const result = (await this.redis.xread(
+      // ioredis's typed overloads don't model the BLOCK+COUNT variadic call.
+      const xread = this.redis.xread.bind(this.redis) as (
+        ...args: (string | number)[]
+      ) => Promise<null | Array<[string, Array<[string, string[]]>]>>;
+      const result = await xread(
         'BLOCK', '30000', 'COUNT', '50', 'STREAMS', streamKey, cursor,
-      )) as null | Array<[string, Array<[string, string[]]>]>;
+      );
 
       if (!result) continue;
 

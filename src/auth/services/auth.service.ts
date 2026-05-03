@@ -270,9 +270,7 @@ export class AuthService {
   ): Promise<UserSummaryDTO> {
     await this.userRepo.update(
       { userId },
-      {
-        ...dto,
-      },
+      { ...dto } as QueryDeepPartialEntity<User>,
     );
     const refreshed = await this.userService.findActiveById(userId);
     if (!refreshed) throw new UnauthorizedException();
