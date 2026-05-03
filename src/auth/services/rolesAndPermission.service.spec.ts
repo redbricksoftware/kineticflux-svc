@@ -1,10 +1,11 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import {
   Permission,
   Role,
   RoleMembership,
   RolePermission,
 } from '@integrationbuilder/shared-dto';
+import type { CreateRoleDTO } from '@integrationbuilder/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
 
@@ -92,5 +93,34 @@ describe('RolesAndPermissionService — read methods', () => {
     expect(await sut.listPermissions()).toEqual(perms);
     expect(await sut.getPermission('p1')).toEqual(perms[0]);
     await expect(sut.getPermission('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('RolesAndPermissionService.createRole', () => {
+  it('trims name, sets roleENUM=null, saves, and returns the row', async () => {
+    const { sut, roleRepo } = makeSut({});
+    (roleRepo.create as jest.Mock).mockImplementation((e) => e);
+    (roleRepo.save as jest.Mock).mockImplementation(async (e) => ({ ...e, roleId: 'newRoleId' }));
+
+    const dto: CreateRoleDTO = { name: '  Viewer Plus  ', description: 'desc' };
+    const out = await sut.createRole(dto);
+
+    expect(roleRepo.create).toHaveBeenCalledWith({
+      name: 'Viewer Plus',
+      description: 'desc',
+      roleENUM: null,
+    });
+    expect(roleRepo.save).toHaveBeenCalled();
+    expect(out).toEqual({ name: 'Viewer Plus', description: 'desc', roleENUM: null, roleId: 'newRoleId' });
+  });
+
+  it('rejects empty-string name with 400', async () => {
+    const { sut } = makeSut({});
+    await expect(sut.createRole({ name: '' })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects whitespace-only name with 400', async () => {
+    const { sut } = makeSut({});
+    await expect(sut.createRole({ name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
   });
 });

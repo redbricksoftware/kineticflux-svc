@@ -1,6 +1,6 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { Permission, Role, RoleMembership, RolePermission } from '@integrationbuilder/shared-dto';
+import { CreateRoleDTO, Permission, Role, RoleMembership, RolePermission } from '@integrationbuilder/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 
 @Injectable()
@@ -32,5 +32,18 @@ export class RolesAndPermissionService {
     const row = await this.permissionReadRepo.findOne({ where: { permissionId } });
     if (!row) throw new NotFoundException(`Permission not found: ${permissionId}`);
     return row;
+  }
+
+  async createRole(dto: CreateRoleDTO): Promise<Role> {
+    const name = (dto.name ?? '').trim();
+    if (name.length === 0) {
+      throw new BadRequestException('Role name is required');
+    }
+    const entity = this.roleRepo.create({
+      name,
+      description: dto.description,
+      roleENUM: null,
+    });
+    return this.roleRepo.save(entity);
   }
 }
