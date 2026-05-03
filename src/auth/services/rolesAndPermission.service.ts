@@ -1,13 +1,17 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Permission, Role } from '@integrationbuilder/shared-dto';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { Permission, Role, RoleMembership, RolePermission } from '@integrationbuilder/shared-dto';
+import { DataSource, Repository } from 'typeorm';
 
 @Injectable()
 export class RolesAndPermissionService {
   constructor(
+    @InjectRepository(Role) private readonly roleRepo: Repository<Role>,
     @InjectRepository(Role, 'read') private readonly roleReadRepo: Repository<Role>,
+    @InjectRepository(RolePermission) private readonly rolePermissionRepo: Repository<RolePermission>,
     @InjectRepository(Permission, 'read') private readonly permissionReadRepo: Repository<Permission>,
+    @InjectRepository(RoleMembership, 'read') private readonly roleMembershipReadRepo: Repository<RoleMembership>,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   listRoles(): Promise<Role[]> {
