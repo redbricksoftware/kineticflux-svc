@@ -1,0 +1,451 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import {
+  Category,
+  CreateTemplateDTO,
+  Flow,
+  PatchTemplateDTO,
+  PermissionENUM,
+  RoleENUM,
+  Template,
+  TemplateScopeENUM,
+  UpdateTemplateDTO,
+} from '@integrationbuilder/shared-dto';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import {
+  TEMPLATE_ARCHIVED,
+  TEMPLATE_CREATED,
+  TEMPLATE_DELETED,
+  TEMPLATE_UNARCHIVED,
+  TEMPLATE_UPDATED,
+} from '../events/template.events';
+import { applyBlanking } from './templateBlanking';
+import { canEditTemplate } from './templatePermissions';
+
+// ─── Caller interface ──────────────────────────────────────────────────────────
+
+export interface TemplateCaller {
+  userId: string;
+  hasPlatformPermission(p: PermissionENUM): boolean;
+  hasOrgRole(orgId: string, roles: RoleENUM[]): boolean;
+  membershipOrgIds: string[];
+}
+
+// ─── List args ─────────────────────────────────────────────────────────────────
+
+export interface ListTemplatesArgs {
+  scope?: TemplateScopeENUM | 'ALL';
+  categoryName?: string;
+  createdByMe?: boolean;
+  includeArchived?: boolean;
+}
+
+// ─── Unique-constraint key used in migration ──────────────────────────────────
+
+const UQ_NAME_SCOPE = 'uq_template_name_per_scope';
+
+@Injectable()
+export class TemplateService {
+  constructor(
+    @InjectRepository(Template)
+    private readonly templateWrite: Repository<Template>,
+    @InjectRepository(Template, 'read')
+    private readonly templateRead: Repository<Template>,
+    @InjectRepository(Flow, 'read')
+    private readonly flowRead: Repository<Flow>,
+    @InjectRepository(Category, 'read')
+    private readonly categoryRead: Repository<Category>,
+    private readonly dataSource: DataSource,
+    private readonly events: IBEventEmitterV2,
+  ) {}
+
+  // ─── list ────────────────────────────────────────────────────────────────────
+
+  async list(args: ListTemplatesArgs, caller: TemplateCaller): Promise<Template[]> {
+    const isPlatformAdmin = caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN);
+
+    // Authorization guard for includeArchived
+    if (args.includeArchived === true && !isPlatformAdmin && !args.createdByMe) {
+      throw new ForbiddenException('PLATFORM_ADMIN or createdByMe=true required to view archived templates');
+    }
+
+    const qb = this.templateRead.createQueryBuilder('t');
+    qb.leftJoinAndSelect('t.categories', 'category');
+
+    // Base: not soft-deleted
+    qb.andWhere('t.deletedAt IS NULL');
+
+    // Archive filter
+    if (args.includeArchived !== true) {
+      qb.andWhere('t.archivedAt IS NULL');
+    }
+
+    // Scope filter (explicit)
+    if (args.scope && args.scope !== 'ALL') {
+      qb.andWhere('t.scope = :scope', { scope: args.scope });
+    }
+
+    // Tenant scoping for non-platform-admins
+    if (!isPlatformAdmin) {
+      if (caller.membershipOrgIds.length === 0) {
+        qb.andWhere('t.scope = :platformScope', { platformScope: TemplateScopeENUM.PLATFORM });
+      } else {
+        qb.andWhere(
+          `(t.scope = :platformScope OR (t.scope = :orgScope AND t.organizationId IN (:...orgIds)))`,
+          {
+            platformScope: TemplateScopeENUM.PLATFORM,
+            orgScope: TemplateScopeENUM.ORG,
+            orgIds: caller.membershipOrgIds,
+          },
+        );
+      }
+    }
+
+    // createdByMe filter
+    if (args.createdByMe === true) {
+      qb.andWhere('t.createdBy = :userId', { userId: caller.userId });
+    }
+
+    // Category filter
+    if (args.categoryName) {
+      qb.innerJoin('t.categories', 'filterCat', 'LOWER(filterCat.name) = LOWER(:categoryName)', {
+        categoryName: args.categoryName,
+      });
+    }
+
+    qb.orderBy('t.name', 'ASC');
+    return qb.getMany();
+  }
+
+  // ─── get ─────────────────────────────────────────────────────────────────────
+
+  async get(templateId: string, caller: TemplateCaller): Promise<Template> {
+    const template = await this.templateRead.findOne({
+      where: { templateId },
+      relations: { categories: true },
+    });
+
+    if (!template || template.deletedAt != null) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
+
+    // Use 404 (not 403) to avoid existence leak
+    if (!this._canViewTemplate(caller, template)) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
+
+    return template;
+  }
+
+  // ─── create ──────────────────────────────────────────────────────────────────
+
+  async create(dto: CreateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+    // Permission check
+    if (dto.scope === TemplateScopeENUM.PLATFORM) {
+      if (!caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_PLATFORM)) {
+        throw new ForbiddenException('TEMPLATE_CREATE_PLATFORM permission required');
+      }
+    } else {
+      // ORG scope
+      if (!dto.organizationId) {
+        throw new ForbiddenException('organizationId is required for ORG-scoped templates');
+      }
+      if (!caller.membershipOrgIds.includes(dto.organizationId)) {
+        throw new ForbiddenException('Caller is not a member of the specified organization');
+      }
+      if (!caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_ORG)) {
+        throw new ForbiddenException('TEMPLATE_CREATE_ORG permission required');
+      }
+    }
+
+    // Load source flow
+    const flow = await this._loadSourceFlow(dto.sourceFlowId, dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : undefined);
+
+    // Apply blanking
+    const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
+    const edges = flow.data.edges ?? [];
+
+    // Validate category IDs
+    const categories = await this._validateAndLoadCategories(dto.categoryIds ?? []);
+
+    // Save in transaction
+    const saved = await this.dataSource.transaction(async (em) => {
+      const template = em.create(Template, {
+        scope: dto.scope,
+        organizationId: dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : null,
+        name: dto.name,
+        description: dto.description ?? null,
+        icon: dto.icon ?? null,
+        gradient: dto.gradient ?? null,
+        nodes,
+        edges,
+        createdBy: caller.userId,
+        updatedBy: caller.userId,
+        categories,
+      });
+
+      try {
+        return await em.save(Template, template);
+      } catch (err) {
+        this._rethrowIfNameCollision(err);
+        throw err;
+      }
+    });
+
+    await this.events.sendMessage(TEMPLATE_CREATED, {
+      templateId: saved.templateId,
+      scope: saved.scope,
+      organizationId: saved.organizationId,
+      name: saved.name,
+      actorUserId: caller.userId,
+    });
+
+    return this._reload(saved.templateId);
+  }
+
+  // ─── update ──────────────────────────────────────────────────────────────────
+
+  async update(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+    const template = await this._loadAndCheckEditable(templateId, caller);
+
+    // Load source flow
+    const flow = await this._loadSourceFlow(
+      dto.sourceFlowId,
+      template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined,
+    );
+
+    const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
+    const edges = flow.data.edges ?? [];
+
+    const categories = dto.categoryIds !== undefined
+      ? await this._validateAndLoadCategories(dto.categoryIds)
+      : template.categories;
+
+    template.name = dto.name;
+    template.description = dto.description ?? null;
+    template.icon = dto.icon ?? null;
+    template.gradient = dto.gradient ?? null;
+    template.nodes = nodes;
+    template.edges = edges;
+    template.updatedBy = caller.userId;
+    template.categories = categories;
+
+    try {
+      await this.templateWrite.save(template);
+    } catch (err) {
+      this._rethrowIfNameCollision(err);
+      throw err;
+    }
+
+    await this.events.sendMessage(TEMPLATE_UPDATED, {
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
+      actorUserId: caller.userId,
+    });
+
+    return this._reload(template.templateId);
+  }
+
+  // ─── patch ───────────────────────────────────────────────────────────────────
+
+  async patch(templateId: string, dto: PatchTemplateDTO, caller: TemplateCaller): Promise<Template> {
+    const template = await this._loadAndCheckEditable(templateId, caller);
+
+    if (dto.name !== undefined) {
+      template.name = dto.name;
+    }
+    // explicit null clears; absent (undefined) leaves untouched
+    if ('description' in dto) {
+      template.description = dto.description ?? null;
+    }
+    if ('icon' in dto) {
+      template.icon = dto.icon ?? null;
+    }
+    if ('gradient' in dto) {
+      template.gradient = dto.gradient ?? null;
+    }
+
+    if (dto.categoryIds !== undefined) {
+      template.categories = await this._validateAndLoadCategories(dto.categoryIds);
+    }
+
+    template.updatedBy = caller.userId;
+
+    try {
+      await this.templateWrite.save(template);
+    } catch (err) {
+      this._rethrowIfNameCollision(err);
+      throw err;
+    }
+
+    await this.events.sendMessage(TEMPLATE_UPDATED, {
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
+      actorUserId: caller.userId,
+    });
+
+    return this._reload(template.templateId);
+  }
+
+  // ─── archive ─────────────────────────────────────────────────────────────────
+
+  async archive(templateId: string, caller: TemplateCaller): Promise<Template> {
+    const template = await this._loadAndCheckEditable(templateId, caller);
+    template.archivedAt = new Date();
+    await this.templateWrite.save(template);
+
+    await this.events.sendMessage(TEMPLATE_ARCHIVED, {
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
+      actorUserId: caller.userId,
+    });
+
+    return this._reload(template.templateId);
+  }
+
+  // ─── unarchive ───────────────────────────────────────────────────────────────
+
+  async unarchive(templateId: string, caller: TemplateCaller): Promise<Template> {
+    const template = await this._loadAndCheckEditable(templateId, caller);
+    template.archivedAt = null;
+    await this.templateWrite.save(template);
+
+    await this.events.sendMessage(TEMPLATE_UNARCHIVED, {
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
+      actorUserId: caller.userId,
+    });
+
+    return this._reload(template.templateId);
+  }
+
+  // ─── delete (hard) ───────────────────────────────────────────────────────────
+
+  async delete(templateId: string, caller: TemplateCaller): Promise<void> {
+    const template = await this._loadAndCheckEditable(templateId, caller);
+
+    const referencingFlows = await this.flowRead.find({
+      where: { basedOnTemplateId: templateId },
+      select: { flowId: true },
+    });
+
+    if (referencingFlows.length > 0) {
+      throw new ConflictException({
+        message: 'Template is referenced by one or more flows and cannot be deleted',
+        referencingFlowIds: referencingFlows.map((f) => f.flowId),
+      });
+    }
+
+    await this.templateWrite.delete({ templateId });
+
+    await this.events.sendMessage(TEMPLATE_DELETED, {
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
+      actorUserId: caller.userId,
+    });
+  }
+
+  // ─── Private helpers ─────────────────────────────────────────────────────────
+
+  private _canViewTemplate(caller: TemplateCaller, template: Template): boolean {
+    if (caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN)) return true;
+    if (template.scope === TemplateScopeENUM.PLATFORM) return true;
+    if (template.scope === TemplateScopeENUM.ORG && template.organizationId != null) {
+      return caller.membershipOrgIds.includes(template.organizationId);
+    }
+    return false;
+  }
+
+  /**
+   * Load the template from the WRITE repo (with deletedAt IS NULL guard),
+   * authorize, and return. Used by every mutation method.
+   */
+  private async _loadAndCheckEditable(templateId: string, caller: TemplateCaller): Promise<Template> {
+    const template = await this.templateWrite.findOne({
+      where: { templateId },
+      relations: { categories: true },
+    });
+
+    if (!template || template.deletedAt != null) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
+
+    if (!canEditTemplate(caller, template)) {
+      throw new ForbiddenException('You do not have permission to modify this template');
+    }
+
+    return template;
+  }
+
+  /**
+   * Load a flow by id. When orgId is provided (ORG-scoped template), also
+   * assert the flow belongs to that org (returns 404 on mismatch).
+   */
+  private async _loadSourceFlow(sourceFlowId: string, orgId?: string): Promise<Flow> {
+    const flow = await this.flowRead.findOne({ where: { flowId: sourceFlowId } });
+    if (!flow) {
+      throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
+    }
+    if (orgId !== undefined && flow.organizationId !== orgId) {
+      throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
+    }
+    return flow;
+  }
+
+  /**
+   * Verify each categoryId exists; throw 422 with the unknown IDs if any are missing.
+   * Returns the loaded Category entities so the caller can set the relation.
+   */
+  private async _validateAndLoadCategories(categoryIds: string[]): Promise<Category[]> {
+    if (categoryIds.length === 0) return [];
+
+    const found = await this.categoryRead.findByIds(categoryIds);
+    const foundIds = new Set(found.map((c) => c.categoryId));
+    const unknownCategoryIds = categoryIds.filter((id) => !foundIds.has(id));
+
+    if (unknownCategoryIds.length > 0) {
+      throw new UnprocessableEntityException({ message: 'Some category IDs do not exist', unknownCategoryIds });
+    }
+
+    return found;
+  }
+
+  /**
+   * Re-load a template from the read replica with categories eager-loaded.
+   * Used to return a fresh row after mutations.
+   */
+  private async _reload(templateId: string): Promise<Template> {
+    const t = await this.templateRead.findOne({
+      where: { templateId },
+      relations: { categories: true },
+    });
+    if (!t) throw new NotFoundException(`Template ${templateId} not found`);
+    return t;
+  }
+
+  private _rethrowIfNameCollision(err: unknown): void {
+    if (
+      err instanceof QueryFailedError &&
+      err.message.includes(UQ_NAME_SCOPE)
+    ) {
+      throw new ConflictException('Template name already exists in this scope');
+    }
+  }
+}
