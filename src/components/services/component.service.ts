@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { ComponentManifestDTO } from '@integrationbuilder/shared-dto';
-import { COMPONENT_MANIFESTS_TOKEN } from '../components.module';
+import { COMPONENT_MANIFESTS_TOKEN } from '../component.constants';
 
 @Injectable()
 export class ComponentService {
