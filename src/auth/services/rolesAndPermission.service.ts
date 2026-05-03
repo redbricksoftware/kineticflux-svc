@@ -109,6 +109,8 @@ export class RolesAndPermissionService {
     await this.dataSource.transaction(async (mgr) => {
       await mgr.delete(RolePermission, { roleId });
       if (ids.length > 0) {
+        // Relation-object form is required: RolePermission's roleId/permissionId are
+        // @RelationId virtual columns (read-only) — TypeORM .insert() can't write to them.
         await mgr.insert(
           RolePermission,
           ids.map((pid) => ({
@@ -119,6 +121,8 @@ export class RolesAndPermissionService {
       }
     });
 
+    // Read replica may briefly lag the write; in dev both connections point at the
+    // same DB. If stronger consistency is needed, switch to this.roleRepo.
     const reloaded = await this.roleReadRepo.findOne({
       where: { roleId },
       relations: ['rolePermissions'],
