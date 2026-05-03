@@ -594,6 +594,62 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   });
 });
 
+describe('AuthService.confirmPasswordReset (happy path)', () => {
+  beforeEach(() => {
+    fakeBcrypt.compare.mockReset();
+    fakeBcrypt.hash.mockReset();
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+  });
+
+  function build() {
+    const userSvc = new FakeUserService();
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const userRepo = repoStub<User>([]);
+    const jwt = { signAsync: jest.fn(async () => 'tok') } as unknown as JwtService;
+    const mailer = fakeMailer();
+    const sut = new AuthService(
+      userSvc as any, userRepo, sessionRepo, jwt,
+      'access', 'refresh', '15m', '30d',
+      repoStub<RoleMembership>([]),
+      mailer as any,
+      'http://test.local',
+    );
+    return { sut, userSvc, userRepo, sessionRepo, mailer };
+  }
+
+  it('writes the new password, bumps tokenVersion, clears reset cols, and deletes all sessions', async () => {
+    const { sut, userSvc, userRepo, sessionRepo } = build();
+    userSvc.user = {
+      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+      tokenVersion: 7, isAccountActive: true,
+      passwordResetCodeHash: 'bc(real-uuid)',
+      passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
+    } as User;
+
+    await sut.confirmPasswordReset({ token: 'u1.real-uuid', newPassword: 'brand-new-pass' });
+
+    // bcrypt.compare called once with the plaintext UUID and the stored hash
+    expect(fakeBcrypt.compare).toHaveBeenCalledWith('real-uuid', 'bc(real-uuid)');
+    // bcrypt.hash called once for the new password with the standard rounds
+    expect(fakeBcrypt.hash).toHaveBeenCalledWith('brand-new-pass', 10);
+
+    // exactly one userRepo.update with the four expected fields
+    expect(userRepo.update).toHaveBeenCalledTimes(1);
+    const [where, payload] = (userRepo.update as jest.Mock).mock.calls[0];
+    expect(where).toEqual({ userId: 'u1' });
+    expect(payload.hashedPassword).toBe('bc(brand-new-pass)');
+    expect(payload.tokenVersion).toBe(8);
+    expect(payload.passwordResetCodeHash).toBeNull();
+    expect(payload.passwordResetCodeExpiresAt).toBeNull();
+
+    // all refresh sessions for this user are deleted
+    expect(sessionRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
+    expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   const u: User = {
     userId: 'u1',

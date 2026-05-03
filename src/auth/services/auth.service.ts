@@ -158,7 +158,22 @@ export class AuthService {
     }
     const ok = await bcrypt.compare(plaintext, user.passwordResetCodeHash);
     if (!ok) throw new BadRequestException();
-    // happy path comes in Task 9
+
+    const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
+    await this.userRepo.update(
+      { userId },
+      {
+        hashedPassword,
+        tokenVersion: user.tokenVersion + 1,
+        passwordResetCodeHash: null,
+        passwordResetCodeExpiresAt: null,
+      } as unknown as QueryDeepPartialEntity<User>,
+    );
+    await this.sessionRepo
+      .createQueryBuilder()
+      .delete()
+      .where('"userId" = :userId', { userId })
+      .execute();
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {
