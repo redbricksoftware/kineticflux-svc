@@ -1,67 +1,117 @@
+import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import {
-  Injectable,
-  InternalServerErrorException,
-  Logger,
-} from '@nestjs/common';
+  SecretAccessActionENUM,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+} from '@integrationbuilder/shared-dto';
+import type { VaultTokenProvider } from './vaultTokenProvider';
 
-/**
- * Minimal Vault KV v2 client. Real configuration (auth method, retry policy,
- * namespace) is the subject of a future spec — see flow-storage spec §13.
- */
+export interface AccessContext {
+  organizationId: string;
+  secretRefId?: string;
+  actorType: SecretAccessActorTypeENUM;
+  actorId: string;
+  source: SecretAccessSourceENUM;
+  ipAddress?: string;
+}
+
+export interface SecretAccessLogEntry extends AccessContext {
+  action: SecretAccessActionENUM;
+  succeeded: boolean;
+  errorReason?: string;
+  ts: Date;
+}
+
+export interface VaultClientDeps {
+  baseUrl: string;
+  tokenProvider: VaultTokenProvider;
+  recordAccess: (entry: SecretAccessLogEntry) => void;
+}
+
 @Injectable()
 export class VaultClient {
   private readonly logger = new Logger(VaultClient.name);
-  private readonly baseUrl = process.env.VAULT_ADDR ?? 'http://127.0.0.1:8200';
-  private readonly token = process.env.VAULT_TOKEN;
 
-  async write(path: string, value: string): Promise<void> {
-    if (!this.token)
-      throw new InternalServerErrorException('VAULT_TOKEN not configured');
-    const url = `${this.baseUrl}/v1/${path}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'X-Vault-Token': this.token,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ data: { value } }),
+  constructor(private readonly deps: VaultClientDeps) {}
+
+  async read(path: string, ctx: AccessContext): Promise<string> {
+    return this.execute<string>(path, ctx, SecretAccessActionENUM.READ, async (token) => {
+      const res = await fetch(`${this.deps.baseUrl}/v1/${path}`, {
+        headers: { 'X-Vault-Token': token },
+      });
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      if (!res.ok) return { kind: 'error', status: res.status };
+      const body = (await res.json()) as { data: { data: { value: string } } };
+      return { kind: 'ok', value: body.data.data.value };
     });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      this.logger.error(`Vault write failed: ${res.status} ${body}`);
-      throw new InternalServerErrorException('Vault write failed');
-    }
   }
 
-  async read(path: string): Promise<string> {
-    if (!this.token)
-      throw new InternalServerErrorException('VAULT_TOKEN not configured');
-    const url = `${this.baseUrl}/v1/${path}`;
-    const res = await fetch(url, { headers: { 'X-Vault-Token': this.token } });
-    if (!res.ok) {
-      this.logger.error(`Vault read failed: ${res.status}`);
-      throw new InternalServerErrorException('Vault read failed');
-    }
-    const body = (await res.json()) as { data: { data: { value: string } } };
-    return body.data.data.value;
+  async write(path: string, value: string, ctx: AccessContext): Promise<void> {
+    await this.execute<void>(path, ctx, SecretAccessActionENUM.WRITE, async (token) => {
+      const res = await fetch(`${this.deps.baseUrl}/v1/${path}`, {
+        method: 'POST',
+        headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { value } }),
+      });
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      if (!res.ok) return { kind: 'error', status: res.status };
+      return { kind: 'ok', value: undefined };
+    });
   }
 
-  /**
-   * Delete a Vault entry. Compensating-delete path on row-insert failure;
-   * also called when hard-deleting a SecretRef row.
-   *
-   * TODO(spec §13): currently calls DELETE on the KV v2 data-path which only
-   * deletes the latest version. To fully purge metadata + version history,
-   * compute the metadata path (`secret/metadata/...` instead of
-   * `secret/data/...`) and DELETE that. Deferred until the Vault client
-   * architecture spec lands.
-   */
-  async delete(path: string): Promise<void> {
-    if (!this.token) return;
-    const url = `${this.baseUrl}/v1/${path}`;
-    await fetch(url, {
-      method: 'DELETE',
-      headers: { 'X-Vault-Token': this.token },
+  async delete(path: string, ctx: AccessContext): Promise<void> {
+    await this.execute<void>(path, ctx, SecretAccessActionENUM.DELETE, async (token) => {
+      const res = await fetch(`${this.deps.baseUrl}/v1/${path}`, {
+        method: 'DELETE',
+        headers: { 'X-Vault-Token': token },
+      });
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      if (!res.ok) return { kind: 'error', status: res.status };
+      return { kind: 'ok', value: undefined };
     });
+  }
+
+  private async execute<T>(
+    path: string,
+    ctx: AccessContext,
+    action: SecretAccessActionENUM,
+    op: (token: string) => Promise<
+      | { kind: 'ok'; value: T }
+      | { kind: 'error'; status: number }
+      | { kind: 'auth-error'; status: number }
+    >,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await this.deps.tokenProvider.getToken();
+      const result = await op(token);
+      if (result.kind === 'ok') {
+        this.deps.recordAccess({ ...ctx, action, succeeded: true, ts: new Date() });
+        return result.value;
+      }
+      if (result.kind === 'auth-error') {
+        if (attempt === 0) {
+          await this.deps.tokenProvider.forceRefresh();
+          continue;
+        }
+        this.deps.recordAccess({
+          ...ctx,
+          action: SecretAccessActionENUM.AUTH_FAILED,
+          succeeded: false,
+          errorReason: `Vault ${result.status}`,
+          ts: new Date(),
+        });
+        throw new InternalServerErrorException(`Vault auth failed (${result.status})`);
+      }
+      this.deps.recordAccess({
+        ...ctx,
+        action,
+        succeeded: false,
+        errorReason: `Vault ${result.status}`,
+        ts: new Date(),
+      });
+      throw new InternalServerErrorException(`Vault ${action} failed (${result.status})`);
+    }
+    // Unreachable — loop always returns or throws.
+    throw new InternalServerErrorException('Vault operation exhausted attempts');
   }
 }
