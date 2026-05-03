@@ -5,6 +5,7 @@ import { Flow, FlowRun, Organization } from '@integrationbuilder/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './services/runsEnqueue.service';
+import { RunsRerunService } from './services/runsRerun.service';
 
 const ENTITIES = [Flow, FlowRun, Organization];
 
@@ -19,8 +20,8 @@ const ENTITIES = [Flow, FlowRun, Organization];
       { name: 'runs-low' },
     ),
   ],
-  providers: [IBEventEmitterV2, RunsEnqueueService],
-  exports: [RunsEnqueueService],
+  providers: [IBEventEmitterV2, RunsEnqueueService, RunsRerunService],
+  exports: [RunsEnqueueService, RunsRerunService],
   controllers: [],
 })
 export class RunsModule {}
