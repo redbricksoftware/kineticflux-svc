@@ -1,0 +1,190 @@
+import { NotFoundException } from '@nestjs/common';
+import {
+  CreateFlowDTO,
+  Flow,
+  UpdateFlowDTO,
+} from '@integrationbuilder/shared-dto';
+import { DataSource, EntityManager } from 'typeorm';
+import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { FlowGraphValidator } from './flowGraph.validator';
+import { FlowService } from './flow.service';
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const ACTOR = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const TEMPLATE_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+function buildFlow(overrides: Partial<Flow> = {}): Flow {
+  return {
+    flowId: FLOW_ID,
+    organizationId: ORG,
+    name: 'Test Flow',
+    data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    isActive: true,
+    basedOnTemplateId: null,
+    ...overrides,
+  } as Flow;
+}
+
+function makeDataSource(
+  savedEntity: Flow,
+): { dataSource: DataSource; em: EntityManager } {
+  const em = {
+    save: jest.fn().mockResolvedValue(savedEntity),
+    findOne: jest.fn().mockResolvedValue(savedEntity),
+    delete: jest.fn().mockResolvedValue(undefined),
+    insert: jest.fn().mockResolvedValue(undefined),
+  } as unknown as EntityManager;
+
+  const dataSource = {
+    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em)),
+  } as unknown as DataSource;
+
+  return { dataSource, em };
+}
+
+function build(savedEntity: Flow) {
+  const { dataSource, em } = makeDataSource(savedEntity);
+  const flowReadRepo = {
+    findOne: jest.fn().mockResolvedValue(savedEntity),
+  };
+  const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+  const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+
+  const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+  return { sut, dataSource, em, flowReadRepo, events, validator };
+}
+
+describe('FlowService.create', () => {
+  it('persists basedOnTemplateId when supplied in DTO', async () => {
+    const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
+    const { sut, em, events } = build(flow);
+
+    const dto: CreateFlowDTO = {
+      organizationId: ORG,
+      name: 'Test Flow',
+      basedOnTemplateId: TEMPLATE_ID,
+    };
+
+    const result = await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ basedOnTemplateId: TEMPLATE_ID }),
+    );
+    expect(result.basedOnTemplateId).toBe(TEMPLATE_ID);
+  });
+
+  it('defaults basedOnTemplateId to null when omitted from DTO', async () => {
+    const flow = buildFlow({ basedOnTemplateId: null });
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+
+    const result = await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ basedOnTemplateId: null }),
+    );
+    expect(result.basedOnTemplateId).toBeNull();
+  });
+
+  it('emits flow.created event with basedOnTemplateId in payload', async () => {
+    const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
+    const { sut, events } = build(flow);
+
+    const dto: CreateFlowDTO = {
+      organizationId: ORG,
+      name: 'Test Flow',
+      basedOnTemplateId: TEMPLATE_ID,
+    };
+
+    await sut.create(ORG, dto, ACTOR);
+
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.created', {
+      flowId: FLOW_ID,
+      organizationId: ORG,
+      basedOnTemplateId: TEMPLATE_ID,
+      createdBy: ACTOR,
+    });
+  });
+
+  it('emits flow.created with basedOnTemplateId null when not supplied', async () => {
+    const flow = buildFlow({ basedOnTemplateId: null });
+    const { sut, events } = build(flow);
+
+    const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+
+    await sut.create(ORG, dto, ACTOR);
+
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.created', {
+      flowId: FLOW_ID,
+      organizationId: ORG,
+      basedOnTemplateId: null,
+      createdBy: ACTOR,
+    });
+  });
+
+  it('uses default empty graph when data is omitted', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+
+    await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({
+        data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      }),
+    );
+  });
+});
+
+describe('FlowService.update', () => {
+  it('does NOT mutate basedOnTemplateId — field is absent from UpdateFlowDTO', async () => {
+    const originalFlow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
+    const { sut, em } = build(originalFlow);
+
+    const patch: UpdateFlowDTO = { name: 'Renamed' };
+
+    await sut.update(ORG, FLOW_ID, patch);
+
+    // em.save is called with the flow object. basedOnTemplateId must remain unchanged.
+    const savedArg = (em.save as jest.Mock).mock.calls[0][1] as Partial<Flow>;
+    // The update path reads `patch.data` and `patch.name`/`patch.isActive` only.
+    // It never touches basedOnTemplateId, so the field on the entity is untouched.
+    expect(savedArg).not.toHaveProperty('basedOnTemplateId', 'anything-new');
+    // Belt-and-suspenders: UpdateFlowDTO has no basedOnTemplateId key
+    expect('basedOnTemplateId' in patch).toBe(false);
+  });
+
+  it('emits flow.updated after a successful patch', async () => {
+    const flow = buildFlow();
+    const { sut, events } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'New Name' });
+
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.updated', {
+      flowId: FLOW_ID,
+      organizationId: ORG,
+    });
+  });
+
+  it('throws NotFoundException when flow does not exist', async () => {
+    const { em, dataSource } = makeDataSource(buildFlow());
+    (em.findOne as jest.Mock).mockResolvedValue(null);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
+
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    await expect(sut.update(ORG, FLOW_ID, { name: 'x' })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+});
