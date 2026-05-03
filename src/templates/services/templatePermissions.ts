@@ -1,0 +1,22 @@
+import {
+  PermissionENUM,
+  RoleENUM,
+  type Template,
+  TemplateScopeENUM,
+} from '@integrationbuilder/shared-dto';
+
+export interface TemplateEditCaller {
+  userId: string;
+  hasPlatformPermission(p: PermissionENUM): boolean;
+  hasOrgRole(orgId: string, roles: RoleENUM[]): boolean;
+}
+
+const ORG_EDIT_ROLES: RoleENUM[] = [RoleENUM.ADMIN, RoleENUM.OWNER];
+
+export function canEditTemplate(caller: TemplateEditCaller, template: Template): boolean {
+  if (caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN)) return true;
+  if (template.scope === TemplateScopeENUM.PLATFORM) return false;
+  if (template.organizationId == null) return false;
+  if (caller.hasOrgRole(template.organizationId, ORG_EDIT_ROLES)) return true;
+  return template.createdBy === caller.userId;
+}
