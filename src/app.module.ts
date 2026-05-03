@@ -16,6 +16,7 @@ import {
   SecretRef,
   User,
 } from '@integrationbuilder/shared-dto';
+import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -28,6 +29,7 @@ import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
+  ComponentAIMetadata,
   Flow,
   FlowRun,
   FlowSecretBinding,

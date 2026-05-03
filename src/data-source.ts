@@ -13,6 +13,7 @@ import {
   SecretRef,
   User,
 } from '@integrationbuilder/shared-dto';
+import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 
 loadEnv();
 
@@ -24,6 +25,7 @@ export const AppDataSource = new DataSource({
   password: process.env.DB_PASSWORD ?? 'postgres',
   database: process.env.DB_NAME ?? 'integrationbuilder',
   entities: [
+    ComponentAIMetadata,
     Flow,
     FlowRun,
     FlowSecretBinding,
