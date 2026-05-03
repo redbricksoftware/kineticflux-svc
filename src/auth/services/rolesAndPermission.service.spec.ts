@@ -1,11 +1,11 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import {
+  type CreateRoleDTO,
   Permission,
   Role,
   RoleMembership,
   RolePermission,
 } from '@integrationbuilder/shared-dto';
-import type { CreateRoleDTO } from '@integrationbuilder/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
 
