@@ -1,10 +1,11 @@
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   ChangePasswordDTO,
   LoginDTO,
   LoginResponseDTO,
+  PasswordResetConfirmDTO,
   PasswordResetRequestDTO,
   ProfileResponseDTO,
   RefreshTokenSession,
@@ -112,6 +113,14 @@ export class AuthService {
       .execute();
   }
 
+  private parseResetToken(token: string): { userId: string; plaintext: string } {
+    const idx = token.indexOf('.');
+    if (idx < 1 || idx === token.length - 1) {
+      throw new BadRequestException();
+    }
+    return { userId: token.slice(0, idx), plaintext: token.slice(idx + 1) };
+  }
+
   async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
     if (!user) return;
@@ -135,6 +144,21 @@ export class AuthService {
         `Click to reset your password: ${this.webBaseUrl}/reset?token=${user.userId}.${plaintext}\n\n` +
         `This link expires in 1 hour. If you didn't request this, ignore this email.`,
     });
+  }
+
+  async confirmPasswordReset(dto: PasswordResetConfirmDTO): Promise<void> {
+    const { userId, plaintext } = this.parseResetToken(dto.token);
+    const user = await this.userService.findActiveById(userId);
+    if (!user) throw new BadRequestException();
+    if (!user.passwordResetCodeHash || !user.passwordResetCodeExpiresAt) {
+      throw new BadRequestException();
+    }
+    if (user.passwordResetCodeExpiresAt.getTime() < Date.now()) {
+      throw new BadRequestException();
+    }
+    const ok = await bcrypt.compare(plaintext, user.passwordResetCodeHash);
+    if (!ok) throw new BadRequestException();
+    // happy path comes in Task 9
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {
