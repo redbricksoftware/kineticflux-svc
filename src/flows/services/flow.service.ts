@@ -145,6 +145,51 @@ export class FlowService {
     });
   }
 
+  async disable(
+    organizationId: string,
+    flowId: string,
+    actorUserId: string,
+  ): Promise<Flow> {
+    return this.dataSource.transaction(async (em) => {
+      const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
+      if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      if (!flow.isActive) return flow; // idempotent: already disabled, no event
+      flow.isActive = false;
+      // Note: do NOT manually set standardFields modifier — there's no
+      // userId column on StandardFields, only a modifiedByUser FK relation
+      // that no existing service writes to. TypeORM auto-updates updatedDate.
+      // Actor identity is captured in the emitted event below.
+      const saved = await em.save(Flow, flow);
+      await this.events.sendMessage('flow.disabled', {
+        flowId: saved.flowId,
+        organizationId,
+        actorUserId,
+      });
+      return saved;
+    });
+  }
+
+  async enable(
+    organizationId: string,
+    flowId: string,
+    actorUserId: string,
+  ): Promise<Flow> {
+    return this.dataSource.transaction(async (em) => {
+      const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
+      if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      if (flow.isActive) return flow; // idempotent: already enabled, no event
+      flow.isActive = true;
+      // No manual modifier write — see disable() comment above.
+      const saved = await em.save(Flow, flow);
+      await this.events.sendMessage('flow.enabled', {
+        flowId: saved.flowId,
+        organizationId,
+        actorUserId,
+      });
+      return saved;
+    });
+  }
+
   private async validateGraph(
     data: FlowGraph,
     organizationId: string,

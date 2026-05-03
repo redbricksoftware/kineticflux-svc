@@ -318,6 +318,109 @@ describe('FlowService.update', () => {
   });
 });
 
+describe('FlowService.disable', () => {
+  it('flips isActive to false and emits flow.disabled', async () => {
+    const activeFlow = buildFlow({ isActive: true });
+    const disabledFlow = buildFlow({ isActive: false });
+    const { dataSource, em } = makeDataSource(activeFlow);
+    // em.findOne returns active flow; em.save returns disabled flow
+    (em.findOne as jest.Mock).mockResolvedValue(activeFlow);
+    (em.save as jest.Mock).mockResolvedValue(disabledFlow);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(activeFlow) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    const result = await sut.disable(ORG, FLOW_ID, ACTOR);
+
+    expect(result.isActive).toBe(false);
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.disabled', expect.objectContaining({
+      flowId: FLOW_ID,
+      organizationId: ORG,
+      actorUserId: ACTOR,
+    }));
+  });
+
+  it('is idempotent: second call on already-disabled flow no-ops, no event re-emitted', async () => {
+    const disabledFlow = buildFlow({ isActive: false });
+    const { dataSource, em } = makeDataSource(disabledFlow);
+    (em.findOne as jest.Mock).mockResolvedValue(disabledFlow);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(disabledFlow) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    const result = await sut.disable(ORG, FLOW_ID, ACTOR);
+
+    expect(result.isActive).toBe(false);
+    expect(events.sendMessage).not.toHaveBeenCalledWith('flow.disabled', expect.anything());
+  });
+
+  it('throws NotFoundException when flow not in org', async () => {
+    const { dataSource, em } = makeDataSource(buildFlow());
+    (em.findOne as jest.Mock).mockResolvedValue(null);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    await expect(sut.disable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow(
+      'Flow nonexistent-uuid not found',
+    );
+  });
+});
+
+describe('FlowService.enable', () => {
+  it('flips isActive to true and emits flow.enabled', async () => {
+    const disabledFlow = buildFlow({ isActive: false });
+    const enabledFlow = buildFlow({ isActive: true });
+    const { dataSource, em } = makeDataSource(disabledFlow);
+    (em.findOne as jest.Mock).mockResolvedValue(disabledFlow);
+    (em.save as jest.Mock).mockResolvedValue(enabledFlow);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(disabledFlow) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    const result = await sut.enable(ORG, FLOW_ID, ACTOR);
+
+    expect(result.isActive).toBe(true);
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.enabled', expect.objectContaining({
+      flowId: FLOW_ID,
+      organizationId: ORG,
+      actorUserId: ACTOR,
+    }));
+  });
+
+  it('is idempotent: second call on already-active flow no-ops, no event', async () => {
+    const activeFlow = buildFlow({ isActive: true });
+    const { dataSource, em } = makeDataSource(activeFlow);
+    (em.findOne as jest.Mock).mockResolvedValue(activeFlow);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(activeFlow) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    const result = await sut.enable(ORG, FLOW_ID, ACTOR);
+
+    expect(result.isActive).toBe(true);
+    expect(events.sendMessage).not.toHaveBeenCalledWith('flow.enabled', expect.anything());
+  });
+
+  it('throws NotFoundException when flow not in org', async () => {
+    const { dataSource, em } = makeDataSource(buildFlow());
+    (em.findOne as jest.Mock).mockResolvedValue(null);
+    const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+
+    await expect(sut.enable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow(
+      'Flow nonexistent-uuid not found',
+    );
+  });
+});
+
 describe('FlowService.listForOrg', () => {
   function buildListSut(findResults: Flow[]) {
     const { dataSource } = makeDataSource(buildFlow());
