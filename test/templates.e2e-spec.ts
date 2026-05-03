@@ -1,0 +1,981 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import request from 'supertest';
+import {
+  Category,
+  Flow,
+  Organization,
+  Permission,
+  PermissionENUM,
+  Role,
+  RoleENUM,
+  RoleMembership,
+  RolePermission,
+  Template,
+  TemplateScopeENUM,
+  User,
+} from '@integrationbuilder/shared-dto';
+import { AppModule } from '../src/app.module';
+import {
+  TEMPLATE_CREATED,
+  TEMPLATE_UPDATED,
+  TEMPLATE_ARCHIVED,
+  TEMPLATE_UNARCHIVED,
+  TEMPLATE_DELETED,
+} from '../src/templates/events/template.events';
+import {
+  bootstrapTestUser,
+  deleteBootstrappedUser,
+  type BootstrappedUser,
+} from './helpers/authBootstrap';
+import {
+  seedOrgAndFlow,
+  deleteSeededOrg,
+  type SeededFixture,
+} from './helpers/seedFixtures';
+
+// ─── Platform-admin bootstrapper ─────────────────────────────────────────────
+
+interface PlatformAdminUser {
+  user: User;
+  roleMembershipId: string;
+  accessToken: string;
+}
+
+async function bootstrapPlatformAdmin(
+  ds: DataSource,
+  jwt: JwtService,
+): Promise<PlatformAdminUser> {
+  const userRepo = ds.getRepository(User);
+  const roleRepo = ds.getRepository(Role);
+  const permRepo = ds.getRepository(Permission);
+  const rolePermRepo = ds.getRepository(RolePermission);
+  const memRepo = ds.getRepository(RoleMembership);
+
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const user = await userRepo.save(
+    userRepo.create({
+      emailOrUserName: `e2e-tmpl-platform-${stamp}@e2e.test`,
+      name: `e2e-tmpl-platform-${stamp}`,
+      isAccountActive: true,
+      tokenVersion: 1,
+    }),
+  );
+
+  const platformAdminRole = await roleRepo.findOneOrFail({
+    where: { roleENUM: RoleENUM.PLATFORM_ADMIN },
+  });
+
+  const membership = await memRepo.save(
+    memRepo.create({
+      userId: user.userId,
+      organizationId: undefined,
+      roleId: platformAdminRole.roleId,
+      isActive: true,
+    }),
+  );
+
+  const allPerms = await permRepo.find();
+  const permByEnum = new Map(allPerms.map((p) => [p.permissionENUM, p]));
+  const grantedRolePerms = await rolePermRepo.find({
+    where: { role: { roleId: platformAdminRole.roleId } },
+    relations: ['permission'],
+  });
+  const grantedPermIds = new Set(
+    grantedRolePerms
+      .map((rp) => rp.permission?.permissionId)
+      .filter((id): id is string => !!id),
+  );
+
+  const platformPerms = [
+    PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.TEMPLATE_CREATE_PLATFORM,
+    PermissionENUM.TEMPLATE_CREATE_ORG,
+    PermissionENUM.TEMPLATE_EDIT,
+    PermissionENUM.TEMPLATE_DELETE,
+    PermissionENUM.CATEGORY_MANAGE,
+  ].filter((p) => {
+    const row = permByEnum.get(p);
+    return row !== undefined && grantedPermIds.has(row.permissionId);
+  });
+
+  const accessToken = jwt.sign(
+    {
+      sub: user.userId,
+      username: user.emailOrUserName,
+      tokenVersion: user.tokenVersion,
+      userPermissions: [{ organizationId: null, permissions: platformPerms }],
+    },
+    {
+      secret: process.env.ACCESS_TOKEN_SECRET ?? 'e2e-access-secret',
+      expiresIn: '15m',
+    },
+  );
+
+  return { user, roleMembershipId: membership.roleMembershipId, accessToken };
+}
+
+async function deletePlatformAdmin(
+  ds: DataSource,
+  u: PlatformAdminUser,
+): Promise<void> {
+  await ds.getRepository(RoleMembership).delete({ roleMembershipId: u.roleMembershipId });
+  await ds.getRepository(User).delete({ userId: u.user.userId });
+}
+
+// ─── Flow node with password field (for blanking tests) ───────────────────────
+
+function makeNodeWithPasswordField(nodeId: string, secret: string, webhook?: string) {
+  return {
+    id: nodeId,
+    type: 'component',
+    position: { x: 0, y: 0 },
+    data: {
+      node: {
+        template: {
+          api_key: {
+            password: true,
+            value: secret,
+            type: 'str',
+          },
+          webhook_url: {
+            password: false,
+            value: webhook ?? '',
+            type: 'str',
+          },
+        },
+      },
+    },
+  };
+}
+
+// ─── Seed a flow with a specific graph ───────────────────────────────────────
+
+async function seedFlowWithNodes(
+  ds: DataSource,
+  organizationId: string,
+  nodes: unknown[],
+): Promise<Flow> {
+  return ds.getRepository(Flow).save(
+    ds.getRepository(Flow).create({
+      organizationId,
+      name: `e2e-tmpl-flow-${Date.now()}`,
+      data: { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      isActive: true,
+    }),
+  );
+}
+
+// ─── Clean up templates created during tests ─────────────────────────────────
+
+async function deleteTemplates(ds: DataSource, templateIds: string[]): Promise<void> {
+  if (templateIds.length === 0) return;
+  for (const templateId of templateIds) {
+    await ds.getRepository(Template).delete({ templateId });
+  }
+}
+
+// ─── Test suite ───────────────────────────────────────────────────────────────
+
+describe('Templates (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let emitter: EventEmitter2;
+
+  // Two org fixtures for cross-org isolation tests
+  let orgA: SeededFixture;
+  let orgB: SeededFixture;
+
+  let platformAdmin: PlatformAdminUser;
+  // ADMIN in orgA — has TEMPLATE_CREATE_ORG, TEMPLATE_EDIT, MEMBERSHIP_MANAGE
+  let adminA: BootstrappedUser;
+  // Second ADMIN in orgA — for "another person's template" tests
+  let adminA2: BootstrappedUser;
+  // ADMIN in orgB — should not see orgA templates
+  let adminB: BootstrappedUser;
+  // VIEWER in orgA — no template permissions
+  let viewerA: BootstrappedUser;
+  // MEMBER in orgA — has TEMPLATE_CREATE_ORG + TEMPLATE_EDIT but no MEMBERSHIP_MANAGE
+  let memberA: BootstrappedUser;
+
+  const createdTemplateIds: string[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+    emitter = module.get(EventEmitter2);
+
+    orgA = await seedOrgAndFlow(ds);
+    orgB = await seedOrgAndFlow(ds);
+
+    platformAdmin = await bootstrapPlatformAdmin(ds, jwt);
+
+    adminA = await bootstrapTestUser(
+      ds,
+      orgA.org.organizationId,
+      jwt,
+      [
+        PermissionENUM.FLOW_READ,
+        PermissionENUM.FLOW_EDIT,
+        PermissionENUM.TEMPLATE_CREATE_ORG,
+        PermissionENUM.TEMPLATE_EDIT,
+        PermissionENUM.TEMPLATE_DELETE,
+        PermissionENUM.MEMBERSHIP_MANAGE,
+      ],
+      RoleENUM.ADMIN,
+    );
+
+    adminA2 = await bootstrapTestUser(
+      ds,
+      orgA.org.organizationId,
+      jwt,
+      [
+        PermissionENUM.FLOW_READ,
+        PermissionENUM.FLOW_EDIT,
+        PermissionENUM.TEMPLATE_CREATE_ORG,
+        PermissionENUM.TEMPLATE_EDIT,
+        PermissionENUM.TEMPLATE_DELETE,
+        PermissionENUM.MEMBERSHIP_MANAGE,
+      ],
+      RoleENUM.ADMIN,
+    );
+
+    adminB = await bootstrapTestUser(
+      ds,
+      orgB.org.organizationId,
+      jwt,
+      [
+        PermissionENUM.FLOW_READ,
+        PermissionENUM.FLOW_EDIT,
+        PermissionENUM.TEMPLATE_CREATE_ORG,
+        PermissionENUM.TEMPLATE_EDIT,
+        PermissionENUM.TEMPLATE_DELETE,
+        PermissionENUM.MEMBERSHIP_MANAGE,
+      ],
+      RoleENUM.ADMIN,
+    );
+
+    viewerA = await bootstrapTestUser(
+      ds,
+      orgA.org.organizationId,
+      jwt,
+      [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ],
+      RoleENUM.VIEWER,
+    );
+
+    memberA = await bootstrapTestUser(
+      ds,
+      orgA.org.organizationId,
+      jwt,
+      [
+        PermissionENUM.FLOW_READ,
+        PermissionENUM.FLOW_EDIT,
+        PermissionENUM.TEMPLATE_CREATE_ORG,
+        PermissionENUM.TEMPLATE_EDIT,
+        PermissionENUM.TEMPLATE_DELETE,
+      ],
+      RoleENUM.MEMBER,
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await deleteTemplates(ds, createdTemplateIds);
+    await deletePlatformAdmin(ds, platformAdmin);
+    await deleteBootstrappedUser(ds, adminA);
+    await deleteBootstrappedUser(ds, adminA2);
+    await deleteBootstrappedUser(ds, adminB);
+    await deleteBootstrappedUser(ds, viewerA);
+    await deleteBootstrappedUser(ds, memberA);
+    await deleteSeededOrg(ds, orgA.org.organizationId);
+    await deleteSeededOrg(ds, orgB.org.organizationId);
+    await app.close();
+  });
+
+  afterEach(() => {
+    emitter.removeAllListeners();
+    jest.clearAllMocks();
+  });
+
+  // ─── 1. Save-as-template happy path ─────────────────────────────────────────
+
+  describe('Save-as-template happy paths', () => {
+    it('platform admin creates a PLATFORM-scoped template', async () => {
+      const emitted: unknown[] = [];
+      emitter.on(TEMPLATE_CREATED, (p) => emitted.push(p));
+
+      const res = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `platform-tmpl-happy-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+
+      expect(res.body.templateId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(res.body.scope).toBe(TemplateScopeENUM.PLATFORM);
+      expect(res.body.organizationId).toBeNull();
+      createdTemplateIds.push(res.body.templateId);
+
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toMatchObject({
+        templateId: res.body.templateId,
+        scope: TemplateScopeENUM.PLATFORM,
+        actorUserId: platformAdmin.user.userId,
+      });
+    });
+
+    it('org ADMIN creates an ORG-scoped template', async () => {
+      const emitted: unknown[] = [];
+      emitter.on(TEMPLATE_CREATED, (p) => emitted.push(p));
+
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name: `org-tmpl-happy-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+
+      expect(res.body.templateId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(res.body.scope).toBe(TemplateScopeENUM.ORG);
+      expect(res.body.organizationId).toBe(orgA.org.organizationId);
+      createdTemplateIds.push(res.body.templateId);
+
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toMatchObject({
+        templateId: res.body.templateId,
+        organizationId: orgA.org.organizationId,
+        actorUserId: adminA.user.userId,
+      });
+    });
+  });
+
+  // ─── 2. Cross-org isolation ──────────────────────────────────────────────────
+
+  describe('Cross-org isolation', () => {
+    it('member of org B cannot GET an ORG-scoped template belonging to org A (404 not 403)', async () => {
+      // Create an ORG template for orgA
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name: `cross-org-read-test-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      // orgB member tries to GET it — should get 404 (existence leak avoidance)
+      await request(app.getHttpServer())
+        .get(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${adminB.accessToken}`)
+        .expect(404);
+    });
+
+    it('member of org B does not see org A templates in GET /templates listing', async () => {
+      const name = `cross-org-list-${Date.now()}`;
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      const listRes = await request(app.getHttpServer())
+        .get('/templates')
+        .set('Authorization', `Bearer ${adminB.accessToken}`)
+        .expect(200);
+
+      const ids: string[] = listRes.body.map((t: { templateId: string }) => t.templateId);
+      expect(ids).not.toContain(createRes.body.templateId);
+    });
+  });
+
+  // ─── 3. 409 overwrite path ───────────────────────────────────────────────────
+
+  describe('409 overwrite path', () => {
+    it('second POST with same name → 409; PUT with conflicting templateId → 200', async () => {
+      const name = `overwrite-test-${Date.now()}`;
+
+      const first = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(first.body.templateId);
+      const firstUpdatedAt: string = first.body.updatedAt;
+
+      // Second POST with same name → 409
+      await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(409);
+
+      // PUT the existing template (full overwrite with same name, different description)
+      // Wait 1ms to ensure updatedAt differs
+      await new Promise((r) => setTimeout(r, 10));
+
+      const putRes = await request(app.getHttpServer())
+        .put(`/templates/${first.body.templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          name,
+          description: 'new description',
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(200);
+
+      expect(putRes.body.description).toBe('new description');
+      expect(putRes.body.updatedBy).toBe(platformAdmin.user.userId);
+      // updatedAt should have changed (or equal — DB may not advance sub-ms)
+      expect(new Date(putRes.body.updatedAt).getTime()).toBeGreaterThanOrEqual(
+        new Date(firstUpdatedAt).getTime(),
+      );
+    });
+  });
+
+  // ─── 4. Archive cycle ────────────────────────────────────────────────────────
+
+  describe('Archive cycle', () => {
+    it('archived template is excluded from default list; unarchive restores it', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `archive-cycle-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+      const templateId: string = createRes.body.templateId;
+
+      // Archive it
+      const archiveEmitted: unknown[] = [];
+      emitter.on(TEMPLATE_ARCHIVED, (p) => archiveEmitted.push(p));
+
+      const archiveRes = await request(app.getHttpServer())
+        .post(`/templates/${templateId}/archive`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(201);
+
+      expect(archiveRes.body.archivedAt).not.toBeNull();
+      expect(archiveEmitted).toHaveLength(1);
+      expect(archiveEmitted[0]).toMatchObject({
+        templateId,
+        actorUserId: platformAdmin.user.userId,
+      });
+
+      // Default GET /templates listing should exclude archived template
+      const listRes = await request(app.getHttpServer())
+        .get('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      const listedIds = listRes.body.map((t: { templateId: string }) => t.templateId);
+      expect(listedIds).not.toContain(templateId);
+
+      // Unarchive it
+      const unarchiveEmitted: unknown[] = [];
+      emitter.on(TEMPLATE_UNARCHIVED, (p) => unarchiveEmitted.push(p));
+
+      const unarchiveRes = await request(app.getHttpServer())
+        .post(`/templates/${templateId}/unarchive`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(201);
+
+      expect(unarchiveRes.body.archivedAt).toBeNull();
+      expect(unarchiveEmitted).toHaveLength(1);
+
+      // Should appear in listing again
+      const listRes2 = await request(app.getHttpServer())
+        .get('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      const listedIds2 = listRes2.body.map((t: { templateId: string }) => t.templateId);
+      expect(listedIds2).toContain(templateId);
+    });
+  });
+
+  // ─── 5. Hard delete blocked by FK ───────────────────────────────────────────
+
+  describe('Hard delete blocked by FK', () => {
+    it('returns 409 with referencingFlowIds when a flow references the template', async () => {
+      const deleteEmitted: unknown[] = [];
+      emitter.on(TEMPLATE_DELETED, (p) => deleteEmitted.push(p));
+
+      // Create the template
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `fk-guard-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      const templateId: string = createRes.body.templateId;
+      createdTemplateIds.push(templateId);
+
+      // Insert a flow directly via DataSource pointing at this template
+      const refFlow = await ds.getRepository(Flow).save(
+        ds.getRepository(Flow).create({
+          organizationId: orgA.org.organizationId,
+          name: `ref-flow-fk-${Date.now()}`,
+          data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+          isActive: true,
+          basedOnTemplateId: templateId,
+        }),
+      );
+
+      try {
+        const deleteRes = await request(app.getHttpServer())
+          .delete(`/templates/${templateId}`)
+          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+          .expect(409);
+
+        expect(deleteRes.body.referencingFlowIds).toEqual(
+          expect.arrayContaining([refFlow.flowId]),
+        );
+        // Delete event should NOT be emitted since the delete was rejected
+        expect(deleteEmitted).toHaveLength(0);
+      } finally {
+        // Clean up the referencing flow first (FK order)
+        await ds.getRepository(Flow).delete({ flowId: refFlow.flowId });
+      }
+    });
+
+    it('hard delete succeeds when no flows reference the template', async () => {
+      const deleteEmitted: unknown[] = [];
+      emitter.on(TEMPLATE_DELETED, (p) => deleteEmitted.push(p));
+
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `no-fk-delete-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      const templateId: string = createRes.body.templateId;
+      // Do NOT push to createdTemplateIds — we're deleting it here
+
+      await request(app.getHttpServer())
+        .delete(`/templates/${templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(204);
+
+      expect(deleteEmitted).toHaveLength(1);
+      expect(deleteEmitted[0]).toMatchObject({ templateId, actorUserId: platformAdmin.user.userId });
+    });
+  });
+
+  // ─── 6. Field blanking — server enforcement (password=true) ─────────────────
+
+  describe('Field blanking — server enforcement', () => {
+    it('always blanks fields with password=true even when blankedFields is empty', async () => {
+      const node = makeNodeWithPasswordField('n1', 'super-secret-value', 'https://hooks.example.com/webhook');
+      const flow = await seedFlowWithNodes(ds, orgA.org.organizationId, [node]);
+
+      try {
+        const createRes = await request(app.getHttpServer())
+          .post('/templates')
+          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+          .send({
+            scope: TemplateScopeENUM.PLATFORM,
+            name: `blanking-server-${Date.now()}`,
+            sourceFlowId: flow.flowId,
+            blankedFields: [],
+          })
+          .expect(201);
+        createdTemplateIds.push(createRes.body.templateId);
+
+        // Re-fetch template
+        const getRes = await request(app.getHttpServer())
+          .get(`/templates/${createRes.body.templateId}`)
+          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+          .expect(200);
+
+        const tmplNode = getRes.body.nodes.find((n: { id: string }) => n.id === 'n1');
+        expect(tmplNode).toBeDefined();
+        // api_key (password=true) must be blanked
+        expect(tmplNode.data.node.template.api_key.value).toBe('');
+        // webhook_url (password=false, not in blankedFields) must remain
+        expect(tmplNode.data.node.template.webhook_url.value).toBe('https://hooks.example.com/webhook');
+      } finally {
+        await ds.getRepository(Flow).delete({ flowId: flow.flowId });
+      }
+    });
+  });
+
+  // ─── 7. Field blanking — client opt-in ───────────────────────────────────────
+
+  describe('Field blanking — client opt-in', () => {
+    it('blanks a non-secret field when listed in blankedFields', async () => {
+      const node = makeNodeWithPasswordField('n2', 'key-value', 'https://custom.webhook.io');
+      const flow = await seedFlowWithNodes(ds, orgA.org.organizationId, [node]);
+
+      try {
+        const createRes = await request(app.getHttpServer())
+          .post('/templates')
+          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+          .send({
+            scope: TemplateScopeENUM.PLATFORM,
+            name: `blanking-client-${Date.now()}`,
+            sourceFlowId: flow.flowId,
+            blankedFields: [{ nodeId: 'n2', fieldName: 'webhook_url' }],
+          })
+          .expect(201);
+        createdTemplateIds.push(createRes.body.templateId);
+
+        const getRes = await request(app.getHttpServer())
+          .get(`/templates/${createRes.body.templateId}`)
+          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+          .expect(200);
+
+        const tmplNode = getRes.body.nodes.find((n: { id: string }) => n.id === 'n2');
+        expect(tmplNode).toBeDefined();
+        // webhook_url was opted-in for blanking
+        expect(tmplNode.data.node.template.webhook_url.value).toBe('');
+        // api_key is always blanked due to password=true
+        expect(tmplNode.data.node.template.api_key.value).toBe('');
+      } finally {
+        await ds.getRepository(Flow).delete({ flowId: flow.flowId });
+      }
+    });
+  });
+
+  // ─── 8. Per-scope name uniqueness ────────────────────────────────────────────
+
+  describe('Per-scope name uniqueness', () => {
+    it('two ORG templates with the same name in different orgs both succeed', async () => {
+      const name = `same-name-diff-orgs-${Date.now()}`;
+
+      const resA = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(resA.body.templateId);
+
+      // Create a flow in orgB to use as source
+      const flowB = await ds.getRepository(Flow).save(
+        ds.getRepository(Flow).create({
+          organizationId: orgB.org.organizationId,
+          name: `e2e-flowB-same-name-${Date.now()}`,
+          data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+          isActive: true,
+        }),
+      );
+
+      try {
+        const resB = await request(app.getHttpServer())
+          .post(`/organizations/${orgB.org.organizationId}/templates`)
+          .set('Authorization', `Bearer ${adminB.accessToken}`)
+          .send({
+            scope: TemplateScopeENUM.ORG,
+            organizationId: orgB.org.organizationId,
+            name,
+            sourceFlowId: flowB.flowId,
+          })
+          .expect(201);
+        createdTemplateIds.push(resB.body.templateId);
+
+        expect(resA.body.templateId).not.toBe(resB.body.templateId);
+      } finally {
+        await ds.getRepository(Flow).delete({ flowId: flowB.flowId });
+      }
+    });
+
+    it('same name in same org → 409', async () => {
+      const name = `same-name-same-org-${Date.now()}`;
+
+      const first = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(first.body.templateId);
+
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(409);
+    });
+  });
+
+  // ─── 9. Categories M2M ────────────────────────────────────────────────────────
+
+  describe('Categories M2M', () => {
+    let catA: Category;
+    let catB: Category;
+    let catC: Category;
+
+    beforeAll(async () => {
+      const catRepo = ds.getRepository(Category);
+      catA = await catRepo.save(catRepo.create({ name: `m2m-a-${Date.now()}`, icon: 'a', color: 'BLUE' }));
+      catB = await catRepo.save(catRepo.create({ name: `m2m-b-${Date.now()}`, icon: 'b', color: 'AMBER' }));
+      catC = await catRepo.save(catRepo.create({ name: `m2m-c-${Date.now()}`, icon: 'c', color: 'ROSE' }));
+    });
+
+    afterAll(async () => {
+      const catRepo = ds.getRepository(Category);
+      await catRepo.delete({ categoryId: catA.categoryId });
+      await catRepo.delete({ categoryId: catB.categoryId });
+      await catRepo.delete({ categoryId: catC.categoryId });
+    });
+
+    it('POST with categoryIds=[A,B] and GET returns both; PUT with categoryIds=[B,C] replaces set', async () => {
+      // Create with A and B
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `m2m-template-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+          categoryIds: [catA.categoryId, catB.categoryId],
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      const categoryIds1: string[] = createRes.body.categories.map(
+        (c: { categoryId: string }) => c.categoryId,
+      );
+      expect(categoryIds1).toEqual(expect.arrayContaining([catA.categoryId, catB.categoryId]));
+      expect(categoryIds1).toHaveLength(2);
+
+      // GET confirms
+      const getRes = await request(app.getHttpServer())
+        .get(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+      const getIds: string[] = getRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
+      expect(getIds).toEqual(expect.arrayContaining([catA.categoryId, catB.categoryId]));
+
+      // PUT replaces with B and C
+      const putRes = await request(app.getHttpServer())
+        .put(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          name: createRes.body.name,
+          sourceFlowId: orgA.flow.flowId,
+          categoryIds: [catB.categoryId, catC.categoryId],
+        })
+        .expect(200);
+
+      const categoryIds2: string[] = putRes.body.categories.map(
+        (c: { categoryId: string }) => c.categoryId,
+      );
+      expect(categoryIds2).toEqual(expect.arrayContaining([catB.categoryId, catC.categoryId]));
+      expect(categoryIds2).not.toContain(catA.categoryId);
+    });
+  });
+
+  // ─── 10. Permission gates ─────────────────────────────────────────────────────
+
+  describe('Permission gates', () => {
+    it('VIEWER cannot create a template (403)', async () => {
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${viewerA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name: `viewer-cant-create-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(403);
+    });
+
+    it('MEMBER can create an org template', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${memberA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name: `member-create-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(res.body.templateId);
+    });
+
+    it('org-scoped user (MEMBER) without platform TEMPLATE_EDIT cannot PATCH templates (403 at guard)', async () => {
+      // adminA creates a template via PLATFORM_ADMIN to avoid ORG create complexities
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `guard-test-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      // memberA has TEMPLATE_EDIT as an org-scoped permission, but PATCH /templates/:id
+      // has no :orgId path param — the PermissionsRESTGuard only sees null-org entries and
+      // memberA has none → 403 at the guard boundary, before canEditTemplate() runs.
+      await request(app.getHttpServer())
+        .patch(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${memberA.accessToken}`)
+        .send({ name: `hacked-${Date.now()}` })
+        .expect(403);
+    });
+
+    it('platform admin can edit an org-scoped template (canEditTemplate: platform admin check)', async () => {
+      // adminA creates an ORG template
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgA.org.organizationId}/templates`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: orgA.org.organizationId,
+          name: `admin-owned-platform-edit-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      // platformAdmin can edit it (PLATFORM_ADMIN → canEditTemplate returns true)
+      const patchRes = await request(app.getHttpServer())
+        .patch(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({ description: 'edited by platform admin' })
+        .expect(200);
+
+      expect(patchRes.body.description).toBe('edited by platform admin');
+    });
+  });
+
+  // ─── 11. PATCH null-clear semantics ─────────────────────────────────────────
+
+  describe('PATCH null-clear semantics', () => {
+    it('PATCH with { description: null } clears description', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `patch-null-clear-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+          description: 'original description',
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      const emitted: unknown[] = [];
+      emitter.on(TEMPLATE_UPDATED, (p) => emitted.push(p));
+
+      const patchRes = await request(app.getHttpServer())
+        .patch(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({ description: null })
+        .expect(200);
+
+      expect(patchRes.body.description).toBeNull();
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toMatchObject({
+        templateId: createRes.body.templateId,
+        actorUserId: platformAdmin.user.userId,
+      });
+    });
+
+    it('PATCH with {} leaves all fields untouched', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `patch-noop-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+          description: 'should remain',
+          icon: 'star',
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      const patchRes = await request(app.getHttpServer())
+        .patch(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({})
+        .expect(200);
+
+      expect(patchRes.body.description).toBe('should remain');
+      expect(patchRes.body.icon).toBe('star');
+      expect(patchRes.body.name).toBe(createRes.body.name);
+    });
+  });
+
+  // ─── 12. GET /templates — 401 without auth ───────────────────────────────────
+
+  describe('Auth guard', () => {
+    it('GET /templates returns 401 without auth', async () => {
+      await request(app.getHttpServer()).get('/templates').expect(401);
+    });
+
+    it('GET /templates/:id returns 401 without auth', async () => {
+      await request(app.getHttpServer())
+        .get('/templates/00000000-0000-0000-0000-000000000000')
+        .expect(401);
+    });
+
+    it('POST /templates returns 401 without auth', async () => {
+      await request(app.getHttpServer())
+        .post('/templates')
+        .send({ scope: TemplateScopeENUM.PLATFORM, name: 'no-auth', sourceFlowId: '00000000-0000-0000-0000-000000000000' })
+        .expect(401);
+    });
+  });
+});

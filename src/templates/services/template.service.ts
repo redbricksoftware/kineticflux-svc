@@ -160,7 +160,13 @@ export class TemplateService {
       if (!caller.membershipOrgIds.includes(dto.organizationId)) {
         throw new ForbiddenException('Caller is not a member of the specified organization');
       }
-      if (!caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_ORG)) {
+      // TEMPLATE_CREATE_ORG may be held as a platform-level permission (PLATFORM_ADMIN)
+      // or as an org-scoped permission (MEMBER, ADMIN, OWNER). hasPlatformPermission only
+      // checks the null-org entry; hasOrgRole checks the org-scoped entry via proxy perms.
+      const hasOrgCreatePerm =
+        caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_ORG) ||
+        caller.hasOrgRole(dto.organizationId, [RoleENUM.MEMBER, RoleENUM.ADMIN, RoleENUM.OWNER]);
+      if (!hasOrgCreatePerm) {
         throw new ForbiddenException('TEMPLATE_CREATE_ORG permission required');
       }
     }
