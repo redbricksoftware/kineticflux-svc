@@ -31,6 +31,7 @@ import { OrganizationModule } from './organization/organization.module';
 import { RunEventsModule } from './runEvents/runEvents.module';
 import { RunsModule } from './runs/runs.module';
 import { SecretRefsModule } from './secretRefs/secretRefs.module';
+import { TemplatesModule } from './templates/templates.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
@@ -104,6 +105,7 @@ const ENTITIES = [
     RunEventsModule,
     RunsModule,
     SecretRefsModule,
+    TemplatesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

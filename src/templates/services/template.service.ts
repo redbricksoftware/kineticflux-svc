@@ -237,22 +237,24 @@ export class TemplateService {
     template.updatedBy = caller.userId;
     template.categories = categories;
 
-    try {
-      await this.templateWrite.save(template);
-    } catch (err) {
-      this._rethrowIfNameCollision(err);
-      throw err;
-    }
+    const saved = await this.dataSource.transaction(async (em) => {
+      try {
+        return await em.save(Template, template);
+      } catch (err) {
+        this._rethrowIfNameCollision(err);
+        throw err;
+      }
+    });
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
-      templateId: template.templateId,
-      scope: template.scope,
-      organizationId: template.organizationId,
-      name: template.name,
+      templateId: saved.templateId,
+      scope: saved.scope,
+      organizationId: saved.organizationId,
+      name: saved.name,
       actorUserId: caller.userId,
     });
 
-    return this._reload(template.templateId);
+    return this._reload(saved.templateId);
   }
 
   // ─── patch ───────────────────────────────────────────────────────────────────
@@ -263,15 +265,15 @@ export class TemplateService {
     if (dto.name !== undefined) {
       template.name = dto.name;
     }
-    // explicit null clears; absent (undefined) leaves untouched
-    if ('description' in dto) {
-      template.description = dto.description ?? null;
+    // explicit null clears; absent (undefined, materialized by plainToInstance) leaves untouched
+    if (dto.description !== undefined) {
+      template.description = dto.description; // null clears, string assigns
     }
-    if ('icon' in dto) {
-      template.icon = dto.icon ?? null;
+    if (dto.icon !== undefined) {
+      template.icon = dto.icon;
     }
-    if ('gradient' in dto) {
-      template.gradient = dto.gradient ?? null;
+    if (dto.gradient !== undefined) {
+      template.gradient = dto.gradient;
     }
 
     if (dto.categoryIds !== undefined) {
@@ -339,19 +341,23 @@ export class TemplateService {
   async delete(templateId: string, caller: TemplateCaller): Promise<void> {
     const template = await this._loadAndCheckEditable(templateId, caller);
 
-    const referencingFlows = await this.flowRead.find({
-      where: { basedOnTemplateId: templateId },
-      select: { flowId: true },
-    });
-
-    if (referencingFlows.length > 0) {
-      throw new ConflictException({
-        message: 'Template is referenced by one or more flows and cannot be deleted',
-        referencingFlowIds: referencingFlows.map((f) => f.flowId),
+    await this.dataSource.transaction(async (em) => {
+      // Lock referencing flow rows to close the TOCTOU window between check and delete.
+      const referencingFlows = await em.find(Flow, {
+        where: { basedOnTemplateId: templateId },
+        select: { flowId: true },
+        lock: { mode: 'pessimistic_read' },
       });
-    }
 
-    await this.templateWrite.delete({ templateId });
+      if (referencingFlows.length > 0) {
+        throw new ConflictException({
+          message: 'Template is referenced by one or more flows and cannot be deleted',
+          referencingFlowIds: referencingFlows.map((f) => f.flowId),
+        });
+      }
+
+      await em.delete(Template, { templateId });
+    });
 
     await this.events.sendMessage(TEMPLATE_DELETED, {
       templateId: template.templateId,

@@ -1,0 +1,207 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { Reflector } from '@nestjs/core';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  PermissionENUM,
+  Template,
+  TemplateScopeENUM,
+} from '@integrationbuilder/shared-dto';
+import type { Request as ExpressRequest } from 'express';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { TemplateService } from '../services/template.service';
+import { OrgTemplateController } from './orgTemplate.controller';
+
+// ─── Fixtures ──────────────────────────────────────────────────────────────────
+
+const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
+const ORG_ID = '00000000-0000-0000-0000-000000000010';
+const OTHER_ORG_ID = '00000000-0000-0000-0000-000000000099';
+const TEMPLATE_ID = '00000000-0000-0000-0000-000000000002';
+const FLOW_ID = '00000000-0000-0000-0000-000000000003';
+
+function makeTemplate(overrides: Partial<Template> = {}): Template {
+  return {
+    templateId: TEMPLATE_ID,
+    scope: TemplateScopeENUM.ORG,
+    name: 'Org Template',
+    organizationId: ORG_ID,
+    description: null,
+    icon: null,
+    gradient: null,
+    nodes: [],
+    edges: [],
+    categories: [],
+    archivedAt: null,
+    deletedAt: null,
+    createdBy: ACTOR_ID,
+    updatedBy: ACTOR_ID,
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
+    ...overrides,
+  } as unknown as Template;
+}
+
+type AuthedRequest = ExpressRequest & {
+  user: { sub: string; userPermissions?: Array<{ organizationId: string | null; permissions: PermissionENUM[] }> };
+};
+
+function makeAuthedReq(
+  userId = ACTOR_ID,
+  perms: Array<{ organizationId: string | null; permissions: PermissionENUM[] }> = [],
+): AuthedRequest {
+  return { user: { sub: userId, userPermissions: perms } } as unknown as AuthedRequest;
+}
+
+const ORG_MEMBER_REQ = makeAuthedReq(ACTOR_ID, [
+  {
+    organizationId: ORG_ID,
+    permissions: [PermissionENUM.TEMPLATE_CREATE_ORG, PermissionENUM.FLOW_EDIT, PermissionENUM.TEMPLATE_EDIT],
+  },
+]);
+
+// ─── OrgTemplateController ────────────────────────────────────────────────────
+
+describe('OrgTemplateController', () => {
+  let controller: OrgTemplateController;
+  let service: jest.Mocked<TemplateService>;
+  let reflector: Reflector;
+
+  beforeEach(async () => {
+    service = {
+      list: jest.fn(),
+      get: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      patch: jest.fn(),
+      archive: jest.fn(),
+      unarchive: jest.fn(),
+      delete: jest.fn(),
+    } as unknown as jest.Mocked<TemplateService>;
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [OrgTemplateController],
+      providers: [
+        { provide: TemplateService, useValue: service },
+        Reflector,
+      ],
+    }).compile();
+
+    controller = module.get(OrgTemplateController);
+    reflector = module.get(Reflector);
+  });
+
+  // ─── Permissions metadata ─────────────────────────────────────────────────
+
+  describe('permissions metadata', () => {
+    it('POST /organizations/:orgId/templates requires TEMPLATE_CREATE_ORG', () => {
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.createOrg);
+      expect(perms).toContain(PermissionENUM.TEMPLATE_CREATE_ORG);
+    });
+  });
+
+  // ─── createOrg() ──────────────────────────────────────────────────────────
+
+  describe('createOrg()', () => {
+    const validBody = {
+      sourceFlowId: FLOW_ID,
+      name: 'Org Template',
+      scope: TemplateScopeENUM.ORG,
+    };
+
+    it('delegates to service.create with ORG scope and orgId from path', async () => {
+      const saved = makeTemplate();
+      service.create.mockResolvedValue(saved);
+
+      const result = await controller.createOrg(ORG_ID, validBody as any, ORG_MEMBER_REQ);
+
+      expect(service.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: TemplateScopeENUM.ORG,
+          organizationId: ORG_ID,
+        }),
+        expect.objectContaining({ userId: ACTOR_ID }),
+      );
+      expect(result).toEqual(saved);
+    });
+
+    it('accepts body.organizationId matching path :orgId', async () => {
+      const saved = makeTemplate();
+      service.create.mockResolvedValue(saved);
+
+      await controller.createOrg(
+        ORG_ID,
+        { ...validBody, organizationId: ORG_ID } as any,
+        ORG_MEMBER_REQ,
+      );
+
+      expect(service.create).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: ORG_ID }),
+        expect.anything(),
+      );
+    });
+
+    it('throws BadRequestException when scope is not ORG', async () => {
+      await expect(
+        controller.createOrg(
+          ORG_ID,
+          { ...validBody, scope: TemplateScopeENUM.PLATFORM } as any,
+          ORG_MEMBER_REQ,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException when body.organizationId does not match path :orgId', async () => {
+      await expect(
+        controller.createOrg(
+          ORG_ID,
+          { ...validBody, organizationId: OTHER_ORG_ID } as any,
+          ORG_MEMBER_REQ,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('propagates ForbiddenException from service', async () => {
+      service.create.mockRejectedValue(new ForbiddenException());
+      await expect(
+        controller.createOrg(ORG_ID, validBody as any, ORG_MEMBER_REQ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  // ─── buildTemplateCaller integration ──────────────────────────────────────
+
+  describe('buildTemplateCaller (via createOrg)', () => {
+    it('sets membershipOrgIds from req.user.userPermissions', async () => {
+      service.create.mockImplementation(async (_dto, caller) => {
+        expect(caller.membershipOrgIds).toContain(ORG_ID);
+        return makeTemplate();
+      });
+
+      await controller.createOrg(
+        ORG_ID,
+        { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG } as any,
+        ORG_MEMBER_REQ,
+      );
+    });
+
+    it('hasPlatformPermission returns true for platform-level permission', async () => {
+      const adminReq = makeAuthedReq(ACTOR_ID, [
+        { organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] },
+      ]);
+
+      service.create.mockImplementation(async (_dto, caller) => {
+        expect(caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN)).toBe(true);
+        expect(caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(false);
+        return makeTemplate();
+      });
+
+      // Force scope to pass the guard — set body to ORG, admin may still hold membership check later
+      // This is testing the caller construction, not service auth logic
+      await controller.createOrg(
+        ORG_ID,
+        { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG } as any,
+        adminReq,
+      );
+    });
+  });
+});
