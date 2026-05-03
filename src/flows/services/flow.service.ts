@@ -12,6 +12,7 @@ import {
   CreateFlowDTO,
   Flow,
   FlowGraph,
+  FlowRowDTO,
   FlowSecretBinding,
   InputTypeENUM,
   UpdateFlowDTO,
@@ -78,6 +79,35 @@ export class FlowService {
     });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
     return flow;
+  }
+
+  async listForOrg(organizationId: string): Promise<FlowRowDTO[]> {
+    const rows = await this.flowReadRepo.find({
+      where: { organizationId },
+      select: {
+        flowId: true,
+        organizationId: true,
+        name: true,
+        description: true,
+        isActive: true,
+        basedOnTemplateId: true,
+        standardFields: {
+          createdDate: true,
+          updatedDate: true,
+        },
+      },
+      order: { standardFields: { updatedDate: 'DESC' } },
+    });
+    return rows.map((f) => ({
+      flowId: f.flowId,
+      organizationId: f.organizationId,
+      name: f.name,
+      description: f.description,
+      isActive: f.isActive,
+      basedOnTemplateId: f.basedOnTemplateId,
+      createdAt: f.standardFields?.createdDate ?? null,
+      updatedAt: f.standardFields?.updatedDate ?? null,
+    }));
   }
 
   async update(

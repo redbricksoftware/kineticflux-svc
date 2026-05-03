@@ -317,3 +317,85 @@ describe('FlowService.update', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 });
+
+describe('FlowService.listForOrg', () => {
+  function buildListSut(findResults: Flow[]) {
+    const { dataSource } = makeDataSource(buildFlow());
+    const flowReadRepo = {
+      findOne: jest.fn(),
+      find: jest.fn().mockResolvedValue(findResults),
+    };
+    const validator = {
+      validate: jest.fn().mockResolvedValue([]),
+    } as unknown as FlowGraphValidator;
+    const events = {
+      sendMessage: jest.fn().mockResolvedValue(undefined),
+    } as unknown as IBEventEmitterV2;
+
+    const sut = new FlowService(
+      flowReadRepo as never,
+      dataSource,
+      validator,
+      events,
+    );
+
+    return { sut, flowReadRepo };
+  }
+
+  it('returns slim row metadata for org, excludes data jsonb', async () => {
+    const flowA = buildFlow({ flowId: 'flow-a', name: 'A', description: null });
+    const flowB = buildFlow({ flowId: 'flow-b', name: 'B', description: 'desc' });
+    const { sut, flowReadRepo } = buildListSut([flowA, flowB]);
+
+    const rows = await sut.listForOrg(ORG);
+
+    expect(flowReadRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: ORG } }),
+    );
+    expect(rows).toHaveLength(2);
+    const a = rows.find((r) => r.name === 'A')!;
+    expect(a.description).toBeNull();
+    expect(a.isActive).toBe(true);
+    expect((a as Record<string, unknown>).data).toBeUndefined();
+  });
+
+  it('sorts by updatedDate DESC (read repo called with correct order)', async () => {
+    const now = new Date();
+    const earlier = new Date(now.getTime() - 1000);
+    const flowFirst = buildFlow({
+      flowId: 'flow-first',
+      name: 'first',
+      standardFields: { createdDate: earlier, updatedDate: earlier } as any,
+    });
+    const flowSecond = buildFlow({
+      flowId: 'flow-second',
+      name: 'second',
+      standardFields: { createdDate: now, updatedDate: now } as any,
+    });
+    // Simulate DB returning results already sorted DESC
+    const { sut, flowReadRepo } = buildListSut([flowSecond, flowFirst]);
+
+    const rows = await sut.listForOrg(ORG);
+
+    expect(flowReadRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        order: { standardFields: { updatedDate: 'DESC' } },
+      }),
+    );
+    expect(rows[0].flowId).toBe('flow-second');
+    expect(rows[1].flowId).toBe('flow-first');
+  });
+
+  it('isolates by organizationId (scopes where clause)', async () => {
+    const myFlow = buildFlow({ flowId: 'mine', name: 'mine', organizationId: ORG });
+    const { sut, flowReadRepo } = buildListSut([myFlow]);
+
+    const rows = await sut.listForOrg(ORG);
+
+    expect(flowReadRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: ORG } }),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].name).toBe('mine');
+  });
+});
