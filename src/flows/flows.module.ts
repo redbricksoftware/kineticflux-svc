@@ -1,14 +1,16 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowSecretBinding, SecretRef } from '@integrationbuilder/shared-dto';
+import { AuthModule } from '../auth/auth.module';
+import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowController } from './controllers/flow.controller';
 import { FlowGraphValidator } from './services/flowGraph.validator';
 import { FlowService } from './services/flow.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef])],
+  imports: [AuthModule, TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef])],
   controllers: [FlowController],
-  providers: [FlowService, FlowGraphValidator],
+  providers: [FlowService, FlowGraphValidator, IBEventEmitterV2],
   exports: [FlowService],
 })
 export class FlowsModule {}
