@@ -5,6 +5,7 @@ import {
   ChangePasswordDTO,
   LoginDTO,
   LoginResponseDTO,
+  PasswordResetRequestDTO,
   ProfileResponseDTO,
   RefreshTokenSession,
   RoleMembership,
@@ -34,10 +35,14 @@ function expiresInToMs(spec: string): number {
   if (!m) throw new Error(`invalid expires-in spec: ${spec}`);
   const n = Number(m[1]);
   switch (m[2]) {
-    case 's': return n * 1000;
-    case 'm': return n * 60 * 1000;
-    case 'h': return n * 60 * 60 * 1000;
-    case 'd': return n * 24 * 60 * 60 * 1000;
+    case 's':
+      return n * 1000;
+    case 'm':
+      return n * 60 * 1000;
+    case 'h':
+      return n * 60 * 60 * 1000;
+    case 'd':
+      return n * 24 * 60 * 60 * 1000;
   }
   /* istanbul ignore next */ throw new Error(`unreachable`);
 }
@@ -47,13 +52,17 @@ export class AuthService {
   constructor(
     private readonly userService: UserService,
     @InjectRepository(User) private readonly userRepo: Repository<User>,
-    @InjectRepository(RefreshTokenSession) private readonly sessionRepo: Repository<RefreshTokenSession>,
+    @InjectRepository(RefreshTokenSession)
+    private readonly sessionRepo: Repository<RefreshTokenSession>,
     private readonly jwt: JwtService,
     @Inject(ACCESS_TOKEN_SECRET_INJECT) private readonly accessSecret: string,
     @Inject(REFRESH_TOKEN_SECRET_INJECT) private readonly refreshSecret: string,
-    @Inject(JWT_ACCESS_EXPIRES_IN_INJECT) private readonly accessExpiresIn: string,
-    @Inject(JWT_REFRESH_EXPIRES_IN_INJECT) private readonly refreshExpiresIn: string,
-    @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
+    @Inject(JWT_ACCESS_EXPIRES_IN_INJECT)
+    private readonly accessExpiresIn: string,
+    @Inject(JWT_REFRESH_EXPIRES_IN_INJECT)
+    private readonly refreshExpiresIn: string,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly membershipReadRepo: Repository<RoleMembership>,
     private readonly mailer: MailService,
     @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
   ) {}
@@ -66,14 +75,19 @@ export class AuthService {
     return this.buildSession(user);
   }
 
-  async refresh(payload: { sub: string; jti: string }): Promise<LoginResponseDTO> {
+  async refresh(payload: {
+    sub: string;
+    jti: string;
+  }): Promise<LoginResponseDTO> {
     const user = await this.userService.findActiveById(payload.sub);
     if (!user) throw new UnauthorizedException();
 
     const matched = await this.findSessionByJti(payload.sub, payload.jti);
     if (!matched) throw new UnauthorizedException();
 
-    await this.sessionRepo.delete({ refreshTokenSessionId: matched.refreshTokenSessionId });
+    await this.sessionRepo.delete({
+      refreshTokenSessionId: matched.refreshTokenSessionId,
+    });
     return this.buildSession(user);
   }
 
@@ -83,7 +97,10 @@ export class AuthService {
     const ok = await bcrypt.compare(dto.oldPassword, user.hashedPassword);
     if (!ok) throw new UnauthorizedException();
 
-    const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(
+      dto.newPassword,
+      REFRESH_BCRYPT_ROUNDS,
+    );
     await this.userRepo.update(
       { userId },
       { hashedPassword, tokenVersion: user.tokenVersion + 1 },
@@ -95,42 +112,75 @@ export class AuthService {
       .execute();
   }
 
+  async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {
+    const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
+    if (!user) return;
+    // happy path comes in Task 7
+  }
+
   async logout(payload: { sub: string; jti: string }): Promise<void> {
     const matched = await this.findSessionByJti(payload.sub, payload.jti);
     if (matched) {
-      await this.sessionRepo.delete({ refreshTokenSessionId: matched.refreshTokenSessionId });
+      await this.sessionRepo.delete({
+        refreshTokenSessionId: matched.refreshTokenSessionId,
+      });
     }
   }
 
-  private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
-    const sessions = await this.sessionRepo.find({ where: { user: { userId } } });
+  private async findSessionByJti(
+    userId: string,
+    jti: string,
+  ): Promise<RefreshTokenSession | null> {
+    const sessions = await this.sessionRepo.find({
+      where: { user: { userId } },
+    });
     for (const s of sessions) {
       if (await bcrypt.compare(jti, s.refreshTokenHash)) return s;
     }
     return null;
   }
 
-  async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<LoginResponseDTO> {
-    const userPermissions = await this.userService.computeUserPermissions(user.userId);
+  async buildSession(
+    user: User,
+    platform: string = 'web',
+    deviceInfo?: string,
+  ): Promise<LoginResponseDTO> {
+    const userPermissions = await this.userService.computeUserPermissions(
+      user.userId,
+    );
 
     const accessToken = await this.jwt.signAsync(
-      { sub: user.userId, username: user.emailOrUserName, tokenVersion: user.tokenVersion, userPermissions },
-      { secret: this.accessSecret, expiresIn: this.accessExpiresIn } as JwtSignOptions,
+      {
+        sub: user.userId,
+        username: user.emailOrUserName,
+        tokenVersion: user.tokenVersion,
+        userPermissions,
+      },
+      {
+        secret: this.accessSecret,
+        expiresIn: this.accessExpiresIn,
+      } as JwtSignOptions,
     );
 
     const jti = randomUUID();
-    const refreshToken = await this.jwt.signAsync(
-      { sub: user.userId, jti },
-      { secret: this.refreshSecret, expiresIn: this.refreshExpiresIn } as JwtSignOptions,
-    );
+    const refreshToken = await this.jwt.signAsync({ sub: user.userId, jti }, {
+      secret: this.refreshSecret,
+      expiresIn: this.refreshExpiresIn,
+    } as JwtSignOptions);
 
     const refreshTokenHash = await bcrypt.hash(jti, REFRESH_BCRYPT_ROUNDS);
-    const expiresAt = new Date(Date.now() + expiresInToMs(this.refreshExpiresIn));
+    const expiresAt = new Date(
+      Date.now() + expiresInToMs(this.refreshExpiresIn),
+    );
     await this.sessionRepo.save(
       this.sessionRepo.create({
-        refreshTokenHash, platform, deviceInfo, expiresAt, lastUsed: new Date(),
+        refreshTokenHash,
+        platform,
+        deviceInfo,
+        expiresAt,
+        lastUsed: new Date(),
         user,
-      }) as RefreshTokenSession,
+      }),
     );
 
     return {
@@ -140,8 +190,13 @@ export class AuthService {
     };
   }
 
-  async updateProfile(userId: string, dto: UpdateProfileDTO): Promise<UserSummaryDTO> {
-    await this.userRepo.update({ userId }, { ...dto } as unknown as QueryDeepPartialEntity<User>);
+  async updateProfile(
+    userId: string,
+    dto: UpdateProfileDTO,
+  ): Promise<UserSummaryDTO> {
+    await this.userRepo.update({ userId }, {
+      ...dto,
+    } as unknown as QueryDeepPartialEntity<User>);
     const refreshed = await this.userService.findActiveById(userId);
     if (!refreshed) throw new UnauthorizedException();
     return this.toSummary(refreshed);
@@ -162,12 +217,16 @@ export class AuthService {
     };
   }
 
-  protected async loadMembershipsForProfile(userId: string): Promise<RoleMembership[]> {
+  protected async loadMembershipsForProfile(
+    userId: string,
+  ): Promise<RoleMembership[]> {
     return this.membershipReadRepo.find({ where: { userId } });
   }
 
   async getUserAccess(userId: string): Promise<UserAccessResponseDTO> {
-    return { userPermissions: await this.userService.computeUserPermissions(userId) };
+    return {
+      userPermissions: await this.userService.computeUserPermissions(userId),
+    };
   }
 
   toSummary(user: User): UserSummaryDTO {
