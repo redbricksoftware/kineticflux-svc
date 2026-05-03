@@ -105,6 +105,31 @@ const PERMISSION_DEFS: Array<{
     name: 'Manage Secrets',
     description: 'Create, update, delete secrets.',
   },
+  {
+    permissionENUM: PermissionENUM.TEMPLATE_CREATE_PLATFORM,
+    name: 'Create Platform Template',
+    description: 'Save a flow as a platform-scoped template visible to every user.',
+  },
+  {
+    permissionENUM: PermissionENUM.TEMPLATE_CREATE_ORG,
+    name: 'Create Organization Template',
+    description: 'Save a flow as an org-scoped template visible to org members.',
+  },
+  {
+    permissionENUM: PermissionENUM.TEMPLATE_EDIT,
+    name: 'Edit Template',
+    description: 'Edit / archive / unarchive a template (per-template scope rules apply).',
+  },
+  {
+    permissionENUM: PermissionENUM.TEMPLATE_DELETE,
+    name: 'Delete Template',
+    description: 'Hard-delete a template (per-template scope rules apply).',
+  },
+  {
+    permissionENUM: PermissionENUM.CATEGORY_MANAGE,
+    name: 'Manage Categories',
+    description: 'CRUD the platform-global category taxonomy.',
+  },
 ];
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
@@ -116,6 +141,9 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.FLOW_READ,
     PermissionENUM.FLOW_EDIT,
+    PermissionENUM.TEMPLATE_CREATE_ORG,
+    PermissionENUM.TEMPLATE_EDIT,
+    PermissionENUM.TEMPLATE_DELETE,
   ],
   [RoleENUM.OPERATOR]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -130,6 +158,9 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.TEMPLATE_CREATE_ORG,
+    PermissionENUM.TEMPLATE_EDIT,
+    PermissionENUM.TEMPLATE_DELETE,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -140,6 +171,9 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.TEMPLATE_CREATE_ORG,
+    PermissionENUM.TEMPLATE_EDIT,
+    PermissionENUM.TEMPLATE_DELETE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -151,6 +185,11 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.TEMPLATE_CREATE_PLATFORM,
+    PermissionENUM.TEMPLATE_CREATE_ORG,
+    PermissionENUM.TEMPLATE_EDIT,
+    PermissionENUM.TEMPLATE_DELETE,
+    PermissionENUM.CATEGORY_MANAGE,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM),
 };

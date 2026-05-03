@@ -73,6 +73,115 @@ function buildRepoMock<T extends object>(
   } as unknown as Repository<T> & { rows: T[] };
 }
 
+/** Helper: run the seeder and return the seeded RolePermission rows. */
+async function seedAndGetGrants(): Promise<{
+  rpRows: RolePermission[];
+  roleRows: Role[];
+}> {
+  const roleRepo = buildRepoMock<Role>();
+  const permRepo = buildRepoMock<Permission>();
+  const rpRepo = buildRepoMock<RolePermission>();
+  const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+  await sut.onApplicationBootstrap();
+  return {
+    rpRows: rpRepo.rows as unknown as RolePermission[],
+    roleRows: roleRepo.rows as unknown as Role[],
+  };
+}
+
+/** Returns true when the grant matrix includes perm for role. */
+function hasGrant(
+  rpRows: RolePermission[],
+  roleEnum: RoleENUM,
+  permEnum: PermissionENUM,
+): boolean {
+  return rpRows.some(
+    (rp) =>
+      (rp.role as unknown as Role)?.roleENUM === roleEnum &&
+      (rp.permission as unknown as Permission)?.permissionENUM === permEnum,
+  );
+}
+
+describe('template + category grants', () => {
+  it('grants TEMPLATE_CREATE_ORG to MEMBER, ADMIN, OWNER, PLATFORM_ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [
+      RoleENUM.MEMBER,
+      RoleENUM.ADMIN,
+      RoleENUM.OWNER,
+      RoleENUM.PLATFORM_ADMIN,
+    ]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(
+        true,
+      );
+    }
+  });
+
+  it('does NOT grant TEMPLATE_CREATE_ORG to VIEWER or OPERATOR', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [RoleENUM.VIEWER, RoleENUM.OPERATOR]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(
+        false,
+      );
+    }
+  });
+
+  it('grants TEMPLATE_CREATE_PLATFORM only to PLATFORM_ADMIN (and SUPER_ADMIN via wildcard)', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(
+      hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+    ).toBe(true);
+    expect(
+      hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+    ).toBe(true);
+    for (const role of [
+      RoleENUM.VIEWER,
+      RoleENUM.MEMBER,
+      RoleENUM.OPERATOR,
+      RoleENUM.ADMIN,
+      RoleENUM.OWNER,
+    ]) {
+      expect(
+        hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+      ).toBe(false);
+    }
+  });
+
+  it('grants CATEGORY_MANAGE only to PLATFORM_ADMIN (and SUPER_ADMIN via wildcard)', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(
+      hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.CATEGORY_MANAGE),
+    ).toBe(true);
+    expect(
+      hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.CATEGORY_MANAGE),
+    ).toBe(true);
+    for (const role of [
+      RoleENUM.VIEWER,
+      RoleENUM.MEMBER,
+      RoleENUM.OPERATOR,
+      RoleENUM.ADMIN,
+      RoleENUM.OWNER,
+    ]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.CATEGORY_MANAGE)).toBe(
+        false,
+      );
+    }
+  });
+
+  it('grants TEMPLATE_EDIT and TEMPLATE_DELETE to MEMBER, ADMIN, OWNER, PLATFORM_ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [
+      RoleENUM.MEMBER,
+      RoleENUM.ADMIN,
+      RoleENUM.OWNER,
+      RoleENUM.PLATFORM_ADMIN,
+    ]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_EDIT)).toBe(true);
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_DELETE)).toBe(true);
+    }
+  });
+});
+
 describe('RbacSeedService', () => {
   it('seeds the expected permission, role, and grant counts', async () => {
     const roleRepo = buildRepoMock<Role>();
