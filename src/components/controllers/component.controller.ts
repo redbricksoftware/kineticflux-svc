@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Param,
-  ParseUUIDPipe,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -23,9 +16,7 @@ export class ComponentController {
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=300')
-  list(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-  ): ReadonlyArray<ComponentManifestDTO> {
+  list(@Param('orgId', ParseUUIDPipe) organizationId: string): ReadonlyArray<ComponentManifestDTO> {
     return this.componentService.list(organizationId);
   }
 }

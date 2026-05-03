@@ -4,38 +4,11 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import {
-  Category,
-  Flow,
-  Organization,
-  Permission,
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  RolePermission,
-  Template,
-  TemplateScopeENUM,
-  User,
-} from '@kineticflux/shared-dto';
+import { Category, Flow, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
-import {
-  TEMPLATE_CREATED,
-  TEMPLATE_UPDATED,
-  TEMPLATE_ARCHIVED,
-  TEMPLATE_UNARCHIVED,
-  TEMPLATE_DELETED,
-} from '../src/templates/events/template.events';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from './helpers/authBootstrap';
-import {
-  seedOrgAndFlow,
-  deleteSeededOrg,
-  type SeededFixture,
-} from './helpers/seedFixtures';
+import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
 
 // ─── Platform-admin bootstrapper ─────────────────────────────────────────────
 
@@ -45,10 +18,7 @@ interface PlatformAdminUser {
   accessToken: string;
 }
 
-async function bootstrapPlatformAdmin(
-  ds: DataSource,
-  jwt: JwtService,
-): Promise<PlatformAdminUser> {
+async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<PlatformAdminUser> {
   const userRepo = ds.getRepository(User);
   const roleRepo = ds.getRepository(Role);
   const permRepo = ds.getRepository(Permission);
@@ -84,20 +54,9 @@ async function bootstrapPlatformAdmin(
     where: { role: { roleId: platformAdminRole.roleId } },
     relations: ['permission'],
   });
-  const grantedPermIds = new Set(
-    grantedRolePerms
-      .map((rp) => rp.permission?.permissionId)
-      .filter((id): id is string => !!id),
-  );
+  const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
 
-  const platformPerms = [
-    PermissionENUM.PLATFORM_ADMIN,
-    PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-    PermissionENUM.TEMPLATE_CREATE_ORG,
-    PermissionENUM.TEMPLATE_EDIT,
-    PermissionENUM.TEMPLATE_DELETE,
-    PermissionENUM.CATEGORY_MANAGE,
-  ].filter((p) => {
+  const platformPerms = [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM, PermissionENUM.TEMPLATE_CREATE_ORG, PermissionENUM.TEMPLATE_EDIT, PermissionENUM.TEMPLATE_DELETE, PermissionENUM.CATEGORY_MANAGE].filter((p) => {
     const row = permByEnum.get(p);
     return row !== undefined && grantedPermIds.has(row.permissionId);
   });
@@ -118,10 +77,7 @@ async function bootstrapPlatformAdmin(
   return { user, roleMembershipId: membership.roleMembershipId, accessToken };
 }
 
-async function deletePlatformAdmin(
-  ds: DataSource,
-  u: PlatformAdminUser,
-): Promise<void> {
+async function deletePlatformAdmin(ds: DataSource, u: PlatformAdminUser): Promise<void> {
   await ds.getRepository(RoleMembership).delete({ roleMembershipId: u.roleMembershipId });
   await ds.getRepository(User).delete({ userId: u.user.userId });
 }
@@ -154,11 +110,7 @@ function makeNodeWithPasswordField(nodeId: string, secret: string, webhook?: str
 
 // ─── Seed a flow with a specific graph ───────────────────────────────────────
 
-async function seedFlowWithNodes(
-  ds: DataSource,
-  organizationId: string,
-  nodes: unknown[],
-): Promise<Flow> {
+async function seedFlowWithNodes(ds: DataSource, organizationId: string, nodes: unknown[]): Promise<Flow> {
   return ds.getRepository(Flow).save(
     ds.getRepository(Flow).create({
       organizationId,
@@ -207,9 +159,7 @@ describe('Templates (e2e)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = module.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
-    );
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
@@ -221,60 +171,15 @@ describe('Templates (e2e)', () => {
     platformAdmin = await bootstrapPlatformAdmin(ds, jwt);
 
     // v1: org users have no template write permissions — PLATFORM_ADMIN only.
-    adminA = await bootstrapTestUser(
-      ds,
-      orgA.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.MEMBERSHIP_MANAGE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    adminA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.MEMBERSHIP_MANAGE], RoleENUM.ADMIN);
 
-    adminA2 = await bootstrapTestUser(
-      ds,
-      orgA.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.MEMBERSHIP_MANAGE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    adminA2 = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.MEMBERSHIP_MANAGE], RoleENUM.ADMIN);
 
-    adminB = await bootstrapTestUser(
-      ds,
-      orgB.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.MEMBERSHIP_MANAGE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    adminB = await bootstrapTestUser(ds, orgB.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.MEMBERSHIP_MANAGE], RoleENUM.ADMIN);
 
-    viewerA = await bootstrapTestUser(
-      ds,
-      orgA.org.organizationId,
-      jwt,
-      [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ],
-      RoleENUM.VIEWER,
-    );
+    viewerA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ], RoleENUM.VIEWER);
 
-    memberA = await bootstrapTestUser(
-      ds,
-      orgA.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-      ],
-      RoleENUM.MEMBER,
-    );
+    memberA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.MEMBER);
   }, 60_000);
 
   afterAll(async () => {
@@ -373,10 +278,7 @@ describe('Templates (e2e)', () => {
       createdTemplateIds.push(createRes.body.templateId);
 
       // orgB member tries to GET it — should get 404 (existence leak avoidance)
-      await request(app.getHttpServer())
-        .get(`/templates/${createRes.body.templateId}`)
-        .set('Authorization', `Bearer ${adminB.accessToken}`)
-        .expect(404);
+      await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${adminB.accessToken}`).expect(404);
     });
 
     it('member of org B does not see org A templates in GET /templates listing', async () => {
@@ -393,10 +295,7 @@ describe('Templates (e2e)', () => {
         .expect(201);
       createdTemplateIds.push(createRes.body.templateId);
 
-      const listRes = await request(app.getHttpServer())
-        .get('/templates')
-        .set('Authorization', `Bearer ${adminB.accessToken}`)
-        .expect(200);
+      const listRes = await request(app.getHttpServer()).get('/templates').set('Authorization', `Bearer ${adminB.accessToken}`).expect(200);
 
       const ids: string[] = listRes.body.map((t: { templateId: string }) => t.templateId);
       expect(ids).not.toContain(createRes.body.templateId);
@@ -449,9 +348,7 @@ describe('Templates (e2e)', () => {
       expect(putRes.body.description).toBe('new description');
       expect(putRes.body.updatedBy).toBe(platformAdmin.user.userId);
       // updatedAt should have changed (or equal — DB may not advance sub-ms)
-      expect(new Date(putRes.body.updatedAt).getTime()).toBeGreaterThanOrEqual(
-        new Date(firstUpdatedAt).getTime(),
-      );
+      expect(new Date(putRes.body.updatedAt).getTime()).toBeGreaterThanOrEqual(new Date(firstUpdatedAt).getTime());
     });
   });
 
@@ -475,10 +372,7 @@ describe('Templates (e2e)', () => {
       const archiveEmitted: unknown[] = [];
       emitter.on(TEMPLATE_ARCHIVED, (p) => archiveEmitted.push(p));
 
-      const archiveRes = await request(app.getHttpServer())
-        .post(`/templates/${templateId}/archive`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(201);
+      const archiveRes = await request(app.getHttpServer()).post(`/templates/${templateId}/archive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
 
       expect(archiveRes.body.archivedAt).not.toBeNull();
       expect(archiveEmitted).toHaveLength(1);
@@ -488,10 +382,7 @@ describe('Templates (e2e)', () => {
       });
 
       // Default GET /templates listing should exclude archived template
-      const listRes = await request(app.getHttpServer())
-        .get('/templates')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const listRes = await request(app.getHttpServer()).get('/templates').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const listedIds = listRes.body.map((t: { templateId: string }) => t.templateId);
       expect(listedIds).not.toContain(templateId);
@@ -500,19 +391,13 @@ describe('Templates (e2e)', () => {
       const unarchiveEmitted: unknown[] = [];
       emitter.on(TEMPLATE_UNARCHIVED, (p) => unarchiveEmitted.push(p));
 
-      const unarchiveRes = await request(app.getHttpServer())
-        .post(`/templates/${templateId}/unarchive`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(201);
+      const unarchiveRes = await request(app.getHttpServer()).post(`/templates/${templateId}/unarchive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
 
       expect(unarchiveRes.body.archivedAt).toBeNull();
       expect(unarchiveEmitted).toHaveLength(1);
 
       // Should appear in listing again
-      const listRes2 = await request(app.getHttpServer())
-        .get('/templates')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const listRes2 = await request(app.getHttpServer()).get('/templates').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const listedIds2 = listRes2.body.map((t: { templateId: string }) => t.templateId);
       expect(listedIds2).toContain(templateId);
@@ -551,14 +436,9 @@ describe('Templates (e2e)', () => {
       );
 
       try {
-        const deleteRes = await request(app.getHttpServer())
-          .delete(`/templates/${templateId}`)
-          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-          .expect(409);
+        const deleteRes = await request(app.getHttpServer()).delete(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(409);
 
-        expect(deleteRes.body.referencingFlowIds).toEqual(
-          expect.arrayContaining([refFlow.flowId]),
-        );
+        expect(deleteRes.body.referencingFlowIds).toEqual(expect.arrayContaining([refFlow.flowId]));
         // Delete event should NOT be emitted since the delete was rejected
         expect(deleteEmitted).toHaveLength(0);
       } finally {
@@ -583,10 +463,7 @@ describe('Templates (e2e)', () => {
       const templateId: string = createRes.body.templateId;
       // Do NOT push to createdTemplateIds — we're deleting it here
 
-      await request(app.getHttpServer())
-        .delete(`/templates/${templateId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(204);
+      await request(app.getHttpServer()).delete(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       expect(deleteEmitted).toHaveLength(1);
       expect(deleteEmitted[0]).toMatchObject({ templateId, actorUserId: platformAdmin.user.userId });
@@ -614,10 +491,7 @@ describe('Templates (e2e)', () => {
         createdTemplateIds.push(createRes.body.templateId);
 
         // Re-fetch template
-        const getRes = await request(app.getHttpServer())
-          .get(`/templates/${createRes.body.templateId}`)
-          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-          .expect(200);
+        const getRes = await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
         const tmplNode = getRes.body.nodes.find((n: { id: string }) => n.id === 'n1');
         expect(tmplNode).toBeDefined();
@@ -651,10 +525,7 @@ describe('Templates (e2e)', () => {
           .expect(201);
         createdTemplateIds.push(createRes.body.templateId);
 
-        const getRes = await request(app.getHttpServer())
-          .get(`/templates/${createRes.body.templateId}`)
-          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-          .expect(200);
+        const getRes = await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
         const tmplNode = getRes.body.nodes.find((n: { id: string }) => n.id === 'n2');
         expect(tmplNode).toBeDefined();
@@ -780,17 +651,12 @@ describe('Templates (e2e)', () => {
         .expect(201);
       createdTemplateIds.push(createRes.body.templateId);
 
-      const categoryIds1: string[] = createRes.body.categories.map(
-        (c: { categoryId: string }) => c.categoryId,
-      );
+      const categoryIds1: string[] = createRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
       expect(categoryIds1).toEqual(expect.arrayContaining([catA.categoryId, catB.categoryId]));
       expect(categoryIds1).toHaveLength(2);
 
       // GET confirms
-      const getRes = await request(app.getHttpServer())
-        .get(`/templates/${createRes.body.templateId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const getRes = await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
       const getIds: string[] = getRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
       expect(getIds).toEqual(expect.arrayContaining([catA.categoryId, catB.categoryId]));
 
@@ -805,9 +671,7 @@ describe('Templates (e2e)', () => {
         })
         .expect(200);
 
-      const categoryIds2: string[] = putRes.body.categories.map(
-        (c: { categoryId: string }) => c.categoryId,
-      );
+      const categoryIds2: string[] = putRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
       expect(categoryIds2).toEqual(expect.arrayContaining([catB.categoryId, catC.categoryId]));
       expect(categoryIds2).not.toContain(catA.categoryId);
     });
@@ -899,11 +763,7 @@ describe('Templates (e2e)', () => {
       createdTemplateIds.push(createRes.body.templateId);
 
       // platformAdmin can also edit it
-      const patchRes = await request(app.getHttpServer())
-        .patch(`/templates/${createRes.body.templateId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ description: 'edited by platform admin' })
-        .expect(200);
+      const patchRes = await request(app.getHttpServer()).patch(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ description: 'edited by platform admin' }).expect(200);
 
       expect(patchRes.body.description).toBe('edited by platform admin');
     });
@@ -928,11 +788,7 @@ describe('Templates (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(TEMPLATE_UPDATED, (p) => emitted.push(p));
 
-      const patchRes = await request(app.getHttpServer())
-        .patch(`/templates/${createRes.body.templateId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ description: null })
-        .expect(200);
+      const patchRes = await request(app.getHttpServer()).patch(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ description: null }).expect(200);
 
       expect(patchRes.body.description).toBeNull();
       expect(emitted).toHaveLength(1);
@@ -956,11 +812,7 @@ describe('Templates (e2e)', () => {
         .expect(201);
       createdTemplateIds.push(createRes.body.templateId);
 
-      const patchRes = await request(app.getHttpServer())
-        .patch(`/templates/${createRes.body.templateId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({})
-        .expect(200);
+      const patchRes = await request(app.getHttpServer()).patch(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({}).expect(200);
 
       expect(patchRes.body.description).toBe('should remain');
       expect(patchRes.body.icon).toBe('star');
@@ -976,16 +828,11 @@ describe('Templates (e2e)', () => {
     });
 
     it('GET /templates/:id returns 401 without auth', async () => {
-      await request(app.getHttpServer())
-        .get('/templates/00000000-0000-0000-0000-000000000000')
-        .expect(401);
+      await request(app.getHttpServer()).get('/templates/00000000-0000-0000-0000-000000000000').expect(401);
     });
 
     it('POST /templates returns 401 without auth', async () => {
-      await request(app.getHttpServer())
-        .post('/templates')
-        .send({ scope: TemplateScopeENUM.PLATFORM, name: 'no-auth', sourceFlowId: '00000000-0000-0000-0000-000000000000' })
-        .expect(401);
+      await request(app.getHttpServer()).post('/templates').send({ scope: TemplateScopeENUM.PLATFORM, name: 'no-auth', sourceFlowId: '00000000-0000-0000-0000-000000000000' }).expect(401);
     });
   });
 });

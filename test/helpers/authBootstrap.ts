@@ -1,13 +1,5 @@
 import { JwtService } from '@nestjs/jwt';
-import {
-  PermissionENUM,
-  Permission,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  RolePermission,
-  User,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, Permission, Role, RoleENUM, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 
 export interface BootstrappedUser {
@@ -27,16 +19,7 @@ export interface BootstrappedUser {
  * Pass `role` to use a specific role (defaults to ADMIN, which grants both
  * FLOW_READ and FLOW_EDIT — use OPERATOR for read-only tests).
  */
-export async function bootstrapTestUser(
-  ds: DataSource,
-  organizationId: string,
-  jwt: JwtService,
-  perms: PermissionENUM[] = [
-    PermissionENUM.FLOW_EXECUTE,
-    PermissionENUM.FLOW_READ,
-  ],
-  role: RoleENUM = RoleENUM.ADMIN,
-): Promise<BootstrappedUser> {
+export async function bootstrapTestUser(ds: DataSource, organizationId: string, jwt: JwtService, perms: PermissionENUM[] = [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ], role: RoleENUM = RoleENUM.ADMIN): Promise<BootstrappedUser> {
   const userRepo = ds.getRepository(User);
   const roleRepo = ds.getRepository(Role);
   const permRepo = ds.getRepository(Permission);
@@ -75,11 +58,7 @@ export async function bootstrapTestUser(
     where: { role: { roleId: operator.roleId } },
     relations: ['permission'],
   });
-  const grantedPermIds = new Set(
-    grantedRolePerms
-      .map((rp) => rp.permission?.permissionId)
-      .filter((id): id is string => !!id),
-  );
+  const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
   const granted = perms.filter((p) => {
     const row = permByEnum.get(p);
     return row !== undefined && grantedPermIds.has(row.permissionId);
@@ -103,12 +82,7 @@ export async function bootstrapTestUser(
   return { user, roleMembershipId: membership.roleMembershipId, accessToken };
 }
 
-export async function deleteBootstrappedUser(
-  ds: DataSource,
-  b: BootstrappedUser,
-): Promise<void> {
-  await ds
-    .getRepository(RoleMembership)
-    .delete({ roleMembershipId: b.roleMembershipId });
+export async function deleteBootstrappedUser(ds: DataSource, b: BootstrappedUser): Promise<void> {
+  await ds.getRepository(RoleMembership).delete({ roleMembershipId: b.roleMembershipId });
   await ds.getRepository(User).delete({ userId: b.user.userId });
 }

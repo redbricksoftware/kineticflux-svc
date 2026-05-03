@@ -1,14 +1,5 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
-import {
-  Organization,
-  Role,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { MembershipService } from './membership.service';
@@ -28,10 +19,7 @@ function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
     if (!opts?.where) return rows;
     return rows.filter((r: any) => matchWhere(r, opts.where));
   });
-  out.findOne = jest.fn(
-    async (opts: any) =>
-      rows.find((r: any) => matchWhere(r, opts.where)) ?? null,
-  );
+  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matchWhere(r, opts.where)) ?? null);
   out.save = jest.fn(async (e: any) => {
     rows.push(e);
     return e;
@@ -51,9 +39,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as Organization,
   ];
-  const users: User[] = [
-    { userId: 'u1', emailOrUserName: 'a@b', name: 'A' } as User,
-  ];
+  const users: User[] = [{ userId: 'u1', emailOrUserName: 'a@b', name: 'A' } as User];
   const roles: Role[] = [
     { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
     {
@@ -69,13 +55,7 @@ describe('MembershipService', () => {
     const orgReadRepo = repoStub<Organization>(orgs);
     const userReadRepo = repoStub<User>(users);
     const roleReadRepo = repoStub<Role>(roles);
-    const sut = new MembershipService(
-      membershipRepo,
-      membershipReadRepo,
-      orgReadRepo,
-      userReadRepo,
-      roleReadRepo,
-    );
+    const sut = new MembershipService(membershipRepo, membershipReadRepo, orgReadRepo, userReadRepo, roleReadRepo);
     return { sut, membershipRepo };
   }
 
@@ -124,23 +104,17 @@ describe('MembershipService', () => {
 
   it('create rejects platform-scoped role with 400', async () => {
     const { sut } = build();
-    await expect(
-      sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('create 404s when org missing', async () => {
     const { sut } = build();
-    await expect(
-      sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 404s when user missing', async () => {
     const { sut } = build();
-    await expect(
-      sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 409s on duplicate active membership', async () => {
@@ -150,9 +124,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as unknown as RoleMembership;
     const { sut } = build([dup]);
-    await expect(
-      sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }),
-    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('create succeeds and saves', async () => {
@@ -195,9 +167,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut } = build([m]);
-    await expect(
-      sut.update('org-A', 'm1', { isActive: false }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.update('org-A', 'm1', { isActive: false })).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('delete removes the row', async () => {

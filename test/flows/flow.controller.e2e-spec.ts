@@ -3,26 +3,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  FlowSecretBinding,
-  InputTypeENUM,
-  PermissionENUM,
-  RoleENUM,
-  SecretKindENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AppModule } from '../../src/app.module';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from '../helpers/authBootstrap';
-import {
-  seedOrgAndFlow,
-  deleteSeededOrg,
-  type SeededFixture,
-} from '../helpers/seedFixtures';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures';
 
 describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   let app: INestApplication;
@@ -47,21 +32,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     orgA = await seedOrgAndFlow(ds);
     orgB = await seedOrgAndFlow(ds);
     // ADMIN role has FLOW_EDIT + FLOW_READ + FLOW_EXECUTE.
-    userEdit = await bootstrapTestUser(
-      ds,
-      orgA.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ],
-      RoleENUM.ADMIN,
-    );
+    userEdit = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
     // OPERATOR role has FLOW_READ + FLOW_EXECUTE (no FLOW_EDIT) — for 403 tests.
-    userRead = await bootstrapTestUser(
-      ds,
-      orgA.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ],
-      RoleENUM.OPERATOR,
-    );
+    userRead = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
   });
 
   afterAll(async () => {
@@ -85,12 +58,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(200);
   });
 
@@ -107,18 +75,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(422);
-    expect(res.body.errors ?? res.body).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' }),
-      ]),
-    );
+    expect(res.body.errors ?? res.body).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' })]));
   });
 
   it('rejects cross-org SECRET binding with 422 + SECRET_REF_WRONG_ORG', async () => {
@@ -131,16 +90,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       isActive: true,
     });
     // Find a component manifest that has a SECRET input.
-    const componentWithSecret = ALL_MANIFESTS.find((m) =>
-      m.inputs.some((i) => i.type === InputTypeENUM.SECRET),
-    );
+    const componentWithSecret = ALL_MANIFESTS.find((m) => m.inputs.some((i) => i.type === InputTypeENUM.SECRET));
     if (!componentWithSecret) {
       await ds.getRepository(SecretRef).delete({ secretRefId: ref.secretRefId });
       return;
     }
-    const secretInput = componentWithSecret.inputs.find(
-      (i) => i.type === InputTypeENUM.SECRET,
-    )!;
+    const secretInput = componentWithSecret.inputs.find((i) => i.type === InputTypeENUM.SECRET)!;
     // Build node data: set all required inputs to 'placeholder' to avoid
     // MISSING_REQUIRED_INPUT masking the SECRET_REF_WRONG_ORG error.
     const nodeData: Record<string, unknown> = {
@@ -157,18 +112,11 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       }
     }
     const data = {
-      nodes: [
-        { id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: nodeData },
-      ],
+      nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: nodeData }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(422);
     expect(res.body.errors ?? res.body).toEqual(
       expect.arrayContaining([
@@ -189,7 +137,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       const inp = m.inputs.find((i) => i.type === InputTypeENUM.HANDLE);
       if (!out || !inp) return false;
       const accepts = Array.isArray(inp.accepts) ? inp.accepts : [inp.accepts];
-      return accepts.includes(out.handleType as string);
+      return accepts.includes(out.handleType);
     });
     if (!cyclable) {
       // No suitable manifest for cycle test — skip gracefully.
@@ -208,18 +156,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(422);
-    expect(res.body.errors ?? res.body).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'CYCLE_DETECTED' }),
-      ]),
-    );
+    expect(res.body.errors ?? res.body).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'CYCLE_DETECTED' })]));
   });
 
   it('rejects oversized graph with 413', async () => {
@@ -235,41 +174,20 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(413);
   });
 
   it('rename-only patch skips validator and bindings rebuild', async () => {
-    const before = await ds
-      .getRepository(FlowSecretBinding)
-      .find({ where: { flowId: orgA.flow.flowId } });
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ name: 'Renamed Flow' });
+    const before = await ds.getRepository(FlowSecretBinding).find({ where: { flowId: orgA.flow.flowId } });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ name: 'Renamed Flow' });
     expect(res.status).toBe(200);
-    const after = await ds
-      .getRepository(FlowSecretBinding)
-      .find({ where: { flowId: orgA.flow.flowId } });
-    expect(after.map((b) => b.flowSecretBindingId).sort()).toEqual(
-      before.map((b) => b.flowSecretBindingId).sort(),
-    );
+    const after = await ds.getRepository(FlowSecretBinding).find({ where: { flowId: orgA.flow.flowId } });
+    expect(after.map((b) => b.flowSecretBindingId).sort()).toEqual(before.map((b) => b.flowSecretBindingId).sort());
   });
 
   it('FLOW_READ token gets 403 on PATCH', async () => {
-    const res = await request(app.getHttpServer())
-      .patch(
-        `/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`,
-      )
-      .set('Authorization', `Bearer ${userRead.accessToken}`)
-      .send({ name: 'should-not-save' });
+    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userRead.accessToken}`).send({ name: 'should-not-save' });
     expect(res.status).toBe(403);
   });
 

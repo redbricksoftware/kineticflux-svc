@@ -13,12 +13,7 @@ export class RunsRerunService {
     private readonly enqueue: RunsEnqueueService,
   ) {}
 
-  async rerun(
-    organizationId: string,
-    flowRunId: string,
-    body: RerunRunRequestDTO,
-    actorUserId?: string,
-  ): Promise<FlowRun> {
+  async rerun(organizationId: string, flowRunId: string, body: RerunRunRequestDTO, actorUserId?: string): Promise<FlowRun> {
     const original = await this.runsReadRepo.findOne({
       where: { flowRunId, organizationId },
     });

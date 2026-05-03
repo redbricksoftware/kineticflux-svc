@@ -1,9 +1,6 @@
 import { Test } from '@nestjs/testing';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
-import {
-  ComponentCategoryENUM,
-  ComponentKindENUM,
-} from '@kineticflux/shared-dto';
+import { ComponentCategoryENUM, ComponentKindENUM } from '@kineticflux/shared-dto';
 import { ComponentService } from './component.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../components.module';
 
@@ -28,18 +25,13 @@ describe('ComponentService', () => {
 
   beforeEach(async () => {
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        ComponentService,
-        { provide: COMPONENT_MANIFESTS_TOKEN, useValue: fixture },
-      ],
+      providers: [ComponentService, { provide: COMPONENT_MANIFESTS_TOKEN, useValue: fixture }],
     }).compile();
     service = moduleRef.get(ComponentService);
   });
 
   it('returns the injected manifests array', () => {
-    expect(service.list('11111111-1111-1111-1111-111111111111')).toEqual(
-      fixture,
-    );
+    expect(service.list('11111111-1111-1111-1111-111111111111')).toEqual(fixture);
   });
 
   it('returns the same array regardless of organizationId (forward-compat note)', () => {

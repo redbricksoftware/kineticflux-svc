@@ -1,21 +1,13 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import {
-  RefreshTokenSession,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
+import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { AuthService } from './auth.service';
 
-const TEST_PWHASH =
-  '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10)
+const TEST_PWHASH = '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10)
 
 jest.mock('bcrypt', () => ({
-  compare: jest.fn(
-    async (plain: string, hash: string) =>
-      plain === 'right-password' && hash === TEST_PWHASH,
-  ),
+  compare: jest.fn(async (plain: string, hash: string) => plain === 'right-password' && hash === TEST_PWHASH),
   hash: jest.fn(async (plain: string) => `hashed:${plain}`),
 }));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -43,12 +35,7 @@ function repoStub<T>(rows: T[]): Repository<T> & {
   deleteQueryBuilder: { execute: jest.Mock; where: jest.Mock };
 } {
   const out: any = { rows };
-  out.findOne = jest.fn(
-    async (opts: any) =>
-      rows.find((r: any) =>
-        Object.entries(opts.where).every(([k, v]) => r[k] === v),
-      ) ?? null,
-  );
+  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null);
   out.find = jest.fn(async () => rows);
   out.save = jest.fn(async (entity: any) => {
     rows.push(entity);
@@ -82,10 +69,7 @@ describe('AuthService.login', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = {
-      signAsync: jest.fn(
-        async (payload, opts) =>
-          `signed:${JSON.stringify(payload)}:${opts?.secret}`,
-      ),
+      signAsync: jest.fn(async (payload, opts) => `signed:${JSON.stringify(payload)}:${opts?.secret}`),
     } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(
@@ -129,25 +113,19 @@ describe('AuthService.login', () => {
   it('throws Unauthorized when user not found', async () => {
     const { sut, userSvc } = build();
     userSvc.user = null;
-    await expect(
-      sut.login({ emailOrUserName: 'no@b', password: 'x' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.login({ emailOrUserName: 'no@b', password: 'x' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws Unauthorized when password mismatches', async () => {
     const { sut, userSvc } = build();
     userSvc.user = u;
-    await expect(
-      sut.login({ emailOrUserName: 'a@b', password: 'wrong' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.login({ emailOrUserName: 'a@b', password: 'wrong' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws Unauthorized when user has no hashedPassword (OAuth-only)', async () => {
     const { sut, userSvc } = build();
     userSvc.user = { ...u, hashedPassword: undefined };
-    await expect(
-      sut.login({ emailOrUserName: 'a@b', password: 'right-password' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.login({ emailOrUserName: 'a@b', password: 'right-password' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
 
@@ -164,9 +142,7 @@ describe('AuthService.refresh', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(
-      async (plain: string, hash: string) => hash === `bc(${plain})`,
-    );
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
     fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
   });
 
@@ -218,9 +194,7 @@ describe('AuthService.refresh', () => {
       refreshTokenHash: 'bc(otherJti)',
     } as RefreshTokenSession;
     const { sut } = build([session]);
-    await expect(
-      sut.refresh({ sub: 'u1', jti: 'theJti' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws Unauthorized when user is missing/inactive', async () => {
@@ -244,18 +218,14 @@ describe('AuthService.refresh', () => {
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
     );
-    await expect(
-      sut.refresh({ sub: 'u1', jti: 'theJti' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
 
 describe('AuthService.logout', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
-    fakeBcrypt.compare.mockImplementation(
-      async (plain: string, hash: string) => hash === `bc(${plain})`,
-    );
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
   });
 
   it('deletes the matched session row', async () => {
@@ -307,9 +277,7 @@ describe('AuthService.logout', () => {
       'http://test.local', // 11th: webBaseUrl
     );
 
-    await expect(
-      sut.logout({ sub: 'u1', jti: 'theJti' }),
-    ).resolves.toBeUndefined();
+    await expect(sut.logout({ sub: 'u1', jti: 'theJti' })).resolves.toBeUndefined();
     expect(sessionRepo.delete).not.toHaveBeenCalled();
   });
 });
@@ -318,9 +286,7 @@ describe('AuthService.changePassword', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(
-      async (plain: string, hash: string) => hash === `bc(${plain})`,
-    );
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
     fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
   });
 
@@ -357,14 +323,8 @@ describe('AuthService.changePassword', () => {
       newPassword: 'new-pw',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith(
-      { userId: 'u1' },
-      { hashedPassword: 'bc(new-pw)', tokenVersion: 4 },
-    );
-    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith(
-      '"userId" = :userId',
-      { userId: 'u1' },
-    );
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(new-pw)', tokenVersion: 4 });
+    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
   });
 
@@ -384,9 +344,7 @@ describe('AuthService.changePassword', () => {
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
     );
-    await expect(
-      sut.changePassword('u1', { oldPassword: 'wrong', newPassword: 'new-pw' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.changePassword('u1', { oldPassword: 'wrong', newPassword: 'new-pw' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws Unauthorized when user not found/inactive', async () => {
@@ -405,9 +363,7 @@ describe('AuthService.changePassword', () => {
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
     );
-    await expect(
-      sut.changePassword('u1', { oldPassword: 'x', newPassword: 'new-pw' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.changePassword('u1', { oldPassword: 'x', newPassword: 'new-pw' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
 
@@ -426,19 +382,7 @@ describe('AuthService.requestPasswordReset', () => {
       signAsync: jest.fn(async () => 'tok'),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(
-      userSvc as any,
-      userRepo,
-      sessionRepo,
-      jwt,
-      'access',
-      'refresh',
-      '15m',
-      '30d',
-      repoStub<RoleMembership>([]),
-      mailer,
-      'http://test.local',
-    );
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
     return { sut, userSvc, userRepo, mailer };
   }
 
@@ -532,9 +476,7 @@ describe('AuthService.requestPasswordReset', () => {
     const [params] = mailer.send.mock.calls[0];
     expect(params.to).toBe('a@b');
     expect(params.subject).toContain('Reset');
-    expect(params.body).toMatch(
-      /http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/,
-    );
+    expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
     expect(params.body).toContain('expires in 1 hour');
   });
 });
@@ -543,9 +485,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(
-      async (plain: string, hash: string) => hash === `bc(${plain})`,
-    );
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
     fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
   });
 
@@ -557,19 +497,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
       signAsync: jest.fn(async () => 'tok'),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(
-      userSvc as any,
-      userRepo,
-      sessionRepo,
-      jwt,
-      'access',
-      'refresh',
-      '15m',
-      '30d',
-      repoStub<RoleMembership>([]),
-      mailer,
-      'http://test.local',
-    );
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
@@ -587,16 +515,12 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
 
   it('rejects empty token', async () => {
     const { sut } = build();
-    await expect(
-      sut.confirmPasswordReset({ token: '', newPassword: 'newpass12' }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.confirmPasswordReset({ token: '', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects token without a dot separator', async () => {
     const { sut } = build();
-    await expect(
-      sut.confirmPasswordReset({ token: 'abcdef', newPassword: 'newpass12' }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.confirmPasswordReset({ token: 'abcdef', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects when the userId in the token does not resolve', async () => {
@@ -668,9 +592,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(
-      async (plain: string, hash: string) => hash === `bc(${plain})`,
-    );
+    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
     fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
   });
 
@@ -682,19 +604,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
       signAsync: jest.fn(async () => 'tok'),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(
-      userSvc as any,
-      userRepo,
-      sessionRepo,
-      jwt,
-      'access',
-      'refresh',
-      '15m',
-      '30d',
-      repoStub<RoleMembership>([]),
-      mailer,
-      'http://test.local',
-    );
+    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
@@ -716,10 +626,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     });
 
     // bcrypt.compare called once with the plaintext UUID and the stored hash
-    expect(fakeBcrypt.compare).toHaveBeenCalledWith(
-      'real-uuid',
-      'bc(real-uuid)',
-    );
+    expect(fakeBcrypt.compare).toHaveBeenCalledWith('real-uuid', 'bc(real-uuid)');
     // bcrypt.hash called once for the new password with the standard rounds
     expect(fakeBcrypt.hash).toHaveBeenCalledWith('brand-new-pass', 10);
 
@@ -734,10 +641,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
 
     // all refresh sessions for this user are deleted
     expect(sessionRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
-    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith(
-      '"userId" = :userId',
-      { userId: 'u1' },
-    );
+    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalledTimes(1);
   });
 });
@@ -783,10 +687,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
       preferredTheme: 'dark',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith(
-      { userId: 'u1' },
-      { name: 'A2', preferredTheme: 'dark' },
-    );
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', preferredTheme: 'dark' });
     expect(out.name).toBe('A2');
     expect(out.preferredTheme).toBe('dark');
   });
@@ -815,9 +716,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
       find: jest.fn(async () => memberships),
     };
     // The service uses an injected membershipReadRepo; override below for assertion clarity.
-    jest
-      .spyOn(sut as any, 'loadMembershipsForProfile')
-      .mockResolvedValue(memberships);
+    jest.spyOn(sut as any, 'loadMembershipsForProfile').mockResolvedValue(memberships);
 
     const out = await sut.getProfile('u1');
 
@@ -830,14 +729,10 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   it('getUserAccess returns the userPermissions shape', async () => {
     const { sut, userSvc } = build();
     userSvc.user = u;
-    (userSvc as any).computeUserPermissions = jest.fn(async () => [
-      { organizationId: 'org-A', permissions: ['FLOW_READ'] },
-    ]);
+    (userSvc as any).computeUserPermissions = jest.fn(async () => [{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]);
 
     const out = await sut.getUserAccess('u1');
 
-    expect(out.userPermissions).toEqual([
-      { organizationId: 'org-A', permissions: ['FLOW_READ'] },
-    ]);
+    expect(out.userPermissions).toEqual([{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]);
   });
 });

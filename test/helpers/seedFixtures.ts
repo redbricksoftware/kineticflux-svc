@@ -1,13 +1,4 @@
-import {
-  Flow,
-  type FlowGraph,
-  FlowRun,
-  FlowSecretBinding,
-  Organization,
-  RoleMembership,
-  RunPriorityTierENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph, FlowRun, FlowSecretBinding, Organization, RoleMembership, RunPriorityTierENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 
 export const EMPTY_FLOW_GRAPH: FlowGraph = {
@@ -21,10 +12,7 @@ export interface SeededFixture {
   flow: Flow;
 }
 
-export async function seedOrgAndFlow(
-  ds: DataSource,
-  opts: { tier?: RunPriorityTierENUM; flowGraph?: FlowGraph } = {},
-): Promise<SeededFixture> {
+export async function seedOrgAndFlow(ds: DataSource, opts: { tier?: RunPriorityTierENUM; flowGraph?: FlowGraph } = {}): Promise<SeededFixture> {
   const orgRepo: Repository<Organization> = ds.getRepository(Organization);
   const flowRepo: Repository<Flow> = ds.getRepository(Flow);
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -52,24 +40,13 @@ export async function seedOrgAndFlow(
   return { org, flow };
 }
 
-export async function deleteSeededOrg(
-  ds: DataSource,
-  organizationId: string,
-): Promise<void> {
+export async function deleteSeededOrg(ds: DataSource, organizationId: string): Promise<void> {
   // Delete in FK order: FlowSecretBindings → FlowRun → Flow → SecretRefs →
   // RoleMembership (via test user) → Organization. RoleMembership and User
   // are deleted in authBootstrap's afterEach; here we own the rest.
   // Bindings cascade-delete with Flow but we issue an explicit DELETE first
   // for clarity in case the DB FK is ever loosened.
-  await ds
-    .getRepository(FlowSecretBinding)
-    .createQueryBuilder()
-    .delete()
-    .where(
-      `flowId IN (SELECT "flowId" FROM "Flows" WHERE "organizationId" = :organizationId)`,
-      { organizationId },
-    )
-    .execute();
+  await ds.getRepository(FlowSecretBinding).createQueryBuilder().delete().where(`flowId IN (SELECT "flowId" FROM "Flows" WHERE "organizationId" = :organizationId)`, { organizationId }).execute();
   await ds.getRepository(FlowRun).delete({ organizationId });
   await ds.getRepository(Flow).delete({ organizationId });
   await ds.getRepository(SecretRef).delete({ organizationId });

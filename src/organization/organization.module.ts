@@ -1,11 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import {
-  Organization,
-  Role,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
+import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { MembershipController } from './controllers/membership.controller';
 import { OrganizationController } from './controllers/organization.controller';
@@ -15,11 +10,7 @@ import { OrganizationService } from './services/organization.service';
 const ENTITIES = [Organization, RoleMembership, Role, User];
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   providers: [OrganizationService, MembershipService],
   controllers: [OrganizationController, MembershipController],
 })

@@ -1,10 +1,4 @@
-import {
-  Controller,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
@@ -22,9 +16,7 @@ export class PermissionController {
   }
 
   @Get(':permissionId')
-  get(
-    @Param('permissionId', ParseUUIDPipe) permissionId: string,
-  ): Promise<Permission> {
+  get(@Param('permissionId', ParseUUIDPipe) permissionId: string): Promise<Permission> {
     return this.service.getPermission(permissionId);
   }
 }

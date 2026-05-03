@@ -2,20 +2,12 @@ import { Test } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import {
-  ComponentAIMetadataSourceENUM,
-  ComponentCategoryENUM,
-  ComponentKindENUM,
-  type ComponentManifestDTO,
-} from '@kineticflux/shared-dto';
+import { ComponentAIMetadataSourceENUM, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
 import { ComponentAIMetadataService } from './component-ai-metadata.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  COMPONENT_AI_METADATA_UPSERTED,
-  COMPONENT_AI_METADATA_REMOVED,
-} from '../events/component-ai-metadata.events';
+import { COMPONENT_AI_METADATA_UPSERTED, COMPONENT_AI_METADATA_REMOVED } from '../events/component-ai-metadata.events';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -42,10 +34,7 @@ describe('ComponentAIMetadataService', () => {
   let readRepo: jest.Mocked<Repository<ComponentAIMetadata>>;
   let events: jest.Mocked<KFEventEmitterV2>;
 
-  const manifests: ComponentManifestDTO[] = [
-    makeManifest('test.with_default', { displayName: 'With Default', aiSummary: 'manifest-default-summary' }),
-    makeManifest('test.without_default', { displayName: 'Without Default' }),
-  ];
+  const manifests: ComponentManifestDTO[] = [makeManifest('test.with_default', { displayName: 'With Default', aiSummary: 'manifest-default-summary' }), makeManifest('test.without_default', { displayName: 'Without Default' })];
 
   beforeEach(async () => {
     repo = { save: jest.fn(), delete: jest.fn() } as unknown as jest.Mocked<Repository<ComponentAIMetadata>>;
@@ -94,10 +83,7 @@ describe('ComponentAIMetadataService', () => {
     });
 
     it('sorts non-orphans alphabetically by displayName, orphans last alphabetically by componentId', async () => {
-      readRepo.find.mockResolvedValue([
-        { componentId: 'zzz.orphan_b', aiSummary: null, aiSystemPromptNotes: null } as ComponentAIMetadata,
-        { componentId: 'aaa.orphan_a', aiSummary: null, aiSystemPromptNotes: null } as ComponentAIMetadata,
-      ]);
+      readRepo.find.mockResolvedValue([{ componentId: 'zzz.orphan_b', aiSummary: null, aiSystemPromptNotes: null } as ComponentAIMetadata, { componentId: 'aaa.orphan_a', aiSummary: null, aiSystemPromptNotes: null } as ComponentAIMetadata]);
       const rows = await service.list();
       const ids = rows.map((r) => r.componentId);
       expect(ids).toEqual(['test.with_default', 'test.without_default', 'aaa.orphan_a', 'zzz.orphan_b']);

@@ -1,11 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import {
-  CATEGORY_CREATED,
-  CATEGORY_DELETED,
-  CATEGORY_UPDATED,
-  type CategoryMutationPayload,
-} from '../events/category.events';
+import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED, type CategoryMutationPayload } from '../events/category.events';
 
 /**
  * Stub event controller for category mutations.

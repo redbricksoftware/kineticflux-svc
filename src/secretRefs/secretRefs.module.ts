@@ -1,35 +1,20 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import {
-  FlowSecretBinding,
-  SecretAccessLog,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { FlowSecretBinding, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { SecretRefController } from './controllers/secretRef.controller';
 import { SecretRefService } from './services/secretRef.service';
 import { VaultClient } from './services/vault.client';
-import {
-  AppRoleTokenProvider,
-  StaticTokenProvider,
-  type VaultTokenProvider,
-} from './services/vaultTokenProvider';
+import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider';
 import { SecretAccessLogService } from './services/secretAccessLog.service';
-import {
-  SecretAccessLogPruneSchedule,
-  SECRET_AUDIT_RETENTION_DAYS_TOKEN,
-} from './services/secretAccessLogPrune.schedule';
+import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule';
 
 const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog]),
-    TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog], 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog]), TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog], 'read')],
   controllers: [SecretRefController],
   providers: [
     {
@@ -61,11 +46,7 @@ const VAULT_BASE_URL = 'VAULT_BASE_URL';
     SecretAccessLogPruneSchedule,
     {
       provide: VaultClient,
-      useFactory: (
-        baseUrl: string,
-        tokenProvider: VaultTokenProvider,
-        accessLog: SecretAccessLogService,
-      ) =>
+      useFactory: (baseUrl: string, tokenProvider: VaultTokenProvider, accessLog: SecretAccessLogService) =>
         new VaultClient({
           baseUrl,
           tokenProvider,

@@ -66,9 +66,7 @@ export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
     }
   }
 
-  const membershipOrgIds = Array.from(permsByOrg.keys()).filter(
-    (k): k is string => k !== null,
-  );
+  const membershipOrgIds = Array.from(permsByOrg.keys()).filter((k): k is string => k !== null);
 
   return {
     userId,

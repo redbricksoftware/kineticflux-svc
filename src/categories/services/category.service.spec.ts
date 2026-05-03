@@ -4,11 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
 import { Category } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  CATEGORY_CREATED,
-  CATEGORY_DELETED,
-  CATEGORY_UPDATED,
-} from '../events/category.events';
+import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../events/category.events';
 import { CategoryService } from './category.service';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
@@ -25,7 +21,7 @@ function makeCategory(overrides: Partial<Category> = {}): Category {
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
-  } as Category;
+  };
 }
 
 function makeQueryFailedError(message: string): QueryFailedError {
@@ -58,12 +54,7 @@ describe('CategoryService', () => {
     } as unknown as jest.Mocked<KFEventEmitterV2>;
 
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        CategoryService,
-        { provide: getRepositoryToken(Category), useValue: repo },
-        { provide: getRepositoryToken(Category, 'read'), useValue: readRepo },
-        { provide: KFEventEmitterV2, useValue: events },
-      ],
+      providers: [CategoryService, { provide: getRepositoryToken(Category), useValue: repo }, { provide: getRepositoryToken(Category, 'read'), useValue: readRepo }, { provide: KFEventEmitterV2, useValue: events }],
     }).compile();
 
     service = moduleRef.get(CategoryService);
@@ -104,13 +95,9 @@ describe('CategoryService', () => {
     it('throws ConflictException on uq_category_name_lower violation', async () => {
       const dto = { name: 'Automation', icon: 'zap', color: 'BLUE' as const };
       repo.create.mockReturnValue(makeCategory());
-      repo.save.mockRejectedValue(
-        makeQueryFailedError('duplicate key value violates unique constraint "uq_category_name_lower"'),
-      );
+      repo.save.mockRejectedValue(makeQueryFailedError('duplicate key value violates unique constraint "uq_category_name_lower"'));
 
-      await expect(service.create(dto, ACTOR_ID)).rejects.toThrow(
-        new ConflictException('A category with that name already exists'),
-      );
+      await expect(service.create(dto, ACTOR_ID)).rejects.toThrow(new ConflictException('A category with that name already exists'));
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });
@@ -145,13 +132,9 @@ describe('CategoryService', () => {
 
     it('throws ConflictException on uq_category_name_lower violation during update', async () => {
       repo.findOne.mockResolvedValue(makeCategory());
-      repo.save.mockRejectedValue(
-        makeQueryFailedError('duplicate key value violates unique constraint "uq_category_name_lower"'),
-      );
+      repo.save.mockRejectedValue(makeQueryFailedError('duplicate key value violates unique constraint "uq_category_name_lower"'));
 
-      await expect(service.update(CAT_ID, { name: 'Clash' }, ACTOR_ID)).rejects.toThrow(
-        new ConflictException('A category with that name already exists'),
-      );
+      await expect(service.update(CAT_ID, { name: 'Clash' }, ACTOR_ID)).rejects.toThrow(new ConflictException('A category with that name already exists'));
     });
   });
 

@@ -1,11 +1,7 @@
 import type { BlankedFieldDTO, FlowNode } from '@kineticflux/shared-dto';
 
 function isPasswordField(cfg: unknown): boolean {
-  return (
-    !!cfg &&
-    typeof cfg === 'object' &&
-    (cfg as { password?: boolean }).password === true
-  );
+  return !!cfg && typeof cfg === 'object' && (cfg as { password?: boolean }).password === true;
 }
 
 /**
@@ -16,13 +12,8 @@ function isPasswordField(cfg: unknown): boolean {
  *
  * Pure / non-mutating on the input.
  */
-export function applyBlanking(
-  nodes: FlowNode[],
-  blankedFields: BlankedFieldDTO[],
-): FlowNode[] {
-  const blankSet = new Set(
-    blankedFields.map((bf) => `${bf.nodeId} ${bf.fieldName}`),
-  );
+export function applyBlanking(nodes: FlowNode[], blankedFields: BlankedFieldDTO[]): FlowNode[] {
+  const blankSet = new Set(blankedFields.map((bf) => `${bf.nodeId} ${bf.fieldName}`));
   return nodes.map((node) => {
     const data = (
       node as unknown as {

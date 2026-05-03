@@ -18,10 +18,7 @@ const extractFromBody = (req: Request): string | null => {
 };
 
 @Injectable()
-export class RefreshTokenStrategy extends PassportStrategy(
-  Strategy,
-  'jwt-refresh',
-) {
+export class RefreshTokenStrategy extends PassportStrategy(Strategy, 'jwt-refresh') {
   constructor(@Inject(REFRESH_TOKEN_SECRET_INJECT) secret: string) {
     super({
       jwtFromRequest: extractFromBody,
@@ -31,10 +28,7 @@ export class RefreshTokenStrategy extends PassportStrategy(
     });
   }
 
-  async validate(
-    req: Request,
-    payload: RefreshTokenPayload,
-  ): Promise<{ payload: RefreshTokenPayload; rawToken: string }> {
+  async validate(req: Request, payload: RefreshTokenPayload): Promise<{ payload: RefreshTokenPayload; rawToken: string }> {
     const rawToken = extractFromBody(req) ?? '';
     return { payload, rawToken };
   }

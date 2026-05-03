@@ -1,12 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import {
-  FlowRun,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RunsEnqueueService } from './runsEnqueue.service';
 import { RunsRerunService } from './runsRerun.service';
@@ -77,12 +72,7 @@ describe('RunsRerunService', () => {
     runsReadRepo.findOne.mockResolvedValueOnce(original);
     enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new2' });
 
-    await service.rerun(
-      'org-1',
-      'fr-orig',
-      { inputs: { override: true } },
-      'user-7',
-    );
+    await service.rerun('org-1', 'fr-orig', { inputs: { override: true } }, 'user-7');
 
     expect(enqueue.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -96,9 +86,7 @@ describe('RunsRerunService', () => {
 
   it('throws NotFoundException when original run is in a different org', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(null);
-    await expect(service.rerun('org-2', 'fr-orig', {})).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(service.rerun('org-2', 'fr-orig', {})).rejects.toThrow(NotFoundException);
     expect(enqueue.enqueue).not.toHaveBeenCalled();
   });
 });

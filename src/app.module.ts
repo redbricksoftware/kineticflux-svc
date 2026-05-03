@@ -3,22 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import {
-  Category,
-  Flow,
-  FlowRun,
-  FlowSecretBinding,
-  Organization,
-  Permission,
-  RefreshTokenSession,
-  Role,
-  RoleMembership,
-  RolePermission,
-  SecretAccessLog,
-  SecretRef,
-  Template,
-  User,
-} from '@kineticflux/shared-dto';
+import { Category, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -34,23 +19,7 @@ import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { TemplatesModule } from './templates/templates.module';
 import { runLevel } from './shared/config/runLevel';
 
-const ENTITIES = [
-  Category,
-  ComponentAIMetadata,
-  Flow,
-  FlowRun,
-  FlowSecretBinding,
-  Organization,
-  Permission,
-  RefreshTokenSession,
-  Role,
-  RoleMembership,
-  RolePermission,
-  SecretAccessLog,
-  SecretRef,
-  Template,
-  User,
-];
+const ENTITIES = [Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User];
 
 @Module({
   imports: [
@@ -91,11 +60,7 @@ const ENTITIES = [
         },
       }),
     }),
-    BullModule.registerQueue(
-      { name: 'runs-default' },
-      { name: 'runs-high' },
-      { name: 'runs-low' },
-    ),
+    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
     AuthModule,
     CategoriesModule,
     ComponentAIMetadataModule,

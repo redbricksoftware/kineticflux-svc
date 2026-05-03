@@ -1,34 +1,19 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  FlowRun,
-  PermissionENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { Redis } from 'ioredis';
 import { AppModule } from '../../src/app.module';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
-import { RunEventsModule } from '../../src/runEvents/runEvents.module';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-} from '../helpers/authBootstrap';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
 
 /**
  * Helper to seed a FlowRun row for testing. Returns the created flowRunId.
  */
-async function seedFlowRun(
-  ds: DataSource,
-  orgId: string,
-  flowId: string,
-  snapshot: FlowRun['flowSnapshot'],
-): Promise<FlowRun> {
+async function seedFlowRun(ds: DataSource, orgId: string, flowId: string, snapshot: FlowRun['flowSnapshot']): Promise<FlowRun> {
   const repo = ds.getRepository(FlowRun);
   return repo.save(
     repo.create({
@@ -58,9 +43,7 @@ describe('RunEvents endpoints (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({ transform: true, whitelist: true }),
-    );
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
     await app.init();
 
     jwt = app.get(JwtService);
@@ -79,9 +62,7 @@ describe('RunEvents endpoints (e2e)', () => {
 
   describe('GET /organizations/:orgId/runs/:flowRunId/events', () => {
     it('returns 401 without auth', async () => {
-      await request(app.getHttpServer())
-        .get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/events')
-        .expect(401);
+      await request(app.getHttpServer()).get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/events').expect(401);
     });
 
     it('returns 403 with auth but no FLOW_READ permission', async () => {
@@ -91,10 +72,7 @@ describe('RunEvents endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []);
 
       try {
-        await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/events`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(403);
+        await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -110,10 +88,7 @@ describe('RunEvents endpoints (e2e)', () => {
 
       try {
         // Try to access orgB's run using orgA's token
-        await request(app.getHttpServer())
-          .get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/events`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(403);
+        await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
         await deleteSeededOrg(ds, orgB.organizationId);
@@ -146,7 +121,9 @@ describe('RunEvents endpoints (e2e)', () => {
           .buffer(true)
           .parse((res, callback) => {
             let data = '';
-            res.on('data', (chunk: Buffer) => { data += chunk.toString(); });
+            res.on('data', (chunk: Buffer) => {
+              data += chunk.toString();
+            });
             res.on('end', () => callback(null, data));
           })
           .expect(200);
@@ -173,9 +150,7 @@ describe('RunEvents endpoints (e2e)', () => {
 
   describe('POST /organizations/:orgId/runs/:flowRunId/cancel', () => {
     it('returns 401 without auth', async () => {
-      await request(app.getHttpServer())
-        .post('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/cancel')
-        .expect(401);
+      await request(app.getHttpServer()).post('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/cancel').expect(401);
     });
 
     it('returns 403 with auth but no FLOW_EXECUTE permission', async () => {
@@ -185,10 +160,7 @@ describe('RunEvents endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
       try {
-        await request(app.getHttpServer())
-          .post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(403);
+        await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -203,12 +175,10 @@ describe('RunEvents endpoints (e2e)', () => {
       // Subscribe to the cancel channel to verify publish
       const subscriber = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
       const cancelChannel = `run:${run.flowRunId}:cancel`;
-      let received = false;
       const messagePromise = new Promise<void>((resolve) => {
         subscriber.subscribe(cancelChannel, () => {
           subscriber.on('message', (channel) => {
             if (channel === cancelChannel) {
-              received = true;
               resolve();
             }
           });
@@ -216,16 +186,10 @@ describe('RunEvents endpoints (e2e)', () => {
       });
 
       try {
-        await request(app.getHttpServer())
-          .post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(202);
+        await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
 
         // Wait up to 2s for the pub/sub message to be received
-        await Promise.race([
-          messagePromise,
-          new Promise<void>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
-        ]).catch(() => {
+        await Promise.race([messagePromise, new Promise<void>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000))]).catch(() => {
           // If pub/sub didn't fire in time, the publish still happened
           // (no subscriber may have been ready) - check received flag
         });
@@ -248,10 +212,7 @@ describe('RunEvents endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
       try {
-        await request(app.getHttpServer())
-          .post(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/cancel`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(403);
+        await request(app.getHttpServer()).post(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
         await deleteSeededOrg(ds, orgB.organizationId);

@@ -1,13 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { FlowRun, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
@@ -31,31 +22,20 @@ export class RunsController {
 
   @Post(':flowRunId/rerun')
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
-  async rerunRun(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Body() body: RerunRunRequestDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<{ flowRunId: string }> {
+  async rerunRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: RerunRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run = await this.rerun.rerun(orgId, flowRunId, body, user?.sub);
     return { flowRunId: run.flowRunId };
   }
 
   @Get(':flowRunId')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  get(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-  ): Promise<FlowRun> {
+  get(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRun> {
     return this.query.get(orgId, flowRunId);
   }
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  list(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query() q: ListRunsQueryDTO,
-  ): Promise<FlowRun[]> {
+  list(@Param('orgId', ParseUUIDPipe) orgId: string, @Query() q: ListRunsQueryDTO): Promise<FlowRun[]> {
     return this.query.list(orgId, q);
   }
 }

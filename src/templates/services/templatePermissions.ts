@@ -1,9 +1,4 @@
-import {
-  PermissionENUM,
-  RoleENUM,
-  type Template,
-  TemplateScopeENUM,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, RoleENUM, type Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
 
 export interface TemplateEditCaller {
   userId: string;
@@ -14,10 +9,7 @@ export interface TemplateEditCaller {
 
 const ORG_EDIT_ROLES: RoleENUM[] = [RoleENUM.ADMIN, RoleENUM.OWNER];
 
-export function canEditTemplate(
-  caller: TemplateEditCaller,
-  template: Template,
-): boolean {
+export function canEditTemplate(caller: TemplateEditCaller, template: Template): boolean {
   if (caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN)) return true;
   if (template.scope === TemplateScopeENUM.PLATFORM) return false;
   if (template.organizationId == null) return false;

@@ -1,11 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  Role,
-  RoleENUM,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
+import { Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
 
 @Injectable()
@@ -24,9 +19,7 @@ export class SuperAdminSeedService implements OnApplicationBootstrap {
       where: { roleENUM: RoleENUM.SUPER_ADMIN },
     });
     if (!superRole) {
-      this.logger.warn(
-        'SUPER_ADMIN role not seeded yet — skipping super-admin bootstrap.',
-      );
+      this.logger.warn('SUPER_ADMIN role not seeded yet — skipping super-admin bootstrap.');
       return;
     }
 
@@ -45,9 +38,7 @@ export class SuperAdminSeedService implements OnApplicationBootstrap {
     const email = process.env.SUPER_ADMIN_EMAIL;
     const passwordHash = process.env.SUPER_ADMIN_PASSWORD_HASH;
     if (!email || !passwordHash) {
-      this.logger.warn(
-        'SUPER_ADMIN_EMAIL and/or SUPER_ADMIN_PASSWORD_HASH not set — skipping super-admin bootstrap.',
-      );
+      this.logger.warn('SUPER_ADMIN_EMAIL and/or SUPER_ADMIN_PASSWORD_HASH not set — skipping super-admin bootstrap.');
       return;
     }
 

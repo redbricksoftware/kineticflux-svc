@@ -1,72 +1,35 @@
-import {
-  Permission,
-  Role,
-  RolePermission,
-} from '@kineticflux/shared-dto';
+import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RbacSeedService } from './rbacSeed.service';
 
-function buildRepoMock<T extends object>(
-  initialRows: T[] = [],
-): Repository<T> & { rows: T[] } {
+function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
   const rows = [...initialRows];
   return {
     rows,
     findOne: jest.fn(async (opts: { where: Partial<T> }) => {
-      const matches = (
-        row: Record<string, unknown>,
-        where: Record<string, unknown>,
-      ): boolean =>
+      const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
         Object.entries(where).every(([k, v]) => {
           const rv = row[k];
           if (v !== null && typeof v === 'object') {
             // Nested relation filter, e.g. { role: { roleId: ... } }.
-            return (
-              rv !== null &&
-              typeof rv === 'object' &&
-              matches(
-                rv as Record<string, unknown>,
-                v as Record<string, unknown>,
-              )
-            );
+            return rv !== null && typeof rv === 'object' && matches(rv as Record<string, unknown>, v as Record<string, unknown>);
           }
           return rv === v;
         });
-      return (
-        rows.find((r) =>
-          matches(
-            r as Record<string, unknown>,
-            opts.where as Record<string, unknown>,
-          ),
-        ) ?? null
-      );
+      return rows.find((r) => matches(r as Record<string, unknown>, opts.where as Record<string, unknown>)) ?? null;
     }),
     find: jest.fn(async () => [...rows]),
     create: jest.fn((dto: Partial<T>) => ({ ...dto }) as T),
     save: jest.fn(async (dto: T) => {
       // Assign a fake id if missing.
       const out = { ...dto } as Record<string, unknown>;
-      if (
-        !out.roleId &&
-        (dto as Record<string, unknown>).roleENUM !== undefined
-      )
-        out.roleId = `role-${rows.length}`;
-      if (
-        !out.permissionId &&
-        (dto as Record<string, unknown>).permissionENUM !== undefined
-      )
-        out.permissionId = `perm-${rows.length}`;
-      if (
-        !out.rolePermissionId &&
-        (dto as Record<string, unknown>).role !== undefined
-      )
-        out.rolePermissionId = `rp-${rows.length}`;
+      if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
+      if (!out.permissionId && (dto as Record<string, unknown>).permissionENUM !== undefined) out.permissionId = `perm-${rows.length}`;
+      if (!out.rolePermissionId && (dto as Record<string, unknown>).role !== undefined) out.rolePermissionId = `rp-${rows.length}`;
       // Backfill scalar FKs the seeder reads.
-      if ((out.role as Role | undefined)?.roleId)
-        out.roleId = (out.role as Role).roleId;
-      if ((out.permission as Permission | undefined)?.permissionId)
-        out.permissionId = (out.permission as Permission).permissionId;
+      if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
+      if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
       rows.push(out as T);
       return out as T;
     }),
@@ -90,16 +53,8 @@ async function seedAndGetGrants(): Promise<{
 }
 
 /** Returns true when the grant matrix includes perm for role. */
-function hasGrant(
-  rpRows: RolePermission[],
-  roleEnum: RoleENUM,
-  permEnum: PermissionENUM,
-): boolean {
-  return rpRows.some(
-    (rp) =>
-      rp.role?.roleENUM === roleEnum &&
-      rp.permission?.permissionENUM === permEnum,
-  );
+function hasGrant(rpRows: RolePermission[], roleEnum: RoleENUM, permEnum: PermissionENUM): boolean {
+  return rpRows.some((rp) => rp.role?.roleENUM === roleEnum && rp.permission?.permissionENUM === permEnum);
 }
 
 // v1 simplification: only PLATFORM_ADMIN holds the 5 template/category write permissions.
@@ -109,76 +64,34 @@ function hasGrant(
 describe('template + category grants', () => {
   it('grants TEMPLATE_CREATE_ORG only to PLATFORM_ADMIN (not MEMBER/ADMIN/OWNER) in v1', async () => {
     const { rpRows } = await seedAndGetGrants();
-    expect(
-      hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_ORG),
-    ).toBe(true);
-    for (const role of [
-      RoleENUM.MEMBER,
-      RoleENUM.ADMIN,
-      RoleENUM.OWNER,
-    ]) {
-      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(
-        false,
-      );
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(true);
+    for (const role of [RoleENUM.MEMBER, RoleENUM.ADMIN, RoleENUM.OWNER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(false);
     }
   });
 
   it('does NOT grant TEMPLATE_CREATE_ORG to VIEWER or OPERATOR', async () => {
     const { rpRows } = await seedAndGetGrants();
     for (const role of [RoleENUM.VIEWER, RoleENUM.OPERATOR]) {
-      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(
-        false,
-      );
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(false);
     }
   });
 
   it('grants TEMPLATE_CREATE_PLATFORM only to PLATFORM_ADMIN (and SUPER_ADMIN via wildcard)', async () => {
     const { rpRows } = await seedAndGetGrants();
-    expect(
-      hasGrant(
-        rpRows,
-        RoleENUM.PLATFORM_ADMIN,
-        PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-      ),
-    ).toBe(true);
-    expect(
-      hasGrant(
-        rpRows,
-        RoleENUM.SUPER_ADMIN,
-        PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-      ),
-    ).toBe(true);
-    for (const role of [
-      RoleENUM.VIEWER,
-      RoleENUM.MEMBER,
-      RoleENUM.OPERATOR,
-      RoleENUM.ADMIN,
-      RoleENUM.OWNER,
-    ]) {
-      expect(
-        hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_PLATFORM),
-      ).toBe(false);
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM)).toBe(true);
+    for (const role of [RoleENUM.VIEWER, RoleENUM.MEMBER, RoleENUM.OPERATOR, RoleENUM.ADMIN, RoleENUM.OWNER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_PLATFORM)).toBe(false);
     }
   });
 
   it('grants CATEGORY_MANAGE only to PLATFORM_ADMIN (and SUPER_ADMIN via wildcard)', async () => {
     const { rpRows } = await seedAndGetGrants();
-    expect(
-      hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.CATEGORY_MANAGE),
-    ).toBe(true);
-    expect(
-      hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.CATEGORY_MANAGE),
-    ).toBe(true);
-    for (const role of [
-      RoleENUM.VIEWER,
-      RoleENUM.MEMBER,
-      RoleENUM.OPERATOR,
-      RoleENUM.ADMIN,
-      RoleENUM.OWNER,
-    ]) {
-      expect(hasGrant(rpRows, role, PermissionENUM.CATEGORY_MANAGE)).toBe(
-        false,
-      );
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.CATEGORY_MANAGE)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.CATEGORY_MANAGE)).toBe(true);
+    for (const role of [RoleENUM.VIEWER, RoleENUM.MEMBER, RoleENUM.OPERATOR, RoleENUM.ADMIN, RoleENUM.OWNER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.CATEGORY_MANAGE)).toBe(false);
     }
   });
 
@@ -188,11 +101,7 @@ describe('template + category grants', () => {
     expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_EDIT)).toBe(true);
     expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_DELETE)).toBe(true);
     // Org-scoped roles do NOT hold template write permissions in v1
-    for (const role of [
-      RoleENUM.MEMBER,
-      RoleENUM.ADMIN,
-      RoleENUM.OWNER,
-    ]) {
+    for (const role of [RoleENUM.MEMBER, RoleENUM.ADMIN, RoleENUM.OWNER]) {
       expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_EDIT)).toBe(false);
       expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_DELETE)).toBe(false);
     }

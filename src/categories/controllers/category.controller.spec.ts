@@ -1,11 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import {
-  Category,
-  CategoryRowDTO,
-  PermissionENUM,
-} from '@kineticflux/shared-dto';
+import { Category, CategoryRowDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { CategoryService } from '../services/category.service';
@@ -26,7 +22,7 @@ function makeCategory(overrides: Partial<Category> = {}): Category {
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
-  } as Category;
+  };
 }
 
 type AuthedRequest = ExpressRequest & { user: { sub: string } };
@@ -50,10 +46,7 @@ describe('CategoryController (write routes)', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CategoryController],
-      providers: [
-        { provide: CategoryService, useValue: service },
-        Reflector,
-      ],
+      providers: [{ provide: CategoryService, useValue: service }, Reflector],
     }).compile();
 
     controller = module.get(CategoryController);
@@ -93,13 +86,9 @@ describe('CategoryController (write routes)', () => {
     });
 
     it('propagates ConflictException from service', async () => {
-      service.create.mockRejectedValue(
-        new ConflictException('A category with that name already exists'),
-      );
+      service.create.mockRejectedValue(new ConflictException('A category with that name already exists'));
 
-      await expect(
-        controller.create({ name: 'X', icon: 'x', color: 'BLUE' }, makeAuthedReq()),
-      ).rejects.toThrow(ConflictException);
+      await expect(controller.create({ name: 'X', icon: 'x', color: 'BLUE' }, makeAuthedReq())).rejects.toThrow(ConflictException);
     });
   });
 

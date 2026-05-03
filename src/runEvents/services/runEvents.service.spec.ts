@@ -22,8 +22,12 @@ function makeRes(overrides: Record<string, jest.Mock> = {}) {
   return {
     writes,
     writableEnded: false,
-    write: jest.fn((chunk: string) => { writes.push(chunk); }),
-    end: jest.fn(function (this: { writableEnded: boolean }) { this.writableEnded = true; }),
+    write: jest.fn((chunk: string) => {
+      writes.push(chunk);
+    }),
+    end: jest.fn(function (this: { writableEnded: boolean }) {
+      this.writableEnded = true;
+    }),
     ...overrides,
   };
 }
@@ -38,11 +42,7 @@ describe('RunEventsService', () => {
     redis = makeRedis();
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        RunEventsService,
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo },
-        { provide: REDIS_TOKEN, useValue: redis },
-      ],
+      providers: [RunEventsService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo }, { provide: REDIS_TOKEN, useValue: redis }],
     }).compile();
 
     svc = module.get(RunEventsService);
@@ -88,18 +88,11 @@ describe('RunEventsService', () => {
       });
 
       // XREAD returns: [[streamKey, [[entryId, [field, value, ...]]]]]
-      redis.xread.mockResolvedValueOnce([
-        [
-          `run:${flowRunId}:events`,
-          [['1-1', ['event', runFinishedPayload]]],
-        ],
-      ]);
+      redis.xread.mockResolvedValueOnce([[`run:${flowRunId}:events`, [['1-1', ['event', runFinishedPayload]]]]]);
 
       await svc.pipeStream(flowRunId, undefined, res as never);
 
-      expect(res.write).toHaveBeenCalledWith(
-        `id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`,
-      );
+      expect(res.write).toHaveBeenCalledWith(`id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`);
       expect(res.end).toHaveBeenCalled();
     });
 
@@ -114,17 +107,12 @@ describe('RunEventsService', () => {
         ts: new Date().toISOString(),
         status: 'SUCCEEDED',
       });
-      redis.xread.mockResolvedValueOnce([
-        [`run:${flowRunId}:events`, [['6-0', ['event', payload]]]],
-      ]);
+      redis.xread.mockResolvedValueOnce([[`run:${flowRunId}:events`, [['6-0', ['event', payload]]]]]);
 
       await svc.pipeStream(flowRunId, lastEventId, res as never);
 
       // Verify the cursor passed to XREAD was lastEventId
-      expect(redis.xread).toHaveBeenCalledWith(
-        'BLOCK', '30000', 'COUNT', '50', 'STREAMS',
-        `run:${flowRunId}:events`, lastEventId,
-      );
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', `run:${flowRunId}:events`, lastEventId);
       expect(res.end).toHaveBeenCalled();
     });
 
@@ -132,10 +120,7 @@ describe('RunEventsService', () => {
       const flowRunId = 'run-pipe-3';
       const res = makeRes();
 
-      const events = [
-        JSON.stringify({ type: 'vertex-started', runId: flowRunId, vertexId: 'v1', ts: '' }),
-        JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' }),
-      ];
+      const events = [JSON.stringify({ type: 'vertex-started', runId: flowRunId, vertexId: 'v1', ts: '' }), JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })];
       redis.xread.mockResolvedValueOnce([
         [
           `run:${flowRunId}:events`,

@@ -14,29 +14,9 @@ import { VertexRunService } from './services/vertexRun.service';
 const ENTITIES = [Flow, FlowRun, Organization];
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BullModule.registerQueue(
-      { name: 'runs-default' },
-      { name: 'runs-high' },
-      { name: 'runs-low' },
-    ),
-  ],
-  providers: [
-    KFEventEmitterV2,
-    RunsEnqueueService,
-    RunsRerunService,
-    RunsQueryService,
-    VertexRunService,
-  ],
-  exports: [
-    RunsEnqueueService,
-    RunsRerunService,
-    RunsQueryService,
-    VertexRunService,
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
+  providers: [KFEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService],
+  exports: [RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService],
   controllers: [FlowExecutionController, RunsController],
 })
 export class RunsModule {}

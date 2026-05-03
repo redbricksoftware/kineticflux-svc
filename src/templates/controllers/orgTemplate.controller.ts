@@ -1,21 +1,6 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Req,
-  UseGuards,
-  Version,
-} from '@nestjs/common';
+import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards, Version } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import {
-  CreateTemplateDTO,
-  PermissionENUM,
-  TemplateDetailDTO,
-  TemplateScopeENUM,
-} from '@kineticflux/shared-dto';
+import { CreateTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -37,11 +22,7 @@ export class OrgTemplateController {
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_ORG)
   @Version('1')
   @Post()
-  async createOrg(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: CreateTemplateDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async createOrg(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     if (body.scope !== TemplateScopeENUM.ORG) {
       throw new BadRequestException('Body scope must be ORG for this route');
     }
@@ -49,9 +30,6 @@ export class OrgTemplateController {
       throw new BadRequestException('body.organizationId must match path :orgId');
     }
     const caller = buildTemplateCaller(req);
-    return (await this.service.create(
-      { ...body, scope: TemplateScopeENUM.ORG, organizationId: orgId },
-      caller,
-    )) as unknown as TemplateDetailDTO;
+    return (await this.service.create({ ...body, scope: TemplateScopeENUM.ORG, organizationId: orgId }, caller)) as unknown as TemplateDetailDTO;
   }
 }

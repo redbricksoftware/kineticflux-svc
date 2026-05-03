@@ -1,23 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  CreateOrganizationDTO,
-  Organization,
-  PermissionENUM,
-  UpdateOrganizationDTO,
-} from '@kineticflux/shared-dto';
+import { CreateOrganizationDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -53,10 +36,7 @@ export class OrganizationController {
   @Patch(':orgId')
   @UseGuards(PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.ORGANIZATION_UPDATE)
-  update(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() dto: UpdateOrganizationDTO,
-  ): Promise<Organization> {
+  update(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: UpdateOrganizationDTO): Promise<Organization> {
     return this.service.update(orgId, dto);
   }
 

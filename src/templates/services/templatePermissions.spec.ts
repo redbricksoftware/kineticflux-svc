@@ -1,25 +1,11 @@
-import {
-  PermissionENUM,
-  RoleENUM,
-  type Template,
-  TemplateScopeENUM,
-} from '@kineticflux/shared-dto';
-import {
-  canEditTemplate,
-  type TemplateEditCaller,
-} from './templatePermissions';
+import { PermissionENUM, RoleENUM, type Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
+import { canEditTemplate, type TemplateEditCaller } from './templatePermissions';
 
-function caller(opts: {
-  userId: string;
-  platformPermissions?: PermissionENUM[];
-  orgRoles?: Record<string, RoleENUM[]>;
-}): TemplateEditCaller {
+function caller(opts: { userId: string; platformPermissions?: PermissionENUM[]; orgRoles?: Record<string, RoleENUM[]> }): TemplateEditCaller {
   return {
     userId: opts.userId,
-    hasPlatformPermission: (p) =>
-      opts.platformPermissions?.includes(p) ?? false,
-    hasOrgRole: (orgId, roles) =>
-      (opts.orgRoles?.[orgId] ?? []).some((r) => roles.includes(r)),
+    hasPlatformPermission: (p) => opts.platformPermissions?.includes(p) ?? false,
+    hasOrgRole: (orgId, roles) => (opts.orgRoles?.[orgId] ?? []).some((r) => roles.includes(r)),
   };
 }
 

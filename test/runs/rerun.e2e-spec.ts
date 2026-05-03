@@ -1,20 +1,12 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  FlowRun,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-} from '../helpers/authBootstrap';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
 
 describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   let app: INestApplication;
@@ -26,9 +18,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({ transform: true, whitelist: true }),
-    );
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
@@ -59,13 +49,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer())
-        .post(
-          `/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`,
-        )
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .send({})
-        .expect(201);
+      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(201);
 
       const newId = res.body.flowRunId;
       expect(newId).not.toBe(parent.flowRunId);
@@ -103,9 +87,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
 
     try {
       const res = await request(app.getHttpServer())
-        .post(
-          `/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`,
-        )
+        .post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { v1: { value: 'new' } } })
         .expect(201);
@@ -141,13 +123,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
 
     try {
-      await request(app.getHttpServer())
-        .post(
-          `/organizations/${orgA.organizationId}/runs/${parentB.flowRunId}/rerun`,
-        )
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .send({})
-        .expect(404);
+      await request(app.getHttpServer()).post(`/organizations/${orgA.organizationId}/runs/${parentB.flowRunId}/rerun`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(404);
     } finally {
       await deleteBootstrappedUser(ds, bootstrapped);
       await deleteSeededOrg(ds, orgA.organizationId);

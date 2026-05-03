@@ -1,31 +1,9 @@
-import {
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  Category,
-  CreateTemplateDTO,
-  Flow,
-  PatchTemplateDTO,
-  PermissionENUM,
-  RoleENUM,
-  Template,
-  TemplateScopeENUM,
-  UpdateTemplateDTO,
-} from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  TEMPLATE_ARCHIVED,
-  TEMPLATE_CREATED,
-  TEMPLATE_DELETED,
-  TEMPLATE_UNARCHIVED,
-  TEMPLATE_UPDATED,
-} from '../events/template.events';
+import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { applyBlanking } from './templateBlanking';
 import { canEditTemplate } from './templatePermissions';
 
@@ -97,14 +75,11 @@ export class TemplateService {
       if (caller.membershipOrgIds.length === 0) {
         qb.andWhere('t.scope = :platformScope', { platformScope: TemplateScopeENUM.PLATFORM });
       } else {
-        qb.andWhere(
-          `(t.scope = :platformScope OR (t.scope = :orgScope AND t.organizationId IN (:...orgIds)))`,
-          {
-            platformScope: TemplateScopeENUM.PLATFORM,
-            orgScope: TemplateScopeENUM.ORG,
-            orgIds: caller.membershipOrgIds,
-          },
-        );
+        qb.andWhere(`(t.scope = :platformScope OR (t.scope = :orgScope AND t.organizationId IN (:...orgIds)))`, {
+          platformScope: TemplateScopeENUM.PLATFORM,
+          orgScope: TemplateScopeENUM.ORG,
+          orgIds: caller.membershipOrgIds,
+        });
       }
     }
 
@@ -163,9 +138,7 @@ export class TemplateService {
       // TEMPLATE_CREATE_ORG may be held as a platform-level permission (PLATFORM_ADMIN)
       // or as an org-scoped permission (MEMBER, ADMIN, OWNER). hasPlatformPermission only
       // checks the null-org entry; hasOrgRole checks the org-scoped entry via proxy perms.
-      const hasOrgCreatePerm =
-        caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_ORG) ||
-        caller.hasOrgRole(dto.organizationId, [RoleENUM.MEMBER, RoleENUM.ADMIN, RoleENUM.OWNER]);
+      const hasOrgCreatePerm = caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_ORG) || caller.hasOrgRole(dto.organizationId, [RoleENUM.MEMBER, RoleENUM.ADMIN, RoleENUM.OWNER]);
       if (!hasOrgCreatePerm) {
         throw new ForbiddenException('TEMPLATE_CREATE_ORG permission required');
       }
@@ -222,17 +195,12 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
 
     // Load source flow
-    const flow = await this._loadSourceFlow(
-      dto.sourceFlowId,
-      template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined,
-    );
+    const flow = await this._loadSourceFlow(dto.sourceFlowId, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined);
 
     const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
     const edges = flow.data.edges ?? [];
 
-    const categories = dto.categoryIds !== undefined
-      ? await this._validateAndLoadCategories(dto.categoryIds)
-      : template.categories;
+    const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
 
     template.name = dto.name;
     template.description = dto.description ?? null;
@@ -453,10 +421,7 @@ export class TemplateService {
   }
 
   private _rethrowIfNameCollision(err: unknown): void {
-    if (
-      err instanceof QueryFailedError &&
-      err.message.includes(UQ_NAME_SCOPE)
-    ) {
+    if (err instanceof QueryFailedError && err.message.includes(UQ_NAME_SCOPE)) {
       throw new ConflictException('Template name already exists in this scope');
     }
   }

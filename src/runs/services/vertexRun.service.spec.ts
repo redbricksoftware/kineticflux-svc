@@ -35,10 +35,7 @@ describe('VertexRunService', () => {
     flowReadRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [
-        VertexRunService,
-        { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
-      ],
+      providers: [VertexRunService, { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo }],
     }).compile();
 
     service = moduleRef.get(VertexRunService);
@@ -57,21 +54,13 @@ describe('VertexRunService', () => {
       data,
     } as Flow);
 
-    const out = await service.runVertex(
-      'org-1',
-      'flow-1',
-      'v1',
-      { value: 'hi' },
-      'user-3',
-    );
+    const out = await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
     expect(out).toEqual({ vertexId: 'v1', output: { value: 'hi' } });
   });
 
   it('throws NotFound when the flow is in a different org', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(null);
-    await expect(
-      service.runVertex('org-x', 'flow-1', 'v1', { value: 'hi' }),
-    ).rejects.toThrow(NotFoundException);
+    await expect(service.runVertex('org-x', 'flow-1', 'v1', { value: 'hi' })).rejects.toThrow(NotFoundException);
   });
 
   it('rejects vertex run with 409 FLOW_DISABLED when flow.isActive is false', async () => {
@@ -83,13 +72,9 @@ describe('VertexRunService', () => {
     } as unknown as Flow;
     flowReadRepo.findOne.mockResolvedValue(disabledFlow);
 
-    await expect(
-      service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }),
-    ).rejects.toThrow(ConflictException);
+    await expect(service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' })).rejects.toThrow(ConflictException);
 
-    await expect(
-      service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }),
-    ).rejects.toMatchObject({
+    await expect(service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' })).rejects.toMatchObject({
       response: { code: 'FLOW_DISABLED' },
       status: 409,
     });

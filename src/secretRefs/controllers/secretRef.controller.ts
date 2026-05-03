@@ -1,21 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  Req,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  CreateSecretRefDTO,
-  PermissionENUM,
-  SecretKindENUM,
-} from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -30,10 +15,7 @@ export class SecretRefController {
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async list(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Query('kind') kind?: SecretKindENUM,
-  ) {
+  async list(@Param('orgId', ParseUUIDPipe) organizationId: string, @Query('kind') kind?: SecretKindENUM) {
     const rows = await this.service.list(organizationId, kind);
     return rows.map((r) => ({
       secretRefId: r.secretRefId,
@@ -46,11 +28,7 @@ export class SecretRefController {
 
   @Post()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async create(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Body() body: Omit<CreateSecretRefDTO, 'organizationId'>,
-    @Req() req: Request,
-  ) {
+  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: Omit<CreateSecretRefDTO, 'organizationId'>, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     const created = await this.service.create({ ...body, organizationId }, userId, req.ip);
     return {
@@ -64,11 +42,7 @@ export class SecretRefController {
 
   @Delete(':secretRefId')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async remove(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
-    @Req() req: Request,
-  ) {
+  async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.service.softDelete(organizationId, secretRefId, userId, req.ip);
   }

@@ -1,13 +1,5 @@
 import { EntityManager, FindOperator } from 'typeorm';
-import {
-  COMPONENT_NODE_TYPE,
-  ComponentCategoryENUM,
-  ComponentKindENUM,
-  type ComponentManifestDTO,
-  FlowGraph,
-  InputTypeENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, InputTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -15,14 +7,9 @@ const OTHER_ORG = '22222222-2222-2222-2222-222222222222';
 
 const buildEntityManager = (refs: Partial<SecretRef>[]): EntityManager =>
   ({
-    find: async (
-      _entity: unknown,
-      opts: { where: { secretRefId: FindOperator<string[]> } },
-    ) => {
+    find: async (_entity: unknown, opts: { where: { secretRefId: FindOperator<string[]> } }) => {
       const ids: string[] = opts.where.secretRefId.value;
-      return refs.filter(
-        (r) => r.secretRefId !== undefined && ids.includes(r.secretRefId),
-      );
+      return refs.filter((r) => r.secretRefId !== undefined && ids.includes(r.secretRefId));
     },
   }) as unknown as EntityManager;
 
@@ -68,11 +55,7 @@ const PRODUCER: ComponentManifestDTO = {
 };
 const MANIFESTS = [FULL_MANIFEST, PRODUCER];
 
-const node = (
-  id: string,
-  componentId: string,
-  data: Record<string, unknown> = {},
-): FlowGraph['nodes'][number] => ({
+const node = (id: string, componentId: string, data: Record<string, unknown> = {}): FlowGraph['nodes'][number] => ({
   id,
   type: COMPONENT_NODE_TYPE,
   position: { x: 0, y: 0 },
@@ -155,18 +138,20 @@ describe('FlowGraphValidator — per-node component validation', () => {
     g.nodes = [node('x', 'nope.gone')];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'UNKNOWN_COMPONENT_ID', nodeId: 'x', componentId: 'nope.gone',
+      code: 'UNKNOWN_COMPONENT_ID',
+      nodeId: 'x',
+      componentId: 'nope.gone',
     });
   });
 
   it('rejects a node whose type is not COMPONENT_NODE_TYPE', async () => {
     const g = emptyGraph();
-    g.nodes = [
-      { id: 'l', type: 'httpRequest', position: { x: 0, y: 0 }, data: {} },
-    ];
+    g.nodes = [{ id: 'l', type: 'httpRequest', position: { x: 0, y: 0 }, data: {} }];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'UNKNOWN_COMPONENT_ID', nodeId: 'l', componentId: '<missing>',
+      code: 'UNKNOWN_COMPONENT_ID',
+      nodeId: 'l',
+      componentId: '<missing>',
     });
   });
 
@@ -218,8 +203,11 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     g.nodes = [node('n', 'test.full', withReq({ dd: 'nope' }))];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'INVALID_ENUM_VALUE', nodeId: 'n', inputName: 'dd',
-      value: 'nope', allowed: ['a', 'b'],
+      code: 'INVALID_ENUM_VALUE',
+      nodeId: 'n',
+      inputName: 'dd',
+      value: 'nope',
+      allowed: ['a', 'b'],
     });
   });
 
@@ -227,9 +215,13 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full', withReq({ tb: 'nope' }))];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual(expect.objectContaining({
-      code: 'INVALID_ENUM_VALUE', inputName: 'tb', value: 'nope',
-    }));
+    expect(errs).toContainEqual(
+      expect.objectContaining({
+        code: 'INVALID_ENUM_VALUE',
+        inputName: 'tb',
+        value: 'nope',
+      }),
+    );
   });
 
   it('MULTISELECT one bad value -> INVALID_ENUM_VALUE per offender', async () => {
@@ -293,7 +285,11 @@ describe('FlowGraphValidator — per-input-type validation', () => {
 
   it('does not emit a type error for a missing required input (only MISSING_REQUIRED_INPUT)', async () => {
     const g = emptyGraph();
-    g.nodes = [node('n', 'test.full', { /* sReq missing */ })];
+    g.nodes = [
+      node('n', 'test.full', {
+        /* sReq missing */
+      }),
+    ];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     const sReqErrors = errs.filter((e) => 'inputName' in e && e.inputName === 'sReq');
     expect(sReqErrors).toHaveLength(1);
@@ -314,7 +310,9 @@ describe('FlowGraphValidator — edges (component-only)', () => {
 
   it('rejects mismatched handleType -> HANDLE_TYPE_MISMATCH', async () => {
     const otherProducer: ComponentManifestDTO = {
-      ...PRODUCER, componentId: 'test.other_producer', name: 'other_producer',
+      ...PRODUCER,
+      componentId: 'test.other_producer',
+      name: 'other_producer',
       outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'Y' }],
     };
     const v2 = new FlowGraphValidator([...MANIFESTS, otherProducer]);
@@ -323,7 +321,10 @@ describe('FlowGraphValidator — edges (component-only)', () => {
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'hand' }];
     const errs = await v2.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'HANDLE_TYPE_MISMATCH', edgeId: 'e', sourceHandleType: 'Y', targetAccepts: ['X'],
+      code: 'HANDLE_TYPE_MISMATCH',
+      edgeId: 'e',
+      sourceHandleType: 'Y',
+      targetAccepts: ['X'],
     });
   });
 
@@ -333,7 +334,10 @@ describe('FlowGraphValidator — edges (component-only)', () => {
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'nope', targetHandle: 'hand' }];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'UNKNOWN_OUTPUT_HANDLE', edgeId: 'e', sourceNodeId: 'p', sourceHandle: 'nope',
+      code: 'UNKNOWN_OUTPUT_HANDLE',
+      edgeId: 'e',
+      sourceNodeId: 'p',
+      sourceHandle: 'nope',
     });
   });
 
@@ -343,7 +347,10 @@ describe('FlowGraphValidator — edges (component-only)', () => {
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'nope' }];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'UNKNOWN_INPUT_HANDLE', edgeId: 'e', targetNodeId: 'c', targetHandle: 'nope',
+      code: 'UNKNOWN_INPUT_HANDLE',
+      edgeId: 'e',
+      targetNodeId: 'c',
+      targetHandle: 'nope',
     });
   });
 
@@ -353,7 +360,10 @@ describe('FlowGraphValidator — edges (component-only)', () => {
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'INPUT_NOT_HANDLE', edgeId: 'e', targetNodeId: 'c', targetHandle: 'sReq',
+      code: 'INPUT_NOT_HANDLE',
+      edgeId: 'e',
+      targetNodeId: 'c',
+      targetHandle: 'sReq',
     });
   });
 });
@@ -364,9 +374,7 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
   it('valid SECRET ref -> no error', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' })];
-    const errs = await v.validate(g, ORG, buildEntityManager([
-      { secretRefId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', organizationId: ORG, isActive: true, vaultPath: 'p' },
-    ]));
+    const errs = await v.validate(g, ORG, buildEntityManager([{ secretRefId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', organizationId: ORG, isActive: true, vaultPath: 'p' }]));
     expect(errs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
   });
 
@@ -375,7 +383,9 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' })];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'sec',
+      code: 'SECRET_REF_NOT_FOUND',
+      nodeId: 'n',
+      inputName: 'sec',
       secretRefId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
     });
   });
@@ -383,11 +393,11 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
   it('SECRET_REF_WRONG_ORG when ref belongs to another org', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' })];
-    const errs = await v.validate(g, ORG, buildEntityManager([
-      { secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', organizationId: OTHER_ORG, isActive: true, vaultPath: 'p' },
-    ]));
+    const errs = await v.validate(g, ORG, buildEntityManager([{ secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', organizationId: OTHER_ORG, isActive: true, vaultPath: 'p' }]));
     expect(errs).toContainEqual({
-      code: 'SECRET_REF_WRONG_ORG', nodeId: 'n', inputName: 'sec',
+      code: 'SECRET_REF_WRONG_ORG',
+      nodeId: 'n',
+      inputName: 'sec',
       secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
     });
   });
@@ -395,11 +405,11 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
   it('SECRET_REF_INACTIVE when ref is soft-deleted', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'cccccccc-cccc-cccc-cccc-cccccccccccc' })];
-    const errs = await v.validate(g, ORG, buildEntityManager([
-      { secretRefId: 'cccccccc-cccc-cccc-cccc-cccccccccccc', organizationId: ORG, isActive: false, vaultPath: 'p' },
-    ]));
+    const errs = await v.validate(g, ORG, buildEntityManager([{ secretRefId: 'cccccccc-cccc-cccc-cccc-cccccccccccc', organizationId: ORG, isActive: false, vaultPath: 'p' }]));
     expect(errs).toContainEqual({
-      code: 'SECRET_REF_INACTIVE', nodeId: 'n', inputName: 'sec',
+      code: 'SECRET_REF_INACTIVE',
+      nodeId: 'n',
+      inputName: 'sec',
       secretRefId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
     });
   });
@@ -409,7 +419,9 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sfile: 'dddddddd-dddd-dddd-dddd-dddddddddddd' })];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'sfile',
+      code: 'SECRET_REF_NOT_FOUND',
+      nodeId: 'n',
+      inputName: 'sfile',
       secretRefId: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
     });
   });

@@ -1,22 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  HttpCode,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  Req,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  CategoryRowDTO,
-  CreateCategoryDTO,
-  PermissionENUM,
-  UpdateCategoryDTO,
-} from '@kineticflux/shared-dto';
+import { CategoryRowDTO, CreateCategoryDTO, PermissionENUM, UpdateCategoryDTO } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -33,30 +17,20 @@ export class CategoryController {
 
   @Post()
   @RequirePermissions(PermissionENUM.CATEGORY_MANAGE)
-  async create(
-    @Body() body: CreateCategoryDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<CategoryRowDTO> {
+  async create(@Body() body: CreateCategoryDTO, @Req() req: AuthedRequest): Promise<CategoryRowDTO> {
     return (await this.service.create(body, req.user.sub)) as unknown as CategoryRowDTO;
   }
 
   @Patch(':categoryId')
   @RequirePermissions(PermissionENUM.CATEGORY_MANAGE)
-  async update(
-    @Param('categoryId', ParseUUIDPipe) categoryId: string,
-    @Body() body: UpdateCategoryDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<CategoryRowDTO> {
+  async update(@Param('categoryId', ParseUUIDPipe) categoryId: string, @Body() body: UpdateCategoryDTO, @Req() req: AuthedRequest): Promise<CategoryRowDTO> {
     return (await this.service.update(categoryId, body, req.user.sub)) as unknown as CategoryRowDTO;
   }
 
   @Delete(':categoryId')
   @HttpCode(204)
   @RequirePermissions(PermissionENUM.CATEGORY_MANAGE)
-  async delete(
-    @Param('categoryId', ParseUUIDPipe) categoryId: string,
-    @Req() req: AuthedRequest,
-  ): Promise<void> {
+  async delete(@Param('categoryId', ParseUUIDPipe) categoryId: string, @Req() req: AuthedRequest): Promise<void> {
     await this.service.delete(categoryId, req.user.sub);
   }
 }

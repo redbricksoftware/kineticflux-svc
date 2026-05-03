@@ -12,10 +12,7 @@ describe('@RequirePermissions', () => {
         /* noop */
       }
     }
-    const meta = reflector.get<PermissionENUM[]>(
-      PERMISSIONS_KEY,
-      C.prototype.handler,
-    );
+    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, C.prototype.handler);
     expect(meta).toEqual([PermissionENUM.FLOW_READ]);
   });
 
@@ -26,10 +23,7 @@ describe('@RequirePermissions', () => {
         /* noop */
       }
     }
-    const meta = reflector.get<PermissionENUM[]>(
-      PERMISSIONS_KEY,
-      C.prototype.handler,
-    );
+    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, C.prototype.handler);
     expect(meta).toEqual([PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]);
   });
 });

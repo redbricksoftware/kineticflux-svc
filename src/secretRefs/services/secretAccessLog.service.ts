@@ -1,12 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, Repository } from 'typeorm';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessLog,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 
 export interface SecretAccessLogEntry {
   organizationId: string;
@@ -31,20 +26,22 @@ export class SecretAccessLogService {
   ) {}
 
   record(entry: SecretAccessLogEntry): void {
-    void this.repo.insert({
-      organizationId: entry.organizationId,
-      secretRefId: entry.secretRefId,
-      actorType: entry.actorType,
-      actorId: entry.actorId,
-      action: entry.action,
-      source: entry.source,
-      ipAddress: entry.ipAddress,
-      succeeded: entry.succeeded,
-      errorReason: entry.errorReason,
-      createdAt: entry.ts,
-    }).catch((err) => {
-      this.logger.warn(`SecretAccessLog insert failed: ${(err as Error).message}`);
-    });
+    void this.repo
+      .insert({
+        organizationId: entry.organizationId,
+        secretRefId: entry.secretRefId,
+        actorType: entry.actorType,
+        actorId: entry.actorId,
+        action: entry.action,
+        source: entry.source,
+        ipAddress: entry.ipAddress,
+        succeeded: entry.succeeded,
+        errorReason: entry.errorReason,
+        createdAt: entry.ts,
+      })
+      .catch((err) => {
+        this.logger.warn(`SecretAccessLog insert failed: ${(err as Error).message}`);
+      });
   }
 
   async pruneOlderThan(days: number): Promise<number> {

@@ -1,21 +1,9 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  Category,
-  CreateCategoryDTO,
-  UpdateCategoryDTO,
-} from '@kineticflux/shared-dto';
+import { Category, CreateCategoryDTO, UpdateCategoryDTO } from '@kineticflux/shared-dto';
 import { QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  CATEGORY_CREATED,
-  CATEGORY_DELETED,
-  CATEGORY_UPDATED,
-} from '../events/category.events';
+import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../events/category.events';
 
 @Injectable()
 export class CategoryService {
@@ -40,21 +28,14 @@ export class CategoryService {
       });
       return saved;
     } catch (err) {
-      if (
-        err instanceof QueryFailedError &&
-        /uq_category_name_lower/i.test(err.message)
-      ) {
+      if (err instanceof QueryFailedError && /uq_category_name_lower/i.test(err.message)) {
         throw new ConflictException('A category with that name already exists');
       }
       throw err;
     }
   }
 
-  async update(
-    categoryId: string,
-    dto: UpdateCategoryDTO,
-    actorUserId: string,
-  ): Promise<Category> {
+  async update(categoryId: string, dto: UpdateCategoryDTO, actorUserId: string): Promise<Category> {
     const row = await this.repo.findOne({ where: { categoryId } });
     if (!row) throw new NotFoundException(`Category ${categoryId} not found`);
     if (dto.name !== undefined) row.name = dto.name;
@@ -70,10 +51,7 @@ export class CategoryService {
       });
       return saved;
     } catch (err) {
-      if (
-        err instanceof QueryFailedError &&
-        /uq_category_name_lower/i.test(err.message)
-      ) {
+      if (err instanceof QueryFailedError && /uq_category_name_lower/i.test(err.message)) {
         throw new ConflictException('A category with that name already exists');
       }
       throw err;

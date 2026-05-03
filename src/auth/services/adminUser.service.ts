@@ -1,26 +1,10 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  CreateUserDTO,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  UpdateUserDTO,
-  User,
-  UserSummaryDTO,
-} from '@kineticflux/shared-dto';
+import { CreateUserDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
-const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([
-  RoleENUM.PLATFORM_ADMIN,
-  RoleENUM.SUPER_ADMIN,
-]);
+const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 const PASSWORD_BCRYPT_ROUNDS = 10;
 
 /**
@@ -68,15 +52,9 @@ export class AdminUserService {
     const existing = await this.userReadRepo.findOne({
       where: { emailOrUserName: dto.emailOrUserName },
     });
-    if (existing)
-      throw new ConflictException(
-        `User with email ${dto.emailOrUserName} already exists.`,
-      );
+    if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
 
-    const hashedPassword = await bcrypt.hash(
-      dto.temporaryPassword,
-      PASSWORD_BCRYPT_ROUNDS,
-    );
+    const hashedPassword = await bcrypt.hash(dto.temporaryPassword, PASSWORD_BCRYPT_ROUNDS);
     const entity = this.userRepo.create({
       emailOrUserName: dto.emailOrUserName,
       name: dto.name,
@@ -93,8 +71,7 @@ export class AdminUserService {
     await this.requireUser(userId); // 404 guard
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
-    if (dto.isAccountActive !== undefined)
-      patch.isAccountActive = dto.isAccountActive;
+    if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
     await this.userRepo.update({ userId }, patch);
     return this.get(userId);
   }
@@ -105,19 +82,13 @@ export class AdminUserService {
     if (!row) throw new NotFoundException(`User not found: ${userId}`);
   }
 
-  async grantPlatformRole(
-    userId: string,
-    roleENUM: RoleENUM,
-  ): Promise<RoleMembership> {
+  async grantPlatformRole(userId: string, roleENUM: RoleENUM): Promise<RoleMembership> {
     if (!PLATFORM_ROLES.has(roleENUM)) {
-      throw new BadRequestException(
-        `Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`,
-      );
+      throw new BadRequestException(`Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`);
     }
     await this.requireUser(userId); // 404 guard
     const role = await this.roleReadRepo.findOne({ where: { roleENUM } });
-    if (!role)
-      throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
+    if (!role) throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
 
     const existing = await this.membershipReadRepo.findOne({
       where: {
@@ -127,10 +98,7 @@ export class AdminUserService {
         isActive: true,
       },
     });
-    if (existing)
-      throw new ConflictException(
-        `User ${userId} already has active platform role ${roleENUM}.`,
-      );
+    if (existing) throw new ConflictException(`User ${userId} already has active platform role ${roleENUM}.`);
 
     const created = this.membershipRepo.create({
       userId,
@@ -141,21 +109,13 @@ export class AdminUserService {
     return this.membershipRepo.save(created);
   }
 
-  async revokePlatformRole(
-    userId: string,
-    roleMembershipId: string,
-  ): Promise<void> {
+  async revokePlatformRole(userId: string, roleMembershipId: string): Promise<void> {
     const m = await this.membershipReadRepo.findOne({
       where: { roleMembershipId },
     });
     if (!m || m.userId !== userId || (m.organizationId ?? null) !== null) {
-      throw new NotFoundException(
-        `Platform role membership not found: ${roleMembershipId}`,
-      );
+      throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
-    await this.membershipRepo.update(
-      { roleMembershipId },
-      { isActive: false, deactivatedAt: new Date() },
-    );
+    await this.membershipRepo.update({ roleMembershipId }, { isActive: false, deactivatedAt: new Date() });
   }
 }

@@ -1,14 +1,9 @@
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
 import { PermissionsRESTGuard } from './permissionsREST.guard';
 
-function buildContext(opts: {
-  required: PermissionENUM[] | undefined;
-  user: unknown;
-  params?: Record<string, string>;
-}): ExecutionContext {
+function buildContext(opts: { required: PermissionENUM[] | undefined; user: unknown; params?: Record<string, string> }): ExecutionContext {
   return {
     getClass: () => ({ name: 'TestController' }),
     getHandler: () => ({ name: 'testHandler' }),
@@ -37,9 +32,7 @@ describe('PermissionsRESTGuard', () => {
   });
 
   it('allows super-admin via SUPER_ADMIN_SUPER_ADMIN even with no matching org', async () => {
-    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([
-      PermissionENUM.FLOW_READ,
-    ]);
+    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.FLOW_READ]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_READ],
       user: {
@@ -57,9 +50,7 @@ describe('PermissionsRESTGuard', () => {
   });
 
   it('allows platform-admin (no orgId in path) via platform-level entry', async () => {
-    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([
-      PermissionENUM.PLATFORM_ADMIN,
-    ]);
+    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.PLATFORM_ADMIN]);
     const ctx = buildContext({
       required: [PermissionENUM.PLATFORM_ADMIN],
       user: {
@@ -76,16 +67,12 @@ describe('PermissionsRESTGuard', () => {
   });
 
   it('allows org member who has the required permission for the targeted org', async () => {
-    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([
-      PermissionENUM.FLOW_EDIT,
-    ]);
+    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.FLOW_EDIT]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_EDIT],
       user: {
         sub: 'u1',
-        userPermissions: [
-          { organizationId: 'org-A', permissions: [PermissionENUM.FLOW_EDIT] },
-        ],
+        userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.FLOW_EDIT] }],
       },
       params: { orgId: 'org-A' },
     });
@@ -93,16 +80,12 @@ describe('PermissionsRESTGuard', () => {
   });
 
   it('denies org member who lacks the required permission', async () => {
-    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([
-      PermissionENUM.FLOW_EDIT,
-    ]);
+    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.FLOW_EDIT]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_EDIT],
       user: {
         sub: 'u1',
-        userPermissions: [
-          { organizationId: 'org-A', permissions: [PermissionENUM.FLOW_READ] },
-        ],
+        userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.FLOW_READ] }],
       },
       params: { orgId: 'org-A' },
     });
@@ -110,16 +93,12 @@ describe('PermissionsRESTGuard', () => {
   });
 
   it('denies user who has the permission, but only for a different org', async () => {
-    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([
-      PermissionENUM.FLOW_EDIT,
-    ]);
+    (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.FLOW_EDIT]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_EDIT],
       user: {
         sub: 'u1',
-        userPermissions: [
-          { organizationId: 'org-B', permissions: [PermissionENUM.FLOW_EDIT] },
-        ],
+        userPermissions: [{ organizationId: 'org-B', permissions: [PermissionENUM.FLOW_EDIT] }],
       },
       params: { orgId: 'org-A' },
     });

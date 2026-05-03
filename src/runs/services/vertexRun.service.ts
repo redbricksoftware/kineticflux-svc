@@ -1,13 +1,8 @@
+import { Executor, Graph, defaultRegistry, mapFlowDataToEngineGraph, type VertexRunResult } from '@kineticflux/runner';
+import { Flow } from '@kineticflux/shared-dto';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Flow } from '@kineticflux/shared-dto';
-import {
-  Executor,
-  Graph,
-  defaultRegistry,
-  mapFlowDataToEngineGraph,
-  type VertexRunResult,
-} from '@kineticflux/runner';
+import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
 
 @Injectable()
@@ -17,13 +12,7 @@ export class VertexRunService {
     private readonly flowReadRepo: Repository<Flow>,
   ) {}
 
-  async runVertex(
-    organizationId: string,
-    flowId: string,
-    vertexId: string,
-    inputs: object,
-    actorUserId?: string,
-  ): Promise<VertexRunResult> {
+  async runVertex(organizationId: string, flowId: string, vertexId: string, inputs: object, actorUserId?: string): Promise<VertexRunResult> {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId, organizationId },
     });
@@ -36,13 +25,13 @@ export class VertexRunService {
       });
     }
 
-    const graph = new Graph(
-      mapFlowDataToEngineGraph(flow.data),
-      defaultRegistry,
-    );
+    const graph = new Graph(mapFlowDataToEngineGraph(flow.data), defaultRegistry);
     return Executor.runVertex(graph, vertexId, inputs, {
       organizationId,
       actorUserId,
+      flowRunId: `vertex-rerun-${randomUUID()}`,
+      signal: new AbortController().signal,
+      emit: { emit: () => {} },
     });
   }
 }

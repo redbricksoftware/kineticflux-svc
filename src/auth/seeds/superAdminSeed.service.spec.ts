@@ -6,20 +6,14 @@ import { SuperAdminSeedService } from './superAdminSeed.service';
 
 function matches(rowVal: any, whereVal: any): boolean {
   if (whereVal && typeof whereVal === 'object' && '_type' in whereVal) {
-    if (whereVal._type === 'isNull')
-      return rowVal === null || rowVal === undefined;
+    if (whereVal._type === 'isNull') return rowVal === null || rowVal === undefined;
   }
   return rowVal === whereVal;
 }
 
 function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
   const out: any = { rows };
-  out.findOne = jest.fn(
-    async (opts: any) =>
-      rows.find((r: any) =>
-        Object.entries(opts.where).every(([k, v]) => matches(r[k], v)),
-      ) ?? null,
-  );
+  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
   out.find = jest.fn(async () => rows);
   out.save = jest.fn(async (e: any) => {
     rows.push(e);

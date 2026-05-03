@@ -1,27 +1,6 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Delete,
-  HttpCode,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  Put,
-  Req,
-  UseGuards,
-  Version,
-} from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards, Version } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import {
-  CreateTemplateDTO,
-  PatchTemplateDTO,
-  PermissionENUM,
-  TemplateDetailDTO,
-  TemplateScopeENUM,
-  UpdateTemplateDTO,
-} from '@kineticflux/shared-dto';
+import { CreateTemplateDTO, PatchTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -43,10 +22,7 @@ export class PlatformTemplateController {
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_PLATFORM)
   @Version('1')
   @Post()
-  async createPlatform(
-    @Body() body: CreateTemplateDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async createPlatform(@Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     if (body.scope !== TemplateScopeENUM.PLATFORM) {
       throw new BadRequestException('Body scope must be PLATFORM for this route');
     }
@@ -54,10 +30,7 @@ export class PlatformTemplateController {
       throw new BadRequestException('organizationId not allowed for PLATFORM-scoped templates');
     }
     const caller = buildTemplateCaller(req);
-    return (await this.service.create(
-      { ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined },
-      caller,
-    )) as unknown as TemplateDetailDTO;
+    return (await this.service.create({ ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }, caller)) as unknown as TemplateDetailDTO;
   }
 
   @ApiOperation({ summary: 'Full-overwrite update of a template' })
@@ -68,11 +41,7 @@ export class PlatformTemplateController {
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Put(':templateId')
-  async update(
-    @Param('templateId', ParseUUIDPipe) templateId: string,
-    @Body() body: UpdateTemplateDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async update(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: UpdateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
     return (await this.service.update(templateId, body, caller)) as unknown as TemplateDetailDTO;
   }
@@ -85,11 +54,7 @@ export class PlatformTemplateController {
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Patch(':templateId')
-  async patch(
-    @Param('templateId', ParseUUIDPipe) templateId: string,
-    @Body() body: PatchTemplateDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async patch(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: PatchTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
     return (await this.service.patch(templateId, body, caller)) as unknown as TemplateDetailDTO;
   }
@@ -101,10 +66,7 @@ export class PlatformTemplateController {
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Post(':templateId/archive')
-  async archive(
-    @Param('templateId', ParseUUIDPipe) templateId: string,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async archive(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
     return (await this.service.archive(templateId, caller)) as unknown as TemplateDetailDTO;
   }
@@ -116,10 +78,7 @@ export class PlatformTemplateController {
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Post(':templateId/unarchive')
-  async unarchive(
-    @Param('templateId', ParseUUIDPipe) templateId: string,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async unarchive(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
     return (await this.service.unarchive(templateId, caller)) as unknown as TemplateDetailDTO;
   }
@@ -133,10 +92,7 @@ export class PlatformTemplateController {
   @Version('1')
   @HttpCode(204)
   @Delete(':templateId')
-  async delete(
-    @Param('templateId', ParseUUIDPipe) templateId: string,
-    @Req() req: AuthedRequest,
-  ): Promise<void> {
+  async delete(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<void> {
     const caller = buildTemplateCaller(req);
     await this.service.delete(templateId, caller);
   }

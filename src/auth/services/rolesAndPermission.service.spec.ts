@@ -1,30 +1,12 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
-import {
-  BulkSetRolePermissionsDTO,
-  CreateRoleDTO,
-  Permission,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  RolePermission,
-  UpdateRoleDTO,
-} from '@kineticflux/shared-dto';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleENUM, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
 
 export function repoStub<T>(rows: T[]): Repository<T> {
   return {
     find: jest.fn(async () => rows),
-    findOne: jest.fn(
-      async (opts: { where: Record<string, unknown>; relations?: string[] }) =>
-        rows.find((r: any) =>
-          Object.entries(opts.where).every(([k, v]) => r[k] === v),
-        ) ?? null,
-    ),
+    findOne: jest.fn(async (opts: { where: Record<string, unknown>; relations?: string[] }) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null),
     count: jest.fn(async () => 0),
     save: jest.fn(async (entity: any) => entity),
     create: jest.fn((entity: any) => entity),
@@ -44,20 +26,12 @@ export function dataSourceStub(): {
     delete: jest.fn(async () => ({ affected: 0 })),
     insert: jest.fn(async () => ({})),
   };
-  const transaction = jest.fn(
-    async (cb: (mgr: EntityManager) => Promise<unknown>) =>
-      cb(manager as unknown as EntityManager),
-  );
+  const transaction = jest.fn(async (cb: (mgr: EntityManager) => Promise<unknown>) => cb(manager as unknown as EntityManager));
   const ds = { transaction } as unknown as DataSource;
   return { ds, manager, transaction };
 }
 
-function makeSut(opts: {
-  roles?: Role[];
-  permissions?: Permission[];
-  memberships?: RoleMembership[];
-  ds?: DataSource;
-}) {
+function makeSut(opts: { roles?: Role[]; permissions?: Permission[]; memberships?: RoleMembership[]; ds?: DataSource }) {
   const roles = opts.roles ?? [];
   const perms = opts.permissions ?? [];
   const memberships = opts.memberships ?? [];
@@ -66,13 +40,7 @@ function makeSut(opts: {
   const permReadRepo = repoStub<Permission>(perms);
   const membershipReadRepo = repoStub<RoleMembership>(memberships);
   const ds = opts.ds ?? dataSourceStub().ds;
-  const sut = new RolesAndPermissionService(
-    roleRepo,
-    roleReadRepo,
-    permReadRepo,
-    membershipReadRepo,
-    ds,
-  );
+  const sut = new RolesAndPermissionService(roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds);
   return { sut, roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds };
 }
 
@@ -92,18 +60,14 @@ describe('RolesAndPermissionService — read methods', () => {
 
   it('getRole throws 404 if not found', async () => {
     const { sut } = makeSut({ roles: [], permissions: perms });
-    await expect(sut.getRole('missing')).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
+    await expect(sut.getRole('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('listPermissions and getPermission mirror the role behavior', async () => {
     const { sut } = makeSut({ roles, permissions: perms });
     expect(await sut.listPermissions()).toEqual(perms);
     expect(await sut.getPermission('p1')).toEqual(perms[0]);
-    await expect(sut.getPermission('missing')).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
+    await expect(sut.getPermission('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 });
 
@@ -135,16 +99,12 @@ describe('RolesAndPermissionService.createRole', () => {
 
   it('rejects empty-string name with 400', async () => {
     const { sut } = makeSut({});
-    await expect(sut.createRole({ name: '' })).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(sut.createRole({ name: '' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects whitespace-only name with 400', async () => {
     const { sut } = makeSut({});
-    await expect(sut.createRole({ name: '   ' })).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(sut.createRole({ name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
   });
 });
 
@@ -168,10 +128,7 @@ describe('RolesAndPermissionService.updateRole', () => {
 
     const out = await sut.updateRole('r1', dto);
 
-    expect(roleRepo.update).toHaveBeenCalledWith(
-      { roleId: 'r1' },
-      { name: 'Renamed', description: 'new' },
-    );
+    expect(roleRepo.update).toHaveBeenCalledWith({ roleId: 'r1' }, { name: 'Renamed', description: 'new' });
     expect(roleReadRepo.findOne).toHaveBeenLastCalledWith({
       where: { roleId: 'r1' },
     });
@@ -181,34 +138,23 @@ describe('RolesAndPermissionService.updateRole', () => {
   it('only patches the fields actually provided', async () => {
     const { sut, roleRepo } = makeSut({ roles: [customRole] });
     await sut.updateRole('r1', { description: 'desc-only' });
-    expect(roleRepo.update).toHaveBeenCalledWith(
-      { roleId: 'r1' },
-      { description: 'desc-only' },
-    );
+    expect(roleRepo.update).toHaveBeenCalledWith({ roleId: 'r1' }, { description: 'desc-only' });
   });
 
   it('throws 404 when role missing', async () => {
     const { sut } = makeSut({ roles: [] });
-    await expect(
-      sut.updateRole('missing', { name: 'x' }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.updateRole('missing', { name: 'x' })).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('throws 409 when role is built-in', async () => {
     const { sut } = makeSut({ roles: [builtInRole] });
-    await expect(sut.updateRole('r2', { name: 'x' })).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    await expect(sut.updateRole('r2', { name: 'x' })).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('throws 400 when provided name is empty/whitespace', async () => {
     const { sut } = makeSut({ roles: [customRole] });
-    await expect(sut.updateRole('r1', { name: '   ' })).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
-    await expect(sut.updateRole('r1', { name: '' })).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(sut.updateRole('r1', { name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.updateRole('r1', { name: '' })).rejects.toBeInstanceOf(BadRequestException);
   });
 });
 
@@ -236,16 +182,12 @@ describe('RolesAndPermissionService.deleteRole', () => {
 
   it('throws 404 when role missing', async () => {
     const { sut } = makeSut({ roles: [] });
-    await expect(sut.deleteRole('missing')).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
+    await expect(sut.deleteRole('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('throws 409 when role is built-in', async () => {
     const { sut } = makeSut({ roles: [builtInRole] });
-    await expect(sut.deleteRole('r2')).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    await expect(sut.deleteRole('r2')).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('throws 409 when one or more active memberships reference the role', async () => {
@@ -326,16 +268,12 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
 
   it('throws 404 when role missing', async () => {
     const { sut } = makeSut({ roles: [], permissions: perms });
-    await expect(
-      sut.setRolePermissions('missing', { permissionIds: ['p1'] }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.setRolePermissions('missing', { permissionIds: ['p1'] })).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('throws 409 when role is built-in', async () => {
     const { sut } = makeSut({ roles: [builtInRole], permissions: perms });
-    await expect(
-      sut.setRolePermissions('r2', { permissionIds: ['p1'] }),
-    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.setRolePermissions('r2', { permissionIds: ['p1'] })).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('throws 400 listing the unknown permissionIds', async () => {
@@ -347,9 +285,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
     // simulate the FK-resolved subset by returning only p1.
     (permReadRepo.find as jest.Mock).mockResolvedValueOnce([perms[0]]);
 
-    const err = await sut
-      .setRolePermissions('r1', { permissionIds: ['p1', 'pX', 'pY'] })
-      .catch((e) => e);
+    const err = await sut.setRolePermissions('r1', { permissionIds: ['p1', 'pX', 'pY'] }).catch((e) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect((err as Error).message).toMatch(/pX/);
     expect((err as Error).message).toMatch(/pY/);
@@ -362,9 +298,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       permissions: perms,
       ds,
     });
-    (roleReadRepo.findOne as jest.Mock)
-      .mockResolvedValueOnce(customRole)
-      .mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    (roleReadRepo.findOne as jest.Mock).mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
 
     const out = await sut.setRolePermissions('r1', { permissionIds: [] });
 
@@ -383,9 +317,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       permissions: perms,
       ds,
     });
-    (roleReadRepo.findOne as jest.Mock)
-      .mockResolvedValueOnce(customRole)
-      .mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    (roleReadRepo.findOne as jest.Mock).mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
 
     await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p1', 'p2'] });
 

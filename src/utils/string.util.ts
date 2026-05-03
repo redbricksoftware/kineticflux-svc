@@ -1,12 +1,7 @@
 export class StringUtil {
   static notUndefinedOrBlank<T>(value: T | undefined | null): value is T;
   static notUndefinedOrBlank(value: unknown): boolean {
-    if (
-      typeof value === 'number' ||
-      typeof value === 'boolean' ||
-      value instanceof Date ||
-      (typeof value === 'string' && value.trim() !== '')
-    ) {
+    if (typeof value === 'number' || typeof value === 'boolean' || value instanceof Date || (typeof value === 'string' && value.trim() !== '')) {
       return true;
     }
     return false;

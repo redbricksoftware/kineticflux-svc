@@ -1,7 +1,4 @@
-import {
-  StaticTokenProvider,
-  AppRoleTokenProvider,
-} from './vaultTokenProvider';
+import { StaticTokenProvider, AppRoleTokenProvider } from './vaultTokenProvider';
 
 // Mock fs/promises at the module level so jest can intercept the named import
 // inside vaultTokenProvider.ts
@@ -53,7 +50,7 @@ describe('AppRoleTokenProvider', () => {
       ok: true,
       status: 200,
       json: async () => ({ auth: { client_token: clientToken, lease_duration: leaseDurationSec } }),
-    } as unknown as Response);
+    });
   }
 
   it('exchanges role-id+secret-id for a client token on first getToken()', async () => {
@@ -95,8 +92,10 @@ describe('AppRoleTokenProvider', () => {
 
   it('throws on Vault login failure', async () => {
     fetchSpy.mockResolvedValueOnce({
-      ok: false, status: 400, text: async () => 'invalid secret_id',
-    } as unknown as Response);
+      ok: false,
+      status: 400,
+      text: async () => 'invalid secret_id',
+    });
     const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
     await expect(p.getToken()).rejects.toThrow(/Vault.*login.*400/i);
     await p.stop();
@@ -105,7 +104,7 @@ describe('AppRoleTokenProvider', () => {
   it('schedules a background refresh at 50% of lease duration', async () => {
     jest.useFakeTimers();
     try {
-      mockLogin('hvs.first', 100);     // 100s lease -> refresh at 50s
+      mockLogin('hvs.first', 100); // 100s lease -> refresh at 50s
       const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
       await p.getToken();
 

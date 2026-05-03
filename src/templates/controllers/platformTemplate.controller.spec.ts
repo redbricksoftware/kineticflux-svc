@@ -1,16 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
-import {
-  PermissionENUM,
-  Template,
-  TemplateScopeENUM,
-} from '@kineticflux/shared-dto';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { PermissionENUM, Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { TemplateService } from '../services/template.service';
@@ -54,9 +45,7 @@ function makeAuthedReq(userId = ACTOR_ID, perms: Array<{ organizationId: string 
   return { user: { sub: userId, userPermissions: perms } } as unknown as AuthedRequest;
 }
 
-const PLATFORM_ADMIN_REQ = makeAuthedReq(ACTOR_ID, [
-  { organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM] },
-]);
+const PLATFORM_ADMIN_REQ = makeAuthedReq(ACTOR_ID, [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM] }]);
 
 // ─── PlatformTemplateController (write routes) ─────────────────────────────────
 
@@ -79,10 +68,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [PlatformTemplateController],
-      providers: [
-        { provide: TemplateService, useValue: service },
-        Reflector,
-      ],
+      providers: [{ provide: TemplateService, useValue: service }, Reflector],
     }).compile();
 
     controller = module.get(PlatformTemplateController);
@@ -136,31 +122,18 @@ describe('PlatformTemplateController (write routes)', () => {
       const saved = makeTemplate();
       service.create.mockResolvedValue(saved);
 
-      const result = await controller.createPlatform(validBody as any, PLATFORM_ADMIN_REQ);
+      const result = await controller.createPlatform(validBody, PLATFORM_ADMIN_REQ);
 
-      expect(service.create).toHaveBeenCalledWith(
-        expect.objectContaining({ scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }),
-        expect.objectContaining({ userId: ACTOR_ID }),
-      );
+      expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }), expect.objectContaining({ userId: ACTOR_ID }));
       expect(result).toEqual(saved);
     });
 
     it('throws BadRequestException when scope is not PLATFORM', async () => {
-      await expect(
-        controller.createPlatform(
-          { ...validBody, scope: TemplateScopeENUM.ORG } as any,
-          PLATFORM_ADMIN_REQ,
-        ),
-      ).rejects.toThrow(BadRequestException);
+      await expect(controller.createPlatform({ ...validBody, scope: TemplateScopeENUM.ORG } as any, PLATFORM_ADMIN_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when organizationId is supplied', async () => {
-      await expect(
-        controller.createPlatform(
-          { ...validBody, organizationId: ORG_ID } as any,
-          PLATFORM_ADMIN_REQ,
-        ),
-      ).rejects.toThrow(BadRequestException);
+      await expect(controller.createPlatform({ ...validBody, organizationId: ORG_ID } as any, PLATFORM_ADMIN_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('propagates ForbiddenException from service', async () => {
@@ -178,13 +151,9 @@ describe('PlatformTemplateController (write routes)', () => {
       const saved = makeTemplate({ name: 'Updated' });
       service.update.mockResolvedValue(saved);
 
-      const result = await controller.update(TEMPLATE_ID, dto as any, PLATFORM_ADMIN_REQ);
+      const result = await controller.update(TEMPLATE_ID, dto, PLATFORM_ADMIN_REQ);
 
-      expect(service.update).toHaveBeenCalledWith(
-        TEMPLATE_ID,
-        dto,
-        expect.objectContaining({ userId: ACTOR_ID }),
-      );
+      expect(service.update).toHaveBeenCalledWith(TEMPLATE_ID, dto, expect.objectContaining({ userId: ACTOR_ID }));
       expect(result).toEqual(saved);
     });
 
@@ -203,11 +172,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
       const result = await controller.patch(TEMPLATE_ID, { name: 'Patched' }, PLATFORM_ADMIN_REQ);
 
-      expect(service.patch).toHaveBeenCalledWith(
-        TEMPLATE_ID,
-        { name: 'Patched' },
-        expect.objectContaining({ userId: ACTOR_ID }),
-      );
+      expect(service.patch).toHaveBeenCalledWith(TEMPLATE_ID, { name: 'Patched' }, expect.objectContaining({ userId: ACTOR_ID }));
       expect(result).toEqual(saved);
     });
   });
@@ -221,10 +186,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
       const result = await controller.archive(TEMPLATE_ID, PLATFORM_ADMIN_REQ);
 
-      expect(service.archive).toHaveBeenCalledWith(
-        TEMPLATE_ID,
-        expect.objectContaining({ userId: ACTOR_ID }),
-      );
+      expect(service.archive).toHaveBeenCalledWith(TEMPLATE_ID, expect.objectContaining({ userId: ACTOR_ID }));
       expect(result).toEqual(saved);
     });
   });
@@ -238,10 +200,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
       const result = await controller.unarchive(TEMPLATE_ID, PLATFORM_ADMIN_REQ);
 
-      expect(service.unarchive).toHaveBeenCalledWith(
-        TEMPLATE_ID,
-        expect.objectContaining({ userId: ACTOR_ID }),
-      );
+      expect(service.unarchive).toHaveBeenCalledWith(TEMPLATE_ID, expect.objectContaining({ userId: ACTOR_ID }));
       expect(result).toEqual(saved);
     });
   });
@@ -254,10 +213,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
       const result = await controller.delete(TEMPLATE_ID, PLATFORM_ADMIN_REQ);
 
-      expect(service.delete).toHaveBeenCalledWith(
-        TEMPLATE_ID,
-        expect.objectContaining({ userId: ACTOR_ID }),
-      );
+      expect(service.delete).toHaveBeenCalledWith(TEMPLATE_ID, expect.objectContaining({ userId: ACTOR_ID }));
       expect(result).toBeUndefined();
     });
 
@@ -299,12 +255,9 @@ describe('PlatformTemplateReadController (GET routes)', () => {
     service.list.mockResolvedValue(rows);
 
     const query = { scope: TemplateScopeENUM.PLATFORM };
-    const result = await readController.list(query as any, PLATFORM_ADMIN_REQ);
+    const result = await readController.list(query, PLATFORM_ADMIN_REQ);
 
-    expect(service.list).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: TemplateScopeENUM.PLATFORM }),
-      expect.objectContaining({ userId: ACTOR_ID }),
-    );
+    expect(service.list).toHaveBeenCalledWith(expect.objectContaining({ scope: TemplateScopeENUM.PLATFORM }), expect.objectContaining({ userId: ACTOR_ID }));
     expect(result).toEqual(rows);
   });
 
@@ -314,10 +267,7 @@ describe('PlatformTemplateReadController (GET routes)', () => {
 
     const result = await readController.get(TEMPLATE_ID, PLATFORM_ADMIN_REQ);
 
-    expect(service.get).toHaveBeenCalledWith(
-      TEMPLATE_ID,
-      expect.objectContaining({ userId: ACTOR_ID }),
-    );
+    expect(service.get).toHaveBeenCalledWith(TEMPLATE_ID, expect.objectContaining({ userId: ACTOR_ID }));
     expect(result).toEqual(template);
   });
 

@@ -17,32 +17,18 @@ export interface SpawnWorkerOpts {
   componentBootstrap?: string; // path to a JS file that registers components into defaultRegistry
 }
 
-export async function spawnWorker(
-  opts: SpawnWorkerOpts,
-): Promise<SpawnedWorker> {
+export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker> {
   // Build a DATABASE_URL from the same env vars svc reads, so the worker
   // child connects to the same DB the test's Nest app is using.
-  const dbUrl =
-    opts.databaseUrl ??
-    `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
+  const dbUrl = opts.databaseUrl ?? `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
 
-  const args: string[] = [
-    '--enable-source-maps',
-    ...(opts.componentBootstrap ? ['--import', opts.componentBootstrap] : []),
-    RUNNER_CLI,
-    'worker',
-    '--queue',
-    opts.queue,
-    '--concurrency',
-    String(opts.concurrency ?? 1),
-  ];
+  const args: string[] = ['--enable-source-maps', ...(opts.componentBootstrap ? ['--import', opts.componentBootstrap] : []), RUNNER_CLI, 'worker', '--queue', opts.queue, '--concurrency', String(opts.concurrency ?? 1)];
 
   const proc = spawn('node', args, {
     env: {
       ...process.env,
       DATABASE_URL: dbUrl,
-      REDIS_URL:
-        opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379',
+      REDIS_URL: opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379',
       WORKER_QUEUE: opts.queue,
       WORKER_CONCURRENCY: String(opts.concurrency ?? 1),
       WORKER_HEARTBEAT_INTERVAL_S: '1',
@@ -56,7 +42,7 @@ export async function spawnWorker(
   // Wait for the worker_started log line so callers can queue.add() with
   // confidence the consumer is wired up.
   await new Promise<void>((resolveStart, reject) => {
-    let timer: NodeJS.Timeout;
+    const timer = setTimeout(() => reject(new Error('timed out waiting for worker_started')), 30_000);
     const onErr = (chunk: Buffer): void => {
       process.stderr.write(`[worker stderr] ${chunk.toString()}`);
     };
@@ -68,24 +54,14 @@ export async function spawnWorker(
         proc.stdout?.off('data', onOut);
         proc.stderr?.off('data', onErr);
         // Keep forwarding output after startup so errors during job processing are visible.
-        proc.stdout?.on('data', (c: Buffer) =>
-          process.stderr.write(`[worker stdout] ${c.toString()}`),
-        );
-        proc.stderr?.on('data', (c: Buffer) =>
-          process.stderr.write(`[worker stderr] ${c.toString()}`),
-        );
+        proc.stdout?.on('data', (c: Buffer) => process.stderr.write(`[worker stdout] ${c.toString()}`));
+        proc.stderr?.on('data', (c: Buffer) => process.stderr.write(`[worker stderr] ${c.toString()}`));
         resolveStart();
       }
     };
     proc.stdout?.on('data', onOut);
     proc.stderr?.on('data', onErr);
-    proc.once('exit', (code) =>
-      reject(new Error(`worker exited before starting (code=${code})`)),
-    );
-    timer = setTimeout(
-      () => reject(new Error('timed out waiting for worker_started')),
-      30_000,
-    );
+    proc.once('exit', (code) => reject(new Error(`worker exited before starting (code=${code})`)));
   });
 
   return {

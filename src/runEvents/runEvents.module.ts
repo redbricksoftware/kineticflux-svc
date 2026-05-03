@@ -7,10 +7,7 @@ import { RunEventsController } from './controllers/runEvents.controller';
 import { RunEventsService, IB_REDIS_CLIENT } from './services/runEvents.service';
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature([FlowRun], 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature([FlowRun], 'read')],
   controllers: [RunEventsController],
   providers: [
     RunEventsService,

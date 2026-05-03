@@ -4,32 +4,9 @@ loadEnv();
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  Flow,
-  FlowRun,
-  Organization,
-  Permission,
-  RefreshTokenSession,
-  Role,
-  RoleMembership,
-  RolePermission,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  User,
-} from '@kineticflux/shared-dto';
+import { Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User } from '@kineticflux/shared-dto';
 
-const ENTITIES = [
-  Flow,
-  FlowRun,
-  Organization,
-  Permission,
-  RefreshTokenSession,
-  Role,
-  RoleMembership,
-  RolePermission,
-  User,
-];
+const ENTITIES = [Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
 
 describe('runs data model — smoke', () => {
   let moduleRef: TestingModule;
@@ -65,18 +42,14 @@ describe('runs data model — smoke', () => {
   });
 
   it('Organization carries the new concurrency + tier defaults', async () => {
-    const org = await orgRepo.save(
-      orgRepo.create({ name: 'smoke-org', slug: `smoke-${Date.now()}` }),
-    );
+    const org = await orgRepo.save(orgRepo.create({ name: 'smoke-org', slug: `smoke-${Date.now()}` }));
     expect(org.runsMaxConcurrent).toBe(5);
     expect(org.runsPriorityTier).toBe(RunPriorityTierENUM.DEFAULT);
     await orgRepo.delete(org.organizationId);
   });
 
   it('Flow + FlowRun round-trip with parent-rerun chain', async () => {
-    const org = await orgRepo.save(
-      orgRepo.create({ name: 'smoke-org-2', slug: `smoke2-${Date.now()}` }),
-    );
+    const org = await orgRepo.save(orgRepo.create({ name: 'smoke-org-2', slug: `smoke2-${Date.now()}` }));
     const flowData = {
       nodes: [],
       edges: [],

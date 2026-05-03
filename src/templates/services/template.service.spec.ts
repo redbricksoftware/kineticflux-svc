@@ -1,33 +1,12 @@
 import { Test } from '@nestjs/testing';
-import {
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
-import {
-  Category,
-  CreateTemplateDTO,
-  Flow,
-  PatchTemplateDTO,
-  PermissionENUM,
-  RoleENUM,
-  Template,
-  TemplateScopeENUM,
-  UpdateTemplateDTO,
-} from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  TEMPLATE_ARCHIVED,
-  TEMPLATE_CREATED,
-  TEMPLATE_DELETED,
-  TEMPLATE_UNARCHIVED,
-  TEMPLATE_UPDATED,
-} from '../events/template.events';
-import { TemplateService, type TemplateCaller, type ListTemplatesArgs } from './template.service';
+import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
+import { TemplateService, type TemplateCaller } from './template.service';
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -58,7 +37,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
-  } as Template;
+  };
 }
 
 function makeFlow(overrides: Partial<Flow> = {}): Flow {
@@ -86,7 +65,7 @@ function makeCategory(id = CAT_ID): Category {
     createdBy: null,
     createdAt: new Date(),
     updatedAt: new Date(),
-  } as Category;
+  };
 }
 
 function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
@@ -204,10 +183,8 @@ describe('TemplateService', () => {
       const caller = makeCaller({ membershipOrgIds: [ORG_A] });
       await service.list({}, caller);
 
-      const andWhereCalls = (qb.andWhere as jest.Mock).mock.calls;
-      const scopeCall = andWhereCalls.find(([sql]: [string]) =>
-        sql.includes('platformScope') && sql.includes('orgScope'),
-      );
+      const andWhereCalls = qb.andWhere.mock.calls;
+      const scopeCall = andWhereCalls.find(([sql]: [string]) => sql.includes('platformScope') && sql.includes('orgScope'));
       expect(scopeCall).toBeDefined();
       expect(scopeCall[1]).toMatchObject({ orgIds: [ORG_A] });
     });
@@ -219,7 +196,7 @@ describe('TemplateService', () => {
       const caller = makeCaller({ membershipOrgIds: [] });
       await service.list({}, caller);
 
-      const andWhereCalls = (qb.andWhere as jest.Mock).mock.calls;
+      const andWhereCalls = qb.andWhere.mock.calls;
       const scopeCall = andWhereCalls.find(([sql]: [string]) => sql.includes('t.scope = :platformScope'));
       expect(scopeCall).toBeDefined();
     });
@@ -231,7 +208,7 @@ describe('TemplateService', () => {
       const caller = makePlatformAdminCaller();
       await service.list({}, caller);
 
-      const andWhereCalls = (qb.andWhere as jest.Mock).mock.calls.map(([sql]: [string]) => sql);
+      const andWhereCalls = qb.andWhere.mock.calls.map(([sql]: [string]) => sql);
       const hasScopeFilter = andWhereCalls.some((sql) => sql.includes('platformScope'));
       expect(hasScopeFilter).toBe(false);
     });
@@ -242,7 +219,7 @@ describe('TemplateService', () => {
 
       await service.list({}, makeCaller());
 
-      const sqls = (qb.andWhere as jest.Mock).mock.calls.map(([s]: [string]) => s);
+      const sqls = qb.andWhere.mock.calls.map(([s]: [string]) => s);
       expect(sqls).toContain('t.archivedAt IS NULL');
     });
 
@@ -252,23 +229,19 @@ describe('TemplateService', () => {
 
       await service.list({ includeArchived: true, createdByMe: true }, makeCaller());
 
-      const sqls = (qb.andWhere as jest.Mock).mock.calls.map(([s]: [string]) => s);
+      const sqls = qb.andWhere.mock.calls.map(([s]: [string]) => s);
       expect(sqls).not.toContain('t.archivedAt IS NULL');
     });
 
     it('includeArchived=true without PLATFORM_ADMIN and without createdByMe → ForbiddenException', async () => {
-      await expect(
-        service.list({ includeArchived: true }, makeCaller()),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.list({ includeArchived: true }, makeCaller())).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('includeArchived=true for PLATFORM_ADMIN caller → allowed', async () => {
       const qb = makeQb([]);
       templateRead.createQueryBuilder.mockReturnValue(qb as never);
 
-      await expect(
-        service.list({ includeArchived: true }, makePlatformAdminCaller()),
-      ).resolves.toBeDefined();
+      await expect(service.list({ includeArchived: true }, makePlatformAdminCaller())).resolves.toBeDefined();
     });
 
     it('createdByMe=true appends createdBy WHERE clause', async () => {
@@ -277,7 +250,7 @@ describe('TemplateService', () => {
 
       await service.list({ createdByMe: true }, makeCaller());
 
-      const calls = (qb.andWhere as jest.Mock).mock.calls;
+      const calls = qb.andWhere.mock.calls;
       const hasCreatedBy = calls.some(([sql]: [string]) => sql.includes('t.createdBy = :userId'));
       expect(hasCreatedBy).toBe(true);
     });
@@ -288,12 +261,7 @@ describe('TemplateService', () => {
 
       await service.list({ categoryName: 'Marketing' }, makeCaller());
 
-      expect(qb.innerJoin).toHaveBeenCalledWith(
-        't.categories',
-        'filterCat',
-        expect.stringContaining('LOWER(filterCat.name) = LOWER(:categoryName)'),
-        { categoryName: 'Marketing' },
-      );
+      expect(qb.innerJoin).toHaveBeenCalledWith('t.categories', 'filterCat', expect.stringContaining('LOWER(filterCat.name) = LOWER(:categoryName)'), { categoryName: 'Marketing' });
     });
 
     it('scope filter appends t.scope WHERE clause', async () => {
@@ -302,7 +270,7 @@ describe('TemplateService', () => {
 
       await service.list({ scope: TemplateScopeENUM.PLATFORM }, makePlatformAdminCaller());
 
-      const calls = (qb.andWhere as jest.Mock).mock.calls;
+      const calls = qb.andWhere.mock.calls;
       const hasScopeFilter = calls.some(([sql]: [string]) => sql.includes('t.scope = :scope'));
       expect(hasScopeFilter).toBe(true);
     });
@@ -350,23 +318,19 @@ describe('TemplateService', () => {
         blankedFields: [],
         categoryIds: [],
         ...overrides,
-      } as CreateTemplateDTO;
+      };
     }
 
     beforeEach(() => {
       flowRead.findOne.mockResolvedValue(makeFlow());
       categoryRead.findByIds.mockResolvedValue([]);
       // _reload
-      templateRead.findOne.mockResolvedValue(
-        makeTemplate({ templateId: TPL_ID }),
-      );
+      templateRead.findOne.mockResolvedValue(makeTemplate({ templateId: TPL_ID }));
     });
 
     it('emits template.created with correct payload', async () => {
       const caller = makeCaller({
-        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) =>
-          p === PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-        ),
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       });
 
       // The transaction callback runs em.save which returns the entity.
@@ -381,17 +345,12 @@ describe('TemplateService', () => {
 
       await service.create(makeCreateDTO(), caller);
 
-      expect(events.sendMessage).toHaveBeenCalledWith(
-        TEMPLATE_CREATED,
-        expect.objectContaining({ templateId: TPL_ID, actorUserId: USER_ID }),
-      );
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_CREATED, expect.objectContaining({ templateId: TPL_ID, actorUserId: USER_ID }));
     });
 
     it('applies blanking to flow nodes', async () => {
       const caller = makeCaller({
-        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) =>
-          p === PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-        ),
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       });
 
       let capturedNodes: unknown;
@@ -416,15 +375,12 @@ describe('TemplateService', () => {
 
     it('PLATFORM scope without TEMPLATE_CREATE_PLATFORM → ForbiddenException', async () => {
       const caller = makeCaller({ hasPlatformPermission: jest.fn().mockReturnValue(false) });
-      await expect(service.create(makeCreateDTO({ scope: TemplateScopeENUM.PLATFORM }), caller))
-        .rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.create(makeCreateDTO({ scope: TemplateScopeENUM.PLATFORM }), caller)).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('ORG scope when caller is not a member of the org → ForbiddenException', async () => {
       const caller = makeCaller({ membershipOrgIds: [] }); // not in ORG_A
-      await expect(
-        service.create(makeCreateDTO({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A }), caller),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.create(makeCreateDTO({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A }), caller)).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('ORG scope without TEMPLATE_CREATE_ORG permission → ForbiddenException', async () => {
@@ -432,29 +388,21 @@ describe('TemplateService', () => {
         membershipOrgIds: [ORG_A],
         hasPlatformPermission: jest.fn().mockReturnValue(false),
       });
-      await expect(
-        service.create(makeCreateDTO({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A }), caller),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.create(makeCreateDTO({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A }), caller)).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('invalid categoryIds → UnprocessableEntityException with unknownCategoryIds', async () => {
       const caller = makeCaller({
-        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) =>
-          p === PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-        ),
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       });
 
       categoryRead.findByIds.mockResolvedValue([]); // none found
-      await expect(
-        service.create(makeCreateDTO({ categoryIds: [CAT_ID] }), caller),
-      ).rejects.toBeInstanceOf(UnprocessableEntityException);
+      await expect(service.create(makeCreateDTO({ categoryIds: [CAT_ID] }), caller)).rejects.toBeInstanceOf(UnprocessableEntityException);
     });
 
     it('name collision → ConflictException', async () => {
       const caller = makeCaller({
-        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) =>
-          p === PermissionENUM.TEMPLATE_CREATE_PLATFORM,
-        ),
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       });
 
       const err = Object.assign(new QueryFailedError('', [], new Error()), {
@@ -474,15 +422,11 @@ describe('TemplateService', () => {
     it('ORG scope flow from different org → NotFoundException', async () => {
       const caller = makeCaller({
         membershipOrgIds: [ORG_A],
-        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) =>
-          p === PermissionENUM.TEMPLATE_CREATE_ORG,
-        ),
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_ORG),
       });
 
       flowRead.findOne.mockResolvedValue(makeFlow({ organizationId: ORG_B })); // mismatch
-      await expect(
-        service.create(makeCreateDTO({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A }), caller),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.create(makeCreateDTO({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A }), caller)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
@@ -494,7 +438,7 @@ describe('TemplateService', () => {
         sourceFlowId: FLOW_ID,
         name: 'Updated Name',
         ...overrides,
-      } as UpdateTemplateDTO;
+      };
     }
 
     beforeEach(() => {
@@ -511,10 +455,7 @@ describe('TemplateService', () => {
       await service.update(TPL_ID, makeUpdateDTO(), caller);
 
       expect(flowRead.findOne).toHaveBeenCalledWith({ where: { flowId: FLOW_ID } });
-      expect(events.sendMessage).toHaveBeenCalledWith(
-        TEMPLATE_UPDATED,
-        expect.objectContaining({ templateId: TPL_ID, actorUserId: USER_ID }),
-      );
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({ templateId: TPL_ID, actorUserId: USER_ID }));
     });
 
     it('calls canEditTemplate — non-admin on PLATFORM template → ForbiddenException', async () => {
@@ -824,8 +765,14 @@ describe('TemplateService', () => {
       let emDeleteCalled = false;
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          find: jest.fn().mockImplementation(async () => { emFindCalled = true; return []; }),
-          delete: jest.fn().mockImplementation(async () => { emDeleteCalled = true; return { affected: 1, raw: {} }; }),
+          find: jest.fn().mockImplementation(async () => {
+            emFindCalled = true;
+            return [];
+          }),
+          delete: jest.fn().mockImplementation(async () => {
+            emDeleteCalled = true;
+            return { affected: 1, raw: {} };
+          }),
         };
         return cb(fakeEm);
       });

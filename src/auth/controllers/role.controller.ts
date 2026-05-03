@@ -1,25 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  Put,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  BulkSetRolePermissionsDTO,
-  CreateRoleDTO,
-  PermissionENUM,
-  Role,
-  UpdateRoleDTO,
-} from '@kineticflux/shared-dto';
+import { BulkSetRolePermissionsDTO, CreateRoleDTO, PermissionENUM, Role, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';
@@ -52,10 +33,7 @@ export class RoleController {
   @Patch(':roleId')
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
-  update(
-    @Param('roleId', ParseUUIDPipe) roleId: string,
-    @Body() dto: UpdateRoleDTO,
-  ): Promise<Role> {
+  update(@Param('roleId', ParseUUIDPipe) roleId: string, @Body() dto: UpdateRoleDTO): Promise<Role> {
     return this.service.updateRole(roleId, dto);
   }
 
@@ -70,10 +48,7 @@ export class RoleController {
   @Put(':roleId/permissions')
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
-  setPermissions(
-    @Param('roleId', ParseUUIDPipe) roleId: string,
-    @Body() dto: BulkSetRolePermissionsDTO,
-  ): Promise<Role> {
+  setPermissions(@Param('roleId', ParseUUIDPipe) roleId: string, @Body() dto: BulkSetRolePermissionsDTO): Promise<Role> {
     return this.service.setRolePermissions(roleId, dto);
   }
 }

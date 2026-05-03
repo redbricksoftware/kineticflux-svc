@@ -15,8 +15,6 @@ describe('KFEventEmitterV2', () => {
   it('rejects event names not matching <feature>.<action> format', async () => {
     const emitter = new EventEmitter2();
     const sut = new KFEventEmitterV2(emitter);
-    await expect(sut.sendMessage('flowcreated', {})).rejects.toThrow(
-      /event name must match/,
-    );
+    await expect(sut.sendMessage('flowcreated', {})).rejects.toThrow(/event name must match/);
   });
 });

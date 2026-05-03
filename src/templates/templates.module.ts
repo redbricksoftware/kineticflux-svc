@@ -10,11 +10,7 @@ import { TemplateService } from './services/template.service';
 import { TemplateEventsController } from './eventControllers/template.events.controller';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Template, Category, Flow]),
-    TypeOrmModule.forFeature([Template, Category, Flow], 'read'),
-    AuthModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Template, Category, Flow]), TypeOrmModule.forFeature([Template, Category, Flow], 'read'), AuthModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController],
   providers: [TemplateService, KFEventEmitterV2, TemplateEventsController],
   exports: [TemplateService],

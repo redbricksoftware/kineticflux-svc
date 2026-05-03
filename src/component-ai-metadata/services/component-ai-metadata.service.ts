@@ -1,20 +1,11 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  ComponentAIMetadataRowDTO,
-  ComponentAIMetadataSourceENUM,
-  type ComponentManifestDTO,
-  UpsertComponentAIMetadataDTO,
-} from '@kineticflux/shared-dto';
+import { ComponentAIMetadataRowDTO, ComponentAIMetadataSourceENUM, type ComponentManifestDTO, UpsertComponentAIMetadataDTO } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  COMPONENT_AI_METADATA_REMOVED,
-  COMPONENT_AI_METADATA_UPSERTED,
-  type ComponentAIMetadataUpsertedPayload,
-} from '../events/component-ai-metadata.events';
+import { COMPONENT_AI_METADATA_REMOVED, COMPONENT_AI_METADATA_UPSERTED, type ComponentAIMetadataUpsertedPayload } from '../events/component-ai-metadata.events';
 
 interface ResolvedFields {
   value: string | null;

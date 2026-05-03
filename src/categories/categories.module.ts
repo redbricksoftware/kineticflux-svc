@@ -9,11 +9,7 @@ import { CategoryService } from './services/category.service';
 import { CategoryEventsController } from './eventControllers/category.events.controller';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Category]),
-    TypeOrmModule.forFeature([Category], 'read'),
-    AuthModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Category]), TypeOrmModule.forFeature([Category], 'read'), AuthModule],
   controllers: [CategoryController, CategoryReadController],
   providers: [CategoryService, KFEventEmitterV2, CategoryEventsController],
   exports: [CategoryService],

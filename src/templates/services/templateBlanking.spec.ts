@@ -11,24 +11,16 @@ function makeNode(id: string, fields: Record<string, unknown>): FlowNode {
 }
 
 /** Typed accessor for template field values; avoids unsafe `any` in assertions. */
-function getFieldValue(
-  out: FlowNode[],
-  nodeId: string,
-  fieldName: string,
-): unknown {
+function getFieldValue(out: FlowNode[], nodeId: string, fieldName: string): unknown {
   const node = out.find((n) => n.id === nodeId);
-  const tpl = (
-    node?.data as { node?: { template?: Record<string, unknown> } } | undefined
-  )?.node?.template;
+  const tpl = (node?.data as { node?: { template?: Record<string, unknown> } } | undefined)?.node?.template;
   const fcfg = tpl?.[fieldName];
   return (fcfg as { value?: unknown } | undefined)?.value;
 }
 
 describe('applyBlanking', () => {
   it('always blanks password=true fields regardless of client list', () => {
-    const nodes = [
-      makeNode('n1', { secret: { password: true, value: 'hunter2' } }),
-    ];
+    const nodes = [makeNode('n1', { secret: { password: true, value: 'hunter2' } })];
     const out = applyBlanking(nodes, []);
     expect(getFieldValue(out, 'n1', 'secret')).toBe('');
   });
@@ -46,9 +38,7 @@ describe('applyBlanking', () => {
   });
 
   it('does not mutate the input', () => {
-    const nodes = [
-      makeNode('n1', { secret: { password: true, value: 'hunter2' } }),
-    ];
+    const nodes = [makeNode('n1', { secret: { password: true, value: 'hunter2' } })];
     applyBlanking(nodes, []);
     expect(getFieldValue(nodes, 'n1', 'secret')).toBe('hunter2');
   });

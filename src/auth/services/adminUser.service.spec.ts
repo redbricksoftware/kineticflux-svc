@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
@@ -17,12 +13,7 @@ void fakeBcrypt;
 
 function matches(rowVal: unknown, expected: unknown): boolean {
   // Treat any FindOperator (e.g. IsNull()) as a null/undefined match.
-  if (
-    expected !== null &&
-    typeof expected === 'object' &&
-    expected !== undefined &&
-    '@instanceof' in expected
-  ) {
+  if (expected !== null && typeof expected === 'object' && expected !== undefined && '@instanceof' in expected) {
     return rowVal === null || rowVal === undefined;
   }
   return rowVal === expected;
@@ -31,21 +22,14 @@ function matches(rowVal: unknown, expected: unknown): boolean {
 function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
   const out: any = { rows };
   out.find = jest.fn(async () => rows);
-  out.findOne = jest.fn(
-    async (opts: any) =>
-      rows.find((r: any) =>
-        Object.entries(opts.where).every(([k, v]) => matches(r[k], v)),
-      ) ?? null,
-  );
+  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
   out.save = jest.fn(async (entity: any) => {
     rows.push(entity);
     return entity;
   });
   out.create = jest.fn((dto: any) => ({ ...dto }));
   out.update = jest.fn(async (where: any, patch: any) => {
-    const r: any = rows.find((row: any) =>
-      Object.entries(where).every(([k, v]) => row[k] === v),
-    );
+    const r: any = rows.find((row: any) => Object.entries(where).every(([k, v]) => row[k] === v));
     if (r) Object.assign(r, patch);
     return { affected: r ? 1 : 0 };
   });
@@ -73,13 +57,7 @@ describe('AdminUserService', () => {
     const roleReadRepo = repoStub<Role>(adminRoles);
     const membershipRepo = repoStub<RoleMembership>([]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships);
-    const sut = new AdminUserService(
-      userRepo,
-      userReadRepo,
-      roleReadRepo,
-      membershipRepo,
-      membershipReadRepo,
-    );
+    const sut = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo);
     return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo };
   }
 
@@ -132,25 +110,18 @@ describe('AdminUserService', () => {
 
     await sut.update('u1', { name: 'A2', isAccountActive: false });
 
-    expect(userRepo.update).toHaveBeenCalledWith(
-      { userId: 'u1' },
-      { name: 'A2', isAccountActive: false },
-    );
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', isAccountActive: false });
   });
 
   it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {
     const u: User = { userId: 'u1' } as User;
     const { sut } = build([u]);
-    await expect(
-      sut.grantPlatformRole('u1', RoleENUM.MEMBER),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.grantPlatformRole('u1', RoleENUM.MEMBER)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('grantPlatformRole 404 when user missing', async () => {
     const { sut } = build([]);
-    await expect(
-      sut.grantPlatformRole('missing', RoleENUM.PLATFORM_ADMIN),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.grantPlatformRole('missing', RoleENUM.PLATFORM_ADMIN)).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('grantPlatformRole creates a membership with organizationId=null', async () => {
@@ -177,9 +148,7 @@ describe('AdminUserService', () => {
       isActive: true,
     } as unknown as RoleMembership;
     const { sut } = build([u], [existing]);
-    await expect(
-      sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN),
-    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN)).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('revokePlatformRole sets isActive=false and stamps deactivatedAt', async () => {
@@ -213,11 +182,7 @@ describe('AdminUserService', () => {
       isActive: true,
     };
     const { sut } = build([{ userId: 'u1' } as User], [orgMembership]);
-    await expect(sut.revokePlatformRole('u1', 'rm-org')).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
-    await expect(
-      sut.revokePlatformRole('u1', 'rm-missing'),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.revokePlatformRole('u1', 'rm-org')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.revokePlatformRole('u1', 'rm-missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 });

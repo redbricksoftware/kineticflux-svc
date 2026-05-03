@@ -34,18 +34,8 @@ describe('RunsController', () => {
 
   it('POST /:flowRunId/rerun delegates to RunsRerunService with actorUserId from token', async () => {
     rerun.rerun.mockResolvedValueOnce({ flowRunId: 'fr-new' });
-    const out = await controller.rerunRun(
-      'org-1',
-      'fr-orig',
-      { inputs: { o: 1 } },
-      { sub: 'user-1' } as never,
-    );
-    expect(rerun.rerun).toHaveBeenCalledWith(
-      'org-1',
-      'fr-orig',
-      { inputs: { o: 1 } },
-      'user-1',
-    );
+    const out = await controller.rerunRun('org-1', 'fr-orig', { inputs: { o: 1 } }, { sub: 'user-1' } as never);
+    expect(rerun.rerun).toHaveBeenCalledWith('org-1', 'fr-orig', { inputs: { o: 1 } }, 'user-1');
     expect(out).toEqual({ flowRunId: 'fr-new' });
   });
 

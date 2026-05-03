@@ -17,8 +17,6 @@ export class SessionCleanupCronService {
   async deleteExpiredSessions(): Promise<void> {
     const now = new Date();
     const result = await this.sessionRepo.delete({ expiresAt: LessThan(now) });
-    this.logger.log(
-      `Pruned ${result.affected ?? 0} expired refresh-token sessions.`,
-    );
+    this.logger.log(`Pruned ${result.affected ?? 0} expired refresh-token sessions.`);
   }
 }

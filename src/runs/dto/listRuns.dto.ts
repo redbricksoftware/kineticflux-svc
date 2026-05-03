@@ -1,14 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import {
-  IsBoolean,
-  IsEnum,
-  IsInt,
-  IsOptional,
-  IsUUID,
-  Max,
-  Min,
-} from 'class-validator';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 
 const toBool = ({ value }: { value: unknown }): boolean | undefined => {
@@ -30,8 +22,7 @@ export class ListRunsQueryDTO {
   status?: RunStatusENUM;
 
   @ApiPropertyOptional({
-    description:
-      "When true and status='FAILED', return only retry-exhausted rows (attempt >= maxRetries). Useful as the DLQ view.",
+    description: "When true and status='FAILED', return only retry-exhausted rows (attempt >= maxRetries). Useful as the DLQ view.",
   })
   @Transform(toBool)
   @IsBoolean()
@@ -42,9 +33,7 @@ export class ListRunsQueryDTO {
     description: 'Max rows to return (1..200)',
     example: 50,
   })
-  @Transform(({ value }) =>
-    value === undefined || value === null ? undefined : Number(value),
-  )
+  @Transform(({ value }) => (value === undefined || value === null ? undefined : Number(value)))
   @IsInt()
   @Min(1)
   @Max(200)
@@ -52,9 +41,7 @@ export class ListRunsQueryDTO {
   limit?: number;
 
   @ApiPropertyOptional({ description: 'Offset for pagination', example: 0 })
-  @Transform(({ value }) =>
-    value === undefined || value === null ? undefined : Number(value),
-  )
+  @Transform(({ value }) => (value === undefined || value === null ? undefined : Number(value)))
   @IsInt()
   @Min(0)
   @IsOptional()

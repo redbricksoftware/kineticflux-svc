@@ -2,10 +2,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
-import {
-  assertVaultProductionConfig,
-  logVaultAuthMethod,
-} from './secretRefs/services/vaultStartupAssertions';
+import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
 
 /**
  * Refuse to boot in production if REDIS_URL appears to be publicly bound.
@@ -17,9 +14,7 @@ function assertRedisNotPublic(redisUrl: string): void {
   if (process.env.NODE_ENV !== 'production') return;
   const url = new URL(redisUrl);
   if (url.hostname === '0.0.0.0' || url.hostname === '*') {
-    throw new Error(
-      'FATAL: REDIS_URL appears to be publicly bound (hostname is 0.0.0.0 or *). Refusing to boot.',
-    );
+    throw new Error('FATAL: REDIS_URL appears to be publicly bound (hostname is 0.0.0.0 or *). Refusing to boot.');
   }
 }
 

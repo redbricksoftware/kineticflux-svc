@@ -46,10 +46,7 @@ export class PlatformTemplateReadController {
   @ApiOperation({ summary: 'List templates visible to the caller' })
   @ApiResponse({ status: 200, description: 'Array of template rows.' })
   @Get()
-  async list(
-    @Query() query: ListTemplatesQueryDTO,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateRowDTO[]> {
+  async list(@Query() query: ListTemplatesQueryDTO, @Req() req: AuthedRequest): Promise<TemplateRowDTO[]> {
     const caller = buildTemplateCaller(req);
     return (await this.service.list(
       {
@@ -66,10 +63,7 @@ export class PlatformTemplateReadController {
   @ApiResponse({ status: 200, description: 'Template detail.' })
   @ApiResponse({ status: 404, description: 'Not found.' })
   @Get(':templateId')
-  async get(
-    @Param('templateId', ParseUUIDPipe) templateId: string,
-    @Req() req: AuthedRequest,
-  ): Promise<TemplateDetailDTO> {
+  async get(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
     return (await this.service.get(templateId, caller)) as unknown as TemplateDetailDTO;
   }

@@ -1,22 +1,6 @@
-import {
-  Injectable,
-  NotFoundException,
-  PayloadTooLargeException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  type ComponentManifestDTO,
-  type ComponentNodeData,
-  COMPONENT_NODE_TYPE,
-  CreateFlowDTO,
-  Flow,
-  FlowGraph,
-  FlowRowDTO,
-  FlowSecretBinding,
-  InputTypeENUM,
-  UpdateFlowDTO,
-} from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
@@ -33,11 +17,7 @@ export class FlowService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async create(
-    organizationId: string,
-    dto: CreateFlowDTO,
-    actorUserId: string,
-  ): Promise<Flow> {
+  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
     const flow = await this.dataSource.transaction(async (em) => {
       if (dto.data) {
         await this.validateGraph(dto.data, organizationId, em);
@@ -110,11 +90,7 @@ export class FlowService {
     }));
   }
 
-  async update(
-    organizationId: string,
-    flowId: string,
-    patch: UpdateFlowDTO,
-  ): Promise<Flow> {
+  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -145,11 +121,7 @@ export class FlowService {
     });
   }
 
-  async disable(
-    organizationId: string,
-    flowId: string,
-    actorUserId: string,
-  ): Promise<Flow> {
+  async disable(organizationId: string, flowId: string, actorUserId: string): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -169,11 +141,7 @@ export class FlowService {
     });
   }
 
-  async enable(
-    organizationId: string,
-    flowId: string,
-    actorUserId: string,
-  ): Promise<Flow> {
+  async enable(organizationId: string, flowId: string, actorUserId: string): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -190,11 +158,7 @@ export class FlowService {
     });
   }
 
-  private async validateGraph(
-    data: FlowGraph,
-    organizationId: string,
-    em: EntityManager,
-  ): Promise<void> {
+  private async validateGraph(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
     this.enforceSizeLimits(data);
     const errors = await this.validator.validate(data, organizationId, em);
     if (errors.length) {
@@ -208,32 +172,20 @@ export class FlowService {
   private enforceSizeLimits(data: FlowGraph): void {
     const limits = getFlowSizeLimits();
     if (data.nodes.length > limits.maxNodes) {
-      throw new PayloadTooLargeException(
-        `Flow exceeds FLOW_MAX_NODES (${limits.maxNodes})`,
-      );
+      throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_NODES (${limits.maxNodes})`);
     }
     if (data.edges.length > limits.maxEdges) {
-      throw new PayloadTooLargeException(
-        `Flow exceeds FLOW_MAX_EDGES (${limits.maxEdges})`,
-      );
+      throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_EDGES (${limits.maxEdges})`);
     }
     const bytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
     if (bytes > limits.maxDataBytes) {
-      throw new PayloadTooLargeException(
-        `Flow exceeds FLOW_MAX_DATA_BYTES (${limits.maxDataBytes})`,
-      );
+      throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_DATA_BYTES (${limits.maxDataBytes})`);
     }
   }
 
-  private async rebuildBindings(
-    em: EntityManager,
-    flowId: string,
-    graph: FlowGraph,
-  ) {
+  private async rebuildBindings(em: EntityManager, flowId: string, graph: FlowGraph) {
     await em.delete(FlowSecretBinding, { flowId });
-    const manifestById = new Map<string, ComponentManifestDTO>(
-      ALL_MANIFESTS.map((m) => [m.componentId, m]),
-    );
+    const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
     const rows: {
       flowId: string;
       nodeId: string;
@@ -248,11 +200,7 @@ export class FlowService {
       if (!manifest) continue;
       const data = (node.data ?? {}) as Record<string, unknown>;
       for (const input of manifest.inputs) {
-        if (
-          input.type !== InputTypeENUM.SECRET &&
-          input.type !== InputTypeENUM.SECRET_FILE
-        )
-          continue;
+        if (input.type !== InputTypeENUM.SECRET && input.type !== InputTypeENUM.SECRET_FILE) continue;
         const v = data[input.name];
         if (typeof v === 'string' && v.length > 0) {
           rows.push({

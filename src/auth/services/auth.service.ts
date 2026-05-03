@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  Inject,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -81,10 +76,7 @@ export class AuthService {
     return this.buildSession(user);
   }
 
-  async refresh(payload: {
-    sub: string;
-    jti: string;
-  }): Promise<LoginResponseDTO> {
+  async refresh(payload: { sub: string; jti: string }): Promise<LoginResponseDTO> {
     const user = await this.userService.findActiveById(payload.sub);
     if (!user) throw new UnauthorizedException();
 
@@ -103,19 +95,9 @@ export class AuthService {
     const ok = await bcrypt.compare(dto.oldPassword, user.hashedPassword);
     if (!ok) throw new UnauthorizedException();
 
-    const hashedPassword = await bcrypt.hash(
-      dto.newPassword,
-      REFRESH_BCRYPT_ROUNDS,
-    );
-    await this.userRepo.update(
-      { userId },
-      { hashedPassword, tokenVersion: user.tokenVersion + 1 },
-    );
-    await this.sessionRepo
-      .createQueryBuilder()
-      .delete()
-      .where('"userId" = :userId', { userId })
-      .execute();
+    const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
+    await this.userRepo.update({ userId }, { hashedPassword, tokenVersion: user.tokenVersion + 1 });
+    await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
   }
 
   private parseResetToken(token: string): {
@@ -134,13 +116,8 @@ export class AuthService {
     if (!user) return;
 
     const plaintext = randomUUID();
-    const passwordResetCodeHash = await bcrypt.hash(
-      plaintext,
-      REFRESH_BCRYPT_ROUNDS,
-    );
-    const passwordResetCodeExpiresAt = new Date(
-      Date.now() + PASSWORD_RESET_TTL_MS,
-    );
+    const passwordResetCodeHash = await bcrypt.hash(plaintext, REFRESH_BCRYPT_ROUNDS);
+    const passwordResetCodeExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
 
     await this.userRepo.update(
       { userId: user.userId },
@@ -153,9 +130,7 @@ export class AuthService {
     await this.mailer.send({
       to: user.emailOrUserName,
       subject: 'Reset your Kinetic Flux password',
-      body:
-        `Click to reset your password: ${this.webBaseUrl}/reset?token=${user.userId}.${plaintext}\n\n` +
-        `This link expires in 1 hour. If you didn't request this, ignore this email.`,
+      body: `Click to reset your password: ${this.webBaseUrl}/reset?token=${user.userId}.${plaintext}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
     });
   }
 
@@ -172,10 +147,7 @@ export class AuthService {
     const ok = await bcrypt.compare(plaintext, user.passwordResetCodeHash);
     if (!ok) throw new BadRequestException();
 
-    const hashedPassword = await bcrypt.hash(
-      dto.newPassword,
-      REFRESH_BCRYPT_ROUNDS,
-    );
+    const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
     await this.userRepo.update(
       { userId },
       {
@@ -185,11 +157,7 @@ export class AuthService {
         passwordResetCodeExpiresAt: null,
       },
     );
-    await this.sessionRepo
-      .createQueryBuilder()
-      .delete()
-      .where('"userId" = :userId', { userId })
-      .execute();
+    await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {
@@ -201,10 +169,7 @@ export class AuthService {
     }
   }
 
-  private async findSessionByJti(
-    userId: string,
-    jti: string,
-  ): Promise<RefreshTokenSession | null> {
+  private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
     const sessions = await this.sessionRepo.find({
       where: { user: { userId } },
     });
@@ -214,14 +179,8 @@ export class AuthService {
     return null;
   }
 
-  async buildSession(
-    user: User,
-    platform: string = 'web',
-    deviceInfo?: string,
-  ): Promise<LoginResponseDTO> {
-    const userPermissions = await this.userService.computeUserPermissions(
-      user.userId,
-    );
+  async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<LoginResponseDTO> {
+    const userPermissions = await this.userService.computeUserPermissions(user.userId);
 
     const accessToken = await this.jwt.signAsync(
       {
@@ -243,9 +202,7 @@ export class AuthService {
     } as JwtSignOptions);
 
     const refreshTokenHash = await bcrypt.hash(jti, REFRESH_BCRYPT_ROUNDS);
-    const expiresAt = new Date(
-      Date.now() + expiresInToMs(this.refreshExpiresIn),
-    );
+    const expiresAt = new Date(Date.now() + expiresInToMs(this.refreshExpiresIn));
     await this.sessionRepo.save(
       this.sessionRepo.create({
         refreshTokenHash,
@@ -264,14 +221,8 @@ export class AuthService {
     };
   }
 
-  async updateProfile(
-    userId: string,
-    dto: UpdateProfileDTO,
-  ): Promise<UserSummaryDTO> {
-    await this.userRepo.update(
-      { userId },
-      { ...dto } as QueryDeepPartialEntity<User>,
-    );
+  async updateProfile(userId: string, dto: UpdateProfileDTO): Promise<UserSummaryDTO> {
+    await this.userRepo.update({ userId }, { ...dto } as QueryDeepPartialEntity<User>);
     const refreshed = await this.userService.findActiveById(userId);
     if (!refreshed) throw new UnauthorizedException();
     return this.toSummary(refreshed);
@@ -292,9 +243,7 @@ export class AuthService {
     };
   }
 
-  protected async loadMembershipsForProfile(
-    userId: string,
-  ): Promise<RoleMembership[]> {
+  protected async loadMembershipsForProfile(userId: string): Promise<RoleMembership[]> {
     return this.membershipReadRepo.find({ where: { userId } });
   }
 

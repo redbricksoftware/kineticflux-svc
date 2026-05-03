@@ -1,19 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  Param,
-  Put,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Put, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  ComponentAIMetadataRowDTO,
-  PermissionENUM,
-  UpsertComponentAIMetadataDTO,
-} from '@kineticflux/shared-dto';
+import { ComponentAIMetadataRowDTO, PermissionENUM, UpsertComponentAIMetadataDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -40,21 +27,14 @@ export class ComponentAIMetadataController {
 
   @Put(':componentId')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
-  upsert(
-    @Param('componentId') componentId: string,
-    @Body() body: UpsertComponentAIMetadataDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<ComponentAIMetadataRowDTO> {
+  upsert(@Param('componentId') componentId: string, @Body() body: UpsertComponentAIMetadataDTO, @CurrentUser() user: RequestUser): Promise<ComponentAIMetadataRowDTO> {
     return this.service.upsert(componentId, body, user.sub);
   }
 
   @Delete(':componentId')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @HttpCode(204)
-  async remove(
-    @Param('componentId') componentId: string,
-    @CurrentUser() user: RequestUser,
-  ): Promise<void> {
+  async remove(@Param('componentId') componentId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.service.remove(componentId, user.sub);
   }
 }

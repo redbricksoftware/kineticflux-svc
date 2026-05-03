@@ -1,10 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  Permission,
-  Role,
-  RolePermission,
-} from '@kineticflux/shared-dto';
+import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 
@@ -108,20 +104,17 @@ const PERMISSION_DEFS: Array<{
   {
     permissionENUM: PermissionENUM.TEMPLATE_CREATE_PLATFORM,
     name: 'Create Platform Template',
-    description:
-      'Save a flow as a platform-scoped template visible to every user.',
+    description: 'Save a flow as a platform-scoped template visible to every user.',
   },
   {
     permissionENUM: PermissionENUM.TEMPLATE_CREATE_ORG,
     name: 'Create Organization Template',
-    description:
-      'Save a flow as an org-scoped template visible to org members.',
+    description: 'Save a flow as an org-scoped template visible to org members.',
   },
   {
     permissionENUM: PermissionENUM.TEMPLATE_EDIT,
     name: 'Edit Template',
-    description:
-      'Edit / archive / unarchive a template (per-template scope rules apply).',
+    description: 'Edit / archive / unarchive a template (per-template scope rules apply).',
   },
   {
     permissionENUM: PermissionENUM.TEMPLATE_DELETE,
@@ -136,34 +129,15 @@ const PERMISSION_DEFS: Array<{
 ];
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
-  [RoleENUM.VIEWER]: [
-    PermissionENUM.ORGANIZATION_READ,
-    PermissionENUM.FLOW_READ,
-  ],
+  [RoleENUM.VIEWER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ],
   // v1: PLATFORM_ADMIN-only template authorship.
   // TEMPLATE_CREATE_ORG / TEMPLATE_EDIT / TEMPLATE_DELETE are intentionally absent
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [
-    PermissionENUM.ORGANIZATION_READ,
-    PermissionENUM.FLOW_READ,
-    PermissionENUM.FLOW_EDIT,
-  ],
-  [RoleENUM.OPERATOR]: [
-    PermissionENUM.ORGANIZATION_READ,
-    PermissionENUM.FLOW_READ,
-    PermissionENUM.FLOW_EXECUTE,
-  ],
-  [RoleENUM.ADMIN]: [
-    PermissionENUM.ORGANIZATION_READ,
-    PermissionENUM.ORGANIZATION_UPDATE,
-    PermissionENUM.FLOW_READ,
-    PermissionENUM.FLOW_EDIT,
-    PermissionENUM.FLOW_EXECUTE,
-    PermissionENUM.MEMBERSHIP_MANAGE,
-    PermissionENUM.SECRET_MANAGE,
-  ],
+  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
+  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
+  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -237,9 +211,7 @@ export class RbacSeedService implements OnApplicationBootstrap {
   private async seedGrants(): Promise<void> {
     const allRoles = await this.roleRepo.find();
     const allPermissions = await this.permissionRepo.find();
-    const permByEnum = new Map(
-      allPermissions.map((p) => [p.permissionENUM, p]),
-    );
+    const permByEnum = new Map(allPermissions.map((p) => [p.permissionENUM, p]));
 
     for (const role of allRoles) {
       if (role.roleENUM === null) continue; // skip future custom roles
@@ -257,9 +229,7 @@ export class RbacSeedService implements OnApplicationBootstrap {
           },
         });
         if (!existing) {
-          await this.rolePermissionRepo.save(
-            this.rolePermissionRepo.create({ role, permission: perm }),
-          );
+          await this.rolePermissionRepo.save(this.rolePermissionRepo.create({ role, permission: perm }));
         }
       }
     }

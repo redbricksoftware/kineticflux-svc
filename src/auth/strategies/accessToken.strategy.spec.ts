@@ -1,9 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { User } from '@kineticflux/shared-dto';
-import {
-  AccessTokenStrategy,
-  AccessTokenPayload,
-} from './accessToken.strategy';
+import { AccessTokenStrategy, AccessTokenPayload } from './accessToken.strategy';
 
 class FakeUserService {
   rows: Partial<User>[] = [];
@@ -41,17 +38,13 @@ describe('AccessTokenStrategy.validate', () => {
     const userSvc = new FakeUserService();
     userSvc.rows = [{ userId: 'u1', tokenVersion: 8, isAccountActive: true }];
     const sut = new AccessTokenStrategy(userSvc as any, 'test-secret');
-    await expect(sut.validate(payload)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(sut.validate(payload)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws UnauthorizedException when user is missing or inactive', async () => {
     const userSvc = new FakeUserService();
     userSvc.rows = [];
     const sut = new AccessTokenStrategy(userSvc as any, 'test-secret');
-    await expect(sut.validate(payload)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(sut.validate(payload)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });

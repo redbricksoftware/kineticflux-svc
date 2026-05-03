@@ -1,21 +1,12 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  type FlowGraph,
-  FlowRun,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { type FlowGraph, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-} from '../helpers/authBootstrap';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
 
 describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
   let app: INestApplication;
@@ -27,9 +18,7 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({ transform: true, whitelist: true }),
-    );
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
@@ -98,18 +87,11 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
 
   it('GET /:flowRunId returns the row (org-scoped)', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const { succeeded } = await seedThreeRuns(
-      org.organizationId,
-      flow.flowId,
-      flow.data,
-    );
+    const { succeeded } = await seedThreeRuns(org.organizationId, flow.flowId, flow.data);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer())
-        .get(`/organizations/${org.organizationId}/runs/${succeeded.flowRunId}`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${succeeded.flowRunId}`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(200);
 
       expect(res.body.flowRunId).toBe(succeeded.flowRunId);
       expect(res.body.status).toBe(RunStatusENUM.SUCCEEDED);
@@ -125,10 +107,7 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer())
-        .get(`/organizations/${org.organizationId}/runs`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(200);
 
       expect(Array.isArray(res.body)).toBe(true);
       expect(res.body.length).toBe(3);
@@ -140,20 +119,11 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
 
   it('GET /?status=FAILED&exhausted=true returns only retry-exhausted FAILED rows', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const { failedExhausted } = await seedThreeRuns(
-      org.organizationId,
-      flow.flowId,
-      flow.data,
-    );
+    const { failedExhausted } = await seedThreeRuns(org.organizationId, flow.flowId, flow.data);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer())
-        .get(
-          `/organizations/${org.organizationId}/runs?status=FAILED&exhausted=true`,
-        )
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs?status=FAILED&exhausted=true`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(200);
 
       const ids = res.body.map((r: FlowRun) => r.flowRunId);
       expect(ids).toEqual([failedExhausted.flowRunId]);
@@ -166,18 +136,11 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
   it('GET /:flowRunId returns 404 when the row is in a different org', async () => {
     const { org: orgA } = await seedOrgAndFlow(ds);
     const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
-    const { succeeded: rowB } = await seedThreeRuns(
-      orgB.organizationId,
-      flowB.flowId,
-      flowB.data,
-    );
+    const { succeeded: rowB } = await seedThreeRuns(orgB.organizationId, flowB.flowId, flowB.data);
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
 
     try {
-      await request(app.getHttpServer())
-        .get(`/organizations/${orgA.organizationId}/runs/${rowB.flowRunId}`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(404);
+      await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${rowB.flowRunId}`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(404);
     } finally {
       await deleteSeededOrg(ds, orgA.organizationId);
       await deleteSeededOrg(ds, orgB.organizationId);

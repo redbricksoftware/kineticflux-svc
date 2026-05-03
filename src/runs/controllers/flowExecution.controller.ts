@@ -1,17 +1,6 @@
-import {
-  Body,
-  Controller,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  FlowRun,
-  PermissionENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
@@ -34,12 +23,7 @@ export class FlowExecutionController {
   ) {}
 
   @Post('runs')
-  async runFlow(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: EnqueueRunRequestDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<{ flowRunId: string }> {
+  async runFlow(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: EnqueueRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run: FlowRun = await this.enqueue.enqueue({
       organizationId: orgId,
       flowId,
@@ -53,19 +37,7 @@ export class FlowExecutionController {
   }
 
   @Post('vertices/:vertexId/runs')
-  async runVertex(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('vertexId') vertexId: string,
-    @Body() body: RunVertexRequestDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<VertexRunResult> {
-    return this.vertex.runVertex(
-      orgId,
-      flowId,
-      vertexId,
-      body.inputs,
-      user?.sub,
-    );
+  async runVertex(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('vertexId') vertexId: string, @Body() body: RunVertexRequestDTO, @CurrentUser() user: RequestUser): Promise<VertexRunResult> {
+    return this.vertex.runVertex(orgId, flowId, vertexId, body.inputs, user?.sub);
   }
 }

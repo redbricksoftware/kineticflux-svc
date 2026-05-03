@@ -1,16 +1,4 @@
-import {
-  Controller,
-  Get,
-  Headers,
-  HttpCode,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Res,
-  UseFilters,
-  UseGuards,
-  Version,
-} from '@nestjs/common';
+import { Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Res, UseFilters, UseGuards, Version } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -34,12 +22,7 @@ export class RunEventsController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Version('1')
   @Get('events')
-  async stream(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Headers('last-event-id') lastEventId: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): Promise<void> {
     await this.svc.assertOwnership(orgId, flowRunId);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -55,10 +38,7 @@ export class RunEventsController {
   @Version('1')
   @HttpCode(202)
   @Post('cancel')
-  async cancel(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-  ): Promise<void> {
+  async cancel(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<void> {
     await this.svc.assertOwnership(orgId, flowRunId);
     await this.svc.publishCancel(flowRunId);
   }

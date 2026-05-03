@@ -1,13 +1,5 @@
-import {
-  NotFoundException,
-  PayloadTooLargeException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
-import {
-  CreateFlowDTO,
-  Flow,
-  UpdateFlowDTO,
-} from '@kineticflux/shared-dto';
+import { NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
+import { CreateFlowDTO, Flow, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { FlowGraphValidator } from './flowGraph.validator';
@@ -44,11 +36,7 @@ function makeDataSource(savedEntity: Flow): {
   } as unknown as EntityManager;
 
   const dataSource = {
-    transaction: jest
-      .fn()
-      .mockImplementation((fn: (em: EntityManager) => Promise<unknown>) =>
-        fn(em),
-      ),
+    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em)),
   } as unknown as DataSource;
 
   return { dataSource, em };
@@ -66,12 +54,7 @@ function build(savedEntity: Flow) {
     sendMessage: jest.fn().mockResolvedValue(undefined),
   } as unknown as KFEventEmitterV2;
 
-  const sut = new FlowService(
-    flowReadRepo as never,
-    dataSource,
-    validator,
-    events,
-  );
+  const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
   return { sut, dataSource, em, flowReadRepo, events, validator };
 }
@@ -79,7 +62,7 @@ function build(savedEntity: Flow) {
 describe('FlowService.create', () => {
   it('persists basedOnTemplateId when supplied in DTO', async () => {
     const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
-    const { sut, em, events } = build(flow);
+    const { sut, em } = build(flow);
 
     const dto: CreateFlowDTO = {
       name: 'Test Flow',
@@ -88,10 +71,7 @@ describe('FlowService.create', () => {
 
     const result = await sut.create(ORG, dto, ACTOR);
 
-    expect(em.save).toHaveBeenCalledWith(
-      Flow,
-      expect.objectContaining({ basedOnTemplateId: TEMPLATE_ID }),
-    );
+    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ basedOnTemplateId: TEMPLATE_ID }));
     expect(result.basedOnTemplateId).toBe(TEMPLATE_ID);
   });
 
@@ -103,10 +83,7 @@ describe('FlowService.create', () => {
 
     const result = await sut.create(ORG, dto, ACTOR);
 
-    expect(em.save).toHaveBeenCalledWith(
-      Flow,
-      expect.objectContaining({ basedOnTemplateId: null }),
-    );
+    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ basedOnTemplateId: null }));
     expect(result.basedOnTemplateId).toBeNull();
   });
 
@@ -165,9 +142,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow();
     const { sut, validator } = build(flow);
 
-    (validator.validate as jest.Mock).mockResolvedValueOnce([
-      { path: 'nodes', message: 'bad' },
-    ]);
+    (validator.validate as jest.Mock).mockResolvedValueOnce([{ path: 'nodes', message: 'bad' }]);
 
     await expect(
       sut.create(
@@ -208,10 +183,7 @@ describe('FlowService.create', () => {
     const dto: CreateFlowDTO = { name: 'With desc', description: 'Hello' };
     const result = await sut.create(ORG, dto, ACTOR);
 
-    expect(em.save).toHaveBeenCalledWith(
-      Flow,
-      expect.objectContaining({ description: 'Hello' }),
-    );
+    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ description: 'Hello' }));
     expect(result.description).toBe('Hello');
   });
 
@@ -222,10 +194,7 @@ describe('FlowService.create', () => {
     const dto: CreateFlowDTO = { name: 'No desc' };
     const result = await sut.create(ORG, dto, ACTOR);
 
-    expect(em.save).toHaveBeenCalledWith(
-      Flow,
-      expect.objectContaining({ description: null }),
-    );
+    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ description: null }));
     expect(result.description).toBeNull();
   });
 });
@@ -301,16 +270,9 @@ describe('FlowService.update', () => {
     } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
 
-    const sut = new FlowService(
-      flowReadRepo as never,
-      dataSource,
-      validator,
-      events,
-    );
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
-    await expect(
-      sut.update(ORG, FLOW_ID, { name: 'x' }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.update(ORG, FLOW_ID, { name: 'x' })).rejects.toBeInstanceOf(NotFoundException);
   });
 });
 
@@ -330,11 +292,14 @@ describe('FlowService.disable', () => {
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
 
     expect(result.isActive).toBe(false);
-    expect(events.sendMessage).toHaveBeenCalledWith('flow.disabled', expect.objectContaining({
-      flowId: FLOW_ID,
-      organizationId: ORG,
-      actorUserId: ACTOR,
-    }));
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'flow.disabled',
+      expect.objectContaining({
+        flowId: FLOW_ID,
+        organizationId: ORG,
+        actorUserId: ACTOR,
+      }),
+    );
   });
 
   it('is idempotent: second call on already-disabled flow no-ops, no event re-emitted', async () => {
@@ -360,9 +325,7 @@ describe('FlowService.disable', () => {
     const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
-    await expect(sut.disable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow(
-      'Flow nonexistent-uuid not found',
-    );
+    await expect(sut.disable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow('Flow nonexistent-uuid not found');
   });
 });
 
@@ -381,11 +344,14 @@ describe('FlowService.enable', () => {
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
 
     expect(result.isActive).toBe(true);
-    expect(events.sendMessage).toHaveBeenCalledWith('flow.enabled', expect.objectContaining({
-      flowId: FLOW_ID,
-      organizationId: ORG,
-      actorUserId: ACTOR,
-    }));
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'flow.enabled',
+      expect.objectContaining({
+        flowId: FLOW_ID,
+        organizationId: ORG,
+        actorUserId: ACTOR,
+      }),
+    );
   });
 
   it('is idempotent: second call on already-active flow no-ops, no event', async () => {
@@ -411,9 +377,7 @@ describe('FlowService.enable', () => {
     const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
-    await expect(sut.enable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow(
-      'Flow nonexistent-uuid not found',
-    );
+    await expect(sut.enable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow('Flow nonexistent-uuid not found');
   });
 });
 
@@ -431,12 +395,7 @@ describe('FlowService.listForOrg', () => {
       sendMessage: jest.fn().mockResolvedValue(undefined),
     } as unknown as KFEventEmitterV2;
 
-    const sut = new FlowService(
-      flowReadRepo as never,
-      dataSource,
-      validator,
-      events,
-    );
+    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     return { sut, flowReadRepo };
   }
@@ -448,9 +407,7 @@ describe('FlowService.listForOrg', () => {
 
     const rows = await sut.listForOrg(ORG);
 
-    expect(flowReadRepo.find).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: ORG } }),
-    );
+    expect(flowReadRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: ORG } }));
     expect(rows).toHaveLength(2);
     const a = rows.find((r) => r.name === 'A')!;
     expect(a.description).toBeNull();
@@ -491,9 +448,7 @@ describe('FlowService.listForOrg', () => {
 
     const rows = await sut.listForOrg(ORG);
 
-    expect(flowReadRepo.find).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: ORG } }),
-    );
+    expect(flowReadRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: ORG } }));
     expect(rows).toHaveLength(1);
     expect(rows[0].name).toBe('mine');
   });

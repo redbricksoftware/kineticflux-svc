@@ -1,14 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  Flow,
-  FlowRun,
-  Organization,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -49,10 +42,7 @@ export class RunsEnqueueService {
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
     });
-    if (!org)
-      throw new NotFoundException(
-        `Organization not found: ${input.organizationId}`,
-      );
+    if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },

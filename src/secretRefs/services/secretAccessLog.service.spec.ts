@@ -1,11 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessLog,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { SecretAccessLogService } from './secretAccessLog.service';
 
 describe('SecretAccessLogService', () => {
@@ -16,10 +11,7 @@ describe('SecretAccessLogService', () => {
     repo.insert.mockReset().mockResolvedValue({ identifiers: [] });
     repo.delete.mockReset().mockResolvedValue({ affected: 5 });
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        SecretAccessLogService,
-        { provide: getRepositoryToken(SecretAccessLog), useValue: repo },
-      ],
+      providers: [SecretAccessLogService, { provide: getRepositoryToken(SecretAccessLog), useValue: repo }],
     }).compile();
     svc = moduleRef.get(SecretAccessLogService);
   });
@@ -38,28 +30,32 @@ describe('SecretAccessLogService', () => {
     });
     // Insert is fire-and-forget; await the next tick.
     await new Promise((r) => setImmediate(r));
-    expect(repo.insert).toHaveBeenCalledWith(expect.objectContaining({
-      organizationId: 'org-1',
-      secretRefId: 'sr-1',
-      actorType: 'USER',
-      action: 'READ',
-      source: 'SVC',
-      succeeded: true,
-    }));
+    expect(repo.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        secretRefId: 'sr-1',
+        actorType: 'USER',
+        action: 'READ',
+        source: 'SVC',
+        succeeded: true,
+      }),
+    );
   });
 
   it('record() swallows insert errors (fire-and-forget)', async () => {
     repo.insert.mockRejectedValueOnce(new Error('db down'));
-    expect(() => svc.record({
-      organizationId: 'org-1',
-      actorType: SecretAccessActorTypeENUM.SYSTEM,
-      actorId: 'system',
-      action: SecretAccessActionENUM.READ,
-      source: SecretAccessSourceENUM.SVC,
-      succeeded: false,
-      errorReason: 'whatever',
-      ts: new Date(),
-    })).not.toThrow();
+    expect(() =>
+      svc.record({
+        organizationId: 'org-1',
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'system',
+        action: SecretAccessActionENUM.READ,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: false,
+        errorReason: 'whatever',
+        ts: new Date(),
+      }),
+    ).not.toThrow();
     await new Promise((r) => setImmediate(r));
   });
 

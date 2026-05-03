@@ -1,9 +1,5 @@
 import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import type { VaultTokenProvider } from './vaultTokenProvider';
 
 export interface AccessContext {
@@ -71,16 +67,7 @@ export class VaultClient {
     });
   }
 
-  private async execute<T>(
-    path: string,
-    ctx: AccessContext,
-    action: SecretAccessActionENUM,
-    op: (token: string) => Promise<
-      | { kind: 'ok'; value: T }
-      | { kind: 'error'; status: number }
-      | { kind: 'auth-error'; status: number }
-    >,
-  ): Promise<T> {
+  private async execute<T>(path: string, ctx: AccessContext, action: SecretAccessActionENUM, op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const token = await this.deps.tokenProvider.getToken();
       const result = await op(token);

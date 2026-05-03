@@ -6,16 +6,8 @@ import request from 'supertest';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from '../helpers/authBootstrap';
-import {
-  seedOrgAndFlow,
-  deleteSeededOrg,
-  type SeededFixture,
-} from '../helpers/seedFixtures';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures';
 
 describe('GET /organizations/:orgId/components (e2e)', () => {
   let app: INestApplication;
@@ -38,12 +30,8 @@ describe('GET /organizations/:orgId/components (e2e)', () => {
 
     orgA = await seedOrgAndFlow(ds);
     orgB = await seedOrgAndFlow(ds);
-    userReadA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [
-      PermissionENUM.FLOW_READ,
-    ]);
-    userReadB = await bootstrapTestUser(ds, orgB.org.organizationId, jwt, [
-      PermissionENUM.FLOW_READ,
-    ]);
+    userReadA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
+    userReadB = await bootstrapTestUser(ds, orgB.org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
     userNone = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, []);
   });
 
@@ -57,23 +45,15 @@ describe('GET /organizations/:orgId/components (e2e)', () => {
   });
 
   it('401 without auth', async () => {
-    await request(app.getHttpServer())
-      .get(`/organizations/${orgA.org.organizationId}/components`)
-      .expect(401);
+    await request(app.getHttpServer()).get(`/organizations/${orgA.org.organizationId}/components`).expect(401);
   });
 
   it('403 with auth but missing FLOW_READ', async () => {
-    await request(app.getHttpServer())
-      .get(`/organizations/${orgA.org.organizationId}/components`)
-      .set('Authorization', `Bearer ${userNone.accessToken}`)
-      .expect(403);
+    await request(app.getHttpServer()).get(`/organizations/${orgA.org.organizationId}/components`).set('Authorization', `Bearer ${userNone.accessToken}`).expect(403);
   });
 
   it('200 with FLOW_READ — returns ALL_MANIFESTS shape with cache header', async () => {
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgA.org.organizationId}/components`)
-      .set('Authorization', `Bearer ${userReadA.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/organizations/${orgA.org.organizationId}/components`).set('Authorization', `Bearer ${userReadA.accessToken}`).expect(200);
 
     expect(res.body).toHaveLength(ALL_MANIFESTS.length);
     expect(res.body[0]).toEqual(
@@ -89,14 +69,8 @@ describe('GET /organizations/:orgId/components (e2e)', () => {
   });
 
   it('returns identical body across two different orgs', async () => {
-    const r1 = await request(app.getHttpServer())
-      .get(`/organizations/${orgA.org.organizationId}/components`)
-      .set('Authorization', `Bearer ${userReadA.accessToken}`)
-      .expect(200);
-    const r2 = await request(app.getHttpServer())
-      .get(`/organizations/${orgB.org.organizationId}/components`)
-      .set('Authorization', `Bearer ${userReadB.accessToken}`)
-      .expect(200);
+    const r1 = await request(app.getHttpServer()).get(`/organizations/${orgA.org.organizationId}/components`).set('Authorization', `Bearer ${userReadA.accessToken}`).expect(200);
+    const r2 = await request(app.getHttpServer()).get(`/organizations/${orgB.org.organizationId}/components`).set('Authorization', `Bearer ${userReadB.accessToken}`).expect(200);
     expect(r1.body).toEqual(r2.body);
   });
 });

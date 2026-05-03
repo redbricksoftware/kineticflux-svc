@@ -1,12 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  CreateSecretRefDTO,
-  FlowSecretBinding,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, FlowSecretBinding, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -35,11 +29,7 @@ export class SecretRefService {
     });
   }
 
-  async create(
-    dto: CreateSecretRefDTO,
-    actorUserId: string,
-    ipAddress?: string,
-  ): Promise<SecretRef> {
+  async create(dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     const secretRefId = randomUUID();
     const vaultPath = `secret/data/orgs/${dto.organizationId}/${secretRefId}`;
     await this.vault.write(vaultPath, dto.value, {
@@ -66,24 +56,21 @@ export class SecretRefService {
       return saved;
     } catch (err) {
       // Compensating delete so a Vault entry without a row doesn't linger
-      await this.vault.delete(vaultPath, {
-        organizationId: dto.organizationId,
-        secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: actorUserId,
-        source: SecretAccessSourceENUM.SVC,
-        ipAddress,
-      }).catch(() => {});
+      await this.vault
+        .delete(vaultPath, {
+          organizationId: dto.organizationId,
+          secretRefId,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: actorUserId,
+          source: SecretAccessSourceENUM.SVC,
+          ipAddress,
+        })
+        .catch(() => {});
       throw err;
     }
   }
 
-  async softDelete(
-    organizationId: string,
-    secretRefId: string,
-    actorUserId: string,
-    ipAddress?: string,
-  ): Promise<{ hardDeleted: boolean }> {
+  async softDelete(organizationId: string, secretRefId: string, actorUserId: string, ipAddress?: string): Promise<{ hardDeleted: boolean }> {
     const ref = await this.repo.findOne({
       where: { secretRefId, organizationId },
     });
@@ -102,14 +89,16 @@ export class SecretRefService {
       });
       return { hardDeleted: false };
     }
-    await this.vault.delete(ref.vaultPath, {
-      organizationId,
-      secretRefId,
-      actorType: SecretAccessActorTypeENUM.USER,
-      actorId: actorUserId,
-      source: SecretAccessSourceENUM.SVC,
-      ipAddress,
-    }).catch(() => {});
+    await this.vault
+      .delete(ref.vaultPath, {
+        organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: actorUserId,
+        source: SecretAccessSourceENUM.SVC,
+        ipAddress,
+      })
+      .catch(() => {});
     await this.repo.remove(ref);
     await this.events.sendMessage('secretref.deleted', {
       secretRefId,

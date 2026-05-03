@@ -1,11 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import {
-  PermissionENUM,
-  Template,
-  TemplateScopeENUM,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { TemplateService } from '../services/template.service';
@@ -45,10 +41,7 @@ type AuthedRequest = ExpressRequest & {
   user: { sub: string; userPermissions?: Array<{ organizationId: string | null; permissions: PermissionENUM[] }> };
 };
 
-function makeAuthedReq(
-  userId = ACTOR_ID,
-  perms: Array<{ organizationId: string | null; permissions: PermissionENUM[] }> = [],
-): AuthedRequest {
+function makeAuthedReq(userId = ACTOR_ID, perms: Array<{ organizationId: string | null; permissions: PermissionENUM[] }> = []): AuthedRequest {
   return { user: { sub: userId, userPermissions: perms } } as unknown as AuthedRequest;
 }
 
@@ -80,10 +73,7 @@ describe('OrgTemplateController', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [OrgTemplateController],
-      providers: [
-        { provide: TemplateService, useValue: service },
-        Reflector,
-      ],
+      providers: [{ provide: TemplateService, useValue: service }, Reflector],
     }).compile();
 
     controller = module.get(OrgTemplateController);
@@ -112,7 +102,7 @@ describe('OrgTemplateController', () => {
       const saved = makeTemplate();
       service.create.mockResolvedValue(saved);
 
-      const result = await controller.createOrg(ORG_ID, validBody as any, ORG_MEMBER_REQ);
+      const result = await controller.createOrg(ORG_ID, validBody, ORG_MEMBER_REQ);
 
       expect(service.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -128,43 +118,22 @@ describe('OrgTemplateController', () => {
       const saved = makeTemplate();
       service.create.mockResolvedValue(saved);
 
-      await controller.createOrg(
-        ORG_ID,
-        { ...validBody, organizationId: ORG_ID } as any,
-        ORG_MEMBER_REQ,
-      );
+      await controller.createOrg(ORG_ID, { ...validBody, organizationId: ORG_ID }, ORG_MEMBER_REQ);
 
-      expect(service.create).toHaveBeenCalledWith(
-        expect.objectContaining({ organizationId: ORG_ID }),
-        expect.anything(),
-      );
+      expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ organizationId: ORG_ID }), expect.anything());
     });
 
     it('throws BadRequestException when scope is not ORG', async () => {
-      await expect(
-        controller.createOrg(
-          ORG_ID,
-          { ...validBody, scope: TemplateScopeENUM.PLATFORM } as any,
-          ORG_MEMBER_REQ,
-        ),
-      ).rejects.toThrow(BadRequestException);
+      await expect(controller.createOrg(ORG_ID, { ...validBody, scope: TemplateScopeENUM.PLATFORM } as any, ORG_MEMBER_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when body.organizationId does not match path :orgId', async () => {
-      await expect(
-        controller.createOrg(
-          ORG_ID,
-          { ...validBody, organizationId: OTHER_ORG_ID } as any,
-          ORG_MEMBER_REQ,
-        ),
-      ).rejects.toThrow(BadRequestException);
+      await expect(controller.createOrg(ORG_ID, { ...validBody, organizationId: OTHER_ORG_ID } as any, ORG_MEMBER_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('propagates ForbiddenException from service', async () => {
       service.create.mockRejectedValue(new ForbiddenException());
-      await expect(
-        controller.createOrg(ORG_ID, validBody as any, ORG_MEMBER_REQ),
-      ).rejects.toThrow(ForbiddenException);
+      await expect(controller.createOrg(ORG_ID, validBody as any, ORG_MEMBER_REQ)).rejects.toThrow(ForbiddenException);
     });
   });
 
@@ -177,17 +146,11 @@ describe('OrgTemplateController', () => {
         return makeTemplate();
       });
 
-      await controller.createOrg(
-        ORG_ID,
-        { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG } as any,
-        ORG_MEMBER_REQ,
-      );
+      await controller.createOrg(ORG_ID, { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG }, ORG_MEMBER_REQ);
     });
 
     it('hasPlatformPermission returns true for platform-level permission', async () => {
-      const adminReq = makeAuthedReq(ACTOR_ID, [
-        { organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] },
-      ]);
+      const adminReq = makeAuthedReq(ACTOR_ID, [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }]);
 
       service.create.mockImplementation(async (_dto, caller) => {
         expect(caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN)).toBe(true);
@@ -197,11 +160,7 @@ describe('OrgTemplateController', () => {
 
       // Force scope to pass the guard — set body to ORG, admin may still hold membership check later
       // This is testing the caller construction, not service auth logic
-      await controller.createOrg(
-        ORG_ID,
-        { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG } as any,
-        adminReq,
-      );
+      await controller.createOrg(ORG_ID, { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG }, adminReq);
     });
   });
 });

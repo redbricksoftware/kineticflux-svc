@@ -1,15 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import {
-  COMPONENT_NODE_TYPE,
-  type ComponentManifestDTO,
-  type ComponentNodeData,
-  FlowGraph,
-  InputTypeENUM,
-  SecretRef,
-  type SecretRefRow,
-  ValidationError,
-} from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, FlowGraph, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 
@@ -22,16 +13,10 @@ export class FlowGraphValidator {
     @Inject(COMPONENT_MANIFESTS_TOKEN)
     manifests?: ReadonlyArray<ComponentManifestDTO>,
   ) {
-    this.manifestById = new Map(
-      (manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]),
-    );
+    this.manifestById = new Map((manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]));
   }
 
-  async validate(
-    graph: FlowGraph,
-    organizationId: string,
-    em: EntityManager,
-  ): Promise<ValidationError[]> {
+  async validate(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
     const errors: ValidationError[] = [];
 
     errors.push(...detectDuplicateNodeIds(graph));
@@ -50,10 +35,7 @@ export class FlowGraphValidator {
         continue;
       }
       const componentId = (node.data as ComponentNodeData)?.componentId;
-      const manifest =
-        typeof componentId === 'string'
-          ? this.manifestById.get(componentId)
-          : undefined;
+      const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
       if (!manifest) {
         errors.push({
           code: 'UNKNOWN_COMPONENT_ID',
@@ -67,14 +49,7 @@ export class FlowGraphValidator {
     }
 
     errors.push(...validateEdges(graph, componentNodeIds, this.manifestById));
-    errors.push(
-      ...(await validateSecretBindings(
-        graph,
-        this.manifestById,
-        em,
-        organizationId,
-      )),
-    );
+    errors.push(...(await validateSecretBindings(graph, this.manifestById, em, organizationId)));
 
     return errors;
   }
@@ -172,10 +147,7 @@ function detectCycles(graph: FlowGraph): ValidationError[] {
 
 // ----- per-node input-value validation -----
 
-function validateInputValues(
-  node: FlowGraph['nodes'][number],
-  manifest: ComponentManifestDTO,
-): ValidationError[] {
+function validateInputValues(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
   const inputByName = new Map(manifest.inputs.map((i) => [i.name, i]));
@@ -211,7 +183,10 @@ function validateInputValues(
       case InputTypeENUM.MULTILINE_STRING:
         if (typeof value !== 'string') {
           errors.push({
-            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'string',
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'string',
           });
         }
         break;
@@ -219,21 +194,30 @@ function validateInputValues(
       case InputTypeENUM.SECRET_FILE:
         if (typeof value !== 'string') {
           errors.push({
-            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'secretRefId',
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'secretRefId',
           });
         }
         break;
       case InputTypeENUM.BOOLEAN:
         if (typeof value !== 'boolean') {
           errors.push({
-            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'boolean',
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'boolean',
           });
         }
         break;
       case InputTypeENUM.INTEGER:
         if (typeof value !== 'number' || !Number.isInteger(value)) {
           errors.push({
-            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'integer',
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'integer',
           });
         }
         break;
@@ -242,8 +226,11 @@ function validateInputValues(
         const opts = (input as { options: readonly string[] }).options;
         if (!opts.includes(value as string)) {
           errors.push({
-            code: 'INVALID_ENUM_VALUE', nodeId: node.id, inputName: input.name,
-            value: String(value), allowed: opts,
+            code: 'INVALID_ENUM_VALUE',
+            nodeId: node.id,
+            inputName: input.name,
+            value: JSON.stringify(value),
+            allowed: opts,
           });
         }
         break;
@@ -252,14 +239,20 @@ function validateInputValues(
         const opts = (input as { options: readonly string[] }).options;
         if (!Array.isArray(value)) {
           errors.push({
-            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'string[]',
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'string[]',
           });
         } else {
           for (const v of value) {
             if (!opts.includes(v as string)) {
               errors.push({
-                code: 'INVALID_ENUM_VALUE', nodeId: node.id, inputName: input.name,
-                value: String(v), allowed: opts,
+                code: 'INVALID_ENUM_VALUE',
+                nodeId: node.id,
+                inputName: input.name,
+                value: String(v),
+                allowed: opts,
               });
             }
           }
@@ -269,7 +262,10 @@ function validateInputValues(
       case InputTypeENUM.DATA:
         if (value !== null && typeof value !== 'object') {
           errors.push({
-            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'object',
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'object',
           });
         }
         break;
@@ -282,11 +278,7 @@ function validateInputValues(
 
 // ----- edge handle compatibility -----
 
-function validateEdges(
-  graph: FlowGraph,
-  componentNodeIds: ReadonlySet<string>,
-  manifestById: ReadonlyMap<string, ComponentManifestDTO>,
-): ValidationError[] {
+function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, manifestById: ReadonlyMap<string, ComponentManifestDTO>): ValidationError[] {
   const errors: ValidationError[] = [];
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
   for (const edge of graph.edges) {
@@ -302,37 +294,47 @@ function validateEdges(
     const inp = tgtM.inputs.find((i) => i.name === edge.targetHandle);
     if (!out) {
       errors.push({
-        code: 'UNKNOWN_OUTPUT_HANDLE', edgeId: edge.id,
-        sourceNodeId: edge.source, sourceHandle: String(edge.sourceHandle),
+        code: 'UNKNOWN_OUTPUT_HANDLE',
+        edgeId: edge.id,
+        sourceNodeId: edge.source,
+        sourceHandle: String(edge.sourceHandle),
       });
       continue;
     }
     if (!inp) {
       errors.push({
-        code: 'UNKNOWN_INPUT_HANDLE', edgeId: edge.id,
-        targetNodeId: edge.target, targetHandle: String(edge.targetHandle),
+        code: 'UNKNOWN_INPUT_HANDLE',
+        edgeId: edge.id,
+        targetNodeId: edge.target,
+        targetHandle: String(edge.targetHandle),
       });
       continue;
     }
     if (inp.type !== InputTypeENUM.HANDLE) {
       errors.push({
-        code: 'INPUT_NOT_HANDLE', edgeId: edge.id,
-        targetNodeId: edge.target, targetHandle: String(edge.targetHandle),
+        code: 'INPUT_NOT_HANDLE',
+        edgeId: edge.id,
+        targetNodeId: edge.target,
+        targetHandle: String(edge.targetHandle),
       });
       continue;
     }
     if (out.type !== 'HANDLE') {
       errors.push({
-        code: 'INPUT_NOT_HANDLE', edgeId: edge.id,
-        targetNodeId: edge.target, targetHandle: String(edge.targetHandle),
+        code: 'INPUT_NOT_HANDLE',
+        edgeId: edge.id,
+        targetNodeId: edge.target,
+        targetHandle: String(edge.targetHandle),
       });
       continue;
     }
     const accepts: string[] = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
     if (!accepts.includes(out.handleType)) {
       errors.push({
-        code: 'HANDLE_TYPE_MISMATCH', edgeId: edge.id,
-        sourceHandleType: out.handleType, targetAccepts: accepts,
+        code: 'HANDLE_TYPE_MISMATCH',
+        edgeId: edge.id,
+        sourceHandleType: out.handleType,
+        targetAccepts: accepts,
       });
     }
   }
@@ -341,14 +343,13 @@ function validateEdges(
 
 // ----- secret-ref binding -----
 
-interface BindingSite { nodeId: string; inputName: string; secretRefId: string }
+interface BindingSite {
+  nodeId: string;
+  inputName: string;
+  secretRefId: string;
+}
 
-async function validateSecretBindings(
-  graph: FlowGraph,
-  manifestById: ReadonlyMap<string, ComponentManifestDTO>,
-  em: EntityManager,
-  organizationId: string,
-): Promise<ValidationError[]> {
+async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMap<string, ComponentManifestDTO>, em: EntityManager, organizationId: string): Promise<ValidationError[]> {
   const sites: BindingSite[] = [];
   for (const node of graph.nodes) {
     const componentId = (node.data as ComponentNodeData)?.componentId;
@@ -384,21 +385,27 @@ async function validateSecretBindings(
     if (!row) {
       errors.push({
         code: 'SECRET_REF_NOT_FOUND',
-        nodeId: site.nodeId, inputName: site.inputName, secretRefId: site.secretRefId,
+        nodeId: site.nodeId,
+        inputName: site.inputName,
+        secretRefId: site.secretRefId,
       });
       continue;
     }
     if (row.organizationId !== organizationId) {
       errors.push({
         code: 'SECRET_REF_WRONG_ORG',
-        nodeId: site.nodeId, inputName: site.inputName, secretRefId: site.secretRefId,
+        nodeId: site.nodeId,
+        inputName: site.inputName,
+        secretRefId: site.secretRefId,
       });
       continue;
     }
     if (!row.isActive) {
       errors.push({
         code: 'SECRET_REF_INACTIVE',
-        nodeId: site.nodeId, inputName: site.inputName, secretRefId: site.secretRefId,
+        nodeId: site.nodeId,
+        inputName: site.inputName,
+        secretRefId: site.secretRefId,
       });
     }
   }

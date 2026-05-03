@@ -8,10 +8,7 @@ import request from 'supertest';
 import { z } from 'zod';
 import { AppModule } from '../../src/app.module';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-} from '../helpers/authBootstrap';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
 
 class EchoComponent {
   static displayName = 'Echo';
@@ -37,9 +34,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
       imports: [AppModule],
     }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({ transform: true, whitelist: true }),
-    );
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
@@ -58,23 +53,17 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const before = await ds
-        .getRepository(FlowRun)
-        .count({ where: { organizationId: org.organizationId } });
+      const before = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
 
       const res = await request(app.getHttpServer())
-        .post(
-          `/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/run`,
-        )
+        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/run`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })
         .expect(201);
 
       expect(res.body).toEqual({ vertexId: 'v1', output: { value: 'hi' } });
 
-      const after = await ds
-        .getRepository(FlowRun)
-        .count({ where: { organizationId: org.organizationId } });
+      const after = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
       expect(after).toBe(before); // no FlowRun row created
     } finally {
       await deleteBootstrappedUser(ds, bootstrapped);
@@ -89,9 +78,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
 
     try {
       await request(app.getHttpServer())
-        .post(
-          `/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v1/run`,
-        )
+        .post(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v1/run`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })
         .expect(404);

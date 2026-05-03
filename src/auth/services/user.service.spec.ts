@@ -1,8 +1,4 @@
-import {
-  Permission,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
+import { Permission, RoleMembership, User } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { UserService } from './user.service';
@@ -10,12 +6,7 @@ import { UserService } from './user.service';
 function repoStub<T>(rows: T[]): Repository<T> {
   return {
     find: jest.fn(async () => rows),
-    findOne: jest.fn(
-      async (opts: any) =>
-        rows.find((r: any) =>
-          Object.entries(opts.where).every(([k, v]) => r[k] === v),
-        ) ?? null,
-    ),
+    findOne: jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null),
   } as unknown as Repository<T>;
 }
 
@@ -115,23 +106,15 @@ describe('UserService', () => {
     const out = await sut.computeUserPermissions('u1');
 
     // Sort for stable comparison (org-A before null so the array literal below matches)
-    out.sort((a, b) =>
-      String(b.organizationId).localeCompare(String(a.organizationId)),
-    );
+    out.sort((a, b) => String(b.organizationId).localeCompare(String(a.organizationId)));
     expect(out).toEqual([
       {
         organizationId: 'org-A',
-        permissions: expect.arrayContaining([
-          PermissionENUM.FLOW_READ,
-          PermissionENUM.FLOW_EDIT,
-        ]),
+        permissions: expect.arrayContaining([PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]),
       },
       {
         organizationId: null,
-        permissions: expect.arrayContaining([
-          PermissionENUM.PLATFORM_ADMIN,
-          PermissionENUM.ORGANIZATION_READ,
-        ]),
+        permissions: expect.arrayContaining([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.ORGANIZATION_READ]),
       },
     ]);
   });

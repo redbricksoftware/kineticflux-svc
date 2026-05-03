@@ -4,38 +4,13 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import {
-  Category,
-  PermissionENUM,
-  RoleENUM,
-  Template,
-  TemplateScopeENUM,
-} from '@kineticflux/shared-dto';
+import { Category, PermissionENUM, RoleENUM, Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
-import {
-  CATEGORY_CREATED,
-  CATEGORY_DELETED,
-  CATEGORY_UPDATED,
-} from '../src/categories/events/category.events';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from './helpers/authBootstrap';
-import {
-  seedOrgAndFlow,
-  deleteSeededOrg,
-  type SeededFixture,
-} from './helpers/seedFixtures';
-import {
-  Permission,
-  Role,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
-import {
-  RolePermission,
-} from '@kineticflux/shared-dto';
+import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../src/categories/events/category.events';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
+import { Permission, Role, RoleMembership, User } from '@kineticflux/shared-dto';
+import { RolePermission } from '@kineticflux/shared-dto';
 
 // ─── Platform-admin bootstrapper (category mutations are platform-only) ────────
 
@@ -45,10 +20,7 @@ interface PlatformAdminUser {
   accessToken: string;
 }
 
-async function bootstrapPlatformAdmin(
-  ds: DataSource,
-  jwt: JwtService,
-): Promise<PlatformAdminUser> {
+async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<PlatformAdminUser> {
   const userRepo = ds.getRepository(User);
   const roleRepo = ds.getRepository(Role);
   const permRepo = ds.getRepository(Permission);
@@ -84,16 +56,9 @@ async function bootstrapPlatformAdmin(
     where: { role: { roleId: platformAdminRole.roleId } },
     relations: ['permission'],
   });
-  const grantedPermIds = new Set(
-    grantedRolePerms
-      .map((rp) => rp.permission?.permissionId)
-      .filter((id): id is string => !!id),
-  );
+  const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
 
-  const platformPerms = [
-    PermissionENUM.PLATFORM_ADMIN,
-    PermissionENUM.CATEGORY_MANAGE,
-  ].filter((p) => {
+  const platformPerms = [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.CATEGORY_MANAGE].filter((p) => {
     const row = permByEnum.get(p);
     return row !== undefined && grantedPermIds.has(row.permissionId);
   });
@@ -114,10 +79,7 @@ async function bootstrapPlatformAdmin(
   return { user, roleMembershipId: membership.roleMembershipId, accessToken };
 }
 
-async function deletePlatformAdmin(
-  ds: DataSource,
-  u: PlatformAdminUser,
-): Promise<void> {
+async function deletePlatformAdmin(ds: DataSource, u: PlatformAdminUser): Promise<void> {
   await ds.getRepository(RoleMembership).delete({ roleMembershipId: u.roleMembershipId });
   await ds.getRepository(User).delete({ userId: u.user.userId });
 }
@@ -147,21 +109,13 @@ describe('Categories (e2e)', () => {
 
     org = await seedOrgAndFlow(ds);
     platformAdmin = await bootstrapPlatformAdmin(ds, jwt);
-    regularUser = await bootstrapTestUser(
-      ds,
-      org.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-      RoleENUM.ADMIN,
-    );
+    regularUser = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
   }, 60_000);
 
   afterAll(async () => {
     // Clean up all categories created during tests
     if (createdCategoryIds.length > 0) {
-      await ds
-        .getRepository(Category)
-        .delete(createdCategoryIds.map((id) => ({ categoryId: id })));
+      await ds.getRepository(Category).delete(createdCategoryIds.map((id) => ({ categoryId: id })));
     }
     await deletePlatformAdmin(ds, platformAdmin);
     await deleteBootstrappedUser(ds, regularUser);
@@ -194,16 +148,13 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(catZ.categoryId, catA.categoryId);
 
-      const res = await request(app.getHttpServer())
-        .get('/categories')
-        .set('Authorization', `Bearer ${regularUser.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/categories').set('Authorization', `Bearer ${regularUser.accessToken}`).expect(200);
 
       expect(Array.isArray(res.body)).toBe(true);
       // Verify the list is alpha-sorted (compare adjacent items)
       const names: string[] = res.body.map((r: { name: string }) => r.name);
       for (let i = 0; i < names.length - 1; i++) {
-        expect(names[i]!.toLowerCase() <= names[i + 1]!.toLowerCase()).toBe(true);
+        expect(names[i].toLowerCase() <= names[i + 1].toLowerCase()).toBe(true);
       }
     });
 
@@ -217,11 +168,7 @@ describe('Categories (e2e)', () => {
   describe('POST /categories', () => {
     it('creates a category when caller has CATEGORY_MANAGE', async () => {
       const name = `create-test-${Date.now()}`;
-      const res = await request(app.getHttpServer())
-        .post('/categories')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ name, icon: 'star', color: 'INDIGO' })
-        .expect(201);
+      const res = await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name, icon: 'star', color: 'INDIGO' }).expect(201);
 
       expect(res.body.categoryId).toMatch(/^[0-9a-f-]{36}$/);
       expect(res.body.name).toBe(name);
@@ -250,18 +197,10 @@ describe('Categories (e2e)', () => {
     it('returns 409 when posting the same name with different casing', async () => {
       const base = `networking-${Date.now()}`;
 
-      const first = await request(app.getHttpServer())
-        .post('/categories')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ name: base, icon: 'wifi', color: 'VIOLET' })
-        .expect(201);
+      const first = await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: base, icon: 'wifi', color: 'VIOLET' }).expect(201);
       createdCategoryIds.push(first.body.categoryId);
 
-      await request(app.getHttpServer())
-        .post('/categories')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ name: base.toUpperCase(), icon: 'wifi', color: 'VIOLET' })
-        .expect(409);
+      await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: base.toUpperCase(), icon: 'wifi', color: 'VIOLET' }).expect(409);
     });
   });
 
@@ -305,19 +244,11 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(cat.categoryId);
 
-      await request(app.getHttpServer())
-        .patch(`/categories/${cat.categoryId}`)
-        .set('Authorization', `Bearer ${regularUser.accessToken}`)
-        .send({ name: 'hacked' })
-        .expect(403);
+      await request(app.getHttpServer()).patch(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${regularUser.accessToken}`).send({ name: 'hacked' }).expect(403);
     });
 
     it('returns 404 for unknown categoryId', async () => {
-      await request(app.getHttpServer())
-        .patch('/categories/00000000-0000-0000-0000-000000000000')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ name: 'irrelevant' })
-        .expect(404);
+      await request(app.getHttpServer()).patch('/categories/00000000-0000-0000-0000-000000000000').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'irrelevant' }).expect(404);
     });
   });
 
@@ -355,10 +286,7 @@ describe('Categories (e2e)', () => {
       expect(beforeDelete?.categories.length).toBe(1);
 
       // Delete the category via the API
-      await request(app.getHttpServer())
-        .delete(`/categories/${cat.categoryId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(204);
+      await request(app.getHttpServer()).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       // Template still exists
       const afterDelete = await ds.getRepository(Template).findOne({
@@ -374,10 +302,7 @@ describe('Categories (e2e)', () => {
     });
 
     it('returns 404 for unknown categoryId', async () => {
-      await request(app.getHttpServer())
-        .delete('/categories/00000000-0000-0000-0000-000000000000')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(404);
+      await request(app.getHttpServer()).delete('/categories/00000000-0000-0000-0000-000000000000').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
     });
 
     it('returns 403 for non-platform-admin', async () => {
@@ -390,10 +315,7 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(cat.categoryId);
 
-      await request(app.getHttpServer())
-        .delete(`/categories/${cat.categoryId}`)
-        .set('Authorization', `Bearer ${regularUser.accessToken}`)
-        .expect(403);
+      await request(app.getHttpServer()).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${regularUser.accessToken}`).expect(403);
     });
   });
 
@@ -459,10 +381,7 @@ describe('Categories (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(CATEGORY_DELETED, (payload) => emitted.push(payload));
 
-      await request(app.getHttpServer())
-        .delete(`/categories/${cat.categoryId}`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(204);
+      await request(app.getHttpServer()).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       expect(emitted).toHaveLength(1);
       expect(emitted[0]).toMatchObject({

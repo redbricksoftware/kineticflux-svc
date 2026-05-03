@@ -1,19 +1,6 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import {
-  BulkSetRolePermissionsDTO,
-  CreateRoleDTO,
-  Permission,
-  Role,
-  RoleMembership,
-  RolePermission,
-  UpdateRoleDTO,
-} from '@kineticflux/shared-dto';
+import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
 
 @Injectable()
@@ -47,8 +34,7 @@ export class RolesAndPermissionService {
     const row = await this.permissionReadRepo.findOne({
       where: { permissionId },
     });
-    if (!row)
-      throw new NotFoundException(`Permission not found: ${permissionId}`);
+    if (!row) throw new NotFoundException(`Permission not found: ${permissionId}`);
     return row;
   }
 
@@ -94,17 +80,12 @@ export class RolesAndPermissionService {
       where: { roleId, isActive: true },
     });
     if (activeCount > 0) {
-      throw new ConflictException(
-        `Cannot delete role with ${activeCount} active membership(s)`,
-      );
+      throw new ConflictException(`Cannot delete role with ${activeCount} active membership(s)`);
     }
     await this.roleRepo.softDelete({ roleId });
   }
 
-  async setRolePermissions(
-    roleId: string,
-    dto: BulkSetRolePermissionsDTO,
-  ): Promise<Role> {
+  async setRolePermissions(roleId: string, dto: BulkSetRolePermissionsDTO): Promise<Role> {
     const existing = await this.getRole(roleId);
     if (existing.roleENUM !== null) {
       throw new ConflictException('Cannot modify permissions of built-in role');
@@ -119,9 +100,7 @@ export class RolesAndPermissionService {
       if (found.length !== ids.length) {
         const known = new Set(found.map((p) => p.permissionId));
         const unknown = ids.filter((id) => !known.has(id));
-        throw new BadRequestException(
-          `Unknown permissionId(s): ${unknown.join(', ')}`,
-        );
+        throw new BadRequestException(`Unknown permissionId(s): ${unknown.join(', ')}`);
       }
     }
 

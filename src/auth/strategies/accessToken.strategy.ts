@@ -32,8 +32,7 @@ export class AccessTokenStrategy extends PassportStrategy(Strategy, 'jwt') {
   async validate(payload: AccessTokenPayload): Promise<RequestUser> {
     const user = await this.userService.findActiveById(payload.sub);
     if (!user) throw new UnauthorizedException();
-    if (user.tokenVersion !== payload.tokenVersion)
-      throw new UnauthorizedException();
+    if (user.tokenVersion !== payload.tokenVersion) throw new UnauthorizedException();
     return {
       sub: payload.sub,
       username: payload.username,

@@ -4,11 +4,7 @@
 // can execute. Production worker images would register components via
 // a connector-loading mechanism that's out of scope for the MVP.
 import { z } from 'zod';
-import {
-  Component,
-  defaultRegistry,
-  type RunContext,
-} from '@kineticflux/runner';
+import { Component, defaultRegistry, type RunContext } from '@kineticflux/runner';
 
 class EchoComponent extends Component<{ value: string }, { value: string }> {
   static displayName = 'Echo';
