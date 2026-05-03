@@ -82,7 +82,6 @@ describe('FlowService.create', () => {
     const { sut, em, events } = build(flow);
 
     const dto: CreateFlowDTO = {
-      organizationId: ORG,
       name: 'Test Flow',
       basedOnTemplateId: TEMPLATE_ID,
     };
@@ -100,7 +99,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow({ basedOnTemplateId: null });
     const { sut, em } = build(flow);
 
-    const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+    const dto: CreateFlowDTO = { name: 'Test Flow' };
 
     const result = await sut.create(ORG, dto, ACTOR);
 
@@ -116,7 +115,6 @@ describe('FlowService.create', () => {
     const { sut, events } = build(flow);
 
     const dto: CreateFlowDTO = {
-      organizationId: ORG,
       name: 'Test Flow',
       basedOnTemplateId: TEMPLATE_ID,
     };
@@ -135,7 +133,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow({ basedOnTemplateId: null });
     const { sut, events } = build(flow);
 
-    const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+    const dto: CreateFlowDTO = { name: 'Test Flow' };
 
     await sut.create(ORG, dto, ACTOR);
 
@@ -151,7 +149,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow();
     const { sut, em } = build(flow);
 
-    const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+    const dto: CreateFlowDTO = { name: 'Test Flow' };
 
     await sut.create(ORG, dto, ACTOR);
 
@@ -175,7 +173,6 @@ describe('FlowService.create', () => {
       sut.create(
         ORG,
         {
-          organizationId: ORG,
           name: 'x',
           data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
         },
@@ -196,7 +193,6 @@ describe('FlowService.create', () => {
       sut.create(
         ORG,
         {
-          organizationId: ORG,
           name: 'x',
           data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
         },
@@ -209,7 +205,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow({ description: 'Hello' });
     const { sut, em } = build(flow);
 
-    const dto: CreateFlowDTO = { organizationId: ORG, name: 'With desc', description: 'Hello' };
+    const dto: CreateFlowDTO = { name: 'With desc', description: 'Hello' };
     const result = await sut.create(ORG, dto, ACTOR);
 
     expect(em.save).toHaveBeenCalledWith(
@@ -223,7 +219,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow({ description: null });
     const { sut, em } = build(flow);
 
-    const dto: CreateFlowDTO = { organizationId: ORG, name: 'No desc' };
+    const dto: CreateFlowDTO = { name: 'No desc' };
     const result = await sut.create(ORG, dto, ACTOR);
 
     expect(em.save).toHaveBeenCalledWith(
@@ -459,7 +455,7 @@ describe('FlowService.listForOrg', () => {
     const a = rows.find((r) => r.name === 'A')!;
     expect(a.description).toBeNull();
     expect(a.isActive).toBe(true);
-    expect((a as Record<string, unknown>).data).toBeUndefined();
+    expect('data' in a).toBe(false);
   });
 
   it('sorts by updatedDate DESC (read repo called with correct order)', async () => {
