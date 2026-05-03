@@ -9,14 +9,21 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
-  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { CreateFlowDTO, PermissionENUM, UpdateFlowDTO } from '@integrationbuilder/shared-dto';
+import {
+  CreateFlowDTO,
+  PermissionENUM,
+  UpdateFlowDTO,
+} from '@integrationbuilder/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import {
+  CurrentUser,
+  type RequestUser,
+} from '../../auth/decorators/user.decorator';
 import { FlowService } from '../services/flow.service';
 
 @ApiTags('Flows')
@@ -31,14 +38,14 @@ export class FlowController {
   async create(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Body() body: CreateFlowDTO,
-    @Req() req: { user: { sub: string } },
+    @CurrentUser() user: RequestUser,
   ) {
     if (body.organizationId && body.organizationId !== organizationId) {
       throw new BadRequestException(
         'body.organizationId must match path :orgId',
       );
     }
-    return this.flowService.create(organizationId, body, req.user.sub);
+    return this.flowService.create(organizationId, body, user.sub);
   }
 
   @Get(':flowId')

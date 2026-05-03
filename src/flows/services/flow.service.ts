@@ -38,10 +38,18 @@ export class FlowService {
     actorUserId: string,
   ): Promise<Flow> {
     const flow = await this.dataSource.transaction(async (em) => {
+      if (dto.data) {
+        await this.validateGraph(dto.data, organizationId, em);
+      }
+
       const created = await em.save(Flow, {
         organizationId,
         name: dto.name,
-        data: dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        data: dto.data ?? {
+          nodes: [],
+          edges: [],
+          viewport: { x: 0, y: 0, zoom: 1 },
+        },
         isActive: true,
         basedOnTemplateId: dto.basedOnTemplateId ?? null,
       });
@@ -86,18 +94,7 @@ export class FlowService {
       if (patch.isActive !== undefined) flow.isActive = patch.isActive;
 
       if (patch.data !== undefined) {
-        this.enforceSizeLimits(patch.data);
-        const errors = await this.validator.validate(
-          patch.data,
-          organizationId,
-          em,
-        );
-        if (errors.length) {
-          throw new UnprocessableEntityException({
-            message: 'Flow graph invalid',
-            errors,
-          });
-        }
+        await this.validateGraph(patch.data, organizationId, em);
         flow.data = patch.data;
       }
 
@@ -113,6 +110,21 @@ export class FlowService {
       });
       return flow;
     });
+  }
+
+  private async validateGraph(
+    data: FlowGraph,
+    organizationId: string,
+    em: EntityManager,
+  ): Promise<void> {
+    this.enforceSizeLimits(data);
+    const errors = await this.validator.validate(data, organizationId, em);
+    if (errors.length) {
+      throw new UnprocessableEntityException({
+        message: 'Flow graph invalid',
+        errors,
+      });
+    }
   }
 
   private enforceSizeLimits(data: FlowGraph): void {

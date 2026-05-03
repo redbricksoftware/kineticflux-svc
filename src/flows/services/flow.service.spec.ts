@@ -1,4 +1,8 @@
-import { NotFoundException } from '@nestjs/common';
+import {
+  NotFoundException,
+  PayloadTooLargeException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import {
   CreateFlowDTO,
   Flow,
@@ -26,9 +30,10 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
   } as Flow;
 }
 
-function makeDataSource(
-  savedEntity: Flow,
-): { dataSource: DataSource; em: EntityManager } {
+function makeDataSource(savedEntity: Flow): {
+  dataSource: DataSource;
+  em: EntityManager;
+} {
   const em = {
     save: jest.fn().mockResolvedValue(savedEntity),
     findOne: jest.fn().mockResolvedValue(savedEntity),
@@ -37,7 +42,11 @@ function makeDataSource(
   } as unknown as EntityManager;
 
   const dataSource = {
-    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em)),
+    transaction: jest
+      .fn()
+      .mockImplementation((fn: (em: EntityManager) => Promise<unknown>) =>
+        fn(em),
+      ),
   } as unknown as DataSource;
 
   return { dataSource, em };
@@ -48,10 +57,19 @@ function build(savedEntity: Flow) {
   const flowReadRepo = {
     findOne: jest.fn().mockResolvedValue(savedEntity),
   };
-  const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-  const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+  const validator = {
+    validate: jest.fn().mockResolvedValue([]),
+  } as unknown as FlowGraphValidator;
+  const events = {
+    sendMessage: jest.fn().mockResolvedValue(undefined),
+  } as unknown as IBEventEmitterV2;
 
-  const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
+  const sut = new FlowService(
+    flowReadRepo as never,
+    dataSource,
+    validator,
+    events,
+  );
 
   return { sut, dataSource, em, flowReadRepo, events, validator };
 }
@@ -142,6 +160,48 @@ describe('FlowService.create', () => {
       }),
     );
   });
+
+  it('create rejects invalid graph data via validator', async () => {
+    const flow = buildFlow();
+    const { sut, validator } = build(flow);
+
+    (validator.validate as jest.Mock).mockResolvedValueOnce([
+      { path: 'nodes', message: 'bad' },
+    ]);
+
+    await expect(
+      sut.create(
+        ORG,
+        {
+          organizationId: ORG,
+          name: 'x',
+          data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        },
+        ACTOR,
+      ),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+  });
+
+  it('create rejects graphs exceeding size limits', async () => {
+    const flow = buildFlow();
+    const { sut } = build(flow);
+
+    jest.spyOn(sut as any, 'enforceSizeLimits').mockImplementationOnce(() => {
+      throw new PayloadTooLargeException('too big');
+    });
+
+    await expect(
+      sut.create(
+        ORG,
+        {
+          organizationId: ORG,
+          name: 'x',
+          data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        },
+        ACTOR,
+      ),
+    ).rejects.toBeInstanceOf(PayloadTooLargeException);
+  });
 });
 
 describe('FlowService.update', () => {
@@ -160,6 +220,8 @@ describe('FlowService.update', () => {
     expect(savedArg).not.toHaveProperty('basedOnTemplateId', 'anything-new');
     // Belt-and-suspenders: UpdateFlowDTO has no basedOnTemplateId key
     expect('basedOnTemplateId' in patch).toBe(false);
+    // Explicit assertion: the saved entity preserves the original basedOnTemplateId
+    expect(savedArg.basedOnTemplateId).toBe(TEMPLATE_ID);
   });
 
   it('emits flow.updated after a successful patch', async () => {
@@ -178,13 +240,20 @@ describe('FlowService.update', () => {
     const { em, dataSource } = makeDataSource(buildFlow());
     (em.findOne as jest.Mock).mockResolvedValue(null);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null) };
-    const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
+    const validator = {
+      validate: jest.fn().mockResolvedValue([]),
+    } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
 
-    const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
-
-    await expect(sut.update(ORG, FLOW_ID, { name: 'x' })).rejects.toBeInstanceOf(
-      NotFoundException,
+    const sut = new FlowService(
+      flowReadRepo as never,
+      dataSource,
+      validator,
+      events,
     );
+
+    await expect(
+      sut.update(ORG, FLOW_ID, { name: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });

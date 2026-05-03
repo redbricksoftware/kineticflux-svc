@@ -51,6 +51,13 @@ describe('FlowController', () => {
   });
 
   describe('POST / (create)', () => {
+    const user = {
+      sub: ACTOR,
+      username: 'test',
+      tokenVersion: 1,
+      userPermissions: [],
+    };
+
     it('returns the new flow and delegates to FlowService.create', async () => {
       const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
       service.create.mockResolvedValueOnce(flow);
@@ -60,9 +67,8 @@ describe('FlowController', () => {
         name: 'Test Flow',
         basedOnTemplateId: TEMPLATE_ID,
       };
-      const req = { user: { sub: ACTOR } };
 
-      const result = await controller.create(ORG, dto, req as never);
+      const result = await controller.create(ORG, dto, user);
 
       expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result).toBe(flow);
@@ -73,9 +79,8 @@ describe('FlowController', () => {
       service.create.mockResolvedValueOnce(flow);
 
       const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
-      const req = { user: { sub: ACTOR } };
 
-      const result = await controller.create(ORG, dto, req as never);
+      const result = await controller.create(ORG, dto, user);
 
       expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result.basedOnTemplateId).toBeNull();
@@ -86,10 +91,9 @@ describe('FlowController', () => {
         organizationId: OTHER_ORG, // mismatch
         name: 'Test Flow',
       };
-      const req = { user: { sub: ACTOR } };
 
       await expect(
-        controller.create(ORG, dto, req as never),
+        controller.create(ORG, dto, user as never),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(service.create).not.toHaveBeenCalled();
     });
@@ -99,11 +103,10 @@ describe('FlowController', () => {
       service.create.mockResolvedValueOnce(flow);
 
       const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
-      const req = { user: { sub: ACTOR } };
 
-      await expect(
-        controller.create(ORG, dto, req as never),
-      ).resolves.toBe(flow);
+      await expect(controller.create(ORG, dto, user as never)).resolves.toBe(
+        flow,
+      );
     });
   });
 
@@ -126,7 +129,9 @@ describe('FlowController', () => {
 
       const result = await controller.patch(ORG, FLOW_ID, { name: 'Updated' });
 
-      expect(service.update).toHaveBeenCalledWith(ORG, FLOW_ID, { name: 'Updated' });
+      expect(service.update).toHaveBeenCalledWith(ORG, FLOW_ID, {
+        name: 'Updated',
+      });
       expect(result).toBe(flow);
     });
   });
