@@ -1,0 +1,26 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { SecretAccessLogService } from './secretAccessLog.service';
+
+export const SECRET_AUDIT_RETENTION_DAYS_TOKEN = 'SECRET_AUDIT_RETENTION_DAYS';
+
+@Injectable()
+export class SecretAccessLogPruneSchedule {
+  private readonly logger = new Logger(SecretAccessLogPruneSchedule.name);
+
+  constructor(
+    private readonly svc: SecretAccessLogService,
+    @Inject(SECRET_AUDIT_RETENTION_DAYS_TOKEN)
+    private readonly retentionDays: number,
+  ) {}
+
+  @Cron(CronExpression.EVERY_DAY_AT_4AM)
+  async prune(): Promise<void> {
+    try {
+      const removed = await this.svc.pruneOlderThan(this.retentionDays);
+      this.logger.log(`pruned ${removed} secret_access_log rows older than ${this.retentionDays} days`);
+    } catch (err) {
+      this.logger.error(`prune failed: ${(err as Error).message}`);
+    }
+  }
+}
