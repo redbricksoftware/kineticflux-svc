@@ -13,6 +13,7 @@ import {
   Role,
   RoleMembership,
   RolePermission,
+  SecretAccessLog,
   SecretRef,
   User,
 } from '@integrationbuilder/shared-dto';
@@ -40,6 +41,7 @@ const ENTITIES = [
   Role,
   RoleMembership,
   RolePermission,
+  SecretAccessLog,
   SecretRef,
   User,
 ];
