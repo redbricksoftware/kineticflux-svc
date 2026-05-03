@@ -1,13 +1,13 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
-  type BulkSetRolePermissionsDTO,
-  type CreateRoleDTO,
+  BulkSetRolePermissionsDTO,
+  CreateRoleDTO,
   Permission,
   Role,
   RoleMembership,
   RolePermission,
-  type UpdateRoleDTO,
+  UpdateRoleDTO,
 } from '@integrationbuilder/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
 

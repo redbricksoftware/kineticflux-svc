@@ -1,13 +1,13 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import {
-  type BulkSetRolePermissionsDTO,
-  type CreateRoleDTO,
+  BulkSetRolePermissionsDTO,
+  CreateRoleDTO,
   Permission,
   Role,
   RoleENUM,
   RoleMembership,
   RolePermission,
-  type UpdateRoleDTO,
+  UpdateRoleDTO,
 } from '@integrationbuilder/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';

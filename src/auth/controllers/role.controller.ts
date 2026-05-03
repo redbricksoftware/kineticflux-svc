@@ -14,11 +14,11 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
-  type BulkSetRolePermissionsDTO,
-  type CreateRoleDTO,
+  BulkSetRolePermissionsDTO,
+  CreateRoleDTO,
   PermissionENUM,
   Role,
-  type UpdateRoleDTO,
+  UpdateRoleDTO,
 } from '@integrationbuilder/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
