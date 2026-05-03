@@ -404,5 +404,3 @@ async function validateSecretBindings(
   }
   return errors;
 }
-
-export const NODE_REGISTRY_TOKEN = 'NODE_REGISTRY';
