@@ -37,6 +37,16 @@ export class VaultClient {
     return body.data.data.value;
   }
 
+  /**
+   * Delete a Vault entry. Compensating-delete path on row-insert failure;
+   * also called when hard-deleting a SecretRef row.
+   *
+   * TODO(spec §13): currently calls DELETE on the KV v2 data-path which only
+   * deletes the latest version. To fully purge metadata + version history,
+   * compute the metadata path (`secret/metadata/...` instead of
+   * `secret/data/...`) and DELETE that. Deferred until the Vault client
+   * architecture spec lands.
+   */
   async delete(path: string): Promise<void> {
     if (!this.token) return;
     const url = `${this.baseUrl}/v1/${path}`;

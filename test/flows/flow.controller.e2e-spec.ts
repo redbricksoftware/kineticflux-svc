@@ -214,24 +214,27 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         FOR EACH ROW EXECUTE FUNCTION _test_fail_binding_insert()
     `);
 
-    const res = await request(app.getHttpServer())
-      .patch(`/organizations/${ORG}/flows/${flowId}`)
-      .set('Authorization', `Bearer ${TOKEN_FLOW_EDIT}`)
-      .send({
-        data: {
-          nodes: [validNode('n1', { apiKey: secretRefId })],
-          edges: [],
-          viewport: { x: 0, y: 0, zoom: 1 },
-        },
-      });
+    try {
+      const res = await request(app.getHttpServer())
+        .patch(`/organizations/${ORG}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${TOKEN_FLOW_EDIT}`)
+        .send({
+          data: {
+            nodes: [validNode('n1', { apiKey: secretRefId })],
+            edges: [],
+            viewport: { x: 0, y: 0, zoom: 1 },
+          },
+        });
 
-    // Tear down the trigger before any assertions so subsequent tests aren't affected
-    await ds.query(`DROP TRIGGER IF EXISTS tmp_fail_binding ON "FlowSecretBindings"`);
-    await ds.query(`DROP FUNCTION IF EXISTS _test_fail_binding_insert()`);
+      expect(res.status).toBeGreaterThanOrEqual(500);
 
-    expect(res.status).toBeGreaterThanOrEqual(500);
-
-    const after = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
-    expect(after.data).toEqual(before.data); // data did not change
+      const after = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
+      expect(after.data).toEqual(before.data); // data did not change
+    } finally {
+      // Tear down the trigger in finally block so subsequent tests aren't affected
+      // even if the request or assertions fail
+      await ds.query(`DROP TRIGGER IF EXISTS tmp_fail_binding ON "FlowSecretBindings"`);
+      await ds.query(`DROP FUNCTION IF EXISTS _test_fail_binding_insert()`);
+    }
   });
 });
