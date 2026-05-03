@@ -88,6 +88,9 @@
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
+    "transformIgnorePatterns": [
+      "node_modules/(?!@integrationbuilder/runner)"
+    ],
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],

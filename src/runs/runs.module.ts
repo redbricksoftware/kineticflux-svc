@@ -7,6 +7,7 @@ import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './services/runsEnqueue.service';
 import { RunsQueryService } from './services/runsQuery.service';
 import { RunsRerunService } from './services/runsRerun.service';
+import { VertexRunService } from './services/vertexRun.service';
 
 const ENTITIES = [Flow, FlowRun, Organization];
 
@@ -21,8 +22,8 @@ const ENTITIES = [Flow, FlowRun, Organization];
       { name: 'runs-low' },
     ),
   ],
-  providers: [IBEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsQueryService],
-  exports: [RunsEnqueueService, RunsRerunService, RunsQueryService],
+  providers: [IBEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService],
+  exports: [RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService],
   controllers: [],
 })
 export class RunsModule {}

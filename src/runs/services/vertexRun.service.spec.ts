@@ -1,0 +1,73 @@
+import { NotFoundException } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { Flow, type FlowGraph } from '@integrationbuilder/shared-dto';
+import { Executor, defaultRegistry } from '@integrationbuilder/runner';
+import { Repository } from 'typeorm';
+import { z } from 'zod';
+import { VertexRunService } from './vertexRun.service';
+
+class EchoComponent {
+  static displayName = 'Echo';
+  static description = 'Echoes input to output';
+  static category = 'utility';
+  static icon = 'arrow';
+  static inputs = [{ name: 'value', type: 'string' as const }];
+  static outputs = [{ name: 'value', type: 'string' as const }];
+  static inputSchema = z.object({ value: z.string() });
+  static outputSchema = z.object({ value: z.string() });
+  async build(ctx: { inputs: { value: string } }): Promise<{ value: string }> {
+    return { value: ctx.inputs.value };
+  }
+}
+
+describe('VertexRunService', () => {
+  let service: VertexRunService;
+  let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
+
+  beforeAll(() => {
+    if (!defaultRegistry.has('echo')) {
+      defaultRegistry.register('echo', EchoComponent as never);
+    }
+  });
+
+  beforeEach(async () => {
+    flowReadRepo = { findOne: jest.fn() };
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      providers: [
+        VertexRunService,
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
+      ],
+    }).compile();
+
+    service = moduleRef.get(VertexRunService);
+  });
+
+  it('runs the named vertex via Executor.runVertex and returns its output', async () => {
+    const data: FlowGraph = {
+      nodes: [{ id: 'v1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    flowReadRepo.findOne.mockResolvedValueOnce({
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      data,
+    } as Flow);
+
+    const out = await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
+    expect(out).toEqual({ vertexId: 'v1', output: { value: 'hi' } });
+  });
+
+  it('throws NotFound when the flow is in a different org', async () => {
+    flowReadRepo.findOne.mockResolvedValueOnce(null);
+    await expect(
+      service.runVertex('org-x', 'flow-1', 'v1', { value: 'hi' }),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('uses Executor (smoke) — sanity that runVertex is the entry', () => {
+    expect(typeof Executor.runVertex).toBe('function');
+  });
+});
