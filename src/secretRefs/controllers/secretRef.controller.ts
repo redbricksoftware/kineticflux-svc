@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
@@ -15,6 +16,7 @@ import {
   PermissionENUM,
   SecretKindENUM,
 } from '@integrationbuilder/shared-dto';
+import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -47,8 +49,10 @@ export class SecretRefController {
   async create(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Body() body: Omit<CreateSecretRefDTO, 'organizationId'>,
+    @Req() req: Request,
   ) {
-    const created = await this.service.create({ ...body, organizationId });
+    const userId = (req.user as { userId: string })?.userId ?? 'unknown';
+    const created = await this.service.create({ ...body, organizationId }, userId, req.ip);
     return {
       secretRefId: created.secretRefId,
       name: created.name,
@@ -63,7 +67,9 @@ export class SecretRefController {
   async remove(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
+    @Req() req: Request,
   ) {
-    return this.service.softDelete(organizationId, secretRefId);
+    const userId = (req.user as { userId: string })?.userId ?? 'unknown';
+    return this.service.softDelete(organizationId, secretRefId, userId, req.ip);
   }
 }

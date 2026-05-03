@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
   CreateSecretRefDTO,
   FlowSecretBinding,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
   SecretRef,
 } from '@integrationbuilder/shared-dto';
 import { Repository } from 'typeorm';
@@ -33,10 +35,21 @@ export class SecretRefService {
     });
   }
 
-  async create(dto: CreateSecretRefDTO): Promise<SecretRef> {
+  async create(
+    dto: CreateSecretRefDTO,
+    actorUserId: string,
+    ipAddress?: string,
+  ): Promise<SecretRef> {
     const secretRefId = randomUUID();
     const vaultPath = `secret/data/orgs/${dto.organizationId}/${secretRefId}`;
-    await this.vault.write(vaultPath, dto.value);
+    await this.vault.write(vaultPath, dto.value, {
+      organizationId: dto.organizationId,
+      secretRefId,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: actorUserId,
+      source: SecretAccessSourceENUM.SVC,
+      ipAddress,
+    });
     try {
       const saved = await this.repo.save({
         secretRefId,
@@ -53,7 +66,14 @@ export class SecretRefService {
       return saved;
     } catch (err) {
       // Compensating delete so a Vault entry without a row doesn't linger
-      await this.vault.delete(vaultPath).catch(() => {});
+      await this.vault.delete(vaultPath, {
+        organizationId: dto.organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: actorUserId,
+        source: SecretAccessSourceENUM.SVC,
+        ipAddress,
+      }).catch(() => {});
       throw err;
     }
   }
@@ -61,6 +81,8 @@ export class SecretRefService {
   async softDelete(
     organizationId: string,
     secretRefId: string,
+    actorUserId: string,
+    ipAddress?: string,
   ): Promise<{ hardDeleted: boolean }> {
     const ref = await this.repo.findOne({
       where: { secretRefId, organizationId },
@@ -80,7 +102,14 @@ export class SecretRefService {
       });
       return { hardDeleted: false };
     }
-    await this.vault.delete(ref.vaultPath).catch(() => {});
+    await this.vault.delete(ref.vaultPath, {
+      organizationId,
+      secretRefId,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: actorUserId,
+      source: SecretAccessSourceENUM.SVC,
+      ipAddress,
+    }).catch(() => {});
     await this.repo.remove(ref);
     await this.events.sendMessage('secretref.deleted', {
       secretRefId,
