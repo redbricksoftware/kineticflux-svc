@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Get,
@@ -32,6 +31,12 @@ import { FlowService } from '../services/flow.service';
 export class FlowController {
   constructor(private readonly flowService: FlowService) {}
 
+  @Get()
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  async list(@Param('orgId', ParseUUIDPipe) organizationId: string) {
+    return this.flowService.listForOrg(organizationId);
+  }
+
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
@@ -40,11 +45,6 @@ export class FlowController {
     @Body() body: CreateFlowDTO,
     @CurrentUser() user: RequestUser,
   ) {
-    if (body.organizationId && body.organizationId !== organizationId) {
-      throw new BadRequestException(
-        'body.organizationId must match path :orgId',
-      );
-    }
     return this.flowService.create(organizationId, body, user.sub);
   }
 
@@ -65,5 +65,27 @@ export class FlowController {
     @Body() body: UpdateFlowDTO,
   ) {
     return this.flowService.update(organizationId, flowId, body);
+  }
+
+  @Post(':flowId/disable')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  async disable(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.flowService.disable(organizationId, flowId, user.sub);
+  }
+
+  @Post(':flowId/enable')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  async enable(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.flowService.enable(organizationId, flowId, user.sub);
   }
 }

@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CreateFlowDTO, Flow } from '@integrationbuilder/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -10,7 +9,13 @@ const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ACTOR = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const TEMPLATE_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
-const OTHER_ORG = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+
+const USER = {
+  sub: ACTOR,
+  username: 'test',
+  tokenVersion: 1,
+  userPermissions: [],
+};
 
 function buildFlow(overrides: Partial<Flow> = {}): Flow {
   return {
@@ -30,12 +35,18 @@ describe('FlowController', () => {
     create: jest.fn(),
     findOne: jest.fn(),
     update: jest.fn(),
+    listForOrg: jest.fn(),
+    disable: jest.fn(),
+    enable: jest.fn(),
   };
 
   beforeEach(async () => {
     service.create.mockReset();
     service.findOne.mockReset();
     service.update.mockReset();
+    service.listForOrg.mockReset();
+    service.disable.mockReset();
+    service.enable.mockReset();
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [FlowController],
@@ -50,63 +61,44 @@ describe('FlowController', () => {
     controller = moduleRef.get(FlowController);
   });
 
-  describe('POST / (create)', () => {
-    const user = {
-      sub: ACTOR,
-      username: 'test',
-      tokenVersion: 1,
-      userPermissions: [],
-    };
+  describe('GET / (list)', () => {
+    it('returns FlowRowDTO[] for the org via FlowService.listForOrg', async () => {
+      const rows = [{ flowId: FLOW_ID, name: 'Test Flow', organizationId: ORG }] as any;
+      service.listForOrg.mockResolvedValueOnce(rows);
 
+      const result = await controller.list(ORG);
+
+      expect(service.listForOrg).toHaveBeenCalledWith(ORG);
+      expect(result).toBe(rows);
+    });
+  });
+
+  describe('POST / (create)', () => {
     it('returns the new flow and delegates to FlowService.create', async () => {
       const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
       service.create.mockResolvedValueOnce(flow);
 
       const dto: CreateFlowDTO = {
-        organizationId: ORG,
         name: 'Test Flow',
         basedOnTemplateId: TEMPLATE_ID,
       };
 
-      const result = await controller.create(ORG, dto, user);
+      const result = await controller.create(ORG, dto, USER);
 
       expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result).toBe(flow);
     });
 
-    it('returns 201 with the created flow when basedOnTemplateId is omitted', async () => {
+    it('returns the created flow when basedOnTemplateId is omitted', async () => {
       const flow = buildFlow();
       service.create.mockResolvedValueOnce(flow);
 
-      const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
+      const dto: CreateFlowDTO = { name: 'Test Flow' };
 
-      const result = await controller.create(ORG, dto, user);
+      const result = await controller.create(ORG, dto, USER);
 
       expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result.basedOnTemplateId).toBeNull();
-    });
-
-    it('throws BadRequestException when body.organizationId does not match path :orgId', async () => {
-      const dto: CreateFlowDTO = {
-        organizationId: OTHER_ORG, // mismatch
-        name: 'Test Flow',
-      };
-
-      await expect(
-        controller.create(ORG, dto, user as never),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(service.create).not.toHaveBeenCalled();
-    });
-
-    it('does NOT throw when body.organizationId matches path :orgId', async () => {
-      const flow = buildFlow();
-      service.create.mockResolvedValueOnce(flow);
-
-      const dto: CreateFlowDTO = { organizationId: ORG, name: 'Test Flow' };
-
-      await expect(controller.create(ORG, dto, user as never)).resolves.toBe(
-        flow,
-      );
     });
   });
 
@@ -133,6 +125,30 @@ describe('FlowController', () => {
         name: 'Updated',
       });
       expect(result).toBe(flow);
+    });
+  });
+
+  describe('POST /:flowId/disable', () => {
+    it('calls FlowService.disable with org, flowId, actor', async () => {
+      const disabled = buildFlow({ isActive: false });
+      service.disable.mockResolvedValueOnce(disabled);
+
+      const result = await controller.disable(ORG, FLOW_ID, USER);
+
+      expect(service.disable).toHaveBeenCalledWith(ORG, FLOW_ID, ACTOR);
+      expect(result).toBe(disabled);
+    });
+  });
+
+  describe('POST /:flowId/enable', () => {
+    it('calls FlowService.enable with org, flowId, actor', async () => {
+      const enabled = buildFlow({ isActive: true });
+      service.enable.mockResolvedValueOnce(enabled);
+
+      const result = await controller.enable(ORG, FLOW_ID, USER);
+
+      expect(service.enable).toHaveBeenCalledWith(ORG, FLOW_ID, ACTOR);
+      expect(result).toBe(enabled);
     });
   });
 });
