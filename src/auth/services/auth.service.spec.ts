@@ -4,7 +4,7 @@ import {
   RefreshTokenSession,
   RoleMembership,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { AuthService } from './auth.service';
 

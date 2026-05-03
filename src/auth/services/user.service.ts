@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { RoleMembership, User } from '@integrationbuilder/shared-dto';
-import { UserPermissionEntryDTO } from '@integrationbuilder/shared-dto';
+import { RoleMembership, User } from '@kineticflux/shared-dto';
+import { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 
 @Injectable()

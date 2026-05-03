@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { FlowRun, RunStatusENUM } from '@integrationbuilder/shared-dto';
+import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RunsQueryService } from '../services/runsQuery.service';

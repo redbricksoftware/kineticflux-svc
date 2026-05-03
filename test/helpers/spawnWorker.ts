@@ -24,7 +24,7 @@ export async function spawnWorker(
   // child connects to the same DB the test's Nest app is using.
   const dbUrl =
     opts.databaseUrl ??
-    `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'integrationbuilder'}`;
+    `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
 
   const args: string[] = [
     '--enable-source-maps',

@@ -1,4 +1,4 @@
-import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
+import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import type { TemplateCaller } from '../services/template.service';
 

@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { Organization, RoleMembership } from '@integrationbuilder/shared-dto';
-import { PermissionENUM } from '@integrationbuilder/shared-dto';
+import { Organization, RoleMembership } from '@kineticflux/shared-dto';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { OrganizationService } from './organization.service';
 

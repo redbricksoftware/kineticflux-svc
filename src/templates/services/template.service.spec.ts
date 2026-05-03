@@ -18,8 +18,8 @@ import {
   Template,
   TemplateScopeENUM,
   UpdateTemplateDTO,
-} from '@integrationbuilder/shared-dto';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+} from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import {
   TEMPLATE_ARCHIVED,
   TEMPLATE_CREATED,
@@ -136,7 +136,7 @@ describe('TemplateService', () => {
   let templateRead: jest.Mocked<Repository<Template>>;
   let flowRead: jest.Mocked<Repository<Flow>>;
   let categoryRead: jest.Mocked<Repository<Category>>;
-  let events: jest.Mocked<IBEventEmitterV2>;
+  let events: jest.Mocked<KFEventEmitterV2>;
   let dataSource: { transaction: jest.Mock };
 
   beforeEach(async () => {
@@ -163,7 +163,7 @@ describe('TemplateService', () => {
 
     events = {
       sendMessage: jest.fn().mockResolvedValue(undefined),
-    } as unknown as jest.Mocked<IBEventEmitterV2>;
+    } as unknown as jest.Mocked<KFEventEmitterV2>;
 
     // Simple transaction mock that runs the callback with a fake EntityManager.
     // Tests that need custom em behaviour override with mockImplementationOnce.
@@ -187,7 +187,7 @@ describe('TemplateService', () => {
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRead },
         { provide: getRepositoryToken(Category, 'read'), useValue: categoryRead },
         { provide: DataSource, useValue: dataSource },
-        { provide: IBEventEmitterV2, useValue: events },
+        { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
 

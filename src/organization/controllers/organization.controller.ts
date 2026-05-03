@@ -17,7 +17,7 @@ import {
   Organization,
   PermissionENUM,
   UpdateOrganizationDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';

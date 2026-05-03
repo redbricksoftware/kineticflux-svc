@@ -1,8 +1,8 @@
-import type { TemplateScopeENUM } from '@integrationbuilder/shared-dto';
+import type { TemplateScopeENUM } from '@kineticflux/shared-dto';
 
 /**
  * Event names emitted by TemplateService.
- * Single-segment <feature>.<action> per IBEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
+ * Single-segment <feature>.<action> per KFEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
  */
 export const TEMPLATE_CREATED = 'template.created';
 export const TEMPLATE_UPDATED = 'template.updated';

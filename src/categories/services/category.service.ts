@@ -8,9 +8,9 @@ import {
   Category,
   CreateCategoryDTO,
   UpdateCategoryDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { QueryFailedError, Repository } from 'typeorm';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import {
   CATEGORY_CREATED,
   CATEGORY_DELETED,
@@ -22,7 +22,7 @@ export class CategoryService {
   constructor(
     @InjectRepository(Category) private readonly repo: Repository<Category>,
     @InjectRepository(Category, 'read') private readonly readRepo: Repository<Category>,
-    private readonly events: IBEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async list(): Promise<Category[]> {

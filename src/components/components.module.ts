@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ALL_MANIFESTS } from '@integrationbuilder/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AuthModule } from '../auth/auth.module';
 import { ComponentController } from './controllers/component.controller';
 import { ComponentService } from './services/component.service';

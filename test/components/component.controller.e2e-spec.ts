@@ -3,8 +3,8 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { ALL_MANIFESTS } from '@integrationbuilder/runner';
-import { PermissionENUM } from '@integrationbuilder/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module';
 import {
   bootstrapTestUser,

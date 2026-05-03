@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun } from '@integrationbuilder/shared-dto';
+import { FlowRun } from '@kineticflux/shared-dto';
 import { RunEventsService } from './runEvents.service';
 
 const REDIS_TOKEN = 'IB_REDIS_CLIENT';

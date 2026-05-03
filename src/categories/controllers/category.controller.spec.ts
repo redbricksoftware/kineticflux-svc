@@ -5,7 +5,7 @@ import {
   Category,
   CategoryRowDTO,
   PermissionENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { CategoryService } from '../services/category.service';

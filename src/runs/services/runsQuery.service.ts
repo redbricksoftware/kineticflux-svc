@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowRun, RunStatusENUM } from '@integrationbuilder/shared-dto';
+import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto';
 

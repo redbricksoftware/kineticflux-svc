@@ -17,7 +17,7 @@ import {
   Template,
   TemplateScopeENUM,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import {
   TEMPLATE_CREATED,

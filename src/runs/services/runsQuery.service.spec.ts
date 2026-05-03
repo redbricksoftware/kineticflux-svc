@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun, RunStatusENUM } from '@integrationbuilder/shared-dto';
+import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { RunsQueryService } from './runsQuery.service';
 

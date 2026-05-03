@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { RefreshTokenSession } from '@integrationbuilder/shared-dto';
+import { RefreshTokenSession } from '@kineticflux/shared-dto';
 import { LessThan, Repository } from 'typeorm';
 
 @Injectable()

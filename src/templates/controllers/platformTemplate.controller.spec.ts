@@ -10,7 +10,7 @@ import {
   PermissionENUM,
   Template,
   TemplateScopeENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { TemplateService } from '../services/template.service';

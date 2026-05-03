@@ -1,13 +1,13 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Flow } from '@integrationbuilder/shared-dto';
+import { Flow } from '@kineticflux/shared-dto';
 import {
   Executor,
   Graph,
   defaultRegistry,
   mapFlowDataToEngineGraph,
   type VertexRunResult,
-} from '@integrationbuilder/runner';
+} from '@kineticflux/runner';
 import { Repository } from 'typeorm';
 
 @Injectable()

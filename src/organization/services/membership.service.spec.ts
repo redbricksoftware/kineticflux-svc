@@ -8,8 +8,8 @@ import {
   Role,
   RoleMembership,
   User,
-} from '@integrationbuilder/shared-dto';
-import { RoleENUM } from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
+import { RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { MembershipService } from './membership.service';
 

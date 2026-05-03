@@ -7,11 +7,11 @@ import {
   ComponentCategoryENUM,
   ComponentKindENUM,
   type ComponentManifestDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
 import { ComponentAIMetadataService } from './component-ai-metadata.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import {
   COMPONENT_AI_METADATA_UPSERTED,
   COMPONENT_AI_METADATA_REMOVED,
@@ -40,7 +40,7 @@ describe('ComponentAIMetadataService', () => {
   let service: ComponentAIMetadataService;
   let repo: jest.Mocked<Repository<ComponentAIMetadata>>;
   let readRepo: jest.Mocked<Repository<ComponentAIMetadata>>;
-  let events: jest.Mocked<IBEventEmitterV2>;
+  let events: jest.Mocked<KFEventEmitterV2>;
 
   const manifests: ComponentManifestDTO[] = [
     makeManifest('test.with_default', { displayName: 'With Default', aiSummary: 'manifest-default-summary' }),
@@ -50,7 +50,7 @@ describe('ComponentAIMetadataService', () => {
   beforeEach(async () => {
     repo = { save: jest.fn(), delete: jest.fn() } as unknown as jest.Mocked<Repository<ComponentAIMetadata>>;
     readRepo = { find: jest.fn().mockResolvedValue([]), findOne: jest.fn() } as unknown as jest.Mocked<Repository<ComponentAIMetadata>>;
-    events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as jest.Mocked<IBEventEmitterV2>;
+    events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as jest.Mocked<KFEventEmitterV2>;
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -58,7 +58,7 @@ describe('ComponentAIMetadataService', () => {
         { provide: getRepositoryToken(ComponentAIMetadata), useValue: repo },
         { provide: getRepositoryToken(ComponentAIMetadata, 'read'), useValue: readRepo },
         { provide: COMPONENT_MANIFESTS_TOKEN, useValue: manifests },
-        { provide: IBEventEmitterV2, useValue: events },
+        { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
     service = moduleRef.get(ComponentAIMetadataService);

@@ -10,8 +10,8 @@ import {
   RoleENUM,
   SecretKindENUM,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
-import { ALL_MANIFESTS } from '@integrationbuilder/runner';
+} from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AppModule } from '../../src/app.module';
 import {
   bootstrapTestUser,

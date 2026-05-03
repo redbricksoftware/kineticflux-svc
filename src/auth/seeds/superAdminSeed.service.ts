@@ -5,7 +5,7 @@ import {
   RoleENUM,
   RoleMembership,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
 
 @Injectable()

@@ -13,7 +13,7 @@ import {
   UpdateUserDTO,
   User,
   UserSummaryDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 

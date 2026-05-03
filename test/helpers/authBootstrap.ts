@@ -7,7 +7,7 @@ import {
   RoleMembership,
   RolePermission,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 
 export interface BootstrappedUser {

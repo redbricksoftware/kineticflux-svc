@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEnum, IsInt, IsObject, IsOptional, Min } from 'class-validator';
-import { RunTriggerENUM } from '@integrationbuilder/shared-dto';
+import { RunTriggerENUM } from '@kineticflux/shared-dto';
 
 export class EnqueueRunRequestDTO {
   @ApiPropertyOptional({

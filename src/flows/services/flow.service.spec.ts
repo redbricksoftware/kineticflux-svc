@@ -7,9 +7,9 @@ import {
   CreateFlowDTO,
   Flow,
   UpdateFlowDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource, EntityManager } from 'typeorm';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowService } from './flow.service';
 
@@ -64,7 +64,7 @@ function build(savedEntity: Flow) {
   } as unknown as FlowGraphValidator;
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
-  } as unknown as IBEventEmitterV2;
+  } as unknown as KFEventEmitterV2;
 
   const sut = new FlowService(
     flowReadRepo as never,
@@ -299,7 +299,7 @@ describe('FlowService.update', () => {
     const validator = {
       validate: jest.fn().mockResolvedValue([]),
     } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
 
     const sut = new FlowService(
       flowReadRepo as never,
@@ -324,7 +324,7 @@ describe('FlowService.disable', () => {
     (em.save as jest.Mock).mockResolvedValue(disabledFlow);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(activeFlow) };
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -343,7 +343,7 @@ describe('FlowService.disable', () => {
     (em.findOne as jest.Mock).mockResolvedValue(disabledFlow);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(disabledFlow) };
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -357,7 +357,7 @@ describe('FlowService.disable', () => {
     (em.findOne as jest.Mock).mockResolvedValue(null);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null) };
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     await expect(sut.disable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow(
@@ -375,7 +375,7 @@ describe('FlowService.enable', () => {
     (em.save as jest.Mock).mockResolvedValue(enabledFlow);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(disabledFlow) };
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
@@ -394,7 +394,7 @@ describe('FlowService.enable', () => {
     (em.findOne as jest.Mock).mockResolvedValue(activeFlow);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(activeFlow) };
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
@@ -408,7 +408,7 @@ describe('FlowService.enable', () => {
     (em.findOne as jest.Mock).mockResolvedValue(null);
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null) };
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
-    const events = { sendMessage: jest.fn() } as unknown as IBEventEmitterV2;
+    const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
     const sut = new FlowService(flowReadRepo as never, dataSource, validator, events);
 
     await expect(sut.enable(ORG, 'nonexistent-uuid', ACTOR)).rejects.toThrow(
@@ -429,7 +429,7 @@ describe('FlowService.listForOrg', () => {
     } as unknown as FlowGraphValidator;
     const events = {
       sendMessage: jest.fn().mockResolvedValue(undefined),
-    } as unknown as IBEventEmitterV2;
+    } as unknown as KFEventEmitterV2;
 
     const sut = new FlowService(
       flowReadRepo as never,

@@ -1,4 +1,4 @@
-import type { BlankedFieldDTO, FlowNode } from '@integrationbuilder/shared-dto';
+import type { BlankedFieldDTO, FlowNode } from '@kineticflux/shared-dto';
 
 function isPasswordField(cfg: unknown): boolean {
   return (

@@ -10,7 +10,7 @@ import {
   PermissionENUM,
   RoleMembership,
   UpdateOrganizationDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { In, Repository } from 'typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 

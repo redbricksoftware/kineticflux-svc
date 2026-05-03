@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Category, Flow, Template } from '@integrationbuilder/shared-dto';
+import { Category, Flow, Template } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
-import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { OrgTemplateController } from './controllers/orgTemplate.controller';
 import { PlatformTemplateController } from './controllers/platformTemplate.controller';
 import { PlatformTemplateReadController } from './controllers/platformTemplateRead.controller';
@@ -16,7 +16,7 @@ import { TemplateEventsController } from './eventControllers/template.events.con
     AuthModule,
   ],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController],
-  providers: [TemplateService, IBEventEmitterV2, TemplateEventsController],
+  providers: [TemplateService, KFEventEmitterV2, TemplateEventsController],
   exports: [TemplateService],
 })
 export class TemplatesModule {}

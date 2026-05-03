@@ -1,9 +1,9 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Flow, FlowRun, Organization } from '@integrationbuilder/shared-dto';
+import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
-import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowExecutionController } from './controllers/flowExecution.controller';
 import { RunsController } from './controllers/runs.controller';
 import { RunsEnqueueService } from './services/runsEnqueue.service';
@@ -25,7 +25,7 @@ const ENTITIES = [Flow, FlowRun, Organization];
     ),
   ],
   providers: [
-    IBEventEmitterV2,
+    KFEventEmitterV2,
     RunsEnqueueService,
     RunsRerunService,
     RunsQueryService,

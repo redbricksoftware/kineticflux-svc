@@ -1,5 +1,5 @@
 import { ExecutionContext, createParamDecorator } from '@nestjs/common';
-import { PermissionENUM } from '@integrationbuilder/shared-dto';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 
 export interface UserPermissionEntry {
   organizationId: string | null;

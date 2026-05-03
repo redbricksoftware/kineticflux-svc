@@ -9,10 +9,10 @@ import {
   RoleMembership,
   RolePermission,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { ALL_MANIFESTS } from '@integrationbuilder/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AppModule } from '../../src/app.module';
 import { ComponentAIMetadata } from '../../src/component-ai-metadata/entities/component-ai-metadata.entity';
 import {

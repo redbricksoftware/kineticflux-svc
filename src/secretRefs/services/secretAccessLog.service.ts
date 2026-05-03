@@ -6,7 +6,7 @@ import {
   SecretAccessActorTypeENUM,
   SecretAccessLog,
   SecretAccessSourceENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 
 export interface SecretAccessLogEntry {
   organizationId: string;

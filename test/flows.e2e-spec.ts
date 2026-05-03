@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
+import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import {
   bootstrapTestUser,
@@ -11,7 +11,7 @@ import {
   type BootstrappedUser,
 } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
-import { IBEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service';
 
 /**
  * Full Flows CRUD e2e suite (Spec D §11).
@@ -393,7 +393,7 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('event emission', () => {
     it('emits flow.created with flowId and organizationId on POST /flows', async () => {
-      const events = app.get(IBEventEmitterV2);
+      const events = app.get(KFEventEmitterV2);
       const spy = jest.spyOn(events, 'sendMessage');
       spy.mockClear();
 
@@ -422,7 +422,7 @@ describe('Flows CRUD (e2e)', () => {
         .expect(201);
 
       const flowId: string = createRes.body.flowId;
-      const events = app.get(IBEventEmitterV2);
+      const events = app.get(KFEventEmitterV2);
       const spy = jest.spyOn(events, 'sendMessage');
 
       // --- first disable: should emit ---

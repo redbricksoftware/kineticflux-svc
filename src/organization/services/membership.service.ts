@@ -13,7 +13,7 @@ import {
   RoleMembership,
   UpdateMembershipDTO,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([

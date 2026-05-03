@@ -6,7 +6,7 @@ import {
   RunPriorityTierENUM,
   RunStatusENUM,
   RunTriggerENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RunsEnqueueService } from './runsEnqueue.service';
 import { RunsRerunService } from './runsRerun.service';

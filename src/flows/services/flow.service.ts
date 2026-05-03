@@ -16,11 +16,11 @@ import {
   FlowSecretBinding,
   InputTypeENUM,
   UpdateFlowDTO,
-} from '@integrationbuilder/shared-dto';
-import { ALL_MANIFESTS } from '@integrationbuilder/runner';
+} from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 @Injectable()
@@ -30,7 +30,7 @@ export class FlowService {
     private readonly flowReadRepo: Repository<Flow>,
     private readonly dataSource: DataSource,
     private readonly validator: FlowGraphValidator,
-    private readonly events: IBEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async create(

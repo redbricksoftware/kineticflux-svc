@@ -15,7 +15,7 @@ import {
   CreateSecretRefDTO,
   PermissionENUM,
   SecretKindENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';

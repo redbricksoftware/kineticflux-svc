@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { FlowRun, RunTriggerENUM } from '@integrationbuilder/shared-dto';
-import type { VertexRunResult } from '@integrationbuilder/runner';
+import { FlowRun, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { VertexRunResult } from '@kineticflux/runner';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RunsEnqueueService } from '../services/runsEnqueue.service';

@@ -1,7 +1,7 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { FlowRun, RunStatusENUM } from '@integrationbuilder/shared-dto';
+import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { resolve } from 'path';

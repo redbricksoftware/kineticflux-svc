@@ -4,10 +4,10 @@ import {
   Flow,
   FlowSecretBinding,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { ComponentsModule } from '../components/components.module';
-import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowController } from './controllers/flow.controller';
 import { FlowGraphValidator } from './services/flowGraph.validator';
 import { FlowService } from './services/flow.service';
@@ -20,7 +20,7 @@ import { FlowService } from './services/flow.service';
     TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef], 'read'),
   ],
   controllers: [FlowController],
-  providers: [FlowService, FlowGraphValidator, IBEventEmitterV2],
+  providers: [FlowService, FlowGraphValidator, KFEventEmitterV2],
   exports: [FlowService],
 })
 export class FlowsModule {}

@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { Role, RoleMembership, User } from '@integrationbuilder/shared-dto';
-import { RoleENUM } from '@integrationbuilder/shared-dto';
+import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
+import { RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { SuperAdminSeedService } from './superAdminSeed.service';
 

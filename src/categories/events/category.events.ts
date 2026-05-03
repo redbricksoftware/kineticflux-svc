@@ -1,6 +1,6 @@
 /**
  * Event names emitted by CategoryService.
- * Single-segment <feature>.<action> per IBEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
+ * Single-segment <feature>.<action> per KFEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
  */
 export const CATEGORY_CREATED = 'category.created';
 export const CATEGORY_UPDATED = 'category.updated';

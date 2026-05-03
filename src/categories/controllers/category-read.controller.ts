@@ -1,6 +1,6 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { CategoryRowDTO } from '@integrationbuilder/shared-dto';
+import { CategoryRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { CategoryService } from '../services/category.service';
 

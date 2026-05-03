@@ -7,7 +7,7 @@ import {
   RoleMembership,
   RunPriorityTierENUM,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 
 export const EMPTY_FLOW_GRAPH: FlowGraph = {

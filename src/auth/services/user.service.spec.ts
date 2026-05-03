@@ -2,8 +2,8 @@ import {
   Permission,
   RoleMembership,
   User,
-} from '@integrationbuilder/shared-dto';
-import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
+import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { UserService } from './user.service';
 

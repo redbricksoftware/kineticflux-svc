@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { ALL_MANIFESTS } from '@integrationbuilder/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import {
   COMPONENT_NODE_TYPE,
   type ComponentManifestDTO,
@@ -9,7 +9,7 @@ import {
   SecretRef,
   type SecretRefRow,
   ValidationError,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 

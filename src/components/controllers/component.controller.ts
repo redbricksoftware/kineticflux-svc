@@ -7,8 +7,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import type { ComponentManifestDTO } from '@integrationbuilder/shared-dto';
-import { PermissionENUM } from '@integrationbuilder/shared-dto';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';

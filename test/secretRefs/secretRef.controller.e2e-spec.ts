@@ -11,14 +11,14 @@ import {
   SecretAccessLog,
   SecretKindENUM,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client';
 import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service';
 import {
   SecretAccessActorTypeENUM,
   SecretAccessSourceENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import {
   bootstrapTestUser,
   deleteBootstrappedUser,

@@ -2,7 +2,7 @@ import { Controller, Get, Param, ParseUUIDPipe, Query, Req, UseGuards } from '@n
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { IsBoolean, IsEnum, IsOptional, IsString } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { TemplateDetailDTO, TemplateRowDTO, TemplateScopeENUM } from '@integrationbuilder/shared-dto';
+import { TemplateDetailDTO, TemplateRowDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { TemplateService } from '../services/template.service';
 import { buildTemplateCaller } from './buildTemplateCaller';

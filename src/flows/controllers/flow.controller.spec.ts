@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CreateFlowDTO, Flow } from '@integrationbuilder/shared-dto';
+import { CreateFlowDTO, Flow } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { FlowService } from '../services/flow.service';

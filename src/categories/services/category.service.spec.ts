@@ -2,8 +2,8 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
-import { Category } from '@integrationbuilder/shared-dto';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { Category } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import {
   CATEGORY_CREATED,
   CATEGORY_DELETED,
@@ -39,7 +39,7 @@ describe('CategoryService', () => {
   let service: CategoryService;
   let repo: jest.Mocked<Repository<Category>>;
   let readRepo: jest.Mocked<Repository<Category>>;
-  let events: jest.Mocked<IBEventEmitterV2>;
+  let events: jest.Mocked<KFEventEmitterV2>;
 
   beforeEach(async () => {
     repo = {
@@ -55,14 +55,14 @@ describe('CategoryService', () => {
 
     events = {
       sendMessage: jest.fn().mockResolvedValue(undefined),
-    } as unknown as jest.Mocked<IBEventEmitterV2>;
+    } as unknown as jest.Mocked<KFEventEmitterV2>;
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         CategoryService,
         { provide: getRepositoryToken(Category), useValue: repo },
         { provide: getRepositoryToken(Category, 'read'), useValue: readRepo },
-        { provide: IBEventEmitterV2, useValue: events },
+        { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
 

@@ -17,7 +17,7 @@ import {
   RunStatusENUM,
   RunTriggerENUM,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 
 const ENTITIES = [
   Flow,
@@ -46,7 +46,7 @@ describe('runs data model — smoke', () => {
           port: Number(process.env.DB_PORT ?? 5432),
           username: process.env.DB_USER ?? 'postgres',
           password: process.env.DB_PASSWORD ?? 'postgres',
-          database: process.env.DB_NAME ?? 'integrationbuilder',
+          database: process.env.DB_NAME ?? 'kineticflux',
           entities: ENTITIES,
           synchronize: false,
           logging: false,

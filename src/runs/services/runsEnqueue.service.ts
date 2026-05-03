@@ -8,10 +8,10 @@ import {
   RunPriorityTierENUM,
   RunStatusENUM,
   RunTriggerENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
 export interface EnqueueRunInput {
   organizationId: string;
@@ -42,7 +42,7 @@ export class RunsEnqueueService {
     @InjectQueue('runs-default') private readonly defaultQueue: Queue,
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
-    private readonly events: IBEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {

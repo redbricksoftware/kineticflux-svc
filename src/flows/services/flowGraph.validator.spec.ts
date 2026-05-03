@@ -7,7 +7,7 @@ import {
   FlowGraph,
   InputTypeENUM,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 const ORG = '11111111-1111-1111-1111-111111111111';

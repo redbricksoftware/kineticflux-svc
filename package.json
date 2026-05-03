@@ -25,8 +25,8 @@
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/data-source.ts"
   },
   "dependencies": {
-    "@integrationbuilder/runner": "github:redbricksoftware/integration-builder-runner#main",
-    "@integrationbuilder/shared-dto": "github:redbricksoftware/integration-builder-shared-dto#main",
+    "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#main",
+    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#main",
     "@nestjs/bullmq": "^11.0.4",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
@@ -91,7 +91,7 @@
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "transformIgnorePatterns": [
-      "node_modules/(?!@integrationbuilder/runner)"
+      "node_modules/(?!@kineticflux/runner)"
     ],
     "collectCoverageFrom": [
       "**/*.(t|j)s"

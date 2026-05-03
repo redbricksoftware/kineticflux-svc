@@ -15,7 +15,7 @@ import {
   SecretRef,
   Template,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 
 loadEnv();
@@ -26,7 +26,7 @@ export const AppDataSource = new DataSource({
   port: Number(process.env.DB_PORT ?? 5432),
   username: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
-  database: process.env.DB_NAME ?? 'integrationbuilder',
+  database: process.env.DB_NAME ?? 'kineticflux',
   entities: [
     Category,
     ComponentAIMetadata,

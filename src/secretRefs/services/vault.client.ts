@@ -3,7 +3,7 @@ import {
   SecretAccessActionENUM,
   SecretAccessActorTypeENUM,
   SecretAccessSourceENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import type { VaultTokenProvider } from './vaultTokenProvider';
 
 export interface AccessContext {

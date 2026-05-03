@@ -6,10 +6,10 @@ import {
   ComponentAIMetadataSourceENUM,
   type ComponentManifestDTO,
   UpsertComponentAIMetadataDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import {
   COMPONENT_AI_METADATA_REMOVED,
   COMPONENT_AI_METADATA_UPSERTED,
@@ -51,7 +51,7 @@ export class ComponentAIMetadataService {
     private readonly readRepo: Repository<ComponentAIMetadata>,
     @Inject(COMPONENT_MANIFESTS_TOKEN)
     private readonly manifests: ReadonlyArray<ComponentManifestDTO>,
-    private readonly events: IBEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async list(): Promise<ComponentAIMetadataRowDTO[]> {

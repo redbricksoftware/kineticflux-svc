@@ -6,10 +6,10 @@ import {
   SecretAccessActorTypeENUM,
   SecretAccessSourceENUM,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from './vault.client';
 
 @Injectable()
@@ -21,7 +21,7 @@ export class SecretRefService {
     @InjectRepository(FlowSecretBinding)
     private readonly bindingRepo: Repository<FlowSecretBinding>,
     private readonly vault: VaultClient,
-    private readonly events: IBEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async list(organizationId: string, kind?: string): Promise<SecretRef[]> {

@@ -1,5 +1,5 @@
 import { Reflector } from '@nestjs/core';
-import { PermissionENUM } from '@integrationbuilder/shared-dto';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { PERMISSIONS_KEY, RequirePermissions } from './permissions.decorator';
 
 describe('@RequirePermissions', () => {

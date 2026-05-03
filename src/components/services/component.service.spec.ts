@@ -1,9 +1,9 @@
 import { Test } from '@nestjs/testing';
-import type { ComponentManifestDTO } from '@integrationbuilder/shared-dto';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import {
   ComponentCategoryENUM,
   ComponentKindENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { ComponentService } from './component.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../components.module';
 

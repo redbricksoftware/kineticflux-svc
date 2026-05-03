@@ -3,7 +3,7 @@
  * Registers an 'echo' component into the runner's defaultRegistry.
  *
  * IMPORTANT: Must import from the same runner dist path that the spawned CLI
- * uses, not from '@integrationbuilder/runner' (which resolves to svc's own
+ * uses, not from '@kineticflux/runner' (which resolves to svc's own
  * node_modules copy — a different module instance).  RUNNER_DIST_DIR is set
  * by spawnWorker.ts before spawning the child process.
  */

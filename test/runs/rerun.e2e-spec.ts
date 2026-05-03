@@ -6,7 +6,7 @@ import {
   RunPriorityTierENUM,
   RunStatusENUM,
   RunTriggerENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';

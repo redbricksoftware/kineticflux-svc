@@ -1,8 +1,8 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, type FlowGraph } from '@integrationbuilder/shared-dto';
-import { Executor, defaultRegistry } from '@integrationbuilder/runner';
+import { Flow, type FlowGraph } from '@kineticflux/shared-dto';
+import { Executor, defaultRegistry } from '@kineticflux/runner';
 import { Repository } from 'typeorm';
 import { z } from 'zod';
 import { VertexRunService } from './vertexRun.service';

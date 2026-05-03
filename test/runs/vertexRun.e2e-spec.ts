@@ -1,8 +1,8 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { FlowRun } from '@integrationbuilder/shared-dto';
-import { defaultRegistry } from '@integrationbuilder/runner';
+import { FlowRun } from '@kineticflux/shared-dto';
+import { defaultRegistry } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { z } from 'zod';

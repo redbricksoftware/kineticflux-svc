@@ -11,7 +11,7 @@ import {
   RoleMembership,
   RolePermission,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { MailModule } from '../mail/mail.module';
 import { AdminUserController } from './controllers/adminUser.controller';
 import { AuthController } from './controllers/auth.controller';

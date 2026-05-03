@@ -5,7 +5,7 @@ import {
   SecretAccessActorTypeENUM,
   SecretAccessLog,
   SecretAccessSourceENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { SecretAccessLogService } from './secretAccessLog.service';
 
 describe('SecretAccessLogService', () => {

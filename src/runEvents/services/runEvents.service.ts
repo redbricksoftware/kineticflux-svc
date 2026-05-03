@@ -3,8 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Response } from 'express';
 import type Redis from 'ioredis';
-import { FlowRun } from '@integrationbuilder/shared-dto';
-import type { RunEvent } from '@integrationbuilder/shared-dto';
+import { FlowRun } from '@kineticflux/shared-dto';
+import type { RunEvent } from '@kineticflux/shared-dto';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
 

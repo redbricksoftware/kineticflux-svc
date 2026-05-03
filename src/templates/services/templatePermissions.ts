@@ -3,7 +3,7 @@ import {
   RoleENUM,
   type Template,
   TemplateScopeENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 
 export interface TemplateEditCaller {
   userId: string;

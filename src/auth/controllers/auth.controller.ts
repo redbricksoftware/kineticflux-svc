@@ -20,7 +20,7 @@ import {
   UpdateProfileDTO,
   UserAccessResponseDTO,
   UserSummaryDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { CurrentUser } from '../decorators/user.decorator';
 import type { RequestUser } from '../decorators/user.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';

@@ -3,7 +3,7 @@ import {
   RoleENUM,
   type Template,
   TemplateScopeENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import {
   canEditTemplate,
   type TemplateEditCaller,

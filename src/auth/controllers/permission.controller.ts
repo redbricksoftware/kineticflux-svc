@@ -6,7 +6,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { Permission } from '@integrationbuilder/shared-dto';
+import { Permission } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { RolesAndPermissionService } from '../services/rolesAndPermission.service';
 

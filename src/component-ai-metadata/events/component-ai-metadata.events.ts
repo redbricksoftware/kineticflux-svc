@@ -1,9 +1,9 @@
 /**
  * Event names emitted by ComponentAIMetadataService.
- * Single-segment <feature>.<action> per IBEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
+ * Single-segment <feature>.<action> per KFEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
  * Future audit-log + AI-Builder cache-invalidation hooks will subscribe here.
  */
-import { ComponentAIMetadataSourceENUM } from '@integrationbuilder/shared-dto';
+import { ComponentAIMetadataSourceENUM } from '@kineticflux/shared-dto';
 
 export const COMPONENT_AI_METADATA_UPSERTED = 'componentaimetadata.upserted';
 export const COMPONENT_AI_METADATA_REMOVED = 'componentaimetadata.removed';

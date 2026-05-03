@@ -12,7 +12,7 @@ import {
   RoleMembership,
   RolePermission,
   UpdateRoleDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
 

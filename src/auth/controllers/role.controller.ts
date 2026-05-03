@@ -19,7 +19,7 @@ import {
   PermissionENUM,
   Role,
   UpdateRoleDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';

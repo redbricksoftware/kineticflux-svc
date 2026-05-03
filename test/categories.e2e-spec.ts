@@ -10,7 +10,7 @@ import {
   RoleENUM,
   Template,
   TemplateScopeENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import {
   CATEGORY_CREATED,
@@ -32,10 +32,10 @@ import {
   Role,
   RoleMembership,
   User,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import {
   RolePermission,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 
 // ─── Platform-admin bootstrapper (category mutations are platform-only) ────────
 

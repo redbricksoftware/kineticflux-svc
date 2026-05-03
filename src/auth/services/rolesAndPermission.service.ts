@@ -13,7 +13,7 @@ import {
   RoleMembership,
   RolePermission,
   UpdateRoleDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
 
 @Injectable()

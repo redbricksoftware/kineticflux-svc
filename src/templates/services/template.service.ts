@@ -16,9 +16,9 @@ import {
   Template,
   TemplateScopeENUM,
   UpdateTemplateDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import {
   TEMPLATE_ARCHIVED,
   TEMPLATE_CREATED,
@@ -63,7 +63,7 @@ export class TemplateService {
     @InjectRepository(Category, 'read')
     private readonly categoryRead: Repository<Category>,
     private readonly dataSource: DataSource,
-    private readonly events: IBEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   // ─── list ────────────────────────────────────────────────────────────────────

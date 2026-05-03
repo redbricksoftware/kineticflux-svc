@@ -11,8 +11,8 @@ import {
   FlowRun,
   PermissionENUM,
   RunTriggerENUM,
-} from '@integrationbuilder/shared-dto';
-import type { VertexRunResult } from '@integrationbuilder/runner';
+} from '@kineticflux/shared-dto';
+import type { VertexRunResult } from '@kineticflux/runner';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';

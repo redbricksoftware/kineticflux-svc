@@ -1,4 +1,4 @@
-import type { FlowNode } from '@integrationbuilder/shared-dto';
+import type { FlowNode } from '@kineticflux/shared-dto';
 import { applyBlanking } from './templateBlanking';
 
 function makeNode(id: string, fields: Record<string, unknown>): FlowNode {

@@ -19,7 +19,7 @@ import {
   User,
   UserAccessResponseDTO,
   UserSummaryDTO,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
@@ -152,7 +152,7 @@ export class AuthService {
 
     await this.mailer.send({
       to: user.emailOrUserName,
-      subject: 'Reset your integrationbuilder password',
+      subject: 'Reset your Kinetic Flux password',
       body:
         `Click to reset your password: ${this.webBaseUrl}/reset?token=${user.userId}.${plaintext}\n\n` +
         `This link expires in 1 hour. If you didn't request this, ignore this email.`,

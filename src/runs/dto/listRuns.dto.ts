@@ -9,7 +9,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import { RunStatusENUM } from '@integrationbuilder/shared-dto';
+import { RunStatusENUM } from '@kineticflux/shared-dto';
 
 const toBool = ({ value }: { value: unknown }): boolean | undefined => {
   if (value === undefined || value === null) return undefined;

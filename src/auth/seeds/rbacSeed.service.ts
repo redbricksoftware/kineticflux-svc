@@ -4,8 +4,8 @@ import {
   Permission,
   Role,
   RolePermission,
-} from '@integrationbuilder/shared-dto';
-import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
+import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 
 const ROLE_DEFS: Array<{

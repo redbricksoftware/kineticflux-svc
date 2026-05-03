@@ -1,11 +1,11 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { IBEventEmitterV2 } from './ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from './ibEventEmitterV2.service';
 
-describe('IBEventEmitterV2', () => {
+describe('KFEventEmitterV2', () => {
   it('emits the event with the correct name and payload', async () => {
     const emitter = new EventEmitter2();
     const spy = jest.spyOn(emitter, 'emit');
-    const sut = new IBEventEmitterV2(emitter);
+    const sut = new KFEventEmitterV2(emitter);
 
     await sut.sendMessage('flow.created', { flowId: 'abc' });
 
@@ -14,7 +14,7 @@ describe('IBEventEmitterV2', () => {
 
   it('rejects event names not matching <feature>.<action> format', async () => {
     const emitter = new EventEmitter2();
-    const sut = new IBEventEmitterV2(emitter);
+    const sut = new KFEventEmitterV2(emitter);
     await expect(sut.sendMessage('flowcreated', {})).rejects.toThrow(
       /event name must match/,
     );

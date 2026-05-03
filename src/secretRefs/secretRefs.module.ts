@@ -4,9 +4,9 @@ import {
   FlowSecretBinding,
   SecretAccessLog,
   SecretRef,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
-import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { SecretRefController } from './controllers/secretRef.controller';
 import { SecretRefService } from './services/secretRef.service';
 import { VaultClient } from './services/vault.client';
@@ -74,7 +74,7 @@ const VAULT_BASE_URL = 'VAULT_BASE_URL';
       inject: [VAULT_BASE_URL, VAULT_TOKEN_PROVIDER, SecretAccessLogService],
     },
     SecretRefService,
-    IBEventEmitterV2,
+    KFEventEmitterV2,
   ],
   exports: [SecretRefService, VaultClient],
 })

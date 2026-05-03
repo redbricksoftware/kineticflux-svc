@@ -8,7 +8,7 @@ import {
   Component,
   defaultRegistry,
   type RunContext,
-} from '@integrationbuilder/runner';
+} from '@kineticflux/runner';
 
 class EchoComponent extends Component<{ value: string }, { value: string }> {
   static displayName = 'Echo';

@@ -8,9 +8,9 @@ import {
   RunPriorityTierENUM,
   RunStatusENUM,
   RunTriggerENUM,
-} from '@integrationbuilder/shared-dto';
+} from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
 
 const SAMPLE_FLOW_DATA = {
@@ -78,7 +78,7 @@ describe('RunsEnqueueService', () => {
         },
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
-        { provide: IBEventEmitterV2, useValue: events },
+        { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
 
