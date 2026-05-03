@@ -57,6 +57,7 @@ describe('RunsEnqueueService', () => {
           ({
             flowId: 'flow-1',
             organizationId: 'org-1',
+            isActive: true,
             data: SAMPLE_FLOW_DATA,
           }) as unknown as Flow,
       ),
@@ -173,6 +174,28 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       }),
     ).rejects.toThrow(/Flow/);
+    expect(runsRepo.save).not.toHaveBeenCalled();
+    expect(queues['runs-default'].add).not.toHaveBeenCalled();
+  });
+
+  it('rejects enqueue with 409 FLOW_DISABLED when flow.isActive is false', async () => {
+    flowReadRepo.findOne.mockResolvedValueOnce({
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      isActive: false,
+      data: SAMPLE_FLOW_DATA,
+    } as unknown as Flow);
+
+    await expect(
+      service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'FLOW_DISABLED' },
+    });
     expect(runsRepo.save).not.toHaveBeenCalled();
     expect(queues['runs-default'].add).not.toHaveBeenCalled();
   });

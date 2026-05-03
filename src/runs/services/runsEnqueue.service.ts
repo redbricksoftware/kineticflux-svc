@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   Flow,
@@ -58,6 +58,13 @@ export class RunsEnqueueService {
       where: { flowId: input.flowId, organizationId: input.organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
+
+    if (!flow.isActive) {
+      throw new ConflictException({
+        code: 'FLOW_DISABLED',
+        message: `Flow ${input.flowId} is disabled and cannot be run.`,
+      });
+    }
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
