@@ -1,14 +1,19 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
+  Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { PermissionENUM, UpdateFlowDTO } from '@integrationbuilder/shared-dto';
+import { CreateFlowDTO, PermissionENUM, UpdateFlowDTO } from '@integrationbuilder/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -19,6 +24,22 @@ import { FlowService } from '../services/flow.service';
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class FlowController {
   constructor(private readonly flowService: FlowService) {}
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  async create(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Body() body: CreateFlowDTO,
+    @Req() req: { user: { sub: string } },
+  ) {
+    if (body.organizationId && body.organizationId !== organizationId) {
+      throw new BadRequestException(
+        'body.organizationId must match path :orgId',
+      );
+    }
+    return this.flowService.create(organizationId, body, req.user.sub);
+  }
 
   @Get(':flowId')
   @RequirePermissions(PermissionENUM.FLOW_READ)

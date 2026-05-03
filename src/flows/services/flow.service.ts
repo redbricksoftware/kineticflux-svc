@@ -9,6 +9,7 @@ import {
   type ComponentManifestDTO,
   type ComponentNodeData,
   COMPONENT_NODE_TYPE,
+  CreateFlowDTO,
   Flow,
   FlowGraph,
   FlowSecretBinding,
@@ -30,6 +31,37 @@ export class FlowService {
     private readonly validator: FlowGraphValidator,
     private readonly events: IBEventEmitterV2,
   ) {}
+
+  async create(
+    organizationId: string,
+    dto: CreateFlowDTO,
+    actorUserId: string,
+  ): Promise<Flow> {
+    const flow = await this.dataSource.transaction(async (em) => {
+      const created = await em.save(Flow, {
+        organizationId,
+        name: dto.name,
+        data: dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        isActive: true,
+        basedOnTemplateId: dto.basedOnTemplateId ?? null,
+      });
+
+      if (dto.data) {
+        await this.rebuildBindings(em, created.flowId, dto.data);
+      }
+
+      return created;
+    });
+
+    await this.events.sendMessage('flow.created', {
+      flowId: flow.flowId,
+      organizationId,
+      basedOnTemplateId: flow.basedOnTemplateId,
+      createdBy: actorUserId,
+    });
+
+    return flow;
+  }
 
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
     const flow = await this.flowReadRepo.findOne({
