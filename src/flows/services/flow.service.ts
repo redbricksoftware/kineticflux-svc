@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Injectable,
   NotFoundException,
   PayloadTooLargeException,
@@ -16,6 +15,7 @@ import {
 } from '@integrationbuilder/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
+import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 @Injectable()
@@ -24,6 +24,7 @@ export class FlowService {
     @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
     private readonly dataSource: DataSource,
     private readonly validator: FlowGraphValidator,
+    private readonly events: IBEventEmitterV2,
   ) {}
 
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
@@ -59,6 +60,7 @@ export class FlowService {
         await this.rebuildBindings(em, flow.flowId, patch.data);
       }
 
+      await this.events.sendMessage('flow.updated', { flowId: flow.flowId, organizationId });
       return flow;
     });
   }
