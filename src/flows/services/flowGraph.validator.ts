@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   collectSecretRefs,
+  FlowGraph,
   NODE_REGISTRY,
   NodeTypeDef,
   SecretRef,
@@ -9,7 +10,6 @@ import {
   validateFlowGraphStructure,
   validateSecretRefBindings,
 } from '@integrationbuilder/shared-dto';
-import type { FlowGraph } from '@integrationbuilder/shared-dto/dist/runs/flow.entity';
 import { EntityManager, In } from 'typeorm';
 
 @Injectable()

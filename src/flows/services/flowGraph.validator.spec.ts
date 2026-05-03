@@ -1,17 +1,17 @@
-import { EntityManager } from 'typeorm';
+import { EntityManager, FindOperator } from 'typeorm';
 import {
+  FlowGraph,
   NODE_REGISTRY,
   SecretRef,
 } from '@integrationbuilder/shared-dto';
-import type { FlowGraph } from '@integrationbuilder/shared-dto/dist/runs/flow.entity';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 
 const buildEntityManager = (refs: SecretRef[]): EntityManager => ({
   // Minimal mock: only `find` on SecretRef is used by the validator under test.
-  find: async (_entity: unknown, opts: { where: { secretRefId: { _type: string; _value: string[] } } }) => {
-    const ids: string[] = (opts.where.secretRefId as unknown as { _value: string[] })._value;
+  find: async (_entity: unknown, opts: { where: { secretRefId: FindOperator<string[]> } }) => {
+    const ids: string[] = (opts.where.secretRefId as FindOperator<string[]>).value;
     return refs.filter(r => ids.includes(r.secretRefId));
   },
 } as unknown as EntityManager);

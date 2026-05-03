@@ -9,20 +9,19 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
   collectSecretRefs,
   Flow,
+  FlowGraph,
   FlowSecretBinding,
   NODE_REGISTRY,
   UpdateFlowDTO,
 } from '@integrationbuilder/shared-dto';
-import type { FlowGraph } from '@integrationbuilder/shared-dto/dist/runs/flow.entity';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { DEFAULT_FLOW_SIZE_LIMITS } from '../dto/sizeLimits';
+import { getFlowSizeLimits } from '../dto/sizeLimits';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 @Injectable()
 export class FlowService {
   constructor(
     @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
-    @InjectRepository(Flow) private readonly flowRepo: Repository<Flow>,
     private readonly dataSource: DataSource,
     private readonly validator: FlowGraphValidator,
   ) {}
@@ -65,7 +64,7 @@ export class FlowService {
   }
 
   private enforceSizeLimits(data: FlowGraph): void {
-    const limits = DEFAULT_FLOW_SIZE_LIMITS;
+    const limits = getFlowSizeLimits();
     if (data.nodes.length > limits.maxNodes) {
       throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_NODES (${limits.maxNodes})`);
     }
