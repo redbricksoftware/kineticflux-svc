@@ -13,6 +13,10 @@ jest.mock('bcrypt', () => ({
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const fakeBcrypt = require('bcrypt') as { compare: jest.Mock; hash: jest.Mock };
 
+function fakeMailer(): { send: jest.Mock } {
+  return { send: jest.fn(async () => undefined) };
+}
+
 class FakeUserService {
   user: User | null = null;
   async findActiveByEmail(): Promise<User | null> { return this.user; }
@@ -50,9 +54,13 @@ describe('AuthService.login', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = { signAsync: jest.fn(async (payload, opts) => `signed:${JSON.stringify(payload)}:${opts?.secret}`) } as unknown as JwtService;
+    const mailer = fakeMailer();
     const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access-secret', 'refresh-secret', '15m', '30d',
-      repoStub<RoleMembership>([]));
-    return { sut, userSvc, sessionRepo, userRepo, jwt };
+      repoStub<RoleMembership>([]),
+      mailer as any,                    // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
+    return { sut, userSvc, sessionRepo, userRepo, jwt, mailer };
   }
 
   it('issues tokens + user summary on correct credentials', async () => {
@@ -108,9 +116,13 @@ describe('AuthService.refresh', () => {
     const sessionRepo = repoStub<RefreshTokenSession>(sessionRows);
     const userRepo = repoStub<User>([u]);
     const jwt = { signAsync: jest.fn(async () => 'new-token') } as unknown as JwtService;
+    const mailer = fakeMailer();
     const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d',
-      repoStub<RoleMembership>([]));
-    return { sut, sessionRepo };
+      repoStub<RoleMembership>([]),
+      mailer as any,                    // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
+    return { sut, sessionRepo, mailer };
   }
 
   it('rotates session when jti matches a stored hash', async () => {
@@ -136,7 +148,10 @@ describe('AuthService.refresh', () => {
     const userRepo = repoStub<User>([]);
     const jwt = { signAsync: jest.fn(async () => 'x') } as unknown as JwtService;
     const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d',
-      repoStub<RoleMembership>([]));
+      repoStub<RoleMembership>([]),
+      fakeMailer() as any,              // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
@@ -154,6 +169,8 @@ describe('AuthService.logout', () => {
       new FakeUserService() as any, repoStub<User>([]), sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
       repoStub<RoleMembership>([]),
+      fakeMailer() as any,              // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
     );
 
     await sut.logout({ sub: 'u1', jti: 'theJti' });
@@ -168,6 +185,8 @@ describe('AuthService.logout', () => {
       new FakeUserService() as any, repoStub<User>([]), sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
       repoStub<RoleMembership>([]),
+      fakeMailer() as any,              // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
     );
 
     await expect(sut.logout({ sub: 'u1', jti: 'theJti' })).resolves.toBeUndefined();
@@ -194,7 +213,10 @@ describe('AuthService.changePassword', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const sut = new AuthService(userSvc as any, userRepo, sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
-      repoStub<RoleMembership>([]));
+      repoStub<RoleMembership>([]),
+      fakeMailer() as any,              // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
 
     await sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'new-pw' });
 
@@ -210,7 +232,10 @@ describe('AuthService.changePassword', () => {
     const userSvc = new FakeUserService(); userSvc.user = u;
     const sut = new AuthService(userSvc as any, repoStub<User>([u]), repoStub<RefreshTokenSession>([]),
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
-      repoStub<RoleMembership>([]));
+      repoStub<RoleMembership>([]),
+      fakeMailer() as any,              // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
     await expect(sut.changePassword('u1', { oldPassword: 'wrong', newPassword: 'new-pw' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -219,7 +244,10 @@ describe('AuthService.changePassword', () => {
     const userSvc = new FakeUserService(); userSvc.user = null;
     const sut = new AuthService(userSvc as any, repoStub<User>([]), repoStub<RefreshTokenSession>([]),
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
-      repoStub<RoleMembership>([]));
+      repoStub<RoleMembership>([]),
+      fakeMailer() as any,              // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
     await expect(sut.changePassword('u1', { oldPassword: 'x', newPassword: 'new-pw' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -235,10 +263,14 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     const userSvc = new FakeUserService(); userSvc.user = u;
     const userRepo = repoStub<User>([u]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const mailer = fakeMailer();
     const sut = new AuthService(userSvc as any, userRepo, sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d',
-      repoStub<RoleMembership>([]));
-    return { sut, userSvc, userRepo };
+      repoStub<RoleMembership>([]),
+      mailer as any,                    // 10th: mailer
+      'http://test.local',              // 11th: webBaseUrl
+    );
+    return { sut, userSvc, userRepo, mailer };
   }
 
   it('updateProfile patches the row and returns updated summary', async () => {

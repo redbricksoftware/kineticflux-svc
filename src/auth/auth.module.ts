@@ -12,6 +12,7 @@ import {
   RolePermission,
   User,
 } from '@integrationbuilder/shared-dto';
+import { MailModule } from '../mail/mail.module';
 import { AdminUserController } from './controllers/adminUser.controller';
 import { AuthController } from './controllers/auth.controller';
 import { PermissionController } from './controllers/permission.controller';
@@ -26,6 +27,7 @@ import {
   AuthService,
   JWT_ACCESS_EXPIRES_IN_INJECT,
   JWT_REFRESH_EXPIRES_IN_INJECT,
+  WEB_BASE_URL_INJECT,
 } from './services/auth.service';
 import { RolesAndPermissionService } from './services/rolesAndPermission.service';
 import { SessionCleanupCronService } from './services/sessionCleanup.cron.service';
@@ -43,6 +45,7 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
     ScheduleModule.forRoot(),
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
+    MailModule,
   ],
   providers: [
     RolesAndPermissionService,
@@ -80,6 +83,12 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
       inject: [ConfigService],
       useFactory: (config: ConfigService): string =>
         config.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '30d',
+    },
+    {
+      provide: WEB_BASE_URL_INJECT,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService): string =>
+        config.get<string>('WEB_BASE_URL') ?? 'http://localhost:5173',
     },
   ],
   exports: [

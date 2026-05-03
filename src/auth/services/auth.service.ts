@@ -19,12 +19,15 @@ import { Repository } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy';
 import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy';
+import { MailService } from '../../mail/mail.service';
 import { UserService } from './user.service';
 
 export const JWT_ACCESS_EXPIRES_IN_INJECT = 'JWT_ACCESS_EXPIRES_IN_INJECT';
 export const JWT_REFRESH_EXPIRES_IN_INJECT = 'JWT_REFRESH_EXPIRES_IN_INJECT';
+export const WEB_BASE_URL_INJECT = 'WEB_BASE_URL_INJECT';
 
 const REFRESH_BCRYPT_ROUNDS = 10;
+const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 function expiresInToMs(spec: string): number {
   const m = /^(\d+)([smhd])$/.exec(spec.trim());
@@ -51,6 +54,8 @@ export class AuthService {
     @Inject(JWT_ACCESS_EXPIRES_IN_INJECT) private readonly accessExpiresIn: string,
     @Inject(JWT_REFRESH_EXPIRES_IN_INJECT) private readonly refreshExpiresIn: string,
     @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
+    private readonly mailer: MailService,
+    @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
   ) {}
 
   async login(dto: LoginDTO): Promise<LoginResponseDTO> {
