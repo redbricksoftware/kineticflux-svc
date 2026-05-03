@@ -1,5 +1,13 @@
-import { PermissionENUM, RoleENUM, type Template, TemplateScopeENUM } from '@integrationbuilder/shared-dto';
-import { canEditTemplate, type TemplateEditCaller } from './templatePermissions';
+import {
+  PermissionENUM,
+  RoleENUM,
+  type Template,
+  TemplateScopeENUM,
+} from '@integrationbuilder/shared-dto';
+import {
+  canEditTemplate,
+  type TemplateEditCaller,
+} from './templatePermissions';
 
 function caller(opts: {
   userId: string;
@@ -8,21 +16,36 @@ function caller(opts: {
 }): TemplateEditCaller {
   return {
     userId: opts.userId,
-    hasPlatformPermission: (p) => opts.platformPermissions?.includes(p) ?? false,
-    hasOrgRole: (orgId, roles) => (opts.orgRoles?.[orgId] ?? []).some((r) => roles.includes(r)),
+    hasPlatformPermission: (p) =>
+      opts.platformPermissions?.includes(p) ?? false,
+    hasOrgRole: (orgId, roles) =>
+      (opts.orgRoles?.[orgId] ?? []).some((r) => roles.includes(r)),
   };
 }
 
 function platformTemplate(): Template {
-  return { templateId: 't1', scope: TemplateScopeENUM.PLATFORM, organizationId: null, createdBy: 'u-author' } as Template;
+  return {
+    templateId: 't1',
+    scope: TemplateScopeENUM.PLATFORM,
+    organizationId: null,
+    createdBy: 'u-author',
+  } as Template;
 }
 function orgTemplate(orgId: string, createdBy = 'u-author'): Template {
-  return { templateId: 't2', scope: TemplateScopeENUM.ORG, organizationId: orgId, createdBy } as Template;
+  return {
+    templateId: 't2',
+    scope: TemplateScopeENUM.ORG,
+    organizationId: orgId,
+    createdBy,
+  } as Template;
 }
 
 describe('canEditTemplate', () => {
   it('PLATFORM_ADMIN can edit anything', () => {
-    const u = caller({ userId: 'u', platformPermissions: [PermissionENUM.PLATFORM_ADMIN] });
+    const u = caller({
+      userId: 'u',
+      platformPermissions: [PermissionENUM.PLATFORM_ADMIN],
+    });
     expect(canEditTemplate(u, platformTemplate())).toBe(true);
     expect(canEditTemplate(u, orgTemplate('o1'))).toBe(true);
   });
@@ -43,12 +66,18 @@ describe('canEditTemplate', () => {
   });
 
   it('MEMBER who is the creator can edit their own org template', () => {
-    const u = caller({ userId: 'u-author', orgRoles: { o1: [RoleENUM.MEMBER] } });
+    const u = caller({
+      userId: 'u-author',
+      orgRoles: { o1: [RoleENUM.MEMBER] },
+    });
     expect(canEditTemplate(u, orgTemplate('o1', 'u-author'))).toBe(true);
   });
 
-  it('MEMBER who is not the creator cannot edit somebody else\'s org template', () => {
-    const u = caller({ userId: 'u-other', orgRoles: { o1: [RoleENUM.MEMBER] } });
+  it("MEMBER who is not the creator cannot edit somebody else's org template", () => {
+    const u = caller({
+      userId: 'u-other',
+      orgRoles: { o1: [RoleENUM.MEMBER] },
+    });
     expect(canEditTemplate(u, orgTemplate('o1', 'u-author'))).toBe(false);
   });
 
@@ -61,5 +90,18 @@ describe('canEditTemplate', () => {
     const u = caller({ userId: 'u' });
     const broken = { ...orgTemplate('o1'), organizationId: null } as Template;
     expect(canEditTemplate(u, broken)).toBe(false);
+  });
+
+  it('PLATFORM_ADMIN bypass fires before the null-organizationId guard', () => {
+    // Decision-order check: even on a data-integrity edge case
+    // (ORG-scoped row with null organizationId), the PLATFORM_ADMIN
+    // bypass should still grant edit. Otherwise the order of guards
+    // could be silently inverted.
+    const u = caller({
+      userId: 'u',
+      platformPermissions: [PermissionENUM.PLATFORM_ADMIN],
+    });
+    const broken = { ...orgTemplate('o1'), organizationId: null } as Template;
+    expect(canEditTemplate(u, broken)).toBe(true);
   });
 });

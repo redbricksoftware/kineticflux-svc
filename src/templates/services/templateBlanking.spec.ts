@@ -7,32 +7,50 @@ function makeNode(id: string, fields: Record<string, unknown>): FlowNode {
     type: 'component',
     position: { x: 0, y: 0 },
     data: { node: { template: fields } },
-  } as unknown as FlowNode;
+  };
+}
+
+/** Typed accessor for template field values; avoids unsafe `any` in assertions. */
+function getFieldValue(
+  out: FlowNode[],
+  nodeId: string,
+  fieldName: string,
+): unknown {
+  const node = out.find((n) => n.id === nodeId);
+  const tpl = (
+    node?.data as { node?: { template?: Record<string, unknown> } } | undefined
+  )?.node?.template;
+  const fcfg = tpl?.[fieldName];
+  return (fcfg as { value?: unknown } | undefined)?.value;
 }
 
 describe('applyBlanking', () => {
   it('always blanks password=true fields regardless of client list', () => {
-    const nodes = [makeNode('n1', { secret: { password: true, value: 'hunter2' } })];
+    const nodes = [
+      makeNode('n1', { secret: { password: true, value: 'hunter2' } }),
+    ];
     const out = applyBlanking(nodes, []);
-    expect((out[0].data as any).node.template.secret.value).toBe('');
+    expect(getFieldValue(out, 'n1', 'secret')).toBe('');
   });
 
   it('blanks fields the client opted into', () => {
     const nodes = [makeNode('n1', { url: { value: 'https://example.com' } })];
     const out = applyBlanking(nodes, [{ nodeId: 'n1', fieldName: 'url' }]);
-    expect((out[0].data as any).node.template.url.value).toBe('');
+    expect(getFieldValue(out, 'n1', 'url')).toBe('');
   });
 
   it('leaves unrelated fields alone', () => {
     const nodes = [makeNode('n1', { msg: { value: 'hello' } })];
     const out = applyBlanking(nodes, []);
-    expect((out[0].data as any).node.template.msg.value).toBe('hello');
+    expect(getFieldValue(out, 'n1', 'msg')).toBe('hello');
   });
 
   it('does not mutate the input', () => {
-    const nodes = [makeNode('n1', { secret: { password: true, value: 'hunter2' } })];
+    const nodes = [
+      makeNode('n1', { secret: { password: true, value: 'hunter2' } }),
+    ];
     applyBlanking(nodes, []);
-    expect((nodes[0].data as any).node.template.secret.value).toBe('hunter2');
+    expect(getFieldValue(nodes, 'n1', 'secret')).toBe('hunter2');
   });
 
   it('silently no-ops when blanked field references a missing node or field', () => {
@@ -41,7 +59,7 @@ describe('applyBlanking', () => {
       { nodeId: 'missing', fieldName: 'whatever' },
       { nodeId: 'n1', fieldName: 'missing' },
     ]);
-    expect((out[0].data as any).node.template.url.value).toBe('x');
+    expect(getFieldValue(out, 'n1', 'url')).toBe('x');
   });
 
   it('handles non-object field values without throwing', () => {
@@ -51,8 +69,10 @@ describe('applyBlanking', () => {
   });
 
   it('handles nodes with no template gracefully', () => {
-    const nodes: FlowNode[] = [{ id: 'n1', type: 'misc', position: { x: 0, y: 0 }, data: {} } as unknown as FlowNode];
+    // Node with data that has no `node` key — applyBlanking should pass it through unchanged.
+    const nodes = [makeNode('n1', {})];
+    nodes[0].data = {};
     const out = applyBlanking(nodes, []);
-    expect(out).toEqual(nodes);
+    expect(out[0].data).toEqual({});
   });
 });

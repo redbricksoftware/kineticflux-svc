@@ -1,7 +1,11 @@
 import type { BlankedFieldDTO, FlowNode } from '@integrationbuilder/shared-dto';
 
 function isPasswordField(cfg: unknown): boolean {
-  return !!cfg && typeof cfg === 'object' && (cfg as { password?: boolean }).password === true;
+  return (
+    !!cfg &&
+    typeof cfg === 'object' &&
+    (cfg as { password?: boolean }).password === true
+  );
 }
 
 /**
@@ -16,15 +20,23 @@ export function applyBlanking(
   nodes: FlowNode[],
   blankedFields: BlankedFieldDTO[],
 ): FlowNode[] {
-  const blankSet = new Set(blankedFields.map((bf) => `${bf.nodeId} ${bf.fieldName}`));
+  const blankSet = new Set(
+    blankedFields.map((bf) => `${bf.nodeId} ${bf.fieldName}`),
+  );
   return nodes.map((node) => {
-    const data = (node as unknown as { data?: { node?: { template?: Record<string, unknown> } } }).data;
+    const data = (
+      node as unknown as {
+        data?: { node?: { template?: Record<string, unknown> } };
+      }
+    ).data;
     const template = data?.node?.template;
     if (!template || typeof template !== 'object') return node;
     const newTemplate: Record<string, unknown> = {};
     for (const [fname, fcfg] of Object.entries(template)) {
       if (fcfg && typeof fcfg === 'object') {
-        const cfgCopy: Record<string, unknown> = { ...(fcfg as Record<string, unknown>) };
+        const cfgCopy: Record<string, unknown> = {
+          ...(fcfg as Record<string, unknown>),
+        };
         if (isPasswordField(cfgCopy) || blankSet.has(`${node.id} ${fname}`)) {
           cfgCopy.value = '';
         }
@@ -42,6 +54,6 @@ export function applyBlanking(
           template: newTemplate,
         },
       },
-    } as FlowNode;
+    };
   });
 }
