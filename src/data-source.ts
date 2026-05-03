@@ -3,12 +3,14 @@ import { config as loadEnv } from 'dotenv';
 import {
   Flow,
   FlowRun,
+  FlowSecretBinding,
   Organization,
   Permission,
   RefreshTokenSession,
   Role,
   RoleMembership,
   RolePermission,
+  SecretRef,
   User,
 } from '@integrationbuilder/shared-dto';
 
@@ -21,7 +23,7 @@ export const AppDataSource = new DataSource({
   username: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
   database: process.env.DB_NAME ?? 'integrationbuilder',
-  entities: [Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User],
+  entities: [Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretRef, User],
   migrations: ['src/migrations/*.ts'],
   synchronize: false,
   logging: false,

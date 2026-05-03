@@ -5,12 +5,14 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   Flow,
   FlowRun,
+  FlowSecretBinding,
   Organization,
   Permission,
   RefreshTokenSession,
   Role,
   RoleMembership,
   RolePermission,
+  SecretRef,
   User,
 } from '@integrationbuilder/shared-dto';
 import { AppController } from './app.controller';
@@ -19,7 +21,7 @@ import { AuthModule } from './auth/auth.module';
 import { OrganizationModule } from './organization/organization.module';
 import { runLevel } from './shared/config/runLevel';
 
-const ENTITIES = [Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
+const ENTITIES = [Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretRef, User];
 
 @Module({
   imports: [
