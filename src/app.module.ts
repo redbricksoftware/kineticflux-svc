@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { BullModule } from '@nestjs/bullmq';
 import {
   Flow,
   FlowRun,
@@ -54,6 +55,21 @@ const ENTITIES = [Flow, FlowRun, FlowSecretBinding, Organization, Permission, Re
       synchronize: false,
       logging: false,
     }),
+    BullModule.forRootAsync({
+      useFactory: () => ({
+        connection: {
+          // BullMQ takes a single URL via the `url` shorthand; ioredis interprets it.
+          url: process.env.REDIS_URL ?? 'redis://localhost:6379',
+          // BullMQ requires this when sharing a connection across producers.
+          maxRetriesPerRequest: null,
+        },
+      }),
+    }),
+    BullModule.registerQueue(
+      { name: 'runs-default' },
+      { name: 'runs-high' },
+      { name: 'runs-low' },
+    ),
     AuthModule,
     FlowsModule,
     OrganizationModule,
