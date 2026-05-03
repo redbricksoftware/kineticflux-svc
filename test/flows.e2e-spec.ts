@@ -1,0 +1,452 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
+import { AppModule } from '../src/app.module';
+import {
+  bootstrapTestUser,
+  deleteBootstrappedUser,
+  type BootstrappedUser,
+} from './helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
+import { IBEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service';
+
+/**
+ * Full Flows CRUD e2e suite (Spec D §11).
+ *
+ * Covers:
+ *  1. Happy-path CRUD walk: create → list → get → patch (set/clear description)
+ *     → disable → (list sees isActive=false) → enable
+ *  2. Cross-org isolation: list scopes to org B; GET for org-A flow via org-B returns 404
+ *  3. VIEWER permission: can list, cannot create (403)
+ *  4. Disabled-flow run guard: POST /runs → 409 FLOW_DISABLED
+ *  5. Plural /runs URL: enqueues a run and creates a FlowRun row in QUEUED status
+ *  6. Plural /vertices/:vid/runs URL: route is registered (not 404)
+ *  7. Event emission: flow.created fires; flow.disabled fires only on state change
+ *
+ * Helper conventions (matching existing svc/test/ suites):
+ *  - `seedOrgAndFlow(ds)`  — creates org + seeded flow, returns { org, flow }
+ *  - `deleteSeededOrg(ds, orgId)` — FK-safe teardown
+ *  - `bootstrapTestUser(ds, orgId, jwt, perms, role)` — mints user + JWT
+ *  - `deleteBootstrappedUser(ds, bootstrapped)` — teardown
+ */
+describe('Flows CRUD (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+
+  // Org A actors
+  let orgAId: string;
+  let editorA: BootstrappedUser; // ADMIN — FLOW_EDIT + FLOW_READ + FLOW_EXECUTE
+  let viewerA: BootstrappedUser; // VIEWER — FLOW_READ only
+
+  // Org B actor
+  let orgBId: string;
+  let editorB: BootstrappedUser;
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({ transform: true, whitelist: true }),
+    );
+    await app.init();
+
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+
+    // Seed two independent orgs; each seedOrgAndFlow call also creates a flow
+    // which we won't use in most tests — the tests create their own flows.
+    const fixtureA = await seedOrgAndFlow(ds);
+    const fixtureB = await seedOrgAndFlow(ds);
+
+    orgAId = fixtureA.org.organizationId;
+    orgBId = fixtureB.org.organizationId;
+
+    editorA = await bootstrapTestUser(
+      ds,
+      orgAId,
+      jwt,
+      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
+      RoleENUM.ADMIN,
+    );
+
+    // VIEWER role — FLOW_READ only (no FLOW_EDIT, no FLOW_EXECUTE)
+    viewerA = await bootstrapTestUser(
+      ds,
+      orgAId,
+      jwt,
+      [PermissionENUM.FLOW_READ],
+      RoleENUM.VIEWER,
+    );
+
+    editorB = await bootstrapTestUser(
+      ds,
+      orgBId,
+      jwt,
+      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
+      RoleENUM.ADMIN,
+    );
+  });
+
+  afterAll(async () => {
+    await deleteBootstrappedUser(ds, editorA);
+    await deleteBootstrappedUser(ds, viewerA);
+    await deleteBootstrappedUser(ds, editorB);
+    await deleteSeededOrg(ds, orgAId);
+    await deleteSeededOrg(ds, orgBId);
+    await app.close();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 1. Happy-path CRUD walk
+  // ---------------------------------------------------------------------------
+
+  describe('happy path: create → list → get → patch → disable → enable', () => {
+    let flowId: string;
+
+    it('creates a flow and returns 201 with isActive=true', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'Smoke Test Flow', description: 'first flow' })
+        .expect(201);
+
+      expect(res.body.flowId).toEqual(expect.any(String));
+      expect(res.body.name).toBe('Smoke Test Flow');
+      expect(res.body.description).toBe('first flow');
+      expect(res.body.isActive).toBe(true);
+
+      flowId = res.body.flowId;
+    });
+
+    it('lists flows and returns FlowRowDTO[] without data field', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(Array.isArray(res.body)).toBe(true);
+      expect(res.body.length).toBeGreaterThanOrEqual(1);
+      // FlowRowDTO must NOT expose the full graph blob
+      const row = res.body.find((f: { flowId: string }) => f.flowId === flowId);
+      expect(row).toBeDefined();
+      expect(row).not.toHaveProperty('data');
+      expect(row).toHaveProperty('isActive', true);
+    });
+
+    it('GET :flowId returns full Flow entity including data field', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(res.body.flowId).toBe(flowId);
+      expect(res.body.data).toBeDefined();
+    });
+
+    it('PATCH :flowId sets description', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/organizations/${orgAId}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ description: 'updated description' })
+        .expect(200);
+
+      expect(res.body.description).toBe('updated description');
+    });
+
+    it('PATCH :flowId clears description with null', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/organizations/${orgAId}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ description: null })
+        .expect(200);
+
+      expect(res.body.description).toBeNull();
+    });
+
+    it('POST :flowId/disable returns 200 with isActive=false', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/disable`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(res.body.isActive).toBe(false);
+    });
+
+    it('list after disable shows isActive=false for the flow', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      const row = res.body.find((f: { flowId: string }) => f.flowId === flowId);
+      expect(row).toBeDefined();
+      expect(row.isActive).toBe(false);
+    });
+
+    it('POST :flowId/enable returns 200 with isActive=true', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/enable`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(res.body.isActive).toBe(true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Cross-org isolation
+  // ---------------------------------------------------------------------------
+
+  describe('cross-org isolation', () => {
+    it('org B list does not contain org A flows', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'A-only flow' })
+        .expect(201);
+
+      const listRes = await request(app.getHttpServer())
+        .get(`/organizations/${orgBId}/flows`)
+        .set('Authorization', `Bearer ${editorB.accessToken}`)
+        .expect(200);
+
+      const names = listRes.body.map((f: { name: string }) => f.name);
+      expect(names).not.toContain('A-only flow');
+
+      // also: the ID is not present
+      const ids = listRes.body.map((f: { flowId: string }) => f.flowId);
+      expect(ids).not.toContain(createRes.body.flowId);
+    });
+
+    it('GET org-A flow via org-B URL returns 404 (org-scoped, not 403)', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'private-to-A' })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .get(`/organizations/${orgBId}/flows/${createRes.body.flowId}`)
+        .set('Authorization', `Bearer ${editorB.accessToken}`)
+        .expect(404);
+    });
+
+    it('PATCH org-A flow via org-B URL returns 404', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'patch-target-A' })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .patch(`/organizations/${orgBId}/flows/${createRes.body.flowId}`)
+        .set('Authorization', `Bearer ${editorB.accessToken}`)
+        .send({ name: 'should not save' })
+        .expect(404);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. VIEWER permission
+  // ---------------------------------------------------------------------------
+
+  describe('VIEWER permission gating', () => {
+    it('VIEWER can list flows (FLOW_READ)', async () => {
+      await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${viewerA.accessToken}`)
+        .expect(200);
+    });
+
+    it('VIEWER cannot create flows (no FLOW_EDIT) — 403', async () => {
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${viewerA.accessToken}`)
+        .send({ name: 'viewer-created' })
+        .expect(403);
+    });
+
+    it('VIEWER cannot disable a flow (no FLOW_EDIT) — 403', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'viewer-disable-target' })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${createRes.body.flowId}/disable`)
+        .set('Authorization', `Bearer ${viewerA.accessToken}`)
+        .expect(403);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. Disabled-flow run guard → 409 FLOW_DISABLED
+  // ---------------------------------------------------------------------------
+
+  describe('disabled flow rejects POST /runs with 409 FLOW_DISABLED', () => {
+    it('returns 409 with code=FLOW_DISABLED after disabling the flow', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'will-be-disabled' })
+        .expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/disable`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      const runRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/runs`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ inputs: {} });
+
+      expect(runRes.status).toBe(409);
+      expect(runRes.body.code).toBe('FLOW_DISABLED');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. Plural /runs URL enqueues and creates FlowRun in QUEUED state
+  // ---------------------------------------------------------------------------
+
+  describe('plural /runs URL', () => {
+    it('enqueues a run and creates a FlowRun row with status QUEUED', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'kickoff-target' })
+        .expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      const runRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/runs`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ inputs: {} });
+
+      expect([200, 201]).toContain(runRes.status);
+      expect(runRes.body.flowRunId).toEqual(expect.any(String));
+
+      const getRes = await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/runs/${runRes.body.flowRunId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      // The run is immediately QUEUED (no worker attached in this test)
+      expect(getRes.body.status).toBe('QUEUED');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. Plural /vertices/:vid/runs URL is registered (not 404)
+  // ---------------------------------------------------------------------------
+
+  describe('plural /vertices/:vid/runs URL', () => {
+    it('route is registered and does not return 404', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({
+          name: 'single-vertex-flow',
+          data: {
+            nodes: [
+              {
+                id: 'v1',
+                type: 'component',
+                position: { x: 0, y: 0 },
+                data: { componentId: 'adp.adp_trigger' },
+              },
+            ],
+            edges: [],
+            viewport: { x: 0, y: 0, zoom: 1 },
+          },
+        })
+        .expect(201);
+
+      const res = await request(app.getHttpServer())
+        .post(
+          `/organizations/${orgAId}/flows/${createRes.body.flowId}/vertices/v1/runs`,
+        )
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ inputs: {} });
+
+      // Route must be registered. Actual response may be 200/201 on success
+      // or 422/500 if the vertex fails — what it must NOT be is 404.
+      expect(res.status).not.toBe(404);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Event emission
+  // ---------------------------------------------------------------------------
+
+  describe('event emission', () => {
+    it('emits flow.created with flowId and organizationId on POST /flows', async () => {
+      const events = app.get(IBEventEmitterV2);
+      const spy = jest.spyOn(events, 'sendMessage');
+      spy.mockClear();
+
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'event-flow-created' })
+        .expect(201);
+
+      expect(spy).toHaveBeenCalledWith(
+        'flow.created',
+        expect.objectContaining({
+          flowId: res.body.flowId,
+          organizationId: orgAId,
+        }),
+      );
+
+      spy.mockRestore();
+    });
+
+    it('emits flow.disabled only on first disable, not on idempotent re-call', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'event-flow-disable-idempotent' })
+        .expect(201);
+
+      const flowId: string = createRes.body.flowId;
+      const events = app.get(IBEventEmitterV2);
+      const spy = jest.spyOn(events, 'sendMessage');
+
+      // --- first disable: should emit ---
+      spy.mockClear();
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/disable`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(spy).toHaveBeenCalledWith(
+        'flow.disabled',
+        expect.objectContaining({ flowId, organizationId: orgAId }),
+      );
+
+      // --- second disable (idempotent): must NOT emit flow.disabled again ---
+      spy.mockClear();
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows/${flowId}/disable`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(spy).not.toHaveBeenCalledWith('flow.disabled', expect.anything());
+
+      spy.mockRestore();
+    });
+  });
+});
