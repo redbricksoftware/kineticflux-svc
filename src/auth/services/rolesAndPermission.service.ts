@@ -1,6 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { CreateRoleDTO, Permission, Role, RoleMembership, RolePermission } from '@integrationbuilder/shared-dto';
+import { CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, type UpdateRoleDTO } from '@integrationbuilder/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 
 @Injectable()
@@ -45,5 +45,25 @@ export class RolesAndPermissionService {
       roleENUM: null,
     });
     return this.roleRepo.save(entity);
+  }
+
+  async updateRole(roleId: string, dto: UpdateRoleDTO): Promise<Role> {
+    const existing = await this.getRole(roleId);
+    if (existing.roleENUM !== null) {
+      throw new ConflictException('Cannot modify built-in role');
+    }
+    const patch: { name?: string; description?: string } = {};
+    if (dto.name !== undefined) {
+      const trimmed = dto.name.trim();
+      if (trimmed.length === 0) {
+        throw new BadRequestException('Role name cannot be empty');
+      }
+      patch.name = trimmed;
+    }
+    if (dto.description !== undefined) {
+      patch.description = dto.description;
+    }
+    await this.roleRepo.update({ roleId }, patch);
+    return this.getRole(roleId);
   }
 }

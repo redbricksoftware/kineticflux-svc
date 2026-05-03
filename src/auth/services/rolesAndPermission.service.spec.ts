@@ -1,10 +1,12 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import {
   type CreateRoleDTO,
   Permission,
   Role,
+  RoleENUM,
   RoleMembership,
   RolePermission,
+  type UpdateRoleDTO,
 } from '@integrationbuilder/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
@@ -122,5 +124,53 @@ describe('RolesAndPermissionService.createRole', () => {
   it('rejects whitespace-only name with 400', async () => {
     const { sut } = makeSut({});
     await expect(sut.createRole({ name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('RolesAndPermissionService.updateRole', () => {
+  const customRole = {
+    roleId: 'r1',
+    name: 'Custom',
+    description: 'old',
+    roleENUM: null as RoleENUM | null,
+  } as Role;
+  const builtInRole = {
+    roleId: 'r2',
+    name: 'SUPER_ADMIN',
+    description: 'built-in',
+    roleENUM: RoleENUM.SUPER_ADMIN,
+  } as Role;
+
+  it('patches name and description, returns the refreshed row', async () => {
+    const { sut, roleRepo, roleReadRepo } = makeSut({ roles: [customRole] });
+    const dto: UpdateRoleDTO = { name: '  Renamed  ', description: 'new' };
+
+    const out = await sut.updateRole('r1', dto);
+
+    expect(roleRepo.update).toHaveBeenCalledWith({ roleId: 'r1' }, { name: 'Renamed', description: 'new' });
+    expect(roleReadRepo.findOne).toHaveBeenLastCalledWith({ where: { roleId: 'r1' } });
+    expect(out).toEqual(customRole);
+  });
+
+  it('only patches the fields actually provided', async () => {
+    const { sut, roleRepo } = makeSut({ roles: [customRole] });
+    await sut.updateRole('r1', { description: 'desc-only' });
+    expect(roleRepo.update).toHaveBeenCalledWith({ roleId: 'r1' }, { description: 'desc-only' });
+  });
+
+  it('throws 404 when role missing', async () => {
+    const { sut } = makeSut({ roles: [] });
+    await expect(sut.updateRole('missing', { name: 'x' })).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('throws 409 when role is built-in', async () => {
+    const { sut } = makeSut({ roles: [builtInRole] });
+    await expect(sut.updateRole('r2', { name: 'x' })).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('throws 400 when provided name is empty/whitespace', async () => {
+    const { sut } = makeSut({ roles: [customRole] });
+    await expect(sut.updateRole('r1', { name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.updateRole('r1', { name: '' })).rejects.toBeInstanceOf(BadRequestException);
   });
 });
