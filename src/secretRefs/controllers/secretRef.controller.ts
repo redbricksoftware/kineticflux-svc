@@ -51,7 +51,7 @@ export class SecretRefController {
     @Body() body: Omit<CreateSecretRefDTO, 'organizationId'>,
     @Req() req: Request,
   ) {
-    const userId = (req.user as { userId: string })?.userId ?? 'unknown';
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     const created = await this.service.create({ ...body, organizationId }, userId, req.ip);
     return {
       secretRefId: created.secretRefId,
@@ -69,7 +69,7 @@ export class SecretRefController {
     @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
     @Req() req: Request,
   ) {
-    const userId = (req.user as { userId: string })?.userId ?? 'unknown';
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.service.softDelete(organizationId, secretRefId, userId, req.ip);
   }
 }
