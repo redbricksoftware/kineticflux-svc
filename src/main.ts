@@ -2,6 +2,10 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
+import {
+  assertVaultProductionConfig,
+  logVaultAuthMethod,
+} from './secretRefs/services/vaultStartupAssertions';
 
 /**
  * Refuse to boot in production if REDIS_URL appears to be publicly bound.
@@ -20,9 +24,11 @@ function assertRedisNotPublic(redisUrl: string): void {
 }
 
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
+assertVaultProductionConfig();
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  logVaultAuthMethod();
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
