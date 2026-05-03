@@ -1,9 +1,9 @@
 import { EntityManager } from 'typeorm';
 import {
-  FlowGraph,
   NODE_REGISTRY,
   SecretRef,
 } from '@integrationbuilder/shared-dto';
+import type { FlowGraph } from '@integrationbuilder/shared-dto/dist/runs/flow.entity';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
