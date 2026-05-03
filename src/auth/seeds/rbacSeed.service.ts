@@ -108,17 +108,20 @@ const PERMISSION_DEFS: Array<{
   {
     permissionENUM: PermissionENUM.TEMPLATE_CREATE_PLATFORM,
     name: 'Create Platform Template',
-    description: 'Save a flow as a platform-scoped template visible to every user.',
+    description:
+      'Save a flow as a platform-scoped template visible to every user.',
   },
   {
     permissionENUM: PermissionENUM.TEMPLATE_CREATE_ORG,
     name: 'Create Organization Template',
-    description: 'Save a flow as an org-scoped template visible to org members.',
+    description:
+      'Save a flow as an org-scoped template visible to org members.',
   },
   {
     permissionENUM: PermissionENUM.TEMPLATE_EDIT,
     name: 'Edit Template',
-    description: 'Edit / archive / unarchive a template (per-template scope rules apply).',
+    description:
+      'Edit / archive / unarchive a template (per-template scope rules apply).',
   },
   {
     permissionENUM: PermissionENUM.TEMPLATE_DELETE,

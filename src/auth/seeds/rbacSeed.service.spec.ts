@@ -84,8 +84,8 @@ async function seedAndGetGrants(): Promise<{
   const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
   await sut.onApplicationBootstrap();
   return {
-    rpRows: rpRepo.rows as unknown as RolePermission[],
-    roleRows: roleRepo.rows as unknown as Role[],
+    rpRows: rpRepo.rows,
+    roleRows: roleRepo.rows,
   };
 }
 
@@ -97,8 +97,8 @@ function hasGrant(
 ): boolean {
   return rpRows.some(
     (rp) =>
-      (rp.role as unknown as Role)?.roleENUM === roleEnum &&
-      (rp.permission as unknown as Permission)?.permissionENUM === permEnum,
+      rp.role?.roleENUM === roleEnum &&
+      rp.permission?.permissionENUM === permEnum,
   );
 }
 
@@ -129,10 +129,18 @@ describe('template + category grants', () => {
   it('grants TEMPLATE_CREATE_PLATFORM only to PLATFORM_ADMIN (and SUPER_ADMIN via wildcard)', async () => {
     const { rpRows } = await seedAndGetGrants();
     expect(
-      hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+      hasGrant(
+        rpRows,
+        RoleENUM.PLATFORM_ADMIN,
+        PermissionENUM.TEMPLATE_CREATE_PLATFORM,
+      ),
     ).toBe(true);
     expect(
-      hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+      hasGrant(
+        rpRows,
+        RoleENUM.SUPER_ADMIN,
+        PermissionENUM.TEMPLATE_CREATE_PLATFORM,
+      ),
     ).toBe(true);
     for (const role of [
       RoleENUM.VIEWER,
