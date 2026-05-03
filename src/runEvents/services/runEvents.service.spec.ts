@@ -1,0 +1,171 @@
+import { ForbiddenException } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { FlowRun } from '@integrationbuilder/shared-dto';
+import { RunEventsService } from './runEvents.service';
+
+const REDIS_TOKEN = 'IB_REDIS_CLIENT';
+
+function makeRepo(overrides: Partial<{ findOne: jest.Mock }> = {}) {
+  return { findOne: jest.fn(), ...overrides };
+}
+
+function makeRedis() {
+  return {
+    xread: jest.fn(),
+    publish: jest.fn(),
+  };
+}
+
+function makeRes(overrides: Record<string, jest.Mock> = {}) {
+  const writes: string[] = [];
+  return {
+    writes,
+    writableEnded: false,
+    write: jest.fn((chunk: string) => { writes.push(chunk); }),
+    end: jest.fn(function (this: { writableEnded: boolean }) { this.writableEnded = true; }),
+    ...overrides,
+  };
+}
+
+describe('RunEventsService', () => {
+  let svc: RunEventsService;
+  let repo: ReturnType<typeof makeRepo>;
+  let redis: ReturnType<typeof makeRedis>;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    redis = makeRedis();
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        RunEventsService,
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo },
+        { provide: REDIS_TOKEN, useValue: redis },
+      ],
+    }).compile();
+
+    svc = module.get(RunEventsService);
+  });
+
+  // ---------------------------------------------------------------------------
+  // assertOwnership
+  // ---------------------------------------------------------------------------
+
+  describe('assertOwnership', () => {
+    it('resolves when organizationId matches', async () => {
+      const run = { flowRunId: 'run-1', organizationId: 'org-1' };
+      repo.findOne.mockResolvedValue(run);
+      await expect(svc.assertOwnership('org-1', 'run-1')).resolves.toBeUndefined();
+    });
+
+    it('throws ForbiddenException when run belongs to a different org', async () => {
+      const run = { flowRunId: 'run-1', organizationId: 'org-other' };
+      repo.findOne.mockResolvedValue(run);
+      await expect(svc.assertOwnership('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('throws ForbiddenException when run not found', async () => {
+      repo.findOne.mockResolvedValue(null);
+      await expect(svc.assertOwnership('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // pipeStream
+  // ---------------------------------------------------------------------------
+
+  describe('pipeStream', () => {
+    it('reads from Redis stream and writes SSE-framed entries to res', async () => {
+      const flowRunId = 'run-pipe-1';
+      const res = makeRes();
+
+      const runFinishedPayload = JSON.stringify({
+        type: 'run-finished',
+        runId: flowRunId,
+        ts: new Date().toISOString(),
+        status: 'SUCCEEDED',
+      });
+
+      // XREAD returns: [[streamKey, [[entryId, [field, value, ...]]]]]
+      redis.xread.mockResolvedValueOnce([
+        [
+          `run:${flowRunId}:events`,
+          [['1-1', ['event', runFinishedPayload]]],
+        ],
+      ]);
+
+      await svc.pipeStream(flowRunId, undefined, res as never);
+
+      expect(res.write).toHaveBeenCalledWith(
+        `id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`,
+      );
+      expect(res.end).toHaveBeenCalled();
+    });
+
+    it('starts from Last-Event-ID cursor when provided', async () => {
+      const flowRunId = 'run-pipe-2';
+      const lastEventId = '5-0';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'run-finished',
+        runId: flowRunId,
+        ts: new Date().toISOString(),
+        status: 'SUCCEEDED',
+      });
+      redis.xread.mockResolvedValueOnce([
+        [`run:${flowRunId}:events`, [['6-0', ['event', payload]]]],
+      ]);
+
+      await svc.pipeStream(flowRunId, lastEventId, res as never);
+
+      // Verify the cursor passed to XREAD was lastEventId
+      expect(redis.xread).toHaveBeenCalledWith(
+        'BLOCK', '30000', 'COUNT', '50', 'STREAMS',
+        `run:${flowRunId}:events`, lastEventId,
+      );
+      expect(res.end).toHaveBeenCalled();
+    });
+
+    it('terminates the loop on run-finished event', async () => {
+      const flowRunId = 'run-pipe-3';
+      const res = makeRes();
+
+      const events = [
+        JSON.stringify({ type: 'vertex-started', runId: flowRunId, vertexId: 'v1', ts: '' }),
+        JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' }),
+      ];
+      redis.xread.mockResolvedValueOnce([
+        [
+          `run:${flowRunId}:events`,
+          [
+            ['1-0', ['event', events[0]]],
+            ['2-0', ['event', events[1]]],
+          ],
+        ],
+      ]);
+
+      await svc.pipeStream(flowRunId, undefined, res as never);
+
+      // Should have written both events
+      expect(res.write).toHaveBeenCalledTimes(2);
+      // Should have ended after run-finished
+      expect(res.end).toHaveBeenCalled();
+      // Should NOT have called xread a second time
+      expect(redis.xread).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // publishCancel
+  // ---------------------------------------------------------------------------
+
+  describe('publishCancel', () => {
+    it('publishes to the cancel channel', async () => {
+      redis.publish.mockResolvedValue(0);
+      await svc.publishCancel('run-abc');
+      expect(redis.publish).toHaveBeenCalledWith('run:run-abc:cancel', '');
+    });
+  });
+});

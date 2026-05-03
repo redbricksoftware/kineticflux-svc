@@ -22,6 +22,7 @@ import { AuthModule } from './auth/auth.module';
 import { ComponentsModule } from './components/components.module';
 import { FlowsModule } from './flows/flows.module';
 import { OrganizationModule } from './organization/organization.module';
+import { RunEventsModule } from './runEvents/runEvents.module';
 import { RunsModule } from './runs/runs.module';
 import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { runLevel } from './shared/config/runLevel';
@@ -88,6 +89,7 @@ const ENTITIES = [
     ComponentsModule,
     FlowsModule,
     OrganizationModule,
+    RunEventsModule,
     RunsModule,
     SecretRefsModule,
   ],
