@@ -27,8 +27,8 @@ describe('RunsModule wiring — smoke', () => {
 
     expect(paths).toEqual(
       expect.arrayContaining([
-        '/organizations/:orgId/flows/:flowId/run',
-        '/organizations/:orgId/flows/:flowId/vertices/:vertexId/run',
+        '/organizations/:orgId/flows/:flowId/runs',
+        '/organizations/:orgId/flows/:flowId/vertices/:vertexId/runs',
         '/organizations/:orgId/runs/:flowRunId/rerun',
         '/organizations/:orgId/runs/:flowRunId',
         '/organizations/:orgId/runs',

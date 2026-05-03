@@ -80,7 +80,7 @@ describe('VertexRunService', () => {
       organizationId: 'org-1',
       isActive: false,
       data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
-    } as Flow;
+    } as unknown as Flow;
     flowReadRepo.findOne.mockResolvedValue(disabledFlow);
 
     await expect(
