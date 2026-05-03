@@ -110,13 +110,14 @@ export class RolesAndPermissionService {
       await mgr.delete(RolePermission, { roleId });
       if (ids.length > 0) {
         // Relation-object form is required: RolePermission's roleId/permissionId are
-        // @RelationId virtual columns (read-only) — TypeORM .insert() can't write to them.
-        // TypeORM's insert typing doesn't accept relation-object form; cast to any.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await mgr.insert(RolePermission, ids.map((pid) => ({
-          role: { roleId } as Role,
-          permission: { permissionId: pid } as Permission,
-        })) as any);
+        // @RelationId virtual columns (read-only) — TypeORM .insert() can't write through them.
+        await mgr.insert(
+          RolePermission,
+          ids.map((pid) => ({
+            role: { roleId },
+            permission: { permissionId: pid },
+          })),
+        );
       }
     });
 
