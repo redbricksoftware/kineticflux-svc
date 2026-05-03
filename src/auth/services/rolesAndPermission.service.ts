@@ -1,6 +1,13 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, type UpdateRoleDTO } from '@integrationbuilder/shared-dto';
+import {
+  type CreateRoleDTO,
+  Permission,
+  Role,
+  RoleMembership,
+  RolePermission,
+  type UpdateRoleDTO,
+} from '@integrationbuilder/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 
 @Injectable()
@@ -52,7 +59,7 @@ export class RolesAndPermissionService {
     if (existing.roleENUM !== null) {
       throw new ConflictException('Cannot modify built-in role');
     }
-    const patch: { name?: string; description?: string } = {};
+    const patch: Pick<UpdateRoleDTO, 'name' | 'description'> = {};
     if (dto.name !== undefined) {
       const trimmed = dto.name.trim();
       if (trimmed.length === 0) {
