@@ -115,7 +115,26 @@ export class AuthService {
   async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
     if (!user) return;
-    // happy path comes in Task 7
+
+    const plaintext = randomUUID();
+    const passwordResetCodeHash = await bcrypt.hash(plaintext, REFRESH_BCRYPT_ROUNDS);
+    const passwordResetCodeExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+
+    await this.userRepo.update(
+      { userId: user.userId },
+      {
+        passwordResetCodeHash,
+        passwordResetCodeExpiresAt,
+      } as unknown as QueryDeepPartialEntity<User>,
+    );
+
+    await this.mailer.send({
+      to: user.emailOrUserName,
+      subject: 'Reset your integrationbuilder password',
+      body:
+        `Click to reset your password: ${this.webBaseUrl}/reset?token=${user.userId}.${plaintext}\n\n` +
+        `This link expires in 1 hour. If you didn't request this, ignore this email.`,
+    });
   }
 
   async logout(payload: { sub: string; jti: string }): Promise<void> {

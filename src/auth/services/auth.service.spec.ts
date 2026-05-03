@@ -453,6 +453,71 @@ describe('AuthService.requestPasswordReset', () => {
     expect(mailer.send).not.toHaveBeenCalled();
     expect(userRepo.update).not.toHaveBeenCalled();
   });
+
+  it('happy path: hashes a UUID token, sets a 1h expiry, persists, and sends one email', async () => {
+    const { sut, userSvc, userRepo, mailer } = build();
+    userSvc.user = {
+      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+      tokenVersion: 0, isAccountActive: true,
+    } as User;
+
+    const before = Date.now();
+    await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
+    const after = Date.now();
+
+    // bcrypt.hash called once with a UUID-shaped plaintext and the standard rounds
+    expect(fakeBcrypt.hash).toHaveBeenCalledTimes(1);
+    const [hashedPlaintext, hashedRounds] = fakeBcrypt.hash.mock.calls[0];
+    expect(hashedPlaintext).toMatch(/^[0-9a-f-]{36}$/);
+    expect(hashedRounds).toBe(10);
+
+    // userRepo.update called once with the right where + payload shape
+    expect(userRepo.update).toHaveBeenCalledTimes(1);
+    const [where, payload] = (userRepo.update as jest.Mock).mock.calls[0];
+    expect(where).toEqual({ userId: 'u1' });
+    expect(payload.passwordResetCodeHash).toBe(`bc(${hashedPlaintext})`);
+    expect(payload.passwordResetCodeExpiresAt).toBeInstanceOf(Date);
+    const expiryMs = (payload.passwordResetCodeExpiresAt as Date).getTime();
+    expect(expiryMs).toBeGreaterThanOrEqual(before + 60 * 60 * 1000);
+    expect(expiryMs).toBeLessThanOrEqual(after + 60 * 60 * 1000);
+
+    // mailer called exactly once
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('supersedes any previous outstanding token via a single userRepo.update (no insert)', async () => {
+    const { sut, userSvc, userRepo } = build();
+    userSvc.user = {
+      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+      tokenVersion: 0, isAccountActive: true,
+      passwordResetCodeHash: 'bc(old-uuid)',
+      passwordResetCodeExpiresAt: new Date(Date.now() + 1000),
+    } as User;
+
+    await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
+
+    expect(userRepo.update).toHaveBeenCalledTimes(1);
+    const payload = (userRepo.update as jest.Mock).mock.calls[0][1];
+    expect(payload.passwordResetCodeHash).not.toBe('bc(old-uuid)');
+    expect(payload.passwordResetCodeHash).toMatch(/^bc\([0-9a-f-]{36}\)$/);
+    expect(userRepo.save).not.toHaveBeenCalled(); // no insert into a separate table
+  });
+
+  it('email body contains WEB_BASE_URL + ${userId}.${plaintext} link with a UUID-shaped token', async () => {
+    const { sut, userSvc, mailer } = build();
+    userSvc.user = {
+      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
+      tokenVersion: 0, isAccountActive: true,
+    } as User;
+
+    await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
+
+    const [params] = (mailer.send as jest.Mock).mock.calls[0];
+    expect(params.to).toBe('a@b');
+    expect(params.subject).toContain('Reset');
+    expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
+    expect(params.body).toContain('expires in 1 hour');
+  });
 });
 
 describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
