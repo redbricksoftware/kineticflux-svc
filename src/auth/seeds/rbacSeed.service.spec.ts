@@ -102,17 +102,23 @@ function hasGrant(
   );
 }
 
+// v1 simplification: only PLATFORM_ADMIN holds the 5 template/category write permissions.
+// TEMPLATE_CREATE_ORG and the (own) helper in canEditTemplate exist as forward-compat for
+// a v2 model that opens template authorship to org users. No org-scoped role (MEMBER /
+// ADMIN / OWNER) holds any template write permission in v1.
 describe('template + category grants', () => {
-  it('grants TEMPLATE_CREATE_ORG to MEMBER, ADMIN, OWNER, PLATFORM_ADMIN', async () => {
+  it('grants TEMPLATE_CREATE_ORG only to PLATFORM_ADMIN (not MEMBER/ADMIN/OWNER) in v1', async () => {
     const { rpRows } = await seedAndGetGrants();
+    expect(
+      hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_ORG),
+    ).toBe(true);
     for (const role of [
       RoleENUM.MEMBER,
       RoleENUM.ADMIN,
       RoleENUM.OWNER,
-      RoleENUM.PLATFORM_ADMIN,
     ]) {
       expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_CREATE_ORG)).toBe(
-        true,
+        false,
       );
     }
   });
@@ -176,16 +182,19 @@ describe('template + category grants', () => {
     }
   });
 
-  it('grants TEMPLATE_EDIT and TEMPLATE_DELETE to MEMBER, ADMIN, OWNER, PLATFORM_ADMIN', async () => {
+  it('grants TEMPLATE_EDIT and TEMPLATE_DELETE only to PLATFORM_ADMIN (not MEMBER/ADMIN/OWNER) in v1', async () => {
     const { rpRows } = await seedAndGetGrants();
+    // PLATFORM_ADMIN retains all 5 template/category write permissions
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_EDIT)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_DELETE)).toBe(true);
+    // Org-scoped roles do NOT hold template write permissions in v1
     for (const role of [
       RoleENUM.MEMBER,
       RoleENUM.ADMIN,
       RoleENUM.OWNER,
-      RoleENUM.PLATFORM_ADMIN,
     ]) {
-      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_EDIT)).toBe(true);
-      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_DELETE)).toBe(true);
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_EDIT)).toBe(false);
+      expect(hasGrant(rpRows, role, PermissionENUM.TEMPLATE_DELETE)).toBe(false);
     }
   });
 });

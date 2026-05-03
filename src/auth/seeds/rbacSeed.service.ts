@@ -140,13 +140,15 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.FLOW_READ,
   ],
+  // v1: PLATFORM_ADMIN-only template authorship.
+  // TEMPLATE_CREATE_ORG / TEMPLATE_EDIT / TEMPLATE_DELETE are intentionally absent
+  // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
+  // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
+  // model that opens template authorship to org users. See §7 of the template spec.
   [RoleENUM.MEMBER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.FLOW_READ,
     PermissionENUM.FLOW_EDIT,
-    PermissionENUM.TEMPLATE_CREATE_ORG,
-    PermissionENUM.TEMPLATE_EDIT,
-    PermissionENUM.TEMPLATE_DELETE,
   ],
   [RoleENUM.OPERATOR]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -161,9 +163,6 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
-    PermissionENUM.TEMPLATE_CREATE_ORG,
-    PermissionENUM.TEMPLATE_EDIT,
-    PermissionENUM.TEMPLATE_DELETE,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -174,9 +173,6 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
-    PermissionENUM.TEMPLATE_CREATE_ORG,
-    PermissionENUM.TEMPLATE_EDIT,
-    PermissionENUM.TEMPLATE_DELETE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,

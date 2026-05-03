@@ -191,7 +191,7 @@ describe('Templates (e2e)', () => {
   let orgB: SeededFixture;
 
   let platformAdmin: PlatformAdminUser;
-  // ADMIN in orgA — has TEMPLATE_CREATE_ORG, TEMPLATE_EDIT, MEMBERSHIP_MANAGE
+  // ADMIN in orgA — v1: no template write permissions
   let adminA: BootstrappedUser;
   // Second ADMIN in orgA — for "another person's template" tests
   let adminA2: BootstrappedUser;
@@ -199,7 +199,7 @@ describe('Templates (e2e)', () => {
   let adminB: BootstrappedUser;
   // VIEWER in orgA — no template permissions
   let viewerA: BootstrappedUser;
-  // MEMBER in orgA — has TEMPLATE_CREATE_ORG + TEMPLATE_EDIT but no MEMBERSHIP_MANAGE
+  // MEMBER in orgA — v1: no template write permissions
   let memberA: BootstrappedUser;
 
   const createdTemplateIds: string[] = [];
@@ -220,6 +220,7 @@ describe('Templates (e2e)', () => {
 
     platformAdmin = await bootstrapPlatformAdmin(ds, jwt);
 
+    // v1: org users have no template write permissions — PLATFORM_ADMIN only.
     adminA = await bootstrapTestUser(
       ds,
       orgA.org.organizationId,
@@ -227,9 +228,6 @@ describe('Templates (e2e)', () => {
       [
         PermissionENUM.FLOW_READ,
         PermissionENUM.FLOW_EDIT,
-        PermissionENUM.TEMPLATE_CREATE_ORG,
-        PermissionENUM.TEMPLATE_EDIT,
-        PermissionENUM.TEMPLATE_DELETE,
         PermissionENUM.MEMBERSHIP_MANAGE,
       ],
       RoleENUM.ADMIN,
@@ -242,9 +240,6 @@ describe('Templates (e2e)', () => {
       [
         PermissionENUM.FLOW_READ,
         PermissionENUM.FLOW_EDIT,
-        PermissionENUM.TEMPLATE_CREATE_ORG,
-        PermissionENUM.TEMPLATE_EDIT,
-        PermissionENUM.TEMPLATE_DELETE,
         PermissionENUM.MEMBERSHIP_MANAGE,
       ],
       RoleENUM.ADMIN,
@@ -257,9 +252,6 @@ describe('Templates (e2e)', () => {
       [
         PermissionENUM.FLOW_READ,
         PermissionENUM.FLOW_EDIT,
-        PermissionENUM.TEMPLATE_CREATE_ORG,
-        PermissionENUM.TEMPLATE_EDIT,
-        PermissionENUM.TEMPLATE_DELETE,
         PermissionENUM.MEMBERSHIP_MANAGE,
       ],
       RoleENUM.ADMIN,
@@ -280,9 +272,6 @@ describe('Templates (e2e)', () => {
       [
         PermissionENUM.FLOW_READ,
         PermissionENUM.FLOW_EDIT,
-        PermissionENUM.TEMPLATE_CREATE_ORG,
-        PermissionENUM.TEMPLATE_EDIT,
-        PermissionENUM.TEMPLATE_DELETE,
       ],
       RoleENUM.MEMBER,
     );
@@ -336,13 +325,14 @@ describe('Templates (e2e)', () => {
       });
     });
 
-    it('org ADMIN creates an ORG-scoped template', async () => {
+    it('platform admin creates an ORG-scoped template via org route', async () => {
+      // v1: only PLATFORM_ADMIN can create templates in any scope.
       const emitted: unknown[] = [];
       emitter.on(TEMPLATE_CREATED, (p) => emitted.push(p));
 
       const res = await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
@@ -360,7 +350,7 @@ describe('Templates (e2e)', () => {
       expect(emitted[0]).toMatchObject({
         templateId: res.body.templateId,
         organizationId: orgA.org.organizationId,
-        actorUserId: adminA.user.userId,
+        actorUserId: platformAdmin.user.userId,
       });
     });
   });
@@ -369,10 +359,10 @@ describe('Templates (e2e)', () => {
 
   describe('Cross-org isolation', () => {
     it('member of org B cannot GET an ORG-scoped template belonging to org A (404 not 403)', async () => {
-      // Create an ORG template for orgA
+      // Platform admin creates an ORG template for orgA (v1: only PLATFORM_ADMIN can create)
       const createRes = await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
@@ -393,7 +383,7 @@ describe('Templates (e2e)', () => {
       const name = `cross-org-list-${Date.now()}`;
       const createRes = await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
@@ -682,11 +672,12 @@ describe('Templates (e2e)', () => {
 
   describe('Per-scope name uniqueness', () => {
     it('two ORG templates with the same name in different orgs both succeed', async () => {
+      // v1: platform admin creates both (only PLATFORM_ADMIN has TEMPLATE_CREATE_ORG)
       const name = `same-name-diff-orgs-${Date.now()}`;
 
       const resA = await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
@@ -709,7 +700,7 @@ describe('Templates (e2e)', () => {
       try {
         const resB = await request(app.getHttpServer())
           .post(`/organizations/${orgB.org.organizationId}/templates`)
-          .set('Authorization', `Bearer ${adminB.accessToken}`)
+          .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
           .send({
             scope: TemplateScopeENUM.ORG,
             organizationId: orgB.org.organizationId,
@@ -726,11 +717,12 @@ describe('Templates (e2e)', () => {
     });
 
     it('same name in same org → 409', async () => {
+      // v1: platform admin creates both (only PLATFORM_ADMIN has TEMPLATE_CREATE_ORG)
       const name = `same-name-same-org-${Date.now()}`;
 
       const first = await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
@@ -742,7 +734,7 @@ describe('Templates (e2e)', () => {
 
       await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
@@ -837,8 +829,10 @@ describe('Templates (e2e)', () => {
         .expect(403);
     });
 
-    it('MEMBER can create an org template', async () => {
-      const res = await request(app.getHttpServer())
+    // v1: MEMBER no longer holds TEMPLATE_CREATE_ORG — expect 403.
+    // When v2 opens template authorship to org members, re-enable the 201 assertion.
+    it('MEMBER cannot create an org template in v1 (403)', async () => {
+      await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${memberA.accessToken}`)
         .send({
@@ -847,26 +841,42 @@ describe('Templates (e2e)', () => {
           name: `member-create-${Date.now()}`,
           sourceFlowId: orgA.flow.flowId,
         })
-        .expect(201);
-      createdTemplateIds.push(res.body.templateId);
+        .expect(403);
     });
 
-    it('org-scoped user (MEMBER) without platform TEMPLATE_EDIT cannot PATCH templates (403 at guard)', async () => {
-      // adminA creates a template via PLATFORM_ADMIN to avoid ORG create complexities
+    // v1: ADMIN no longer holds TEMPLATE_EDIT/TEMPLATE_DELETE — expect 403.
+    it('ADMIN cannot PATCH templates in v1 (403)', async () => {
       const createRes = await request(app.getHttpServer())
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.PLATFORM,
-          name: `guard-test-${Date.now()}`,
+          name: `admin-patch-guard-test-${Date.now()}`,
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
       createdTemplateIds.push(createRes.body.templateId);
 
-      // memberA has TEMPLATE_EDIT as an org-scoped permission, but PATCH /templates/:id
-      // has no :orgId path param — the PermissionsRESTGuard only sees null-org entries and
-      // memberA has none → 403 at the guard boundary, before canEditTemplate() runs.
+      await request(app.getHttpServer())
+        .patch(`/templates/${createRes.body.templateId}`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ name: `hacked-${Date.now()}` })
+        .expect(403);
+    });
+
+    it('org-scoped user (MEMBER) cannot PATCH templates in v1 (403)', async () => {
+      const createRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `member-patch-guard-test-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(createRes.body.templateId);
+
+      // memberA has no template permissions at all in v1 → 403 at the guard boundary.
       await request(app.getHttpServer())
         .patch(`/templates/${createRes.body.templateId}`)
         .set('Authorization', `Bearer ${memberA.accessToken}`)
@@ -874,21 +884,21 @@ describe('Templates (e2e)', () => {
         .expect(403);
     });
 
-    it('platform admin can edit an org-scoped template (canEditTemplate: platform admin check)', async () => {
-      // adminA creates an ORG template
+    it('platform admin can edit an ORG-scoped template (canEditTemplate: platform admin check)', async () => {
+      // v1: platform admin creates the ORG template (only PLATFORM_ADMIN can author templates).
       const createRes = await request(app.getHttpServer())
         .post(`/organizations/${orgA.org.organizationId}/templates`)
-        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           scope: TemplateScopeENUM.ORG,
           organizationId: orgA.org.organizationId,
-          name: `admin-owned-platform-edit-${Date.now()}`,
+          name: `platform-owned-org-template-${Date.now()}`,
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
       createdTemplateIds.push(createRes.body.templateId);
 
-      // platformAdmin can edit it (PLATFORM_ADMIN → canEditTemplate returns true)
+      // platformAdmin can also edit it
       const patchRes = await request(app.getHttpServer())
         .patch(`/templates/${createRes.body.templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
