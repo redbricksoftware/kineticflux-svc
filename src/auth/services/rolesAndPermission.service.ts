@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
+  type BulkSetRolePermissionsDTO,
   type CreateRoleDTO,
   Permission,
   Role,
@@ -8,7 +9,7 @@ import {
   RolePermission,
   type UpdateRoleDTO,
 } from '@integrationbuilder/shared-dto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 
 @Injectable()
 export class RolesAndPermissionService {
@@ -86,5 +87,45 @@ export class RolesAndPermissionService {
       throw new ConflictException(`Cannot delete role with ${activeCount} active membership(s)`);
     }
     await this.roleRepo.softDelete({ roleId });
+  }
+
+  async setRolePermissions(roleId: string, dto: BulkSetRolePermissionsDTO): Promise<Role> {
+    const existing = await this.getRole(roleId);
+    if (existing.roleENUM !== null) {
+      throw new ConflictException('Cannot modify permissions of built-in role');
+    }
+
+    const ids = Array.from(new Set(dto.permissionIds ?? []));
+
+    if (ids.length > 0) {
+      const found = await this.permissionReadRepo.find({ where: { permissionId: In(ids) } });
+      if (found.length !== ids.length) {
+        const known = new Set(found.map((p) => p.permissionId));
+        const unknown = ids.filter((id) => !known.has(id));
+        throw new BadRequestException(`Unknown permissionId(s): ${unknown.join(', ')}`);
+      }
+    }
+
+    await this.dataSource.transaction(async (mgr) => {
+      await mgr.delete(RolePermission, { roleId });
+      if (ids.length > 0) {
+        await mgr.insert(
+          RolePermission,
+          ids.map((pid) => ({
+            role: { roleId } as Role,
+            permission: { permissionId: pid } as Permission,
+          })),
+        );
+      }
+    });
+
+    const reloaded = await this.roleReadRepo.findOne({
+      where: { roleId },
+      relations: ['rolePermissions'],
+    });
+    if (!reloaded) {
+      throw new NotFoundException(`Role not found: ${roleId}`);
+    }
+    return reloaded;
   }
 }

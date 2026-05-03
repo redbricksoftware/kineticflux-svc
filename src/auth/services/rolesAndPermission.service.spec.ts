@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import {
+  type BulkSetRolePermissionsDTO,
   type CreateRoleDTO,
   Permission,
   Role,
@@ -217,5 +218,109 @@ describe('RolesAndPermissionService.deleteRole', () => {
 
     expect(membershipReadRepo.count).toHaveBeenCalledWith({ where: { roleId: 'r1', isActive: true } });
     expect(roleRepo.softDelete).toHaveBeenCalled();
+  });
+});
+
+describe('RolesAndPermissionService.setRolePermissions', () => {
+  const customRole = { roleId: 'r1', name: 'Custom', roleENUM: null } as Role;
+  const builtInRole = { roleId: 'r2', name: 'SUPER_ADMIN', roleENUM: RoleENUM.SUPER_ADMIN } as Role;
+  const perms = [
+    { permissionId: 'p1', name: 'FLOW_READ' },
+    { permissionId: 'p2', name: 'FLOW_EDIT' },
+  ] as Permission[];
+
+  it('happy path: validates IDs, runs delete+insert in a transaction, returns Role with rolePermissions populated', async () => {
+    const { ds, manager, transaction } = dataSourceStub();
+    const roleWithRels = {
+      ...customRole,
+      rolePermissions: [
+        { rolePermissionId: 'rp1', roleId: 'r1', permissionId: 'p1' },
+        { rolePermissionId: 'rp2', roleId: 'r1', permissionId: 'p2' },
+      ] as RolePermission[],
+    };
+    const { sut, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    // Override findOne so the *post-transaction* read returns the relation-populated row.
+    (roleReadRepo.findOne as jest.Mock)
+      .mockResolvedValueOnce(customRole)         // first call (in getRole at start)
+      .mockResolvedValueOnce(roleWithRels);      // second call (the relations: ['rolePermissions'] reload)
+
+    const dto: BulkSetRolePermissionsDTO = { permissionIds: ['p1', 'p2'] };
+    const out = await sut.setRolePermissions('r1', dto);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(manager.delete).toHaveBeenCalledWith(RolePermission, { roleId: 'r1' });
+    expect(manager.insert).toHaveBeenCalledWith(
+      RolePermission,
+      [
+        { role: { roleId: 'r1' }, permission: { permissionId: 'p1' } },
+        { role: { roleId: 'r1' }, permission: { permissionId: 'p2' } },
+      ],
+    );
+    expect((roleReadRepo.findOne as jest.Mock).mock.calls.at(-1)?.[0]).toEqual({
+      where: { roleId: 'r1' },
+      relations: ['rolePermissions'],
+    });
+    expect(out).toBe(roleWithRels);
+  });
+
+  it('throws 404 when role missing', async () => {
+    const { sut } = makeSut({ roles: [], permissions: perms });
+    await expect(sut.setRolePermissions('missing', { permissionIds: ['p1'] })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('throws 409 when role is built-in', async () => {
+    const { sut } = makeSut({ roles: [builtInRole], permissions: perms });
+    await expect(sut.setRolePermissions('r2', { permissionIds: ['p1'] })).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+  });
+
+  it('throws 400 listing the unknown permissionIds', async () => {
+    const { sut, permReadRepo } = makeSut({ roles: [customRole], permissions: perms });
+    // Override the find: the service calls find({ where: { permissionId: In(['p1','pX','pY']) } });
+    // simulate the FK-resolved subset by returning only p1.
+    (permReadRepo.find as jest.Mock).mockResolvedValueOnce([perms[0]]);
+
+    const err = await sut
+      .setRolePermissions('r1', { permissionIds: ['p1', 'pX', 'pY'] })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect((err as Error).message).toMatch(/pX/);
+    expect((err as Error).message).toMatch(/pY/);
+  });
+
+  it('empty permissionIds: runs only the delete (no insert), returns Role with empty rolePermissions', async () => {
+    const { ds, manager, transaction } = dataSourceStub();
+    const { sut, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    (roleReadRepo.findOne as jest.Mock)
+      .mockResolvedValueOnce(customRole)
+      .mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+
+    const out = await sut.setRolePermissions('r1', { permissionIds: [] });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(manager.delete).toHaveBeenCalledWith(RolePermission, { roleId: 'r1' });
+    expect(manager.insert).not.toHaveBeenCalled();
+    expect((out as any).rolePermissions).toEqual([]);
+  });
+
+  it('dedupes duplicate permissionIds before insert', async () => {
+    const { ds, manager } = dataSourceStub();
+    const { sut, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    (roleReadRepo.findOne as jest.Mock)
+      .mockResolvedValueOnce(customRole)
+      .mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+
+    await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p1', 'p2'] });
+
+    expect(manager.insert).toHaveBeenCalledWith(
+      RolePermission,
+      [
+        { role: { roleId: 'r1' }, permission: { permissionId: 'p1' } },
+        { role: { roleId: 'r1' }, permission: { permissionId: 'p2' } },
+      ],
+    );
   });
 });
