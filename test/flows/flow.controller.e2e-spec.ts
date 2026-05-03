@@ -60,11 +60,11 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
 
     // Seed: orgs, test users (needed by AccessTokenStrategy.validate), secret-refs, empty flow
     await ds.query(
-      `INSERT INTO "Organizations" ("organizationId", "name") VALUES ($1, 'Test') ON CONFLICT DO NOTHING`,
+      `INSERT INTO "Organizations" ("organizationId", "name", "slug") VALUES ($1, 'Test', 'flow-e2e-test') ON CONFLICT DO NOTHING`,
       [ORG],
     );
     await ds.query(
-      `INSERT INTO "Organizations" ("organizationId", "name") VALUES ($1, 'Other') ON CONFLICT DO NOTHING`,
+      `INSERT INTO "Organizations" ("organizationId", "name", "slug") VALUES ($1, 'Other', 'flow-e2e-other') ON CONFLICT DO NOTHING`,
       [OTHER_ORG],
     );
     // Seed test users — token strategy checks user exists + isAccountActive + tokenVersion

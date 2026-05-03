@@ -61,7 +61,7 @@ describe('SecretRef CRUD (e2e)', () => {
     vaultDeleteMock = vaultMockImpl.delete;
 
     await ds.query(
-      `INSERT INTO "Organizations" ("organizationId", "name") VALUES ($1, 'Test') ON CONFLICT DO NOTHING`,
+      `INSERT INTO "Organizations" ("organizationId", "name", "slug") VALUES ($1, 'Test', 'secretref-e2e-test') ON CONFLICT DO NOTHING`,
       [ORG],
     );
     // Seed test user for JWT validation
