@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   collectSecretRefs,
   FlowGraph,
@@ -12,9 +12,14 @@ import {
 } from '@integrationbuilder/shared-dto';
 import { EntityManager, In } from 'typeorm';
 
+export const NODE_REGISTRY_TOKEN = 'NODE_REGISTRY';
+
 @Injectable()
 export class FlowGraphValidator {
-  constructor(private readonly registry: Readonly<Record<string, NodeTypeDef>> = NODE_REGISTRY) {}
+  private readonly registry: Readonly<Record<string, NodeTypeDef>>;
+  constructor(@Optional() registry?: Readonly<Record<string, NodeTypeDef>>) {
+    this.registry = registry ?? NODE_REGISTRY;
+  }
 
   async validate(
     graph: FlowGraph,
