@@ -6,13 +6,16 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
-  collectSecretRefs,
+  type ComponentManifestDTO,
+  type ComponentNodeData,
+  COMPONENT_NODE_TYPE,
   Flow,
   FlowGraph,
   FlowSecretBinding,
-  NODE_REGISTRY,
+  InputTypeENUM,
   UpdateFlowDTO,
 } from '@integrationbuilder/shared-dto';
+import { ALL_MANIFESTS } from '@integrationbuilder/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
 import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -106,14 +109,40 @@ export class FlowService {
     graph: FlowGraph,
   ) {
     await em.delete(FlowSecretBinding, { flowId });
-    const collected = collectSecretRefs(graph, NODE_REGISTRY);
-    if (collected.length === 0) return;
-    const rows = collected.map((r) => ({
-      flowId,
-      nodeId: r.nodeId,
-      secretRefId: r.secretRefId,
-      fieldPath: `data.${r.fieldName}`,
-    }));
+    const manifestById = new Map<string, ComponentManifestDTO>(
+      ALL_MANIFESTS.map((m) => [m.componentId, m]),
+    );
+    const rows: {
+      flowId: string;
+      nodeId: string;
+      secretRefId: string;
+      fieldPath: string;
+    }[] = [];
+    for (const node of graph.nodes) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      const componentId = (node.data as ComponentNodeData)?.componentId;
+      if (typeof componentId !== 'string') continue;
+      const manifest = manifestById.get(componentId);
+      if (!manifest) continue;
+      const data = (node.data ?? {}) as Record<string, unknown>;
+      for (const input of manifest.inputs) {
+        if (
+          input.type !== InputTypeENUM.SECRET &&
+          input.type !== InputTypeENUM.SECRET_FILE
+        )
+          continue;
+        const v = data[input.name];
+        if (typeof v === 'string' && v.length > 0) {
+          rows.push({
+            flowId,
+            nodeId: node.id,
+            secretRefId: v,
+            fieldPath: `data.${input.name}`,
+          });
+        }
+      }
+    }
+    if (rows.length === 0) return;
     await em.insert(FlowSecretBinding, rows);
   }
 }
