@@ -266,6 +266,36 @@ describe('FlowService.update', () => {
     });
   });
 
+  it('PATCH leaves description alone when omitted', async () => {
+    const flow = buildFlow({ description: 'orig' });
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'Y' });
+
+    const savedArg = (em.save as jest.Mock).mock.calls[0][1] as Partial<Flow>;
+    expect(savedArg.description).toBe('orig');
+  });
+
+  it('PATCH overwrites description when string', async () => {
+    const flow = buildFlow({ description: 'orig' });
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { description: 'new' });
+
+    const savedArg = (em.save as jest.Mock).mock.calls[0][1] as Partial<Flow>;
+    expect(savedArg.description).toBe('new');
+  });
+
+  it('PATCH clears description when null', async () => {
+    const flow = buildFlow({ description: 'orig' });
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { description: null });
+
+    const savedArg = (em.save as jest.Mock).mock.calls[0][1] as Partial<Flow>;
+    expect(savedArg.description).toBeNull();
+  });
+
   it('throws NotFoundException when flow does not exist', async () => {
     const { em, dataSource } = makeDataSource(buildFlow());
     (em.findOne as jest.Mock).mockResolvedValue(null);
