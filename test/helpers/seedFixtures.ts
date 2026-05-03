@@ -4,6 +4,7 @@ import {
   FlowRun,
   FlowSecretBinding,
   Organization,
+  RoleMembership,
   RunPriorityTierENUM,
   SecretRef,
 } from '@integrationbuilder/shared-dto';
@@ -60,5 +61,7 @@ export async function deleteSeededOrg(ds: DataSource, organizationId: string): P
   await ds.getRepository(FlowRun).delete({ organizationId });
   await ds.getRepository(Flow).delete({ organizationId });
   await ds.getRepository(SecretRef).delete({ organizationId });
+  // Delete any role memberships in this org (e.g. test users) before the org row.
+  await ds.getRepository(RoleMembership).delete({ organizationId });
   await ds.getRepository(Organization).delete({ organizationId });
 }

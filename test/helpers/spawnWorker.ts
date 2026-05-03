@@ -7,6 +7,7 @@ export interface SpawnedWorker {
 }
 
 const RUNNER_CLI = resolve(__dirname, '../../../runner/dist/cli.js');
+const RUNNER_DIST_DIR = resolve(__dirname, '../../../runner/dist');
 
 export interface SpawnWorkerOpts {
   databaseUrl?: string;
@@ -40,6 +41,9 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
       WORKER_QUEUE: opts.queue,
       WORKER_CONCURRENCY: String(opts.concurrency ?? 1),
       WORKER_HEARTBEAT_INTERVAL_S: '1',
+      // Tells echoComponent.mjs where to resolve the runner's dist so it shares
+      // the same module instance as the spawned runner CLI.
+      RUNNER_DIST_DIR,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -58,6 +62,9 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
         clearTimeout(timer);
         proc.stdout?.off('data', onOut);
         proc.stderr?.off('data', onErr);
+        // Keep forwarding output after startup so errors during job processing are visible.
+        proc.stdout?.on('data', (c: Buffer) => process.stderr.write(`[worker stdout] ${c.toString()}`));
+        proc.stderr?.on('data', (c: Buffer) => process.stderr.write(`[worker stderr] ${c.toString()}`));
         resolveStart();
       }
     };

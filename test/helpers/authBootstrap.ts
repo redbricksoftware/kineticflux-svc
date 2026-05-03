@@ -39,9 +39,9 @@ export async function bootstrapTestUser(
 
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const user = await userRepo.save(userRepo.create({
-    username: `e2e-user-${stamp}`,
-    email: `${stamp}@e2e.test`,
-    isActive: true,
+    emailOrUserName: `e2e-user-${stamp}@e2e.test`,
+    name: `e2e-user-${stamp}`,
+    isAccountActive: true,
     tokenVersion: 1,
   }));
 
@@ -71,14 +71,16 @@ export async function bootstrapTestUser(
     return row !== undefined && grantedPermIds.has(row.permissionId);
   });
 
+  // JwtModule is registered without a default secret; pass it explicitly.
+  // ACCESS_TOKEN_SECRET is set in test/setup-env.ts (mirrors auth.module.ts).
   const accessToken = jwt.sign(
     {
       sub: user.userId,
-      username: user.username,
+      username: user.emailOrUserName,
       tokenVersion: user.tokenVersion,
       userPermissions: [{ organizationId, permissions: granted }],
     },
-    { expiresIn: '15m' },
+    { secret: process.env.ACCESS_TOKEN_SECRET ?? 'e2e-access-secret', expiresIn: '15m' },
   );
 
   return { user, roleMembershipId: membership.roleMembershipId, accessToken };

@@ -1,0 +1,86 @@
+import { JwtService } from '@nestjs/jwt';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { FlowRun, RunStatusENUM } from '@integrationbuilder/shared-dto';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { resolve } from 'path';
+import { AppModule } from '../../src/app.module';
+import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker';
+import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+
+describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let worker: SpawnedWorker;
+  let jwt: JwtService;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+    jwt = app.get(JwtService);
+    ds = app.get(DataSource);
+
+    worker = await spawnWorker({
+      queue: 'runs-default',
+      concurrency: 1,
+      componentBootstrap: resolve(__dirname, '../helpers/echoComponent.mjs'),
+    });
+  });
+
+  afterAll(async () => {
+    await worker?.stop();
+    await app?.close();
+  });
+
+  it('enqueues a run and the worker drives it to SUCCEEDED', async () => {
+    const { org, flow } = await seedOrgAndFlow(ds);
+    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
+
+    try {
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/run`)
+        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
+        .send({ inputs: { v1: { value: 'hello' } } })
+        .expect(201);
+
+      const flowRunId: string = res.body.flowRunId;
+      expect(flowRunId).toMatch(/^[0-9a-f-]{36}$/);
+
+      const repo = ds.getRepository(FlowRun);
+      const start = Date.now();
+      let final = await repo.findOneOrFail({ where: { flowRunId } });
+      while (final.status !== RunStatusENUM.SUCCEEDED && final.status !== RunStatusENUM.FAILED) {
+        if (Date.now() - start > 60_000) throw new Error(`stuck at ${final.status}`);
+        await new Promise((r) => setTimeout(r, 250));
+        final = await repo.findOneOrFail({ where: { flowRunId } });
+      }
+      expect(final.status).toBe(RunStatusENUM.SUCCEEDED);
+      expect(final.workerId).toMatch(/:\d+$/);
+      expect(final.result).toEqual({ outputs: { v1: { value: 'hello' } } });
+    } finally {
+      // Delete org (and its FlowRuns) before user to satisfy actorUserId FK.
+      await deleteSeededOrg(ds, org.organizationId);
+      await deleteBootstrappedUser(ds, bootstrapped);
+    }
+  });
+
+  it('rejects POST /run without FLOW_EXECUTE permission with 403', async () => {
+    const { org, flow } = await seedOrgAndFlow(ds);
+    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []); // no perms
+
+    try {
+      await request(app.getHttpServer())
+        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/run`)
+        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
+        .send({ inputs: {} })
+        .expect(403);
+    } finally {
+      await deleteBootstrappedUser(ds, bootstrapped);
+      await deleteSeededOrg(ds, org.organizationId);
+    }
+  });
+});

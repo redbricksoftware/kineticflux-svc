@@ -7,6 +7,6 @@
     "^.+\\.(t|j)s$": "ts-jest"
   },
   "testTimeout": 90000,
-  "setupFiles": ["dotenv/config", "<rootDir>/test/setup-env.ts"],
+  "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
   "transformIgnorePatterns": ["node_modules/(?!@integrationbuilder/runner)"]
 }
