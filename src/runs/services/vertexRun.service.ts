@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Flow } from '@integrationbuilder/shared-dto';
 import {
@@ -28,6 +28,13 @@ export class VertexRunService {
       where: { flowId, organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${flowId}`);
+
+    if (!flow.isActive) {
+      throw new ConflictException({
+        code: 'FLOW_DISABLED',
+        message: `Flow ${flowId} is disabled and cannot be run.`,
+      });
+    }
 
     const graph = new Graph(
       mapFlowDataToEngineGraph(flow.data),

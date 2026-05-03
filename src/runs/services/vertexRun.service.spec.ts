@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, type FlowGraph } from '@integrationbuilder/shared-dto';
@@ -53,6 +53,7 @@ describe('VertexRunService', () => {
     flowReadRepo.findOne.mockResolvedValueOnce({
       flowId: 'flow-1',
       organizationId: 'org-1',
+      isActive: true,
       data,
     } as Flow);
 
@@ -71,6 +72,27 @@ describe('VertexRunService', () => {
     await expect(
       service.runVertex('org-x', 'flow-1', 'v1', { value: 'hi' }),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('rejects vertex run with 409 FLOW_DISABLED when flow.isActive is false', async () => {
+    const disabledFlow = {
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      isActive: false,
+      data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    } as Flow;
+    flowReadRepo.findOne.mockResolvedValue(disabledFlow);
+
+    await expect(
+      service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }),
+    ).rejects.toThrow(ConflictException);
+
+    await expect(
+      service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }),
+    ).rejects.toMatchObject({
+      response: { code: 'FLOW_DISABLED' },
+      status: 409,
+    });
   });
 
   it('uses Executor (smoke) — sanity that runVertex is the entry', () => {
