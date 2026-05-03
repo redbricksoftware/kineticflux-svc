@@ -73,4 +73,18 @@ export class RolesAndPermissionService {
     await this.roleRepo.update({ roleId }, patch);
     return this.getRole(roleId);
   }
+
+  async deleteRole(roleId: string): Promise<void> {
+    const existing = await this.getRole(roleId);
+    if (existing.roleENUM !== null) {
+      throw new ConflictException('Cannot delete built-in role');
+    }
+    const activeCount = await this.roleMembershipReadRepo.count({
+      where: { roleId, isActive: true },
+    });
+    if (activeCount > 0) {
+      throw new ConflictException(`Cannot delete role with ${activeCount} active membership(s)`);
+    }
+    await this.roleRepo.softDelete({ roleId });
+  }
 }

@@ -174,3 +174,48 @@ describe('RolesAndPermissionService.updateRole', () => {
     await expect(sut.updateRole('r1', { name: '' })).rejects.toBeInstanceOf(BadRequestException);
   });
 });
+
+describe('RolesAndPermissionService.deleteRole', () => {
+  const customRole = { roleId: 'r1', name: 'Custom', roleENUM: null } as Role;
+  const builtInRole = { roleId: 'r2', name: 'SUPER_ADMIN', roleENUM: RoleENUM.SUPER_ADMIN } as Role;
+
+  it('soft-deletes the role when no active memberships exist', async () => {
+    const { sut, roleRepo, membershipReadRepo } = makeSut({ roles: [customRole] });
+    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(0);
+
+    await expect(sut.deleteRole('r1')).resolves.toBeUndefined();
+
+    expect(membershipReadRepo.count).toHaveBeenCalledWith({ where: { roleId: 'r1', isActive: true } });
+    expect(roleRepo.softDelete).toHaveBeenCalledWith({ roleId: 'r1' });
+  });
+
+  it('throws 404 when role missing', async () => {
+    const { sut } = makeSut({ roles: [] });
+    await expect(sut.deleteRole('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('throws 409 when role is built-in', async () => {
+    const { sut } = makeSut({ roles: [builtInRole] });
+    await expect(sut.deleteRole('r2')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('throws 409 when one or more active memberships reference the role', async () => {
+    const { sut, membershipReadRepo, roleRepo } = makeSut({ roles: [customRole] });
+    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(3);
+
+    const err = await sut.deleteRole('r1').catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as Error).message).toMatch(/3 active membership/i);
+    expect(roleRepo.softDelete).not.toHaveBeenCalled();
+  });
+
+  it('allows delete when only inactive memberships exist (count uses isActive filter)', async () => {
+    const { sut, membershipReadRepo, roleRepo } = makeSut({ roles: [customRole] });
+    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(0);
+
+    await sut.deleteRole('r1');
+
+    expect(membershipReadRepo.count).toHaveBeenCalledWith({ where: { roleId: 'r1', isActive: true } });
+    expect(roleRepo.softDelete).toHaveBeenCalled();
+  });
+});
