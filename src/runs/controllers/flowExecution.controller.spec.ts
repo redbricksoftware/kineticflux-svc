@@ -32,7 +32,7 @@ describe('FlowExecutionController', () => {
     controller = moduleRef.get(FlowExecutionController);
   });
 
-  it('POST /run delegates to RunsEnqueueService with API trigger by default', async () => {
+  it('POST /runs delegates to RunsEnqueueService with API trigger by default', async () => {
     enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-1' });
     const out = await controller.runFlow(
       'org-1',
@@ -52,7 +52,7 @@ describe('FlowExecutionController', () => {
     expect(out).toEqual({ flowRunId: 'fr-1' });
   });
 
-  it('POST /run honors triggeredBy override from body', async () => {
+  it('POST /runs honors triggeredBy override from body', async () => {
     enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-2' });
     await controller.runFlow(
       'org-1',
@@ -65,7 +65,7 @@ describe('FlowExecutionController', () => {
     );
   });
 
-  it('POST /vertices/:vertexId/run delegates to VertexRunService', async () => {
+  it('POST /vertices/:vertexId/runs delegates to VertexRunService', async () => {
     const result: VertexRunResult = { vertexId: 'v1', output: { value: 'hi' } };
     vertex.runVertex.mockResolvedValueOnce(result);
     const out = await controller.runVertex(

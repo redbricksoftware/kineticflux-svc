@@ -33,7 +33,7 @@ export class FlowExecutionController {
     private readonly vertex: VertexRunService,
   ) {}
 
-  @Post('run')
+  @Post('runs')
   async runFlow(
     @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
@@ -52,7 +52,7 @@ export class FlowExecutionController {
     return { flowRunId: run.flowRunId };
   }
 
-  @Post('vertices/:vertexId/run')
+  @Post('vertices/:vertexId/runs')
   async runVertex(
     @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
