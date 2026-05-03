@@ -18,6 +18,7 @@ import {
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
+import { FlowsModule } from './flows/flows.module';
 import { OrganizationModule } from './organization/organization.module';
 import { runLevel } from './shared/config/runLevel';
 
@@ -53,6 +54,7 @@ const ENTITIES = [Flow, FlowRun, FlowSecretBinding, Organization, Permission, Re
       logging: false,
     }),
     AuthModule,
+    FlowsModule,
     OrganizationModule,
   ],
   controllers: [AppController],
