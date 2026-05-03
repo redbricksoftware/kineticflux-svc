@@ -4,6 +4,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import {
+  Category,
   Flow,
   FlowRun,
   FlowSecretBinding,
@@ -15,6 +16,7 @@ import {
   RolePermission,
   SecretAccessLog,
   SecretRef,
+  Template,
   User,
 } from '@integrationbuilder/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
@@ -31,6 +33,7 @@ import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
+  Category,
   ComponentAIMetadata,
   Flow,
   FlowRun,
@@ -43,6 +46,7 @@ const ENTITIES = [
   RolePermission,
   SecretAccessLog,
   SecretRef,
+  Template,
   User,
 ];
 

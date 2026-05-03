@@ -1,6 +1,7 @@
 import { DataSource } from 'typeorm';
 import { config as loadEnv } from 'dotenv';
 import {
+  Category,
   Flow,
   FlowRun,
   FlowSecretBinding,
@@ -10,7 +11,9 @@ import {
   Role,
   RoleMembership,
   RolePermission,
+  SecretAccessLog,
   SecretRef,
+  Template,
   User,
 } from '@integrationbuilder/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
@@ -25,6 +28,7 @@ export const AppDataSource = new DataSource({
   password: process.env.DB_PASSWORD ?? 'postgres',
   database: process.env.DB_NAME ?? 'integrationbuilder',
   entities: [
+    Category,
     ComponentAIMetadata,
     Flow,
     FlowRun,
@@ -35,7 +39,9 @@ export const AppDataSource = new DataSource({
     Role,
     RoleMembership,
     RolePermission,
+    SecretAccessLog,
     SecretRef,
+    Template,
     User,
   ],
   migrations: ['src/migrations/*.ts'],
