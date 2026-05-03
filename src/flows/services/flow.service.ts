@@ -45,6 +45,7 @@ export class FlowService {
       const created = await em.save(Flow, {
         organizationId,
         name: dto.name,
+        description: dto.description ?? null,
         data: dto.data ?? {
           nodes: [],
           edges: [],

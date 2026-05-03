@@ -23,9 +23,11 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
     flowId: FLOW_ID,
     organizationId: ORG,
     name: 'Test Flow',
+    description: null,
     data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
     isActive: true,
     basedOnTemplateId: null,
+    standardFields: { createdDate: new Date('2024-01-01'), updatedDate: new Date('2024-01-02') } as any,
     ...overrides,
   } as Flow;
 }
@@ -201,6 +203,34 @@ describe('FlowService.create', () => {
         ACTOR,
       ),
     ).rejects.toBeInstanceOf(PayloadTooLargeException);
+  });
+
+  it('persists description on create', async () => {
+    const flow = buildFlow({ description: 'Hello' });
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = { organizationId: ORG, name: 'With desc', description: 'Hello' };
+    const result = await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ description: 'Hello' }),
+    );
+    expect(result.description).toBe('Hello');
+  });
+
+  it('defaults description to null when omitted', async () => {
+    const flow = buildFlow({ description: null });
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = { organizationId: ORG, name: 'No desc' };
+    const result = await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ description: null }),
+    );
+    expect(result.description).toBeNull();
   });
 });
 
