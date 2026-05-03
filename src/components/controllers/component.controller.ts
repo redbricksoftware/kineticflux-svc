@@ -1,4 +1,11 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Param,
+  ParseUUIDPipe,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { ComponentManifestDTO } from '@integrationbuilder/shared-dto';
 import { PermissionENUM } from '@integrationbuilder/shared-dto';

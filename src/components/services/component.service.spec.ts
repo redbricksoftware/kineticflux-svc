@@ -1,16 +1,26 @@
 import { Test } from '@nestjs/testing';
 import type { ComponentManifestDTO } from '@integrationbuilder/shared-dto';
-import { ComponentCategoryENUM, ComponentKindENUM } from '@integrationbuilder/shared-dto';
+import {
+  ComponentCategoryENUM,
+  ComponentKindENUM,
+} from '@integrationbuilder/shared-dto';
 import { ComponentService } from './component.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../components.module';
 
 describe('ComponentService', () => {
   const fixture: ComponentManifestDTO[] = [
     {
-      componentId: 'test.fake_a', vendor: 'test', name: 'fake_a',
-      displayName: 'Fake A', description: '', icon: '',
-      category: ComponentCategoryENUM.CONNECTOR, kind: ComponentKindENUM.ACTION,
-      version: 1, inputs: [], outputs: [],
+      componentId: 'test.fake_a',
+      vendor: 'test',
+      name: 'fake_a',
+      displayName: 'Fake A',
+      description: '',
+      icon: '',
+      category: ComponentCategoryENUM.CONNECTOR,
+      kind: ComponentKindENUM.ACTION,
+      version: 1,
+      inputs: [],
+      outputs: [],
     },
   ];
 
@@ -27,7 +37,9 @@ describe('ComponentService', () => {
   });
 
   it('returns the injected manifests array', () => {
-    expect(service.list('11111111-1111-1111-1111-111111111111')).toEqual(fixture);
+    expect(service.list('11111111-1111-1111-1111-111111111111')).toEqual(
+      fixture,
+    );
   });
 
   it('returns the same array regardless of organizationId (forward-compat note)', () => {
