@@ -17,13 +17,15 @@ export interface BootstrappedUser {
 }
 
 /**
- * Mints a user, an Operator-role membership in the given org, and an
- * access-token JWT carrying the org-scoped FLOW_EXECUTE + FLOW_READ
- * permissions. Returns the bootstrapped artifacts so the test's
- * cleanup can delete them.
+ * Mints a user, a role membership in the given org, and an access-token JWT
+ * carrying the org-scoped requested permissions. Returns the bootstrapped
+ * artifacts so the test's cleanup can delete them.
  *
  * Pass `perms: []` to mint a user with NO permissions — useful for
  * 403 assertions.
+ *
+ * Pass `role` to use a specific role (defaults to ADMIN, which grants both
+ * FLOW_READ and FLOW_EDIT — use OPERATOR for read-only tests).
  */
 export async function bootstrapTestUser(
   ds: DataSource,
@@ -33,6 +35,7 @@ export async function bootstrapTestUser(
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.FLOW_READ,
   ],
+  role: RoleENUM = RoleENUM.ADMIN,
 ): Promise<BootstrappedUser> {
   const userRepo = ds.getRepository(User);
   const roleRepo = ds.getRepository(Role);
@@ -50,10 +53,10 @@ export async function bootstrapTestUser(
     }),
   );
 
-  // Operator role grants FLOW_EXECUTE + FLOW_READ. RBAC seeder runs
-  // OnApplicationBootstrap so the role exists by the time AppModule is up.
+  // RBAC seeder runs OnApplicationBootstrap so the role exists by the time
+  // AppModule is up.
   const operator = await roleRepo.findOneOrFail({
-    where: { roleENUM: RoleENUM.OPERATOR },
+    where: { roleENUM: role },
   });
   const membership = await memRepo.save(
     memRepo.create({
