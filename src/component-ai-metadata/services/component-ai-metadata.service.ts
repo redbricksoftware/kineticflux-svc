@@ -1,0 +1,116 @@
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import {
+  ComponentAIMetadataRowDTO,
+  ComponentAIMetadataSourceENUM,
+  type ComponentManifestDTO,
+  UpsertComponentAIMetadataDTO,
+} from '@integrationbuilder/shared-dto';
+import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
+import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import {
+  COMPONENT_AI_METADATA_REMOVED,
+  COMPONENT_AI_METADATA_UPSERTED,
+  type ComponentAIMetadataUpsertedPayload,
+} from '../events/component-ai-metadata.events';
+
+interface ResolvedFields {
+  value: string | null;
+  source: ComponentAIMetadataSourceENUM;
+}
+
+function resolve(dbValue: string | null | undefined, manifestValue: string | undefined): ResolvedFields {
+  if (dbValue != null) return { value: dbValue, source: ComponentAIMetadataSourceENUM.DB };
+  if (manifestValue != null) return { value: manifestValue, source: ComponentAIMetadataSourceENUM.MANIFEST };
+  return { value: null, source: ComponentAIMetadataSourceENUM.UNSET };
+}
+
+function buildRow(componentId: string, manifest: ComponentManifestDTO | undefined, db: ComponentAIMetadata | undefined): ComponentAIMetadataRowDTO {
+  const summary = resolve(db?.aiSummary, manifest?.aiSummary);
+  const notes = resolve(db?.aiSystemPromptNotes, manifest?.aiSystemPromptNotes);
+  return {
+    componentId,
+    displayName: manifest?.displayName ?? null,
+    category: manifest?.category ?? null,
+    aiSummary: summary.value,
+    aiSystemPromptNotes: notes.value,
+    summarySource: summary.source,
+    notesSource: notes.source,
+    isOrphan: manifest === undefined,
+  };
+}
+
+@Injectable()
+export class ComponentAIMetadataService {
+  constructor(
+    @InjectRepository(ComponentAIMetadata)
+    private readonly writeRepo: Repository<ComponentAIMetadata>,
+    @InjectRepository(ComponentAIMetadata, 'read')
+    private readonly readRepo: Repository<ComponentAIMetadata>,
+    @Inject(COMPONENT_MANIFESTS_TOKEN)
+    private readonly manifests: ReadonlyArray<ComponentManifestDTO>,
+    private readonly events: IBEventEmitterV2,
+  ) {}
+
+  async list(): Promise<ComponentAIMetadataRowDTO[]> {
+    const dbRows = await this.readRepo.find();
+    const manifestMap = new Map(this.manifests.map((m) => [m.componentId, m] as const));
+    const dbMap = new Map(dbRows.map((r) => [r.componentId, r] as const));
+    const allIds = new Set<string>([...manifestMap.keys(), ...dbMap.keys()]);
+
+    const rows: ComponentAIMetadataRowDTO[] = [];
+    for (const id of allIds) rows.push(buildRow(id, manifestMap.get(id), dbMap.get(id)));
+
+    rows.sort((a, b) => {
+      if (a.isOrphan !== b.isOrphan) return a.isOrphan ? 1 : -1;
+      const akey = a.isOrphan ? a.componentId : (a.displayName ?? a.componentId);
+      const bkey = b.isOrphan ? b.componentId : (b.displayName ?? b.componentId);
+      return akey.localeCompare(bkey);
+    });
+    return rows;
+  }
+
+  async get(componentId: string): Promise<ComponentAIMetadataRowDTO> {
+    const manifest = this.manifests.find((m) => m.componentId === componentId);
+    const db = (await this.readRepo.findOne({ where: { componentId } })) ?? undefined;
+    if (!manifest && !db) throw new NotFoundException(`Unknown componentId: ${componentId}`);
+    return buildRow(componentId, manifest, db);
+  }
+
+  async upsert(componentId: string, body: UpsertComponentAIMetadataDTO, actorUserId: string): Promise<ComponentAIMetadataRowDTO> {
+    const manifest = this.manifests.find((m) => m.componentId === componentId);
+    const existing = await this.readRepo.findOne({ where: { componentId } });
+    if (!manifest && !existing) throw new NotFoundException(`Unknown componentId: ${componentId}`);
+
+    const aiSummary = normalize(body.aiSummary);
+    const aiSystemPromptNotes = normalize(body.aiSystemPromptNotes);
+
+    await this.writeRepo.save({ componentId, aiSummary, aiSystemPromptNotes });
+
+    const fresh = await this.readRepo.findOne({ where: { componentId } });
+    const row = buildRow(componentId, manifest, fresh ?? undefined);
+
+    const payload: ComponentAIMetadataUpsertedPayload = {
+      componentId,
+      summarySource: row.summarySource,
+      notesSource: row.notesSource,
+      actorUserId,
+    };
+    await this.events.sendMessage(COMPONENT_AI_METADATA_UPSERTED, payload);
+    return row;
+  }
+
+  async remove(componentId: string, actorUserId: string): Promise<void> {
+    await this.writeRepo.delete({ componentId });
+    await this.events.sendMessage(COMPONENT_AI_METADATA_REMOVED, { componentId, actorUserId });
+  }
+}
+
+function normalize(v: string | null | undefined): string | null {
+  if (v === undefined) return null;
+  if (v === null) return null;
+  if (v === '') return null;
+  return v;
+}
