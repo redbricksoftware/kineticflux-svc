@@ -8,7 +8,11 @@ import { FlowGraphValidator } from './services/flowGraph.validator';
 import { FlowService } from './services/flow.service';
 
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef])],
+  imports: [
+    AuthModule,
+    TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef]),
+    TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef], 'read'),
+  ],
   controllers: [FlowController],
   providers: [FlowService, FlowGraphValidator, IBEventEmitterV2],
   exports: [FlowService],
