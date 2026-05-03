@@ -1,39 +1,27 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@integrationbuilder/runner';
 import {
-  collectSecretRefs,
   COMPONENT_NODE_TYPE,
   type ComponentManifestDTO,
   type ComponentNodeData,
   FlowGraph,
   InputTypeENUM,
-  NODE_REGISTRY,
-  NodeTypeDef,
   SecretRef,
-  SecretRefRow,
+  type SecretRefRow,
   ValidationError,
-  validateFlowGraphStructure,
-  validateSecretRefBindings,
 } from '@integrationbuilder/shared-dto';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 
-export const NODE_REGISTRY_TOKEN = 'NODE_REGISTRY';
-
 @Injectable()
 export class FlowGraphValidator {
-  private readonly legacyRegistry: Readonly<Record<string, NodeTypeDef>>;
   private readonly manifestById: ReadonlyMap<string, ComponentManifestDTO>;
 
   constructor(
     @Optional()
-    @Inject(NODE_REGISTRY_TOKEN)
-    legacyRegistry?: Readonly<Record<string, NodeTypeDef>>,
-    @Optional()
     @Inject(COMPONENT_MANIFESTS_TOKEN)
     manifests?: ReadonlyArray<ComponentManifestDTO>,
   ) {
-    this.legacyRegistry = legacyRegistry ?? NODE_REGISTRY;
     this.manifestById = new Map(
       (manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]),
     );
@@ -45,141 +33,376 @@ export class FlowGraphValidator {
     em: EntityManager,
   ): Promise<ValidationError[]> {
     const errors: ValidationError[] = [];
+
+    errors.push(...detectDuplicateNodeIds(graph));
+    errors.push(...detectDuplicateEdgeIds(graph));
+    errors.push(...detectDanglingEdges(graph));
+    errors.push(...detectCycles(graph));
+
     const componentNodeIds = new Set<string>();
-
     for (const node of graph.nodes) {
-      if (node.type === COMPONENT_NODE_TYPE) {
-        const id = (node.data as ComponentNodeData | undefined)?.componentId;
-        if (typeof id !== 'string' || !this.manifestById.has(id)) {
-          errors.push({
-            code: 'UNKNOWN_COMPONENT_ID',
-            nodeId: node.id,
-            componentId: String(id),
-          });
-        } else {
-          componentNodeIds.add(node.id);
-        }
+      if (node.type !== COMPONENT_NODE_TYPE) {
+        errors.push({
+          code: 'UNKNOWN_COMPONENT_ID',
+          nodeId: node.id,
+          componentId: '<missing>',
+        });
+        continue;
       }
+      const componentId = (node.data as ComponentNodeData)?.componentId;
+      const manifest =
+        typeof componentId === 'string'
+          ? this.manifestById.get(componentId)
+          : undefined;
+      if (!manifest) {
+        errors.push({
+          code: 'UNKNOWN_COMPONENT_ID',
+          nodeId: node.id,
+          componentId: String(componentId),
+        });
+        continue;
+      }
+      componentNodeIds.add(node.id);
+      errors.push(...validateInputValues(node, manifest));
     }
 
-    // Legacy structural validation runs against the legacy registry. Filter
-    // out its UNKNOWN_NODE_TYPE / EDGE_DANGLING errors that are about
-    // component-era nodes/edges — those are handled below.
-    const structural = validateFlowGraphStructure(graph, this.legacyRegistry);
-    for (const e of structural) {
-      if (e.code === 'UNKNOWN_NODE_TYPE' && componentNodeIds.has(e.nodeId)) {
-        continue;
-      }
-      // Edge dangling errors are emitted only when a node is unknown to the
-      // legacy registry. For component-era edges we want our own checks; skip
-      // legacy dangling errors that point at component nodes.
-      if (
-        (e.code === 'EDGE_DANGLING_SOURCE' ||
-          e.code === 'EDGE_DANGLING_TARGET') &&
-        componentNodeIds.has(e.nodeId)
-      ) {
-        continue;
-      }
-      errors.push(e);
-    }
-
-    for (const edge of graph.edges) {
-      const sourceIsComp = componentNodeIds.has(edge.source);
-      const targetIsComp = componentNodeIds.has(edge.target);
-      if (sourceIsComp !== targetIsComp) {
-        // Mixed legacy <-> component edges are rejected outright in Spec C.
-        // (Transient until C.5 unifies the validator.)
-        errors.push({ code: 'MIXED_ERA_EDGE', edgeId: edge.id });
-        continue;
-      }
-      if (!sourceIsComp) continue; // legacy <-> legacy: structural path covers it
-
-      const srcNode = graph.nodes.find((n) => n.id === edge.source);
-      const tgtNode = graph.nodes.find((n) => n.id === edge.target);
-      const srcM =
-        srcNode &&
-        this.manifestById.get((srcNode.data as ComponentNodeData).componentId);
-      const tgtM =
-        tgtNode &&
-        this.manifestById.get((tgtNode.data as ComponentNodeData).componentId);
-      if (!srcM || !tgtM) continue; // already reported as UNKNOWN_COMPONENT_ID
-
-      const out = srcM.outputs.find((o) => o.name === edge.sourceHandle);
-      const inp = tgtM.inputs.find((i) => i.name === edge.targetHandle);
-      if (!out) {
-        errors.push({
-          code: 'UNKNOWN_OUTPUT_HANDLE',
-          edgeId: edge.id,
-          sourceNodeId: edge.source,
-          sourceHandle: String(edge.sourceHandle),
-        });
-        continue;
-      }
-      if (!inp) {
-        errors.push({
-          code: 'UNKNOWN_INPUT_HANDLE',
-          edgeId: edge.id,
-          targetNodeId: edge.target,
-          targetHandle: String(edge.targetHandle),
-        });
-        continue;
-      }
-      if (inp.type !== InputTypeENUM.HANDLE) {
-        errors.push({
-          code: 'INPUT_NOT_HANDLE',
-          edgeId: edge.id,
-          targetNodeId: edge.target,
-          targetHandle: String(edge.targetHandle),
-        });
-        continue;
-      }
-      if (out.type !== 'HANDLE') {
-        // Defensive: a non-HANDLE output can't be wired into a HANDLE input.
-        errors.push({
-          code: 'INPUT_NOT_HANDLE',
-          edgeId: edge.id,
-          targetNodeId: edge.target,
-          targetHandle: String(edge.targetHandle),
-        });
-        continue;
-      }
-      const accepts: string[] = Array.isArray(inp.accepts)
-        ? [...inp.accepts]
-        : [inp.accepts];
-      if (!accepts.includes(out.handleType)) {
-        errors.push({
-          code: 'HANDLE_TYPE_MISMATCH',
-          edgeId: edge.id,
-          sourceHandleType: out.handleType,
-          targetAccepts: accepts,
-        });
-      }
-    }
-
-    // Secret-ref validation: legacy-only path. New component nodes have no
-    // input values in Spec C — that's Spec C.5.
-    const refs = collectSecretRefs(graph, this.legacyRegistry);
-    if (refs.length > 0) {
-      const ids = [...new Set(refs.map((r) => r.secretRefId))];
-      const rows = await em.find(SecretRef, {
-        where: { secretRefId: In(ids) },
-      });
-      const fetched: SecretRefRow[] = rows.map((r) => ({
-        secretRefId: r.secretRefId,
-        organizationId: r.organizationId,
-        isActive: r.isActive,
-        vaultPath: r.vaultPath,
-      }));
-      errors.push(
-        ...validateSecretRefBindings(
-          graph,
-          this.legacyRegistry,
-          fetched,
-          organizationId,
-        ),
-      );
-    }
+    errors.push(...validateEdges(graph, componentNodeIds, this.manifestById));
+    errors.push(
+      ...(await validateSecretBindings(
+        graph,
+        this.manifestById,
+        em,
+        organizationId,
+      )),
+    );
 
     return errors;
   }
 }
+
+// ----- structural primitives (inlined from the deleted validateFlowGraphStructure) -----
+
+function detectDuplicateNodeIds(graph: FlowGraph): ValidationError[] {
+  const seen = new Set<string>();
+  const dupes = new Set<string>();
+  for (const n of graph.nodes) {
+    if (seen.has(n.id)) dupes.add(n.id);
+    seen.add(n.id);
+  }
+  return [...dupes].map((nodeId) => ({ code: 'DUPLICATE_NODE_ID', nodeId }));
+}
+
+function detectDuplicateEdgeIds(graph: FlowGraph): ValidationError[] {
+  const seen = new Set<string>();
+  const dupes = new Set<string>();
+  for (const e of graph.edges) {
+    if (seen.has(e.id)) dupes.add(e.id);
+    seen.add(e.id);
+  }
+  return [...dupes].map((edgeId) => ({ code: 'DUPLICATE_EDGE_ID', edgeId }));
+}
+
+function detectDanglingEdges(graph: FlowGraph): ValidationError[] {
+  const nodeIds = new Set(graph.nodes.map((n) => n.id));
+  const errors: ValidationError[] = [];
+  for (const e of graph.edges) {
+    if (!nodeIds.has(e.source)) {
+      errors.push({ code: 'EDGE_DANGLING_SOURCE', edgeId: e.id, nodeId: e.source });
+    }
+    if (!nodeIds.has(e.target)) {
+      errors.push({ code: 'EDGE_DANGLING_TARGET', edgeId: e.id, nodeId: e.target });
+    }
+  }
+  return errors;
+}
+
+function detectCycles(graph: FlowGraph): ValidationError[] {
+  // Tarjan's SCC; report each non-trivial SCC as a cycle.
+  const idx = new Map<string, number>();
+  const low = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+  let counter = 0;
+
+  const adj = new Map<string, string[]>();
+  for (const n of graph.nodes) adj.set(n.id, []);
+  for (const e of graph.edges) {
+    if (adj.has(e.source) && adj.has(e.target)) {
+      adj.get(e.source)!.push(e.target);
+    }
+  }
+
+  function strongconnect(v: string): void {
+    idx.set(v, counter);
+    low.set(v, counter);
+    counter += 1;
+    stack.push(v);
+    onStack.add(v);
+
+    for (const w of adj.get(v) ?? []) {
+      if (!idx.has(w)) {
+        strongconnect(w);
+        low.set(v, Math.min(low.get(v)!, low.get(w)!));
+      } else if (onStack.has(w)) {
+        low.set(v, Math.min(low.get(v)!, idx.get(w)!));
+      }
+    }
+    if (low.get(v) === idx.get(v)) {
+      const scc: string[] = [];
+      let w: string;
+      do {
+        w = stack.pop()!;
+        onStack.delete(w);
+        scc.push(w);
+      } while (w !== v);
+      // SCC of size >=2 OR a self-loop is a cycle.
+      const hasSelfLoop = (adj.get(v) ?? []).includes(v);
+      if (scc.length > 1 || hasSelfLoop) {
+        cycles.push(scc);
+      }
+    }
+  }
+
+  for (const n of graph.nodes) {
+    if (!idx.has(n.id)) strongconnect(n.id);
+  }
+  return cycles.map((nodeIds) => ({ code: 'CYCLE_DETECTED', nodeIds }));
+}
+
+// ----- per-node input-value validation -----
+
+function validateInputValues(
+  node: FlowGraph['nodes'][number],
+  manifest: ComponentManifestDTO,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const data = (node.data ?? {}) as Record<string, unknown>;
+  const inputByName = new Map(manifest.inputs.map((i) => [i.name, i]));
+
+  // Unknown inputs (keys in data not in manifest, except componentId discriminator).
+  for (const key of Object.keys(data)) {
+    if (key === 'componentId') continue;
+    if (!inputByName.has(key)) {
+      errors.push({ code: 'UNKNOWN_INPUT', nodeId: node.id, inputName: key });
+    }
+  }
+
+  for (const input of manifest.inputs) {
+    if (input.type === InputTypeENUM.HANDLE) continue;
+    const value = data[input.name];
+    const isMissing = value === undefined || value === '';
+    const isRequired = 'required' in input && input.required === true;
+
+    if (isMissing) {
+      if (isRequired) {
+        errors.push({
+          code: 'MISSING_REQUIRED_INPUT',
+          nodeId: node.id,
+          inputName: input.name,
+        });
+      }
+      continue; // missing-and-not-required: nothing more to check
+    }
+
+    // value present — type-shape check
+    switch (input.type) {
+      case InputTypeENUM.STRING:
+      case InputTypeENUM.MULTILINE_STRING:
+        if (typeof value !== 'string') {
+          errors.push({
+            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'string',
+          });
+        }
+        break;
+      case InputTypeENUM.SECRET:
+      case InputTypeENUM.SECRET_FILE:
+        if (typeof value !== 'string') {
+          errors.push({
+            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'secretRefId',
+          });
+        }
+        break;
+      case InputTypeENUM.BOOLEAN:
+        if (typeof value !== 'boolean') {
+          errors.push({
+            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'boolean',
+          });
+        }
+        break;
+      case InputTypeENUM.INTEGER:
+        if (typeof value !== 'number' || !Number.isInteger(value)) {
+          errors.push({
+            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'integer',
+          });
+        }
+        break;
+      case InputTypeENUM.DROPDOWN:
+      case InputTypeENUM.TAB: {
+        const opts = (input as { options: readonly string[] }).options;
+        if (!opts.includes(value as string)) {
+          errors.push({
+            code: 'INVALID_ENUM_VALUE', nodeId: node.id, inputName: input.name,
+            value: String(value), allowed: opts,
+          });
+        }
+        break;
+      }
+      case InputTypeENUM.MULTISELECT: {
+        const opts = (input as { options: readonly string[] }).options;
+        if (!Array.isArray(value)) {
+          errors.push({
+            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'string[]',
+          });
+        } else {
+          for (const v of value) {
+            if (!opts.includes(v as string)) {
+              errors.push({
+                code: 'INVALID_ENUM_VALUE', nodeId: node.id, inputName: input.name,
+                value: String(v), allowed: opts,
+              });
+            }
+          }
+        }
+        break;
+      }
+      case InputTypeENUM.DATA:
+        if (value !== null && typeof value !== 'object') {
+          errors.push({
+            code: 'INVALID_TYPE', nodeId: node.id, inputName: input.name, expected: 'object',
+          });
+        }
+        break;
+      // HANDLE handled above; TABLE is intentionally absent (dropped in C.5).
+    }
+  }
+
+  return errors;
+}
+
+// ----- edge handle compatibility -----
+
+function validateEdges(
+  graph: FlowGraph,
+  componentNodeIds: ReadonlySet<string>,
+  manifestById: ReadonlyMap<string, ComponentManifestDTO>,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const edge of graph.edges) {
+    if (!componentNodeIds.has(edge.source) || !componentNodeIds.has(edge.target)) continue;
+    const srcNode = nodeById.get(edge.source);
+    const tgtNode = nodeById.get(edge.target);
+    if (!srcNode || !tgtNode) continue;
+    const srcM = manifestById.get((srcNode.data as ComponentNodeData).componentId);
+    const tgtM = manifestById.get((tgtNode.data as ComponentNodeData).componentId);
+    if (!srcM || !tgtM) continue;
+
+    const out = srcM.outputs.find((o) => o.name === edge.sourceHandle);
+    const inp = tgtM.inputs.find((i) => i.name === edge.targetHandle);
+    if (!out) {
+      errors.push({
+        code: 'UNKNOWN_OUTPUT_HANDLE', edgeId: edge.id,
+        sourceNodeId: edge.source, sourceHandle: String(edge.sourceHandle),
+      });
+      continue;
+    }
+    if (!inp) {
+      errors.push({
+        code: 'UNKNOWN_INPUT_HANDLE', edgeId: edge.id,
+        targetNodeId: edge.target, targetHandle: String(edge.targetHandle),
+      });
+      continue;
+    }
+    if (inp.type !== InputTypeENUM.HANDLE) {
+      errors.push({
+        code: 'INPUT_NOT_HANDLE', edgeId: edge.id,
+        targetNodeId: edge.target, targetHandle: String(edge.targetHandle),
+      });
+      continue;
+    }
+    if (out.type !== 'HANDLE') {
+      errors.push({
+        code: 'INPUT_NOT_HANDLE', edgeId: edge.id,
+        targetNodeId: edge.target, targetHandle: String(edge.targetHandle),
+      });
+      continue;
+    }
+    const accepts: string[] = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
+    if (!accepts.includes(out.handleType)) {
+      errors.push({
+        code: 'HANDLE_TYPE_MISMATCH', edgeId: edge.id,
+        sourceHandleType: out.handleType, targetAccepts: accepts,
+      });
+    }
+  }
+  return errors;
+}
+
+// ----- secret-ref binding -----
+
+interface BindingSite { nodeId: string; inputName: string; secretRefId: string }
+
+async function validateSecretBindings(
+  graph: FlowGraph,
+  manifestById: ReadonlyMap<string, ComponentManifestDTO>,
+  em: EntityManager,
+  organizationId: string,
+): Promise<ValidationError[]> {
+  const sites: BindingSite[] = [];
+  for (const node of graph.nodes) {
+    const componentId = (node.data as ComponentNodeData)?.componentId;
+    const manifest = typeof componentId === 'string' ? manifestById.get(componentId) : undefined;
+    if (!manifest) continue;
+    for (const input of manifest.inputs) {
+      if (input.type !== InputTypeENUM.SECRET && input.type !== InputTypeENUM.SECRET_FILE) continue;
+      const v = (node.data as Record<string, unknown>)?.[input.name];
+      if (typeof v === 'string' && v.length > 0) {
+        sites.push({ nodeId: node.id, inputName: input.name, secretRefId: v });
+      }
+    }
+  }
+  if (sites.length === 0) return [];
+
+  const ids = [...new Set(sites.map((s) => s.secretRefId))];
+  const rows = await em.find(SecretRef, { where: { secretRefId: In(ids) } });
+  const rowById = new Map<string, SecretRefRow>(
+    rows.map((r) => [
+      r.secretRefId,
+      {
+        secretRefId: r.secretRefId,
+        organizationId: r.organizationId,
+        isActive: r.isActive,
+        vaultPath: r.vaultPath,
+      },
+    ]),
+  );
+
+  const errors: ValidationError[] = [];
+  for (const site of sites) {
+    const row = rowById.get(site.secretRefId);
+    if (!row) {
+      errors.push({
+        code: 'SECRET_REF_NOT_FOUND',
+        nodeId: site.nodeId, inputName: site.inputName, secretRefId: site.secretRefId,
+      });
+      continue;
+    }
+    if (row.organizationId !== organizationId) {
+      errors.push({
+        code: 'SECRET_REF_WRONG_ORG',
+        nodeId: site.nodeId, inputName: site.inputName, secretRefId: site.secretRefId,
+      });
+      continue;
+    }
+    if (!row.isActive) {
+      errors.push({
+        code: 'SECRET_REF_INACTIVE',
+        nodeId: site.nodeId, inputName: site.inputName, secretRefId: site.secretRefId,
+      });
+    }
+  }
+  return errors;
+}
+
+export const NODE_REGISTRY_TOKEN = 'NODE_REGISTRY';

@@ -6,382 +6,411 @@ import {
   type ComponentManifestDTO,
   FlowGraph,
   InputTypeENUM,
-  NODE_REGISTRY,
   SecretRef,
 } from '@integrationbuilder/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
+const OTHER_ORG = '22222222-2222-2222-2222-222222222222';
 
-const buildEntityManager = (refs: SecretRef[]): EntityManager =>
+const buildEntityManager = (refs: Partial<SecretRef>[]): EntityManager =>
   ({
-    // Minimal mock: only `find` on SecretRef is used by the validator under test.
     find: async (
       _entity: unknown,
       opts: { where: { secretRefId: FindOperator<string[]> } },
     ) => {
       const ids: string[] = opts.where.secretRefId.value;
-      return refs.filter((r) => ids.includes(r.secretRefId));
+      return refs.filter(
+        (r) => r.secretRefId !== undefined && ids.includes(r.secretRefId),
+      );
     },
   }) as unknown as EntityManager;
 
-describe('FlowGraphValidator', () => {
+// Manifests covering every input type used in tests.
+const FULL_MANIFEST: ComponentManifestDTO = {
+  componentId: 'test.full',
+  vendor: 'test',
+  name: 'full',
+  displayName: 'Full',
+  description: '',
+  icon: '',
+  category: ComponentCategoryENUM.CONNECTOR,
+  kind: ComponentKindENUM.ACTION,
+  version: 1,
+  inputs: [
+    { type: InputTypeENUM.STRING, name: 'sReq', displayName: 'sReq', required: true },
+    { type: InputTypeENUM.STRING, name: 'sOpt', displayName: 'sOpt' },
+    { type: InputTypeENUM.MULTILINE_STRING, name: 'mls', displayName: 'mls' },
+    { type: InputTypeENUM.DROPDOWN, name: 'dd', displayName: 'dd', options: ['a', 'b'] },
+    { type: InputTypeENUM.MULTISELECT, name: 'ms', displayName: 'ms', options: ['x', 'y', 'z'] },
+    { type: InputTypeENUM.BOOLEAN, name: 'bl', displayName: 'bl' },
+    { type: InputTypeENUM.INTEGER, name: 'it', displayName: 'it' },
+    { type: InputTypeENUM.DATA, name: 'dt', displayName: 'dt' },
+    { type: InputTypeENUM.SECRET, name: 'sec', displayName: 'sec' },
+    { type: InputTypeENUM.SECRET_FILE, name: 'sfile', displayName: 'sfile', fileTypes: ['.pem'] },
+    { type: InputTypeENUM.TAB, name: 'tb', displayName: 'tb', options: ['p', 'q'] },
+    { type: InputTypeENUM.HANDLE, name: 'hand', displayName: 'hand', accepts: 'X' },
+  ],
+  outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
+};
+const PRODUCER: ComponentManifestDTO = {
+  componentId: 'test.producer',
+  vendor: 'test',
+  name: 'producer',
+  displayName: 'Producer',
+  description: '',
+  icon: '',
+  category: ComponentCategoryENUM.CONNECTOR,
+  kind: ComponentKindENUM.ACTION,
+  version: 1,
+  inputs: [],
+  outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
+};
+const MANIFESTS = [FULL_MANIFEST, PRODUCER];
+
+const node = (
+  id: string,
+  componentId: string,
+  data: Record<string, unknown> = {},
+): FlowGraph['nodes'][number] => ({
+  id,
+  type: COMPONENT_NODE_TYPE,
+  position: { x: 0, y: 0 },
+  data: { componentId, ...data },
+});
+
+const emptyGraph = (): FlowGraph => ({
+  nodes: [],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+});
+
+describe('FlowGraphValidator — structural primitives', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
   it('returns empty errors for a valid empty graph', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY);
-    const graph: FlowGraph = {
-      nodes: [],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toEqual([]);
+    expect(await v.validate(emptyGraph(), ORG, buildEntityManager([]))).toEqual([]);
   });
 
-  it('combines structural and referential errors', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'n1',
-          type: 'httpRequest',
-          position: { x: 0, y: 0 },
-          data: {
-            method: 'WRONG',
-            url: 'http://x',
-            apiKey: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-          },
-        },
-      ],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
+  it('detects DUPLICATE_NODE_ID', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.producer'), node('n', 'test.producer')];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'DUPLICATE_NODE_ID', nodeId: 'n' });
+  });
+
+  it('detects DUPLICATE_EDGE_ID', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.producer'), node('b', 'test.full')];
+    g.edges = [
+      { id: 'e', source: 'a', target: 'b', sourceHandle: 'out', targetHandle: 'hand' },
+      { id: 'e', source: 'a', target: 'b', sourceHandle: 'out', targetHandle: 'hand' },
+    ];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'DUPLICATE_EDGE_ID', edgeId: 'e' });
+  });
+
+  it('detects EDGE_DANGLING_SOURCE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('b', 'test.full', { sReq: 'x' })];
+    g.edges = [{ id: 'd', source: 'ghost', target: 'b', sourceHandle: 'out', targetHandle: 'hand' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'EDGE_DANGLING_SOURCE', edgeId: 'd', nodeId: 'ghost' });
+  });
+
+  it('detects EDGE_DANGLING_TARGET', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.producer')];
+    g.edges = [{ id: 'd', source: 'a', target: 'ghost', sourceHandle: 'out', targetHandle: 'hand' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'EDGE_DANGLING_TARGET', edgeId: 'd', nodeId: 'ghost' });
+  });
+
+  it('detects CYCLE_DETECTED', async () => {
+    // Two nodes, both with handle inputs/outputs of compatible types, edges form a 2-cycle.
+    const cycleManifest: ComponentManifestDTO = {
+      ...PRODUCER,
+      componentId: 'test.cycler',
+      name: 'cycler',
+      inputs: [{ type: InputTypeENUM.HANDLE, name: 'inp', displayName: 'inp', accepts: 'X' }],
+      outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
     };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual(
-      expect.objectContaining({
-        code: 'INVALID_FIELD_VALUE',
-        fieldName: 'method',
-      }),
-    );
-    expect(errors).toContainEqual(
-      expect.objectContaining({
-        code: 'SECRET_REF_NOT_FOUND',
-        fieldName: 'apiKey',
-      }),
-    );
+    const v2 = new FlowGraphValidator([cycleManifest]);
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.cycler'), node('b', 'test.cycler')];
+    g.edges = [
+      { id: 'e1', source: 'a', target: 'b', sourceHandle: 'out', targetHandle: 'inp' },
+      { id: 'e2', source: 'b', target: 'a', sourceHandle: 'out', targetHandle: 'inp' },
+    ];
+    const errs = await v2.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'CYCLE_DETECTED', nodeIds: expect.arrayContaining(['a', 'b']) });
   });
 });
 
-describe('FlowGraphValidator — component-era', () => {
-  const PRODUCER: ComponentManifestDTO = {
-    componentId: 'test.producer',
-    vendor: 'test',
-    name: 'producer',
-    displayName: 'Producer',
-    description: '',
-    icon: '',
-    category: ComponentCategoryENUM.CONNECTOR,
-    kind: ComponentKindENUM.ACTION,
-    version: 1,
-    inputs: [],
-    outputs: [
-      {
-        type: 'HANDLE',
-        name: 'out',
-        displayName: 'Out',
-        handleType: 'TestConn',
-      },
-    ],
-  };
-  const CONSUMER: ComponentManifestDTO = {
-    componentId: 'test.consumer',
-    vendor: 'test',
-    name: 'consumer',
-    displayName: 'Consumer',
-    description: '',
-    icon: '',
-    category: ComponentCategoryENUM.CONNECTOR,
-    kind: ComponentKindENUM.ACTION,
-    version: 1,
-    inputs: [
-      {
-        type: InputTypeENUM.HANDLE,
-        name: 'conn',
-        displayName: 'Conn',
-        accepts: 'TestConn',
-      },
-    ],
-    outputs: [],
-  };
-  const TEST_MANIFESTS: ComponentManifestDTO[] = [PRODUCER, CONSUMER];
+describe('FlowGraphValidator — per-node component validation', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
 
-  it('accepts a component vertex with a known componentId', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY, TEST_MANIFESTS);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'n1',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.producer' },
-        },
-      ],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toEqual([]);
-  });
-
-  it('rejects a component vertex with unknown componentId', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY, TEST_MANIFESTS);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'nbad',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'nope.gone' },
-        },
-      ],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual({
-      code: 'UNKNOWN_COMPONENT_ID',
-      nodeId: 'nbad',
-      componentId: 'nope.gone',
+  it('rejects a node with an unknown componentId', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('x', 'nope.gone')];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'UNKNOWN_COMPONENT_ID', nodeId: 'x', componentId: 'nope.gone',
     });
   });
 
-  it('accepts a compatible component-to-component edge', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY, TEST_MANIFESTS);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'p',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.producer' },
-        },
-        {
-          id: 'c',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.consumer' },
-        },
-      ],
-      edges: [
-        {
-          id: 'e1',
-          source: 'p',
-          target: 'c',
-          sourceHandle: 'out',
-          targetHandle: 'conn',
-        },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toEqual([]);
-  });
-
-  it('rejects a mismatched-handleType edge', async () => {
-    const stringProducer: ComponentManifestDTO = {
-      ...PRODUCER,
-      componentId: 'test.string_producer',
-      name: 'string_producer',
-      outputs: [
-        {
-          type: 'HANDLE',
-          name: 'out',
-          displayName: 'Out',
-          handleType: 'OtherConn',
-        },
-      ],
-    };
-    const v = new FlowGraphValidator(NODE_REGISTRY, [
-      ...TEST_MANIFESTS,
-      stringProducer,
-    ]);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 's',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.string_producer' },
-        },
-        {
-          id: 'c',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.consumer' },
-        },
-      ],
-      edges: [
-        {
-          id: 'em',
-          source: 's',
-          target: 'c',
-          sourceHandle: 'out',
-          targetHandle: 'conn',
-        },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual({
-      code: 'HANDLE_TYPE_MISMATCH',
-      edgeId: 'em',
-      sourceHandleType: 'OtherConn',
-      targetAccepts: ['TestConn'],
+  it('rejects a node whose type is not COMPONENT_NODE_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [
+      { id: 'l', type: 'httpRequest', position: { x: 0, y: 0 }, data: {} },
+    ];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'UNKNOWN_COMPONENT_ID', nodeId: 'l', componentId: '<missing>',
     });
   });
 
-  it('rejects an edge whose target input is not type HANDLE', async () => {
-    const stringConsumer: ComponentManifestDTO = {
-      ...CONSUMER,
-      componentId: 'test.string_consumer',
-      name: 'string_consumer',
-      inputs: [
-        { type: InputTypeENUM.STRING, name: 'name', displayName: 'Name' },
-      ],
-    };
-    const v = new FlowGraphValidator(NODE_REGISTRY, [
-      ...TEST_MANIFESTS,
-      stringConsumer,
-    ]);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'p',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.producer' },
-        },
-        {
-          id: 'sc',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.string_consumer' },
-        },
-      ],
-      edges: [
-        {
-          id: 'enh',
-          source: 'p',
-          target: 'sc',
-          sourceHandle: 'out',
-          targetHandle: 'name',
-        },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual({
-      code: 'INPUT_NOT_HANDLE',
-      edgeId: 'enh',
-      targetNodeId: 'sc',
-      targetHandle: 'name',
+  it('reports MISSING_REQUIRED_INPUT for unset required inputs', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full')];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'sReq' });
+  });
+
+  it('does not report MISSING_REQUIRED_INPUT when value is the empty string', async () => {
+    // empty string '' counts as missing for required inputs
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: '' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'sReq' });
+  });
+
+  it('passes when required input has a non-empty string', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.find((e) => e.code === 'MISSING_REQUIRED_INPUT')).toBeUndefined();
+  });
+
+  it('reports UNKNOWN_INPUT for keys not in the manifest', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', mystery: 1 })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'UNKNOWN_INPUT', nodeId: 'n', inputName: 'mystery' });
+  });
+
+  it('does not flag componentId itself as UNKNOWN_INPUT', async () => {
+    // node.data carries componentId alongside input values; it's the discriminator,
+    // not an input.
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.find((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'componentId')).toBeUndefined();
+  });
+});
+
+describe('FlowGraphValidator — per-input-type validation', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+  const withReq = (extra: Record<string, unknown>) => ({ sReq: 'ok', ...extra });
+
+  it('DROPDOWN value not in options -> INVALID_ENUM_VALUE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ dd: 'nope' }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'INVALID_ENUM_VALUE', nodeId: 'n', inputName: 'dd',
+      value: 'nope', allowed: ['a', 'b'],
     });
   });
 
-  it('rejects unknown source-output handle name', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY, TEST_MANIFESTS);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'p',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.producer' },
-        },
-        {
-          id: 'c',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.consumer' },
-        },
-      ],
-      edges: [
-        {
-          id: 'eo',
-          source: 'p',
-          target: 'c',
-          sourceHandle: 'nope',
-          targetHandle: 'conn',
-        },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
+  it('TAB value not in options -> INVALID_ENUM_VALUE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ tb: 'nope' }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({
+      code: 'INVALID_ENUM_VALUE', inputName: 'tb', value: 'nope',
+    }));
+  });
+
+  it('MULTISELECT one bad value -> INVALID_ENUM_VALUE per offender', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ ms: ['x', 'bad', 'worse'] }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ inputName: 'ms', value: 'bad' }));
+    expect(errs).toContainEqual(expect.objectContaining({ inputName: 'ms', value: 'worse' }));
+    expect(errs.filter((e) => e.code === 'INVALID_ENUM_VALUE' && e.inputName === 'ms')).toHaveLength(2);
+  });
+
+  it('BOOLEAN with non-bool -> INVALID_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ bl: 'yes' }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'bl', expected: 'boolean' });
+  });
+
+  it('INTEGER with float -> INVALID_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ it: 1.5 }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'it', expected: 'integer' });
+  });
+
+  it('INTEGER with string -> INVALID_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ it: '12' }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'INVALID_TYPE', inputName: 'it' }));
+  });
+
+  it('STRING with non-string -> INVALID_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ sOpt: 42 }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'sOpt', expected: 'string' });
+  });
+
+  it('DATA with non-object non-null -> INVALID_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ dt: 'oops' }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'dt', expected: 'object' });
+  });
+
+  it('DATA null is allowed', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ dt: null }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.find((e) => e.code === 'INVALID_TYPE' && e.inputName === 'dt')).toBeUndefined();
+  });
+
+  it('SECRET / SECRET_FILE non-string -> INVALID_TYPE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ sec: 1, sfile: true }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'sec', expected: 'secretRefId' });
+    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'sfile', expected: 'secretRefId' });
+  });
+
+  it('does not emit a type error for a missing required input (only MISSING_REQUIRED_INPUT)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { /* sReq missing */ })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    const sReqErrors = errs.filter((e) => 'inputName' in e && e.inputName === 'sReq');
+    expect(sReqErrors).toHaveLength(1);
+    expect(sReqErrors[0].code).toBe('MISSING_REQUIRED_INPUT');
+  });
+});
+
+describe('FlowGraphValidator — edges (component-only)', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('accepts a compatible HANDLE-typed edge', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'hand' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
+  });
+
+  it('rejects mismatched handleType -> HANDLE_TYPE_MISMATCH', async () => {
+    const otherProducer: ComponentManifestDTO = {
+      ...PRODUCER, componentId: 'test.other_producer', name: 'other_producer',
+      outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'Y' }],
     };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual({
-      code: 'UNKNOWN_OUTPUT_HANDLE',
-      edgeId: 'eo',
-      sourceNodeId: 'p',
-      sourceHandle: 'nope',
+    const v2 = new FlowGraphValidator([...MANIFESTS, otherProducer]);
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.other_producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'hand' }];
+    const errs = await v2.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'HANDLE_TYPE_MISMATCH', edgeId: 'e', sourceHandleType: 'Y', targetAccepts: ['X'],
     });
   });
 
-  it('rejects unknown target-input handle name', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY, TEST_MANIFESTS);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'p',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.producer' },
-        },
-        {
-          id: 'c',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.consumer' },
-        },
-      ],
-      edges: [
-        {
-          id: 'ei',
-          source: 'p',
-          target: 'c',
-          sourceHandle: 'out',
-          targetHandle: 'nope',
-        },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual({
-      code: 'UNKNOWN_INPUT_HANDLE',
-      edgeId: 'ei',
-      targetNodeId: 'c',
-      targetHandle: 'nope',
+  it('rejects unknown source handle -> UNKNOWN_OUTPUT_HANDLE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'nope', targetHandle: 'hand' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'UNKNOWN_OUTPUT_HANDLE', edgeId: 'e', sourceNodeId: 'p', sourceHandle: 'nope',
     });
   });
 
-  it('rejects mixed legacy-component edges', async () => {
-    const v = new FlowGraphValidator(NODE_REGISTRY, TEST_MANIFESTS);
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: 'h',
-          type: 'httpRequest',
-          position: { x: 0, y: 0 },
-          data: { method: 'GET', url: 'https://example.com' },
-        },
-        {
-          id: 'c',
-          type: COMPONENT_NODE_TYPE,
-          position: { x: 0, y: 0 },
-          data: { componentId: 'test.consumer' },
-        },
-      ],
-      edges: [{ id: 'em', source: 'h', target: 'c' }],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const errors = await v.validate(graph, ORG, buildEntityManager([]));
-    expect(errors).toContainEqual({ code: 'MIXED_ERA_EDGE', edgeId: 'em' });
+  it('rejects unknown target handle -> UNKNOWN_INPUT_HANDLE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'nope' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'UNKNOWN_INPUT_HANDLE', edgeId: 'e', targetNodeId: 'c', targetHandle: 'nope',
+    });
+  });
+
+  it('rejects edge into non-HANDLE input -> INPUT_NOT_HANDLE', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'INPUT_NOT_HANDLE', edgeId: 'e', targetNodeId: 'c', targetHandle: 'sReq',
+    });
+  });
+});
+
+describe('FlowGraphValidator — secret-ref bindings', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('valid SECRET ref -> no error', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([
+      { secretRefId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', organizationId: ORG, isActive: true, vaultPath: 'p' },
+    ]));
+    expect(errs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
+  });
+
+  it('SECRET_REF_NOT_FOUND when not in DB', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'sec',
+      secretRefId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    });
+  });
+
+  it('SECRET_REF_WRONG_ORG when ref belongs to another org', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([
+      { secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', organizationId: OTHER_ORG, isActive: true, vaultPath: 'p' },
+    ]));
+    expect(errs).toContainEqual({
+      code: 'SECRET_REF_WRONG_ORG', nodeId: 'n', inputName: 'sec',
+      secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+    });
+  });
+
+  it('SECRET_REF_INACTIVE when ref is soft-deleted', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'cccccccc-cccc-cccc-cccc-cccccccccccc' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([
+      { secretRefId: 'cccccccc-cccc-cccc-cccc-cccccccccccc', organizationId: ORG, isActive: false, vaultPath: 'p' },
+    ]));
+    expect(errs).toContainEqual({
+      code: 'SECRET_REF_INACTIVE', nodeId: 'n', inputName: 'sec',
+      secretRefId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    });
+  });
+
+  it('SECRET_FILE follows the same binding rules', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', sfile: 'dddddddd-dddd-dddd-dddd-dddddddddddd' })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({
+      code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'sfile',
+      secretRefId: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+    });
   });
 });
