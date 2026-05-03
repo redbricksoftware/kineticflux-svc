@@ -23,6 +23,7 @@ import { ComponentAIMetadata } from './component-ai-metadata/entities/component-
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
+import { CategoriesModule } from './categories/categories.module';
 import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-metadata.module';
 import { ComponentsModule } from './components/components.module';
 import { FlowsModule } from './flows/flows.module';
@@ -95,6 +96,7 @@ const ENTITIES = [
       { name: 'runs-low' },
     ),
     AuthModule,
+    CategoriesModule,
     ComponentAIMetadataModule,
     ComponentsModule,
     FlowsModule,
