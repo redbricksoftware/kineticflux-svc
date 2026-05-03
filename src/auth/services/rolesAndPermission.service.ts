@@ -16,7 +16,6 @@ export class RolesAndPermissionService {
   constructor(
     @InjectRepository(Role) private readonly roleRepo: Repository<Role>,
     @InjectRepository(Role, 'read') private readonly roleReadRepo: Repository<Role>,
-    @InjectRepository(RolePermission) private readonly rolePermissionRepo: Repository<RolePermission>,
     @InjectRepository(Permission, 'read') private readonly permissionReadRepo: Repository<Permission>,
     @InjectRepository(RoleMembership, 'read') private readonly roleMembershipReadRepo: Repository<RoleMembership>,
     @InjectDataSource() private readonly dataSource: DataSource,

@@ -57,19 +57,17 @@ function makeSut(opts: {
   const memberships = opts.memberships ?? [];
   const roleRepo = repoStub<Role>(roles);
   const roleReadRepo = repoStub<Role>(roles);
-  const rolePermissionRepo = repoStub<RolePermission>([]);
   const permReadRepo = repoStub<Permission>(perms);
   const membershipReadRepo = repoStub<RoleMembership>(memberships);
   const ds = opts.ds ?? dataSourceStub().ds;
   const sut = new RolesAndPermissionService(
     roleRepo,
     roleReadRepo,
-    rolePermissionRepo,
     permReadRepo,
     membershipReadRepo,
     ds,
   );
-  return { sut, roleRepo, roleReadRepo, rolePermissionRepo, permReadRepo, membershipReadRepo, ds };
+  return { sut, roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds };
 }
 
 describe('RolesAndPermissionService — read methods', () => {
