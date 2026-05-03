@@ -1,4 +1,10 @@
-import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@integrationbuilder/shared-dto';
 import { StringUtil } from '../../utils/string.util';
@@ -24,18 +30,22 @@ export class PermissionsRESTGuard implements CanActivate {
     const controllerName = context.getClass().name;
     const handlerName = context.getHandler().name;
 
-    const required = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    const required = this.reflector.getAllAndOverride<
+      PermissionENUM[] | undefined
+    >(PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
 
     if (!required || required.length === 0) {
       return false;
     }
 
-    const allRequired: PermissionENUM[] = [...required, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN];
+    const allRequired: PermissionENUM[] = [
+      ...required,
+      PermissionENUM.SUPER_ADMIN_SUPER_ADMIN,
+    ];
 
-    const request = context.switchToHttp().getRequest<{ user?: RequestUser; params?: Record<string, string> }>();
+    const request = context
+      .switchToHttp()
+      .getRequest<{ user?: RequestUser; params?: Record<string, string> }>();
     const user = request.user;
 
     if (!user || StringUtil.isUndefinedOrBlank(user.sub)) {
@@ -45,7 +55,11 @@ export class PermissionsRESTGuard implements CanActivate {
     const orgIdFromPath = request.params?.orgId ?? null;
 
     const effective = (user.userPermissions ?? [])
-      .filter((entry) => entry.organizationId === null || (orgIdFromPath !== null && entry.organizationId === orgIdFromPath))
+      .filter(
+        (entry) =>
+          entry.organizationId === null ||
+          (orgIdFromPath !== null && entry.organizationId === orgIdFromPath),
+      )
       .flatMap((entry) => entry.permissions ?? []);
 
     const allowed = effective.some((p) => allRequired.includes(p));

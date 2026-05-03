@@ -23,15 +23,17 @@ describe('FlowExecutionController', () => {
         { provide: VertexRunService, useValue: vertex },
       ],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = moduleRef.get(FlowExecutionController);
   });
 
   it('POST /run delegates to RunsEnqueueService with API trigger by default', async () => {
-    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-1' } as FlowRun);
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-1' });
     const out = await controller.runFlow(
       'org-1',
       'flow-1',
@@ -51,7 +53,7 @@ describe('FlowExecutionController', () => {
   });
 
   it('POST /run honors triggeredBy override from body', async () => {
-    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-2' } as FlowRun);
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-2' });
     await controller.runFlow(
       'org-1',
       'flow-1',
@@ -73,7 +75,13 @@ describe('FlowExecutionController', () => {
       { inputs: { value: 'hi' } },
       { sub: 'user-2' } as never,
     );
-    expect(vertex.runVertex).toHaveBeenCalledWith('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-2');
+    expect(vertex.runVertex).toHaveBeenCalledWith(
+      'org-1',
+      'flow-1',
+      'v1',
+      { value: 'hi' },
+      'user-2',
+    );
     expect(out).toBe(result);
   });
 });

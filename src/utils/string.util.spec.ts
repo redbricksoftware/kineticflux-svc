@@ -10,7 +10,7 @@ describe('StringUtil', () => {
       ['a', false],
       ['  a  ', false],
     ])('isUndefinedOrBlank(%p) === %p', (input, expected) => {
-      expect(StringUtil.isUndefinedOrBlank(input as string | undefined)).toBe(expected);
+      expect(StringUtil.isUndefinedOrBlank(input)).toBe(expected);
     });
   });
 

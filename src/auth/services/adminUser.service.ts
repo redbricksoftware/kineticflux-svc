@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   CreateUserDTO,
@@ -12,7 +17,10 @@ import {
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
-const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
+const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([
+  RoleENUM.PLATFORM_ADMIN,
+  RoleENUM.SUPER_ADMIN,
+]);
 const PASSWORD_BCRYPT_ROUNDS = 10;
 
 /**
@@ -35,10 +43,14 @@ function toUserSummary(u: User): UserSummaryDTO {
 export class AdminUserService {
   constructor(
     @InjectRepository(User) private readonly userRepo: Repository<User>,
-    @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
-    @InjectRepository(Role, 'read') private readonly roleReadRepo: Repository<Role>,
-    @InjectRepository(RoleMembership) private readonly membershipRepo: Repository<RoleMembership>,
-    @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
+    @InjectRepository(User, 'read')
+    private readonly userReadRepo: Repository<User>,
+    @InjectRepository(Role, 'read')
+    private readonly roleReadRepo: Repository<Role>,
+    @InjectRepository(RoleMembership)
+    private readonly membershipRepo: Repository<RoleMembership>,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
   async list(): Promise<UserSummaryDTO[]> {
@@ -53,10 +65,18 @@ export class AdminUserService {
   }
 
   async create(dto: CreateUserDTO): Promise<UserSummaryDTO> {
-    const existing = await this.userReadRepo.findOne({ where: { emailOrUserName: dto.emailOrUserName } });
-    if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
+    const existing = await this.userReadRepo.findOne({
+      where: { emailOrUserName: dto.emailOrUserName },
+    });
+    if (existing)
+      throw new ConflictException(
+        `User with email ${dto.emailOrUserName} already exists.`,
+      );
 
-    const hashedPassword = await bcrypt.hash(dto.temporaryPassword, PASSWORD_BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(
+      dto.temporaryPassword,
+      PASSWORD_BCRYPT_ROUNDS,
+    );
     const entity = this.userRepo.create({
       emailOrUserName: dto.emailOrUserName,
       name: dto.name,
@@ -73,7 +93,8 @@ export class AdminUserService {
     await this.requireUser(userId); // 404 guard
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
-    if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
+    if (dto.isAccountActive !== undefined)
+      patch.isAccountActive = dto.isAccountActive;
     await this.userRepo.update({ userId }, patch);
     return this.get(userId);
   }
@@ -84,18 +105,32 @@ export class AdminUserService {
     if (!row) throw new NotFoundException(`User not found: ${userId}`);
   }
 
-  async grantPlatformRole(userId: string, roleENUM: RoleENUM): Promise<RoleMembership> {
+  async grantPlatformRole(
+    userId: string,
+    roleENUM: RoleENUM,
+  ): Promise<RoleMembership> {
     if (!PLATFORM_ROLES.has(roleENUM)) {
-      throw new BadRequestException(`Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`);
+      throw new BadRequestException(
+        `Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`,
+      );
     }
     await this.requireUser(userId); // 404 guard
     const role = await this.roleReadRepo.findOne({ where: { roleENUM } });
-    if (!role) throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
+    if (!role)
+      throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
 
     const existing = await this.membershipReadRepo.findOne({
-      where: { userId, roleId: role.roleId, organizationId: IsNull(), isActive: true },
+      where: {
+        userId,
+        roleId: role.roleId,
+        organizationId: IsNull(),
+        isActive: true,
+      },
     });
-    if (existing) throw new ConflictException(`User ${userId} already has active platform role ${roleENUM}.`);
+    if (existing)
+      throw new ConflictException(
+        `User ${userId} already has active platform role ${roleENUM}.`,
+      );
 
     const created = this.membershipRepo.create({
       userId,
@@ -106,10 +141,17 @@ export class AdminUserService {
     return this.membershipRepo.save(created);
   }
 
-  async revokePlatformRole(userId: string, roleMembershipId: string): Promise<void> {
-    const m = await this.membershipReadRepo.findOne({ where: { roleMembershipId } });
+  async revokePlatformRole(
+    userId: string,
+    roleMembershipId: string,
+  ): Promise<void> {
+    const m = await this.membershipReadRepo.findOne({
+      where: { roleMembershipId },
+    });
     if (!m || m.userId !== userId || (m.organizationId ?? null) !== null) {
-      throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
+      throw new NotFoundException(
+        `Platform role membership not found: ${roleMembershipId}`,
+      );
     }
     await this.membershipRepo.update(
       { roleMembershipId },

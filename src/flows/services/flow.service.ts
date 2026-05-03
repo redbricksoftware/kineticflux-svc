@@ -21,14 +21,17 @@ import { FlowGraphValidator } from './flowGraph.validator';
 @Injectable()
 export class FlowService {
   constructor(
-    @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
+    @InjectRepository(Flow, 'read')
+    private readonly flowReadRepo: Repository<Flow>,
     private readonly dataSource: DataSource,
     private readonly validator: FlowGraphValidator,
     private readonly events: IBEventEmitterV2,
   ) {}
 
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
-    const flow = await this.flowReadRepo.findOne({ where: { flowId, organizationId } });
+    const flow = await this.flowReadRepo.findOne({
+      where: { flowId, organizationId },
+    });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
     return flow;
   }
@@ -39,7 +42,9 @@ export class FlowService {
     patch: UpdateFlowDTO,
   ): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
-      const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
+      const flow = await em.findOne(Flow, {
+        where: { flowId, organizationId },
+      });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
 
       if (patch.name !== undefined) flow.name = patch.name;
@@ -47,9 +52,16 @@ export class FlowService {
 
       if (patch.data !== undefined) {
         this.enforceSizeLimits(patch.data);
-        const errors = await this.validator.validate(patch.data, organizationId, em);
+        const errors = await this.validator.validate(
+          patch.data,
+          organizationId,
+          em,
+        );
         if (errors.length) {
-          throw new UnprocessableEntityException({ message: 'Flow graph invalid', errors });
+          throw new UnprocessableEntityException({
+            message: 'Flow graph invalid',
+            errors,
+          });
         }
         flow.data = patch.data;
       }
@@ -60,7 +72,10 @@ export class FlowService {
         await this.rebuildBindings(em, flow.flowId, patch.data);
       }
 
-      await this.events.sendMessage('flow.updated', { flowId: flow.flowId, organizationId });
+      await this.events.sendMessage('flow.updated', {
+        flowId: flow.flowId,
+        organizationId,
+      });
       return flow;
     });
   }
@@ -68,22 +83,32 @@ export class FlowService {
   private enforceSizeLimits(data: FlowGraph): void {
     const limits = getFlowSizeLimits();
     if (data.nodes.length > limits.maxNodes) {
-      throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_NODES (${limits.maxNodes})`);
+      throw new PayloadTooLargeException(
+        `Flow exceeds FLOW_MAX_NODES (${limits.maxNodes})`,
+      );
     }
     if (data.edges.length > limits.maxEdges) {
-      throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_EDGES (${limits.maxEdges})`);
+      throw new PayloadTooLargeException(
+        `Flow exceeds FLOW_MAX_EDGES (${limits.maxEdges})`,
+      );
     }
     const bytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
     if (bytes > limits.maxDataBytes) {
-      throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_DATA_BYTES (${limits.maxDataBytes})`);
+      throw new PayloadTooLargeException(
+        `Flow exceeds FLOW_MAX_DATA_BYTES (${limits.maxDataBytes})`,
+      );
     }
   }
 
-  private async rebuildBindings(em: EntityManager, flowId: string, graph: FlowGraph) {
+  private async rebuildBindings(
+    em: EntityManager,
+    flowId: string,
+    graph: FlowGraph,
+  ) {
     await em.delete(FlowSecretBinding, { flowId });
     const collected = collectSecretRefs(graph, NODE_REGISTRY);
     if (collected.length === 0) return;
-    const rows = collected.map(r => ({
+    const rows = collected.map((r) => ({
       flowId,
       nodeId: r.nodeId,
       secretRefId: r.secretRefId,

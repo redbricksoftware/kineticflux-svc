@@ -11,7 +11,9 @@ function buildCtx(user: unknown): ExecutionContext {
 // Param decorators stash a factory under metadata; we extract & invoke it.
 function getDecoratorFactory(decorator: ReturnType<typeof CurrentUser>) {
   class TestClass {
-    handler(@decorator value: unknown) { /* noop */ void value; }
+    handler(@decorator value: unknown) {
+      /* noop */ void value;
+    }
   }
   const args = Reflect.getMetadata(ROUTE_ARGS_METADATA, TestClass, 'handler');
   const key = Object.keys(args)[0];
@@ -19,7 +21,12 @@ function getDecoratorFactory(decorator: ReturnType<typeof CurrentUser>) {
 }
 
 describe('@CurrentUser', () => {
-  const user: RequestUser = { sub: 'u1', username: 'a@b', tokenVersion: 0, userPermissions: [] };
+  const user: RequestUser = {
+    sub: 'u1',
+    username: 'a@b',
+    tokenVersion: 0,
+    userPermissions: [],
+  };
 
   it('returns the entire request.user when called without a key', () => {
     const factory = getDecoratorFactory(CurrentUser());

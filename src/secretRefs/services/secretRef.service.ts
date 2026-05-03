@@ -1,7 +1,4 @@
-import {
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   CreateSecretRefDTO,
@@ -16,9 +13,11 @@ import { VaultClient } from './vault.client';
 @Injectable()
 export class SecretRefService {
   constructor(
-    @InjectRepository(SecretRef, 'read') private readonly readRepo: Repository<SecretRef>,
+    @InjectRepository(SecretRef, 'read')
+    private readonly readRepo: Repository<SecretRef>,
     @InjectRepository(SecretRef) private readonly repo: Repository<SecretRef>,
-    @InjectRepository(FlowSecretBinding) private readonly bindingRepo: Repository<FlowSecretBinding>,
+    @InjectRepository(FlowSecretBinding)
+    private readonly bindingRepo: Repository<FlowSecretBinding>,
     private readonly vault: VaultClient,
     private readonly events: IBEventEmitterV2,
   ) {}
@@ -63,10 +62,14 @@ export class SecretRefService {
     organizationId: string,
     secretRefId: string,
   ): Promise<{ hardDeleted: boolean }> {
-    const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
+    const ref = await this.repo.findOne({
+      where: { secretRefId, organizationId },
+    });
     if (!ref) throw new NotFoundException('SecretRef not found');
 
-    const bindingCount = await this.bindingRepo.count({ where: { secretRefId } });
+    const bindingCount = await this.bindingRepo.count({
+      where: { secretRefId },
+    });
     if (bindingCount > 0) {
       ref.isActive = false;
       await this.repo.save(ref);

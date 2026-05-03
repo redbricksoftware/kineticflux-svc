@@ -7,8 +7,10 @@ import { Repository } from 'typeorm';
 @Injectable()
 export class UserService {
   constructor(
-    @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
-    @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
+    @InjectRepository(User, 'read')
+    private readonly userReadRepo: Repository<User>,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
   async findActiveByEmail(emailOrUserName: string): Promise<User | null> {
@@ -21,7 +23,9 @@ export class UserService {
     return row && row.isAccountActive ? row : null;
   }
 
-  async computeUserPermissions(userId: string): Promise<UserPermissionEntryDTO[]> {
+  async computeUserPermissions(
+    userId: string,
+  ): Promise<UserPermissionEntryDTO[]> {
     const memberships = await this.membershipReadRepo.find({
       where: { userId, isActive: true },
       relations: { role: { rolePermissions: { permission: true } } },
@@ -35,7 +39,8 @@ export class UserService {
       if (!byOrg.has(orgKey)) byOrg.set(orgKey, new Set());
       const set = byOrg.get(orgKey)!;
       for (const rp of m.role?.rolePermissions ?? []) {
-        if (rp.permission?.permissionENUM) set.add(rp.permission.permissionENUM);
+        if (rp.permission?.permissionENUM)
+          set.add(rp.permission.permissionENUM);
       }
     }
 

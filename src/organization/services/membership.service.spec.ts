@@ -1,5 +1,14 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Organization, Role, RoleMembership, User } from '@integrationbuilder/shared-dto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  Organization,
+  Role,
+  RoleMembership,
+  User,
+} from '@integrationbuilder/shared-dto';
 import { RoleENUM } from '@integrationbuilder/shared-dto';
 import { Repository } from 'typeorm';
 import { MembershipService } from './membership.service';
@@ -19,8 +28,14 @@ function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
     if (!opts?.where) return rows;
     return rows.filter((r: any) => matchWhere(r, opts.where));
   });
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matchWhere(r, opts.where)) ?? null);
-  out.save = jest.fn(async (e: any) => { rows.push(e); return e; });
+  out.findOne = jest.fn(
+    async (opts: any) =>
+      rows.find((r: any) => matchWhere(r, opts.where)) ?? null,
+  );
+  out.save = jest.fn(async (e: any) => {
+    rows.push(e);
+    return e;
+  });
   out.create = jest.fn((d: any) => ({ ...d }));
   out.update = jest.fn(async () => ({ affected: 1 }));
   out.delete = jest.fn(async () => ({ affected: 1 }));
@@ -28,11 +43,24 @@ function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
 }
 
 describe('MembershipService', () => {
-  const orgs: Organization[] = [{ organizationId: 'org-A', name: 'A', slug: 'a', isActive: true } as Organization];
-  const users: User[] = [{ userId: 'u1', emailOrUserName: 'a@b', name: 'A' } as User];
+  const orgs: Organization[] = [
+    {
+      organizationId: 'org-A',
+      name: 'A',
+      slug: 'a',
+      isActive: true,
+    } as Organization,
+  ];
+  const users: User[] = [
+    { userId: 'u1', emailOrUserName: 'a@b', name: 'A' } as User,
+  ];
   const roles: Role[] = [
     { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
-    { roleId: 'r-platform', roleENUM: RoleENUM.PLATFORM_ADMIN, name: 'Platform Admin' } as Role,
+    {
+      roleId: 'r-platform',
+      roleENUM: RoleENUM.PLATFORM_ADMIN,
+      name: 'Platform Admin',
+    } as Role,
   ];
 
   function build(memberships: RoleMembership[] = []) {
@@ -41,16 +69,52 @@ describe('MembershipService', () => {
     const orgReadRepo = repoStub<Organization>(orgs);
     const userReadRepo = repoStub<User>(users);
     const roleReadRepo = repoStub<Role>(roles);
-    const sut = new MembershipService(membershipRepo, membershipReadRepo, orgReadRepo, userReadRepo, roleReadRepo);
+    const sut = new MembershipService(
+      membershipRepo,
+      membershipReadRepo,
+      orgReadRepo,
+      userReadRepo,
+      roleReadRepo,
+    );
     return { sut, membershipRepo };
   }
 
   it('list returns memberships for the given org with joined user + role', async () => {
-    const u1 = { userId: 'u1', emailOrUserName: 'u1@x', name: 'User One', isAccountActive: true } as User;
-    const u2 = { userId: 'u2', emailOrUserName: 'u2@x', name: 'User Two', isAccountActive: true } as User;
-    const memberRole = { roleId: 'r-member', name: 'Member', roleENUM: RoleENUM.MEMBER } as Role;
-    const m1 = { roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', roleId: 'r-member', isActive: true, user: u1, role: memberRole } as RoleMembership;
-    const m2 = { roleMembershipId: 'm2', userId: 'u2', organizationId: 'org-X', roleId: 'r-member', isActive: true, user: u2, role: memberRole } as RoleMembership;
+    const u1 = {
+      userId: 'u1',
+      emailOrUserName: 'u1@x',
+      name: 'User One',
+      isAccountActive: true,
+    } as User;
+    const u2 = {
+      userId: 'u2',
+      emailOrUserName: 'u2@x',
+      name: 'User Two',
+      isAccountActive: true,
+    } as User;
+    const memberRole = {
+      roleId: 'r-member',
+      name: 'Member',
+      roleENUM: RoleENUM.MEMBER,
+    } as Role;
+    const m1 = {
+      roleMembershipId: 'm1',
+      userId: 'u1',
+      organizationId: 'org-A',
+      roleId: 'r-member',
+      isActive: true,
+      user: u1,
+      role: memberRole,
+    } as RoleMembership;
+    const m2 = {
+      roleMembershipId: 'm2',
+      userId: 'u2',
+      organizationId: 'org-X',
+      roleId: 'r-member',
+      isActive: true,
+      user: u2,
+      role: memberRole,
+    } as RoleMembership;
     const { sut } = build([m1, m2]);
     const out = await sut.list('org-A');
     expect(out.map((m) => m.roleMembershipId)).toEqual(['m1']);
@@ -60,27 +124,35 @@ describe('MembershipService', () => {
 
   it('create rejects platform-scoped role with 400', async () => {
     const { sut } = build();
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN }))
-      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('create 404s when org missing', async () => {
     const { sut } = build();
-    await expect(sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER }))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER }),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 404s when user missing', async () => {
     const { sut } = build();
-    await expect(sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER }))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER }),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 409s on duplicate active membership', async () => {
-    const dup = { userId: 'u1', organizationId: 'org-A', isActive: true } as unknown as RoleMembership;
+    const dup = {
+      userId: 'u1',
+      organizationId: 'org-A',
+      isActive: true,
+    } as unknown as RoleMembership;
     const { sut } = build([dup]);
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }))
-      .rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('create succeeds and saves', async () => {
@@ -94,28 +166,51 @@ describe('MembershipService', () => {
   });
 
   it('update can change role and isActive (stamps deactivatedAt when going inactive)', async () => {
-    const m = { roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', roleId: 'r-member', isActive: true } as RoleMembership;
+    const m = {
+      roleMembershipId: 'm1',
+      userId: 'u1',
+      organizationId: 'org-A',
+      roleId: 'r-member',
+      isActive: true,
+    } as RoleMembership;
     const { sut, membershipRepo } = build([m]);
 
     await sut.update('org-A', 'm1', { isActive: false });
 
     expect(membershipRepo.update).toHaveBeenCalledWith(
       { roleMembershipId: 'm1' },
-      expect.objectContaining({ isActive: false, deactivatedAt: expect.any(Date) }),
+      expect.objectContaining({
+        isActive: false,
+        deactivatedAt: expect.any(Date),
+      }),
     );
   });
 
   it('update 404s when membership not in this org', async () => {
-    const m = { roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-X', roleId: 'r-member', isActive: true } as RoleMembership;
+    const m = {
+      roleMembershipId: 'm1',
+      userId: 'u1',
+      organizationId: 'org-X',
+      roleId: 'r-member',
+      isActive: true,
+    } as RoleMembership;
     const { sut } = build([m]);
-    await expect(sut.update('org-A', 'm1', { isActive: false }))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      sut.update('org-A', 'm1', { isActive: false }),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('delete removes the row', async () => {
-    const m = { roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', roleId: 'r-member' } as RoleMembership;
+    const m = {
+      roleMembershipId: 'm1',
+      userId: 'u1',
+      organizationId: 'org-A',
+      roleId: 'r-member',
+    } as RoleMembership;
     const { sut, membershipRepo } = build([m]);
     await sut.delete('org-A', 'm1');
-    expect(membershipRepo.delete).toHaveBeenCalledWith({ roleMembershipId: 'm1' });
+    expect(membershipRepo.delete).toHaveBeenCalledWith({
+      roleMembershipId: 'm1',
+    });
   });
 });

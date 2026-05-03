@@ -13,7 +13,8 @@ import { Repository } from 'typeorm';
 @Injectable()
 export class VertexRunService {
   constructor(
-    @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
+    @InjectRepository(Flow, 'read')
+    private readonly flowReadRepo: Repository<Flow>,
   ) {}
 
   async runVertex(
@@ -23,10 +24,15 @@ export class VertexRunService {
     inputs: object,
     actorUserId?: string,
   ): Promise<VertexRunResult> {
-    const flow = await this.flowReadRepo.findOne({ where: { flowId, organizationId } });
+    const flow = await this.flowReadRepo.findOne({
+      where: { flowId, organizationId },
+    });
     if (!flow) throw new NotFoundException(`Flow not found: ${flowId}`);
 
-    const graph = new Graph(mapFlowDataToEngineGraph(flow.data), defaultRegistry);
+    const graph = new Graph(
+      mapFlowDataToEngineGraph(flow.data),
+      defaultRegistry,
+    );
     return Executor.runVertex(graph, vertexId, inputs, {
       organizationId,
       actorUserId,

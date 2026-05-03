@@ -23,7 +23,10 @@ describe('RunsRerunService', () => {
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
         RunsRerunService,
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
+        {
+          provide: getRepositoryToken(FlowRun, 'read'),
+          useValue: runsReadRepo,
+        },
         { provide: RunsEnqueueService, useValue: enqueue },
       ],
     }).compile();
@@ -51,11 +54,11 @@ describe('RunsRerunService', () => {
     startedAt: null,
     finishedAt: null,
     heartbeatAt: null,
-  } as unknown as FlowRun;
+  };
 
   it('creates a new FlowRun with parentFlowRunId + MANUAL_RERUN, inputs copied from parent', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(original);
-    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' } as FlowRun);
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });
 
     const out = await service.rerun('org-1', 'fr-orig', {});
 
@@ -72,9 +75,14 @@ describe('RunsRerunService', () => {
 
   it('overrides inputs when caller provides them', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(original);
-    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new2' } as FlowRun);
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new2' });
 
-    await service.rerun('org-1', 'fr-orig', { inputs: { override: true } }, 'user-7');
+    await service.rerun(
+      'org-1',
+      'fr-orig',
+      { inputs: { override: true } },
+      'user-7',
+    );
 
     expect(enqueue.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -88,7 +96,9 @@ describe('RunsRerunService', () => {
 
   it('throws NotFoundException when original run is in a different org', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(null);
-    await expect(service.rerun('org-2', 'fr-orig', {})).rejects.toThrow(NotFoundException);
+    await expect(service.rerun('org-2', 'fr-orig', {})).rejects.toThrow(
+      NotFoundException,
+    );
     expect(enqueue.enqueue).not.toHaveBeenCalled();
   });
 });

@@ -13,7 +13,11 @@ import { Repository } from 'typeorm';
 import { IBEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
 
-const SAMPLE_FLOW_DATA = { nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+const SAMPLE_FLOW_DATA = {
+  nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
 
 describe('RunsEnqueueService', () => {
   let service: RunsEnqueueService;
@@ -35,30 +39,42 @@ describe('RunsEnqueueService', () => {
 
     runsRepo = {
       create: jest.fn((x) => x as FlowRun),
-      save: jest.fn(async (x) => ({ ...x, flowRunId: 'fr-1' } as FlowRun)),
+      save: jest.fn(async (x) => ({ ...x, flowRunId: 'fr-1' }) as FlowRun),
     };
     orgReadRepo = {
-      findOne: jest.fn(async () => ({
-        organizationId: 'org-1',
-        runsPriorityTier: RunPriorityTierENUM.DEFAULT,
-        runsMaxConcurrent: 5,
-      } as Organization)),
+      findOne: jest.fn(
+        async () =>
+          ({
+            organizationId: 'org-1',
+            runsPriorityTier: RunPriorityTierENUM.DEFAULT,
+            runsMaxConcurrent: 5,
+          }) as Organization,
+      ),
     };
     flowReadRepo = {
-      findOne: jest.fn(async () => ({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        data: SAMPLE_FLOW_DATA,
-      } as unknown as Flow)),
+      findOne: jest.fn(
+        async () =>
+          ({
+            flowId: 'flow-1',
+            organizationId: 'org-1',
+            data: SAMPLE_FLOW_DATA,
+          }) as unknown as Flow,
+      ),
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
         RunsEnqueueService,
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
-        { provide: getRepositoryToken(Organization, 'read'), useValue: orgReadRepo },
+        {
+          provide: getRepositoryToken(Organization, 'read'),
+          useValue: orgReadRepo,
+        },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
-        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
+        {
+          provide: getQueueToken('runs-default'),
+          useValue: queues['runs-default'],
+        },
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: IBEventEmitterV2, useValue: events },
@@ -140,14 +156,22 @@ describe('RunsEnqueueService', () => {
   it('throws NotFoundException when the org does not exist', async () => {
     orgReadRepo.findOne.mockResolvedValueOnce(null);
     await expect(
-      service.enqueue({ organizationId: 'org-x', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
+      service.enqueue({
+        organizationId: 'org-x',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      }),
     ).rejects.toThrow(/Organization/);
   });
 
   it('throws NotFoundException when the flow does not exist (or belongs to another org)', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(null);
     await expect(
-      service.enqueue({ organizationId: 'org-1', flowId: 'flow-x', triggeredBy: RunTriggerENUM.API }),
+      service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-x',
+        triggeredBy: RunTriggerENUM.API,
+      }),
     ).rejects.toThrow(/Flow/);
     expect(runsRepo.save).not.toHaveBeenCalled();
     expect(queues['runs-default'].add).not.toHaveBeenCalled();

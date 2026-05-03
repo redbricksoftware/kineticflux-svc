@@ -11,7 +11,10 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import {
+  bootstrapTestUser,
+  deleteBootstrappedUser,
+} from '../helpers/authBootstrap';
 
 describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   let app: INestApplication;
@@ -19,35 +22,47 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   let jwt: JwtService;
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({ transform: true, whitelist: true }),
+    );
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
   });
 
-  afterAll(async () => { await app?.close(); });
+  afterAll(async () => {
+    await app?.close();
+  });
 
   it('creates a new FlowRun row with parentFlowRunId + MANUAL_RERUN', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
     const repo = ds.getRepository(FlowRun);
-    const parent = await repo.save(repo.create({
-      organizationId: org.organizationId,
-      flowId: flow.flowId,
-      status: RunStatusENUM.FAILED,
-      triggeredBy: RunTriggerENUM.API,
-      priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 3, maxRetries: 3, autoRetry: true,
-      inputs: { v1: { value: 'orig' } },
-      flowSnapshot: flow.data, // NOT NULL per spec § 9.1
-      error: { type: 'Boom', message: 'kaboom' },
-    }));
+    const parent = await repo.save(
+      repo.create({
+        organizationId: org.organizationId,
+        flowId: flow.flowId,
+        status: RunStatusENUM.FAILED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 3,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: { v1: { value: 'orig' } },
+        flowSnapshot: flow.data, // NOT NULL per spec § 9.1
+        error: { type: 'Boom', message: 'kaboom' },
+      }),
+    );
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
       const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`)
+        .post(
+          `/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`,
+        )
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({})
         .expect(201);
@@ -70,26 +85,34 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   it('overrides inputs when body.inputs is provided', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
     const repo = ds.getRepository(FlowRun);
-    const parent = await repo.save(repo.create({
-      organizationId: org.organizationId,
-      flowId: flow.flowId,
-      status: RunStatusENUM.FAILED,
-      triggeredBy: RunTriggerENUM.API,
-      priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 3, maxRetries: 3, autoRetry: true,
-      inputs: { v1: { value: 'orig' } },
-      flowSnapshot: flow.data,
-    }));
+    const parent = await repo.save(
+      repo.create({
+        organizationId: org.organizationId,
+        flowId: flow.flowId,
+        status: RunStatusENUM.FAILED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 3,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: { v1: { value: 'orig' } },
+        flowSnapshot: flow.data,
+      }),
+    );
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
       const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`)
+        .post(
+          `/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`,
+        )
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { v1: { value: 'new' } } })
         .expect(201);
 
-      const child = await repo.findOneOrFail({ where: { flowRunId: res.body.flowRunId } });
+      const child = await repo.findOneOrFail({
+        where: { flowRunId: res.body.flowRunId },
+      });
       expect(child.inputs).toEqual({ v1: { value: 'new' } });
     } finally {
       await deleteSeededOrg(ds, org.organizationId);
@@ -101,21 +124,27 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
     const { org: orgA } = await seedOrgAndFlow(ds);
     const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
     const repo = ds.getRepository(FlowRun);
-    const parentB = await repo.save(repo.create({
-      organizationId: orgB.organizationId,
-      flowId: flowB.flowId,
-      status: RunStatusENUM.FAILED,
-      triggeredBy: RunTriggerENUM.API,
-      priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 3, maxRetries: 3, autoRetry: true,
-      inputs: {},
-      flowSnapshot: flowB.data,
-    }));
+    const parentB = await repo.save(
+      repo.create({
+        organizationId: orgB.organizationId,
+        flowId: flowB.flowId,
+        status: RunStatusENUM.FAILED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 3,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: flowB.data,
+      }),
+    );
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
 
     try {
       await request(app.getHttpServer())
-        .post(`/organizations/${orgA.organizationId}/runs/${parentB.flowRunId}/rerun`)
+        .post(
+          `/organizations/${orgA.organizationId}/runs/${parentB.flowRunId}/rerun`,
+        )
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({})
         .expect(404);

@@ -1,4 +1,11 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
 import { Response } from 'express';
 
 @Catch()
@@ -9,7 +16,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
 
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+    const status =
+      exception instanceof HttpException
+        ? exception.getStatus()
+        : HttpStatus.INTERNAL_SERVER_ERROR;
 
     let message: string | object = 'Internal server error';
     let error = 'InternalServerError';
@@ -20,7 +30,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = resp;
       } else if (resp && typeof resp === 'object') {
         message = (resp as { message?: string | object }).message ?? message;
-        error = (resp as { error?: string }).error ?? exception.constructor.name;
+        error =
+          (resp as { error?: string }).error ?? exception.constructor.name;
       }
     } else if (exception instanceof Error) {
       this.logger.error(exception.stack);

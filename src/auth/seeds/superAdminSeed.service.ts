@@ -1,6 +1,11 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Role, RoleENUM, RoleMembership, User } from '@integrationbuilder/shared-dto';
+import {
+  Role,
+  RoleENUM,
+  RoleMembership,
+  User,
+} from '@integrationbuilder/shared-dto';
 import { IsNull, Repository } from 'typeorm';
 
 @Injectable()
@@ -10,18 +15,27 @@ export class SuperAdminSeedService implements OnApplicationBootstrap {
   constructor(
     @InjectRepository(User) private readonly userRepo: Repository<User>,
     @InjectRepository(Role) private readonly roleRepo: Repository<Role>,
-    @InjectRepository(RoleMembership) private readonly membershipRepo: Repository<RoleMembership>,
+    @InjectRepository(RoleMembership)
+    private readonly membershipRepo: Repository<RoleMembership>,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    const superRole = await this.roleRepo.findOne({ where: { roleENUM: RoleENUM.SUPER_ADMIN } });
+    const superRole = await this.roleRepo.findOne({
+      where: { roleENUM: RoleENUM.SUPER_ADMIN },
+    });
     if (!superRole) {
-      this.logger.warn('SUPER_ADMIN role not seeded yet — skipping super-admin bootstrap.');
+      this.logger.warn(
+        'SUPER_ADMIN role not seeded yet — skipping super-admin bootstrap.',
+      );
       return;
     }
 
     const existingActive = await this.membershipRepo.findOne({
-      where: { roleId: superRole.roleId, organizationId: IsNull(), isActive: true },
+      where: {
+        roleId: superRole.roleId,
+        organizationId: IsNull(),
+        isActive: true,
+      },
     });
     if (existingActive) {
       this.logger.log('Super-admin already present; skipping bootstrap.');
@@ -37,7 +51,9 @@ export class SuperAdminSeedService implements OnApplicationBootstrap {
       return;
     }
 
-    let user = await this.userRepo.findOne({ where: { emailOrUserName: email } });
+    let user = await this.userRepo.findOne({
+      where: { emailOrUserName: email },
+    });
     if (!user) {
       const created = this.userRepo.create({
         emailOrUserName: email,

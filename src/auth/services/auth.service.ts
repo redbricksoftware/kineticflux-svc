@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -113,7 +118,10 @@ export class AuthService {
       .execute();
   }
 
-  private parseResetToken(token: string): { userId: string; plaintext: string } {
+  private parseResetToken(token: string): {
+    userId: string;
+    plaintext: string;
+  } {
     const idx = token.indexOf('.');
     if (idx < 1 || idx === token.length - 1) {
       throw new BadRequestException();
@@ -126,15 +134,20 @@ export class AuthService {
     if (!user) return;
 
     const plaintext = randomUUID();
-    const passwordResetCodeHash = await bcrypt.hash(plaintext, REFRESH_BCRYPT_ROUNDS);
-    const passwordResetCodeExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+    const passwordResetCodeHash = await bcrypt.hash(
+      plaintext,
+      REFRESH_BCRYPT_ROUNDS,
+    );
+    const passwordResetCodeExpiresAt = new Date(
+      Date.now() + PASSWORD_RESET_TTL_MS,
+    );
 
     await this.userRepo.update(
       { userId: user.userId },
       {
         passwordResetCodeHash,
         passwordResetCodeExpiresAt,
-      } as unknown as QueryDeepPartialEntity<User>,
+      },
     );
 
     await this.mailer.send({
@@ -159,7 +172,10 @@ export class AuthService {
     const ok = await bcrypt.compare(plaintext, user.passwordResetCodeHash);
     if (!ok) throw new BadRequestException();
 
-    const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(
+      dto.newPassword,
+      REFRESH_BCRYPT_ROUNDS,
+    );
     await this.userRepo.update(
       { userId },
       {
@@ -167,7 +183,7 @@ export class AuthService {
         tokenVersion: user.tokenVersion + 1,
         passwordResetCodeHash: null,
         passwordResetCodeExpiresAt: null,
-      } as unknown as QueryDeepPartialEntity<User>,
+      },
     );
     await this.sessionRepo
       .createQueryBuilder()
@@ -252,9 +268,12 @@ export class AuthService {
     userId: string,
     dto: UpdateProfileDTO,
   ): Promise<UserSummaryDTO> {
-    await this.userRepo.update({ userId }, {
-      ...dto,
-    } as unknown as QueryDeepPartialEntity<User>);
+    await this.userRepo.update(
+      { userId },
+      {
+        ...dto,
+      },
+    );
     const refreshed = await this.userService.findActiveById(userId);
     if (!refreshed) throw new UnauthorizedException();
     return this.toSummary(refreshed);

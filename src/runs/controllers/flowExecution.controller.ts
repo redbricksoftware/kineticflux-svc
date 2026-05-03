@@ -7,7 +7,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { FlowRun, PermissionENUM, RunTriggerENUM } from '@integrationbuilder/shared-dto';
+import {
+  FlowRun,
+  PermissionENUM,
+  RunTriggerENUM,
+} from '@integrationbuilder/shared-dto';
 import type { VertexRunResult } from '@integrationbuilder/runner';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
@@ -56,6 +60,12 @@ export class FlowExecutionController {
     @Body() body: RunVertexRequestDTO,
     @CurrentUser() user: RequestUser,
   ): Promise<VertexRunResult> {
-    return this.vertex.runVertex(orgId, flowId, vertexId, body.inputs, user?.sub);
+    return this.vertex.runVertex(
+      orgId,
+      flowId,
+      vertexId,
+      body.inputs,
+      user?.sub,
+    );
   }
 }

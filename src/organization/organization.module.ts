@@ -1,6 +1,11 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Organization, Role, RoleMembership, User } from '@integrationbuilder/shared-dto';
+import {
+  Organization,
+  Role,
+  RoleMembership,
+  User,
+} from '@integrationbuilder/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { MembershipController } from './controllers/membership.controller';
 import { OrganizationController } from './controllers/organization.controller';

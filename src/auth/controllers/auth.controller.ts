@@ -76,13 +76,17 @@ export class AuthController {
 
   @Post('password-reset/request')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async requestPasswordReset(@Body() dto: PasswordResetRequestDTO): Promise<void> {
+  async requestPasswordReset(
+    @Body() dto: PasswordResetRequestDTO,
+  ): Promise<void> {
     await this.auth.requestPasswordReset(dto);
   }
 
   @Post('password-reset/confirm')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async confirmPasswordReset(@Body() dto: PasswordResetConfirmDTO): Promise<void> {
+  async confirmPasswordReset(
+    @Body() dto: PasswordResetConfirmDTO,
+  ): Promise<void> {
     await this.auth.confirmPasswordReset(dto);
   }
 

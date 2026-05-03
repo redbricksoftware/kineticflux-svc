@@ -1,11 +1,14 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { User } from '@integrationbuilder/shared-dto';
-import { AccessTokenStrategy, AccessTokenPayload } from './accessToken.strategy';
+import {
+  AccessTokenStrategy,
+  AccessTokenPayload,
+} from './accessToken.strategy';
 
 class FakeUserService {
   rows: Partial<User>[] = [];
   async findActiveById(userId: string): Promise<User | null> {
-    return (this.rows.find((r) => r.userId === userId) as User | undefined) ?? null;
+    return this.rows.find((r) => r.userId === userId) ?? null;
   }
 }
 
@@ -15,30 +18,40 @@ describe('AccessTokenStrategy.validate', () => {
     username: 'a@b',
     tokenVersion: 7,
     userPermissions: [],
-    iat: 1, exp: 2,
+    iat: 1,
+    exp: 2,
   };
 
   it('returns the request-user shape when tokenVersion matches', async () => {
     const userSvc = new FakeUserService();
-    userSvc.rows = [{ userId: 'u1', tokenVersion: 7, isAccountActive: true } as User];
+    userSvc.rows = [{ userId: 'u1', tokenVersion: 7, isAccountActive: true }];
     const sut = new AccessTokenStrategy(userSvc as any, 'test-secret');
 
     expect(await sut.validate(payload)).toEqual({
-      sub: 'u1', username: 'a@b', tokenVersion: 7, userPermissions: [], iat: 1, exp: 2,
+      sub: 'u1',
+      username: 'a@b',
+      tokenVersion: 7,
+      userPermissions: [],
+      iat: 1,
+      exp: 2,
     });
   });
 
   it('throws UnauthorizedException when tokenVersion is stale', async () => {
     const userSvc = new FakeUserService();
-    userSvc.rows = [{ userId: 'u1', tokenVersion: 8, isAccountActive: true } as User];
+    userSvc.rows = [{ userId: 'u1', tokenVersion: 8, isAccountActive: true }];
     const sut = new AccessTokenStrategy(userSvc as any, 'test-secret');
-    await expect(sut.validate(payload)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.validate(payload)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
   });
 
   it('throws UnauthorizedException when user is missing or inactive', async () => {
     const userSvc = new FakeUserService();
     userSvc.rows = [];
     const sut = new AccessTokenStrategy(userSvc as any, 'test-secret');
-    await expect(sut.validate(payload)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(sut.validate(payload)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
   });
 });

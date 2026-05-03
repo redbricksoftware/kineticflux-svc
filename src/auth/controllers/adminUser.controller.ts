@@ -32,26 +32,41 @@ export class AdminUserController {
   constructor(private readonly service: AdminUserService) {}
 
   @Get()
-  @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
+  @RequirePermissions([
+    PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.SUPER_ADMIN_SUPER_ADMIN,
+  ])
   list(): Promise<UserSummaryDTO[]> {
     return this.service.list();
   }
 
   @Get(':userId')
-  @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
+  @RequirePermissions([
+    PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.SUPER_ADMIN_SUPER_ADMIN,
+  ])
   get(@Param('userId', ParseUUIDPipe) userId: string): Promise<UserSummaryDTO> {
     return this.service.get(userId);
   }
 
   @Post()
-  @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
+  @RequirePermissions([
+    PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.SUPER_ADMIN_SUPER_ADMIN,
+  ])
   create(@Body() dto: CreateUserDTO): Promise<UserSummaryDTO> {
     return this.service.create(dto);
   }
 
   @Patch(':userId')
-  @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
-  update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO): Promise<UserSummaryDTO> {
+  @RequirePermissions([
+    PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.SUPER_ADMIN_SUPER_ADMIN,
+  ])
+  update(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: UpdateUserDTO,
+  ): Promise<UserSummaryDTO> {
     return this.service.update(userId, dto);
   }
 

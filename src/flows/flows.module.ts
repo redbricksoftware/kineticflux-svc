@@ -1,6 +1,10 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Flow, FlowSecretBinding, SecretRef } from '@integrationbuilder/shared-dto';
+import {
+  Flow,
+  FlowSecretBinding,
+  SecretRef,
+} from '@integrationbuilder/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { IBEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowController } from './controllers/flow.controller';

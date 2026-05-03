@@ -32,10 +32,23 @@ import {
 import { RolesAndPermissionService } from './services/rolesAndPermission.service';
 import { SessionCleanupCronService } from './services/sessionCleanup.cron.service';
 import { UserService } from './services/user.service';
-import { AccessTokenStrategy, ACCESS_TOKEN_SECRET_INJECT } from './strategies/accessToken.strategy';
-import { RefreshTokenStrategy, REFRESH_TOKEN_SECRET_INJECT } from './strategies/refreshToken.strategy';
+import {
+  AccessTokenStrategy,
+  ACCESS_TOKEN_SECRET_INJECT,
+} from './strategies/accessToken.strategy';
+import {
+  RefreshTokenStrategy,
+  REFRESH_TOKEN_SECRET_INJECT,
+} from './strategies/refreshToken.strategy';
 
-const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
+const ENTITIES = [
+  Permission,
+  RefreshTokenSession,
+  Role,
+  RoleMembership,
+  RolePermission,
+  User,
+];
 
 @Module({
   imports: [
@@ -99,6 +112,11 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
     RefreshTokenGuard,
     PermissionsRESTGuard,
   ],
-  controllers: [AuthController, AdminUserController, RoleController, PermissionController],
+  controllers: [
+    AuthController,
+    AdminUserController,
+    RoleController,
+    PermissionController,
+  ],
 })
 export class AuthModule {}

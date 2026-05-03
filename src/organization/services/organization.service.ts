@@ -1,4 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   CreateOrganizationDTO,
@@ -27,46 +31,66 @@ function deriveSlug(name: string): string {
 @Injectable()
 export class OrganizationService {
   constructor(
-    @InjectRepository(Organization) private readonly orgRepo: Repository<Organization>,
-    @InjectRepository(Organization, 'read') private readonly orgReadRepo: Repository<Organization>,
-    @InjectRepository(RoleMembership, 'read') private readonly membershipReadRepo: Repository<RoleMembership>,
+    @InjectRepository(Organization)
+    private readonly orgRepo: Repository<Organization>,
+    @InjectRepository(Organization, 'read')
+    private readonly orgReadRepo: Repository<Organization>,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
   async list(user: RequestUser): Promise<Organization[]> {
     const isPlatform = (user.userPermissions ?? []).some(
-      (e) => e.organizationId === null && e.permissions.some((p) => PLATFORM_VIEW_PERMS.has(p)),
+      (e) =>
+        e.organizationId === null &&
+        e.permissions.some((p) => PLATFORM_VIEW_PERMS.has(p)),
     );
     if (isPlatform) return this.orgReadRepo.find();
 
     const memberships = await this.membershipReadRepo.find({
       where: { userId: user.sub, isActive: true },
     });
-    const orgIds = Array.from(new Set(memberships
-      .map((m) => m.organizationId)
-      .filter((id): id is string => typeof id === 'string')));
+    const orgIds = Array.from(
+      new Set(
+        memberships
+          .map((m) => m.organizationId)
+          .filter((id): id is string => typeof id === 'string'),
+      ),
+    );
     if (orgIds.length === 0) return [];
     return this.orgReadRepo.find({ where: { organizationId: In(orgIds) } });
   }
 
   async get(organizationId: string): Promise<Organization> {
     const row = await this.orgReadRepo.findOne({ where: { organizationId } });
-    if (!row) throw new NotFoundException(`Organization not found: ${organizationId}`);
+    if (!row)
+      throw new NotFoundException(`Organization not found: ${organizationId}`);
     return row;
   }
 
   async create(dto: CreateOrganizationDTO): Promise<Organization> {
     const slug = dto.slug ?? deriveSlug(dto.name);
     const collision = await this.orgReadRepo.findOne({ where: { slug } });
-    if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
-    return this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true }));
+    if (collision)
+      throw new ConflictException(`Organization slug already taken: ${slug}`);
+    return this.orgRepo.save(
+      this.orgRepo.create({ name: dto.name, slug, isActive: true }),
+    );
   }
 
-  async update(organizationId: string, dto: UpdateOrganizationDTO): Promise<Organization> {
+  async update(
+    organizationId: string,
+    dto: UpdateOrganizationDTO,
+  ): Promise<Organization> {
     await this.get(organizationId);
     if (dto.slug) {
-      const collision = await this.orgReadRepo.findOne({ where: { slug: dto.slug } });
+      const collision = await this.orgReadRepo.findOne({
+        where: { slug: dto.slug },
+      });
       if (collision && collision.organizationId !== organizationId) {
-        throw new ConflictException(`Organization slug already taken: ${dto.slug}`);
+        throw new ConflictException(
+          `Organization slug already taken: ${dto.slug}`,
+        );
       }
     }
     const patch: { name?: string; slug?: string; isActive?: boolean } = {};

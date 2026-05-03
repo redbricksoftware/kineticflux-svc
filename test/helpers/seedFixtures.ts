@@ -28,35 +28,47 @@ export async function seedOrgAndFlow(
   const orgRepo: Repository<Organization> = ds.getRepository(Organization);
   const flowRepo: Repository<Flow> = ds.getRepository(Flow);
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const org = await orgRepo.save(orgRepo.create({
-    name: `e2e-org-${stamp}`,
-    slug: `e2e-${stamp}`,
-    isActive: true,
-    runsMaxConcurrent: 5,
-    runsPriorityTier: opts.tier ?? RunPriorityTierENUM.DEFAULT,
-  }));
-  const flow = await flowRepo.save(flowRepo.create({
-    organizationId: org.organizationId,
-    name: 'e2e-flow',
-    data: opts.flowGraph ?? {
-      nodes: [{ id: 'v1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    },
-    isActive: true,
-  }));
+  const org = await orgRepo.save(
+    orgRepo.create({
+      name: `e2e-org-${stamp}`,
+      slug: `e2e-${stamp}`,
+      isActive: true,
+      runsMaxConcurrent: 5,
+      runsPriorityTier: opts.tier ?? RunPriorityTierENUM.DEFAULT,
+    }),
+  );
+  const flow = await flowRepo.save(
+    flowRepo.create({
+      organizationId: org.organizationId,
+      name: 'e2e-flow',
+      data: opts.flowGraph ?? {
+        nodes: [{ id: 'v1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+      isActive: true,
+    }),
+  );
   return { org, flow };
 }
 
-export async function deleteSeededOrg(ds: DataSource, organizationId: string): Promise<void> {
+export async function deleteSeededOrg(
+  ds: DataSource,
+  organizationId: string,
+): Promise<void> {
   // Delete in FK order: FlowSecretBindings → FlowRun → Flow → SecretRefs →
   // RoleMembership (via test user) → Organization. RoleMembership and User
   // are deleted in authBootstrap's afterEach; here we own the rest.
   // Bindings cascade-delete with Flow but we issue an explicit DELETE first
   // for clarity in case the DB FK is ever loosened.
-  await ds.getRepository(FlowSecretBinding).createQueryBuilder()
+  await ds
+    .getRepository(FlowSecretBinding)
+    .createQueryBuilder()
     .delete()
-    .where(`flowId IN (SELECT "flowId" FROM "Flows" WHERE "organizationId" = :organizationId)`, { organizationId })
+    .where(
+      `flowId IN (SELECT "flowId" FROM "Flows" WHERE "organizationId" = :organizationId)`,
+      { organizationId },
+    )
     .execute();
   await ds.getRepository(FlowRun).delete({ organizationId });
   await ds.getRepository(Flow).delete({ organizationId });

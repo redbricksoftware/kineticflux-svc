@@ -24,8 +24,19 @@ const ENTITIES = [Flow, FlowRun, Organization];
       { name: 'runs-low' },
     ),
   ],
-  providers: [IBEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService],
-  exports: [RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService],
+  providers: [
+    IBEventEmitterV2,
+    RunsEnqueueService,
+    RunsRerunService,
+    RunsQueryService,
+    VertexRunService,
+  ],
+  exports: [
+    RunsEnqueueService,
+    RunsRerunService,
+    RunsQueryService,
+    VertexRunService,
+  ],
   controllers: [FlowExecutionController, RunsController],
 })
 export class RunsModule {}

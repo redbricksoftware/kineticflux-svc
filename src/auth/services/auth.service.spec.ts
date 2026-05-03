@@ -422,13 +422,21 @@ describe('AuthService.requestPasswordReset', () => {
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
-    const jwt = { signAsync: jest.fn(async () => 'tok') } as unknown as JwtService;
+    const jwt = {
+      signAsync: jest.fn(async () => 'tok'),
+    } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(
-      userSvc as any, userRepo, sessionRepo, jwt,
-      'access', 'refresh', '15m', '30d',
+      userSvc as any,
+      userRepo,
+      sessionRepo,
+      jwt,
+      'access',
+      'refresh',
+      '15m',
+      '30d',
       repoStub<RoleMembership>([]),
-      mailer as any,
+      mailer,
       'http://test.local',
     );
     return { sut, userSvc, userRepo, mailer };
@@ -457,8 +465,11 @@ describe('AuthService.requestPasswordReset', () => {
   it('happy path: hashes a UUID token, sets a 1h expiry, persists, and sends one email', async () => {
     const { sut, userSvc, userRepo, mailer } = build();
     userSvc.user = {
-      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
-      tokenVersion: 0, isAccountActive: true,
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      tokenVersion: 0,
+      isAccountActive: true,
     } as User;
 
     const before = Date.now();
@@ -488,8 +499,11 @@ describe('AuthService.requestPasswordReset', () => {
   it('supersedes any previous outstanding token via a single userRepo.update (no insert)', async () => {
     const { sut, userSvc, userRepo } = build();
     userSvc.user = {
-      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
-      tokenVersion: 0, isAccountActive: true,
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      tokenVersion: 0,
+      isAccountActive: true,
       passwordResetCodeHash: 'bc(old-uuid)',
       passwordResetCodeExpiresAt: new Date(Date.now() + 1000),
     } as User;
@@ -506,16 +520,21 @@ describe('AuthService.requestPasswordReset', () => {
   it('email body contains WEB_BASE_URL + ${userId}.${plaintext} link with a UUID-shaped token', async () => {
     const { sut, userSvc, mailer } = build();
     userSvc.user = {
-      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
-      tokenVersion: 0, isAccountActive: true,
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      tokenVersion: 0,
+      isAccountActive: true,
     } as User;
 
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
 
-    const [params] = (mailer.send as jest.Mock).mock.calls[0];
+    const [params] = mailer.send.mock.calls[0];
     expect(params.to).toBe('a@b');
     expect(params.subject).toContain('Reset');
-    expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
+    expect(params.body).toMatch(
+      /http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/,
+    );
     expect(params.body).toContain('expires in 1 hour');
   });
 });
@@ -524,7 +543,9 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation(
+      async (plain: string, hash: string) => hash === `bc(${plain})`,
+    );
     fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
   });
 
@@ -532,13 +553,21 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
-    const jwt = { signAsync: jest.fn(async () => 'tok') } as unknown as JwtService;
+    const jwt = {
+      signAsync: jest.fn(async () => 'tok'),
+    } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(
-      userSvc as any, userRepo, sessionRepo, jwt,
-      'access', 'refresh', '15m', '30d',
+      userSvc as any,
+      userRepo,
+      sessionRepo,
+      jwt,
+      'access',
+      'refresh',
+      '15m',
+      '30d',
       repoStub<RoleMembership>([]),
-      mailer as any,
+      mailer,
       'http://test.local',
     );
     return { sut, userSvc, userRepo, sessionRepo, mailer };
@@ -546,8 +575,11 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
 
   function activeUserWithLiveToken(): User {
     return {
-      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
-      tokenVersion: 0, isAccountActive: true,
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      tokenVersion: 0,
+      isAccountActive: true,
       passwordResetCodeHash: 'bc(real-uuid)',
       passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
     } as User;
@@ -555,42 +587,80 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
 
   it('rejects empty token', async () => {
     const { sut } = build();
-    await expect(sut.confirmPasswordReset({ token: '', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      sut.confirmPasswordReset({ token: '', newPassword: 'newpass12' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects token without a dot separator', async () => {
     const { sut } = build();
-    await expect(sut.confirmPasswordReset({ token: 'abcdef', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      sut.confirmPasswordReset({ token: 'abcdef', newPassword: 'newpass12' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects when the userId in the token does not resolve', async () => {
     const { sut, userSvc } = build();
     userSvc.user = null;
-    await expect(sut.confirmPasswordReset({ token: 'unknown.real-uuid', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      sut.confirmPasswordReset({
+        token: 'unknown.real-uuid',
+        newPassword: 'newpass12',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects when the user has no outstanding hash (never requested)', async () => {
     const { sut, userSvc } = build();
-    userSvc.user = { ...activeUserWithLiveToken(), passwordResetCodeHash: undefined } as User;
-    await expect(sut.confirmPasswordReset({ token: 'u1.real-uuid', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    userSvc.user = {
+      ...activeUserWithLiveToken(),
+      passwordResetCodeHash: undefined,
+    };
+    await expect(
+      sut.confirmPasswordReset({
+        token: 'u1.real-uuid',
+        newPassword: 'newpass12',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects when the user has no expiry recorded', async () => {
     const { sut, userSvc } = build();
-    userSvc.user = { ...activeUserWithLiveToken(), passwordResetCodeExpiresAt: undefined } as User;
-    await expect(sut.confirmPasswordReset({ token: 'u1.real-uuid', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    userSvc.user = {
+      ...activeUserWithLiveToken(),
+      passwordResetCodeExpiresAt: undefined,
+    };
+    await expect(
+      sut.confirmPasswordReset({
+        token: 'u1.real-uuid',
+        newPassword: 'newpass12',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects when the token has expired', async () => {
     const { sut, userSvc } = build();
-    userSvc.user = { ...activeUserWithLiveToken(), passwordResetCodeExpiresAt: new Date(Date.now() - 1000) } as User;
-    await expect(sut.confirmPasswordReset({ token: 'u1.real-uuid', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    userSvc.user = {
+      ...activeUserWithLiveToken(),
+      passwordResetCodeExpiresAt: new Date(Date.now() - 1000),
+    };
+    await expect(
+      sut.confirmPasswordReset({
+        token: 'u1.real-uuid',
+        newPassword: 'newpass12',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects when bcrypt compare fails (wrong token)', async () => {
     const { sut, userSvc } = build();
     userSvc.user = activeUserWithLiveToken();
-    await expect(sut.confirmPasswordReset({ token: 'u1.wrong-uuid', newPassword: 'newpass12' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      sut.confirmPasswordReset({
+        token: 'u1.wrong-uuid',
+        newPassword: 'newpass12',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });
 
@@ -598,7 +668,9 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation(
+      async (plain: string, hash: string) => hash === `bc(${plain})`,
+    );
     fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
   });
 
@@ -606,13 +678,21 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
-    const jwt = { signAsync: jest.fn(async () => 'tok') } as unknown as JwtService;
+    const jwt = {
+      signAsync: jest.fn(async () => 'tok'),
+    } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(
-      userSvc as any, userRepo, sessionRepo, jwt,
-      'access', 'refresh', '15m', '30d',
+      userSvc as any,
+      userRepo,
+      sessionRepo,
+      jwt,
+      'access',
+      'refresh',
+      '15m',
+      '30d',
       repoStub<RoleMembership>([]),
-      mailer as any,
+      mailer,
       'http://test.local',
     );
     return { sut, userSvc, userRepo, sessionRepo, mailer };
@@ -621,16 +701,25 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   it('writes the new password, bumps tokenVersion, clears reset cols, and deletes all sessions', async () => {
     const { sut, userSvc, userRepo, sessionRepo } = build();
     userSvc.user = {
-      userId: 'u1', emailOrUserName: 'a@b', name: 'A',
-      tokenVersion: 7, isAccountActive: true,
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      tokenVersion: 7,
+      isAccountActive: true,
       passwordResetCodeHash: 'bc(real-uuid)',
       passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
     } as User;
 
-    await sut.confirmPasswordReset({ token: 'u1.real-uuid', newPassword: 'brand-new-pass' });
+    await sut.confirmPasswordReset({
+      token: 'u1.real-uuid',
+      newPassword: 'brand-new-pass',
+    });
 
     // bcrypt.compare called once with the plaintext UUID and the stored hash
-    expect(fakeBcrypt.compare).toHaveBeenCalledWith('real-uuid', 'bc(real-uuid)');
+    expect(fakeBcrypt.compare).toHaveBeenCalledWith(
+      'real-uuid',
+      'bc(real-uuid)',
+    );
     // bcrypt.hash called once for the new password with the standard rounds
     expect(fakeBcrypt.hash).toHaveBeenCalledWith('brand-new-pass', 10);
 
@@ -645,7 +734,10 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
 
     // all refresh sessions for this user are deleted
     expect(sessionRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
-    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
+    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith(
+      '"userId" = :userId',
+      { userId: 'u1' },
+    );
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalledTimes(1);
   });
 });

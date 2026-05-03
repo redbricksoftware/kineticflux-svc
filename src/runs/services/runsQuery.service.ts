@@ -7,11 +7,14 @@ import { ListRunsQueryDTO } from '../dto/listRuns.dto';
 @Injectable()
 export class RunsQueryService {
   constructor(
-    @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
+    @InjectRepository(FlowRun, 'read')
+    private readonly runsReadRepo: Repository<FlowRun>,
   ) {}
 
   async get(organizationId: string, flowRunId: string): Promise<FlowRun> {
-    const row = await this.runsReadRepo.findOne({ where: { flowRunId, organizationId } });
+    const row = await this.runsReadRepo.findOne({
+      where: { flowRunId, organizationId },
+    });
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
     return row;
   }

@@ -1,35 +1,72 @@
-import { Permission, Role, RolePermission } from '@integrationbuilder/shared-dto';
+import {
+  Permission,
+  Role,
+  RolePermission,
+} from '@integrationbuilder/shared-dto';
 import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
 import { Repository } from 'typeorm';
 import { RbacSeedService } from './rbacSeed.service';
 
-function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
+function buildRepoMock<T extends object>(
+  initialRows: T[] = [],
+): Repository<T> & { rows: T[] } {
   const rows = [...initialRows];
   return {
     rows,
     findOne: jest.fn(async (opts: { where: Partial<T> }) => {
-      const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+      const matches = (
+        row: Record<string, unknown>,
+        where: Record<string, unknown>,
+      ): boolean =>
         Object.entries(where).every(([k, v]) => {
           const rv = row[k];
           if (v !== null && typeof v === 'object') {
             // Nested relation filter, e.g. { role: { roleId: ... } }.
-            return rv !== null && typeof rv === 'object' && matches(rv as Record<string, unknown>, v as Record<string, unknown>);
+            return (
+              rv !== null &&
+              typeof rv === 'object' &&
+              matches(
+                rv as Record<string, unknown>,
+                v as Record<string, unknown>,
+              )
+            );
           }
           return rv === v;
         });
-      return rows.find((r) => matches(r as Record<string, unknown>, opts.where as Record<string, unknown>)) ?? null;
+      return (
+        rows.find((r) =>
+          matches(
+            r as Record<string, unknown>,
+            opts.where as Record<string, unknown>,
+          ),
+        ) ?? null
+      );
     }),
     find: jest.fn(async () => [...rows]),
-    create: jest.fn((dto: Partial<T>) => ({ ...dto } as T)),
+    create: jest.fn((dto: Partial<T>) => ({ ...dto }) as T),
     save: jest.fn(async (dto: T) => {
       // Assign a fake id if missing.
       const out = { ...dto } as Record<string, unknown>;
-      if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
-      if (!out.permissionId && (dto as Record<string, unknown>).permissionENUM !== undefined) out.permissionId = `perm-${rows.length}`;
-      if (!out.rolePermissionId && (dto as Record<string, unknown>).role !== undefined) out.rolePermissionId = `rp-${rows.length}`;
+      if (
+        !out.roleId &&
+        (dto as Record<string, unknown>).roleENUM !== undefined
+      )
+        out.roleId = `role-${rows.length}`;
+      if (
+        !out.permissionId &&
+        (dto as Record<string, unknown>).permissionENUM !== undefined
+      )
+        out.permissionId = `perm-${rows.length}`;
+      if (
+        !out.rolePermissionId &&
+        (dto as Record<string, unknown>).role !== undefined
+      )
+        out.rolePermissionId = `rp-${rows.length}`;
       // Backfill scalar FKs the seeder reads.
-      if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
-      if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
+      if ((out.role as Role | undefined)?.roleId)
+        out.roleId = (out.role as Role).roleId;
+      if ((out.permission as Permission | undefined)?.permissionId)
+        out.permissionId = (out.permission as Permission).permissionId;
       rows.push(out as T);
       return out as T;
     }),

@@ -9,7 +9,9 @@ export class IBEventEmitterV2 {
 
   async sendMessage(eventName: string, payload: unknown): Promise<void> {
     if (!EVENT_NAME_REGEX.test(eventName)) {
-      throw new Error(`event name must match <feature>.<action>: got "${eventName}"`);
+      throw new Error(
+        `event name must match <feature>.<action>: got "${eventName}"`,
+      );
     }
     this.eventEmitter.emit(eventName, payload);
   }

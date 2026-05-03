@@ -1,4 +1,8 @@
-import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
 
 /**
  * Minimal Vault KV v2 client. Real configuration (auth method, retry policy,
@@ -11,11 +15,15 @@ export class VaultClient {
   private readonly token = process.env.VAULT_TOKEN;
 
   async write(path: string, value: string): Promise<void> {
-    if (!this.token) throw new InternalServerErrorException('VAULT_TOKEN not configured');
+    if (!this.token)
+      throw new InternalServerErrorException('VAULT_TOKEN not configured');
     const url = `${this.baseUrl}/v1/${path}`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'X-Vault-Token': this.token, 'Content-Type': 'application/json' },
+      headers: {
+        'X-Vault-Token': this.token,
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ data: { value } }),
     });
     if (!res.ok) {
@@ -26,7 +34,8 @@ export class VaultClient {
   }
 
   async read(path: string): Promise<string> {
-    if (!this.token) throw new InternalServerErrorException('VAULT_TOKEN not configured');
+    if (!this.token)
+      throw new InternalServerErrorException('VAULT_TOKEN not configured');
     const url = `${this.baseUrl}/v1/${path}`;
     const res = await fetch(url, { headers: { 'X-Vault-Token': this.token } });
     if (!res.ok) {
@@ -50,6 +59,9 @@ export class VaultClient {
   async delete(path: string): Promise<void> {
     if (!this.token) return;
     const url = `${this.baseUrl}/v1/${path}`;
-    await fetch(url, { method: 'DELETE', headers: { 'X-Vault-Token': this.token } });
+    await fetch(url, {
+      method: 'DELETE',
+      headers: { 'X-Vault-Token': this.token },
+    });
   }
 }

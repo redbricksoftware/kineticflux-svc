@@ -6,23 +6,35 @@ import { SuperAdminSeedService } from './superAdminSeed.service';
 
 function matches(rowVal: any, whereVal: any): boolean {
   if (whereVal && typeof whereVal === 'object' && '_type' in whereVal) {
-    if (whereVal._type === 'isNull') return rowVal === null || rowVal === undefined;
+    if (whereVal._type === 'isNull')
+      return rowVal === null || rowVal === undefined;
   }
   return rowVal === whereVal;
 }
 
 function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
   const out: any = { rows };
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) =>
-    Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
+  out.findOne = jest.fn(
+    async (opts: any) =>
+      rows.find((r: any) =>
+        Object.entries(opts.where).every(([k, v]) => matches(r[k], v)),
+      ) ?? null,
+  );
   out.find = jest.fn(async () => rows);
-  out.save = jest.fn(async (e: any) => { rows.push(e); return e; });
+  out.save = jest.fn(async (e: any) => {
+    rows.push(e);
+    return e;
+  });
   out.create = jest.fn((d: any) => ({ ...d }));
   out.update = jest.fn(async () => ({ affected: 1 }));
   return out;
 }
 
-const SUPER_ROLE: Role = { roleId: 'r-super', roleENUM: RoleENUM.SUPER_ADMIN, name: 'Super Admin' } as Role;
+const SUPER_ROLE: Role = {
+  roleId: 'r-super',
+  roleENUM: RoleENUM.SUPER_ADMIN,
+  name: 'Super Admin',
+} as Role;
 
 describe('SuperAdminSeedService', () => {
   beforeEach(() => {
@@ -47,11 +59,17 @@ describe('SuperAdminSeedService', () => {
   it('skips when an active super-admin already exists', async () => {
     process.env.SUPER_ADMIN_EMAIL = 'admin@x';
     process.env.SUPER_ADMIN_PASSWORD_HASH = '$2b$10$hash';
-    const u: User = { userId: 'u-existing', emailOrUserName: 'existing@x' } as User;
+    const u: User = {
+      userId: 'u-existing',
+      emailOrUserName: 'existing@x',
+    } as User;
     const m: RoleMembership = {
-      roleMembershipId: 'rm-existing', userId: 'u-existing', roleId: 'r-super',
-      organizationId: undefined, isActive: true,
-    } as unknown as RoleMembership;
+      roleMembershipId: 'rm-existing',
+      userId: 'u-existing',
+      roleId: 'r-super',
+      organizationId: undefined,
+      isActive: true,
+    };
     const userRepo = repoStub<User>([u]);
     const roleRepo = repoStub<Role>([SUPER_ROLE]);
     const membershipRepo = repoStub<RoleMembership>([m]);

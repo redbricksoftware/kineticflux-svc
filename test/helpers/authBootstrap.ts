@@ -29,7 +29,10 @@ export async function bootstrapTestUser(
   ds: DataSource,
   organizationId: string,
   jwt: JwtService,
-  perms: PermissionENUM[] = [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ],
+  perms: PermissionENUM[] = [
+    PermissionENUM.FLOW_EXECUTE,
+    PermissionENUM.FLOW_READ,
+  ],
 ): Promise<BootstrappedUser> {
   const userRepo = ds.getRepository(User);
   const roleRepo = ds.getRepository(Role);
@@ -38,22 +41,28 @@ export async function bootstrapTestUser(
   const memRepo = ds.getRepository(RoleMembership);
 
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const user = await userRepo.save(userRepo.create({
-    emailOrUserName: `e2e-user-${stamp}@e2e.test`,
-    name: `e2e-user-${stamp}`,
-    isAccountActive: true,
-    tokenVersion: 1,
-  }));
+  const user = await userRepo.save(
+    userRepo.create({
+      emailOrUserName: `e2e-user-${stamp}@e2e.test`,
+      name: `e2e-user-${stamp}`,
+      isAccountActive: true,
+      tokenVersion: 1,
+    }),
+  );
 
   // Operator role grants FLOW_EXECUTE + FLOW_READ. RBAC seeder runs
   // OnApplicationBootstrap so the role exists by the time AppModule is up.
-  const operator = await roleRepo.findOneOrFail({ where: { roleENUM: RoleENUM.OPERATOR } });
-  const membership = await memRepo.save(memRepo.create({
-    userId: user.userId,
-    organizationId,
-    roleId: operator.roleId,
-    isActive: true,
-  }));
+  const operator = await roleRepo.findOneOrFail({
+    where: { roleENUM: RoleENUM.OPERATOR },
+  });
+  const membership = await memRepo.save(
+    memRepo.create({
+      userId: user.userId,
+      organizationId,
+      roleId: operator.roleId,
+      isActive: true,
+    }),
+  );
 
   // Resolve permission rows for the JWT payload. Intersect requested perms
   // with what the Operator role actually grants.
@@ -64,7 +73,9 @@ export async function bootstrapTestUser(
     relations: ['permission'],
   });
   const grantedPermIds = new Set(
-    grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id),
+    grantedRolePerms
+      .map((rp) => rp.permission?.permissionId)
+      .filter((id): id is string => !!id),
   );
   const granted = perms.filter((p) => {
     const row = permByEnum.get(p);
@@ -80,13 +91,21 @@ export async function bootstrapTestUser(
       tokenVersion: user.tokenVersion,
       userPermissions: [{ organizationId, permissions: granted }],
     },
-    { secret: process.env.ACCESS_TOKEN_SECRET ?? 'e2e-access-secret', expiresIn: '15m' },
+    {
+      secret: process.env.ACCESS_TOKEN_SECRET ?? 'e2e-access-secret',
+      expiresIn: '15m',
+    },
   );
 
   return { user, roleMembershipId: membership.roleMembershipId, accessToken };
 }
 
-export async function deleteBootstrappedUser(ds: DataSource, b: BootstrappedUser): Promise<void> {
-  await ds.getRepository(RoleMembership).delete({ roleMembershipId: b.roleMembershipId });
+export async function deleteBootstrappedUser(
+  ds: DataSource,
+  b: BootstrappedUser,
+): Promise<void> {
+  await ds
+    .getRepository(RoleMembership)
+    .delete({ roleMembershipId: b.roleMembershipId });
   await ds.getRepository(User).delete({ userId: b.user.userId });
 }

@@ -1,6 +1,11 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Flow, FlowSecretBinding, SecretRef, SecretKindENUM } from '@integrationbuilder/shared-dto';
+import {
+  Flow,
+  FlowSecretBinding,
+  SecretRef,
+  SecretKindENUM,
+} from '@integrationbuilder/shared-dto';
 import { DataSource } from 'typeorm';
 import * as request from 'supertest';
 import * as jwt from 'jsonwebtoken';
@@ -15,7 +20,11 @@ const JWT_SECRET = process.env.ACCESS_TOKEN_SECRET ?? 'dev-access-secret';
  * The access strategy validates user exists + tokenVersion matches, so we seed
  * a lightweight user row and use tokenVersion=1 in both.
  */
-function makeToken(orgId: string, permissions: string[], userId: string): string {
+function makeToken(
+  orgId: string,
+  permissions: string[],
+  userId: string,
+): string {
   return jwt.sign(
     {
       sub: userId,
@@ -42,7 +51,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   const TOKEN_FLOW_READ = makeToken(ORG, ['FLOW_READ'], USER_READ_ID);
 
   beforeAll(async () => {
-    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const module = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
     app = module.createNestApplication();
     await app.init();
     ds = module.get(DataSource);
@@ -99,8 +110,13 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     await ds.getRepository(FlowSecretBinding).delete({ flowId });
     await ds.getRepository(Flow).delete({ flowId });
     await ds.getRepository(SecretRef).delete({ secretRefId });
-    await ds.getRepository(SecretRef).delete({ secretRefId: crossOrgSecretRefId });
-    await ds.query(`DELETE FROM "Users" WHERE "userId" IN ($1, $2)`, [USER_EDIT_ID, USER_READ_ID]);
+    await ds
+      .getRepository(SecretRef)
+      .delete({ secretRefId: crossOrgSecretRefId });
+    await ds.query(`DELETE FROM "Users" WHERE "userId" IN ($1, $2)`, [
+      USER_EDIT_ID,
+      USER_READ_ID,
+    ]);
     await app.close();
   });
 
@@ -123,9 +139,15 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         },
       });
     expect(res.status).toBe(200);
-    const bindings = await ds.getRepository(FlowSecretBinding).find({ where: { flowId } });
+    const bindings = await ds
+      .getRepository(FlowSecretBinding)
+      .find({ where: { flowId } });
     expect(bindings).toHaveLength(1);
-    expect(bindings[0]).toMatchObject({ nodeId: 'n1', secretRefId, fieldPath: 'data.apiKey' });
+    expect(bindings[0]).toMatchObject({
+      nodeId: 'n1',
+      secretRefId,
+      fieldPath: 'data.apiKey',
+    });
   });
 
   it('rejects cross-org secret ref with 422 SECRET_REF_WRONG_ORG', async () => {
@@ -141,7 +163,10 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       });
     expect(res.status).toBe(422);
     expect(res.body.errors).toContainEqual(
-      expect.objectContaining({ code: 'SECRET_REF_WRONG_ORG', secretRefId: crossOrgSecretRefId }),
+      expect.objectContaining({
+        code: 'SECRET_REF_WRONG_ORG',
+        secretRefId: crossOrgSecretRefId,
+      }),
     );
   });
 
@@ -160,7 +185,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         },
       });
     expect(res.status).toBe(422);
-    expect(res.body.errors).toContainEqual(expect.objectContaining({ code: 'CYCLE_DETECTED' }));
+    expect(res.body.errors).toContainEqual(
+      expect.objectContaining({ code: 'CYCLE_DETECTED' }),
+    );
   });
 
   it('rejects oversized graph with 413', async () => {
@@ -168,18 +195,24 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     const res = await request(app.getHttpServer())
       .patch(`/organizations/${ORG}/flows/${flowId}`)
       .set('Authorization', `Bearer ${TOKEN_FLOW_EDIT}`)
-      .send({ data: { nodes: tooMany, edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
+      .send({
+        data: { nodes: tooMany, edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      });
     expect(res.status).toBe(413);
   });
 
   it('rename-only patch skips validator and bindings', async () => {
-    const before = await ds.getRepository(FlowSecretBinding).find({ where: { flowId } });
+    const before = await ds
+      .getRepository(FlowSecretBinding)
+      .find({ where: { flowId } });
     const res = await request(app.getHttpServer())
       .patch(`/organizations/${ORG}/flows/${flowId}`)
       .set('Authorization', `Bearer ${TOKEN_FLOW_EDIT}`)
       .send({ name: 'Renamed' });
     expect(res.status).toBe(200);
-    const after = await ds.getRepository(FlowSecretBinding).find({ where: { flowId } });
+    const after = await ds
+      .getRepository(FlowSecretBinding)
+      .find({ where: { flowId } });
     expect(after.map((b) => b.flowSecretBindingId).sort()).toEqual(
       before.map((b) => b.flowSecretBindingId).sort(),
     );
@@ -196,12 +229,21 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   // Task 20: rollback test
   it('rollback — if binding insert fails, Flow.data is unchanged', async () => {
     // Seed the flow with a clean empty graph first
-    await ds.getRepository(Flow).update({ flowId }, {
-      data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as any,
-    });
+    await ds.getRepository(Flow).update(
+      { flowId },
+      {
+        data: {
+          nodes: [],
+          edges: [],
+          viewport: { x: 0, y: 0, zoom: 1 },
+        },
+      },
+    );
     await ds.getRepository(FlowSecretBinding).delete({ flowId });
 
-    const before = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
+    const before = await ds
+      .getRepository(Flow)
+      .findOneOrFail({ where: { flowId } });
 
     // Use a DB trigger to force insert failure
     await ds.query(`
@@ -228,12 +270,16 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
 
       expect(res.status).toBeGreaterThanOrEqual(500);
 
-      const after = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
+      const after = await ds
+        .getRepository(Flow)
+        .findOneOrFail({ where: { flowId } });
       expect(after.data).toEqual(before.data); // data did not change
     } finally {
       // Tear down the trigger in finally block so subsequent tests aren't affected
       // even if the request or assertions fail
-      await ds.query(`DROP TRIGGER IF EXISTS tmp_fail_binding ON "FlowSecretBindings"`);
+      await ds.query(
+        `DROP TRIGGER IF EXISTS tmp_fail_binding ON "FlowSecretBindings"`,
+      );
       await ds.query(`DROP FUNCTION IF EXISTS _test_fail_binding_insert()`);
     }
   });

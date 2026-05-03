@@ -8,7 +8,10 @@ import { resolve } from 'path';
 import { AppModule } from '../../src/app.module';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import {
+  bootstrapTestUser,
+  deleteBootstrappedUser,
+} from '../helpers/authBootstrap';
 
 describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
   let app: INestApplication;
@@ -17,9 +20,13 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
   let jwt: JwtService;
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({ transform: true, whitelist: true }),
+    );
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
@@ -53,8 +60,12 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
       const repo = ds.getRepository(FlowRun);
       const start = Date.now();
       let final = await repo.findOneOrFail({ where: { flowRunId } });
-      while (final.status !== RunStatusENUM.SUCCEEDED && final.status !== RunStatusENUM.FAILED) {
-        if (Date.now() - start > 60_000) throw new Error(`stuck at ${final.status}`);
+      while (
+        final.status !== RunStatusENUM.SUCCEEDED &&
+        final.status !== RunStatusENUM.FAILED
+      ) {
+        if (Date.now() - start > 60_000)
+          throw new Error(`stuck at ${final.status}`);
         await new Promise((r) => setTimeout(r, 250));
         final = await repo.findOneOrFail({ where: { flowRunId } });
       }
@@ -70,7 +81,12 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
 
   it('rejects POST /run without FLOW_EXECUTE permission with 403', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []); // no perms
+    const bootstrapped = await bootstrapTestUser(
+      ds,
+      org.organizationId,
+      jwt,
+      [],
+    ); // no perms
 
     try {
       await request(app.getHttpServer())

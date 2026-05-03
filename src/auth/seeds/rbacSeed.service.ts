@@ -1,36 +1,127 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Permission, Role, RolePermission } from '@integrationbuilder/shared-dto';
+import {
+  Permission,
+  Role,
+  RolePermission,
+} from '@integrationbuilder/shared-dto';
 import { PermissionENUM, RoleENUM } from '@integrationbuilder/shared-dto';
 import { Repository } from 'typeorm';
 
-const ROLE_DEFS: Array<{ roleENUM: RoleENUM; name: string; description: string }> = [
-  { roleENUM: RoleENUM.VIEWER, name: 'Viewer', description: 'Read-only access to flows.' },
-  { roleENUM: RoleENUM.MEMBER, name: 'Member', description: 'Can read and edit flows.' },
-  { roleENUM: RoleENUM.OPERATOR, name: 'Operator', description: 'Can read and execute flows.' },
-  { roleENUM: RoleENUM.ADMIN, name: 'Admin', description: 'Full operational control of an organization.' },
-  { roleENUM: RoleENUM.OWNER, name: 'Owner', description: 'Owns the organization; can delete it.' },
-  { roleENUM: RoleENUM.PLATFORM_ADMIN, name: 'Platform Admin', description: 'Cross-organization platform administrator.' },
-  { roleENUM: RoleENUM.SUPER_ADMIN, name: 'Super Admin', description: 'Bypass-all platform super administrator.' },
+const ROLE_DEFS: Array<{
+  roleENUM: RoleENUM;
+  name: string;
+  description: string;
+}> = [
+  {
+    roleENUM: RoleENUM.VIEWER,
+    name: 'Viewer',
+    description: 'Read-only access to flows.',
+  },
+  {
+    roleENUM: RoleENUM.MEMBER,
+    name: 'Member',
+    description: 'Can read and edit flows.',
+  },
+  {
+    roleENUM: RoleENUM.OPERATOR,
+    name: 'Operator',
+    description: 'Can read and execute flows.',
+  },
+  {
+    roleENUM: RoleENUM.ADMIN,
+    name: 'Admin',
+    description: 'Full operational control of an organization.',
+  },
+  {
+    roleENUM: RoleENUM.OWNER,
+    name: 'Owner',
+    description: 'Owns the organization; can delete it.',
+  },
+  {
+    roleENUM: RoleENUM.PLATFORM_ADMIN,
+    name: 'Platform Admin',
+    description: 'Cross-organization platform administrator.',
+  },
+  {
+    roleENUM: RoleENUM.SUPER_ADMIN,
+    name: 'Super Admin',
+    description: 'Bypass-all platform super administrator.',
+  },
 ];
 
-const PERMISSION_DEFS: Array<{ permissionENUM: PermissionENUM; name: string; description: string }> = [
-  { permissionENUM: PermissionENUM.SUPER_ADMIN_SUPER_ADMIN, name: 'Super Admin', description: 'Bypass-all permission.' },
-  { permissionENUM: PermissionENUM.PLATFORM_ADMIN, name: 'Platform Admin', description: 'Cross-org platform admin actions.' },
-  { permissionENUM: PermissionENUM.ORGANIZATION_READ, name: 'Read Organization', description: 'View an organization.' },
-  { permissionENUM: PermissionENUM.ORGANIZATION_UPDATE, name: 'Update Organization', description: 'Edit organization settings.' },
-  { permissionENUM: PermissionENUM.ORGANIZATION_DELETE, name: 'Delete Organization', description: 'Delete the organization.' },
-  { permissionENUM: PermissionENUM.FLOW_READ, name: 'Read Flow', description: 'View flows.' },
-  { permissionENUM: PermissionENUM.FLOW_EDIT, name: 'Edit Flow', description: 'Create, modify, delete flows.' },
-  { permissionENUM: PermissionENUM.FLOW_EXECUTE, name: 'Execute Flow', description: 'Run flows.' },
-  { permissionENUM: PermissionENUM.MEMBERSHIP_MANAGE, name: 'Manage Memberships', description: 'Invite, remove, change roles.' },
-  { permissionENUM: PermissionENUM.SECRET_MANAGE, name: 'Manage Secrets', description: 'Create, update, delete secrets.' },
+const PERMISSION_DEFS: Array<{
+  permissionENUM: PermissionENUM;
+  name: string;
+  description: string;
+}> = [
+  {
+    permissionENUM: PermissionENUM.SUPER_ADMIN_SUPER_ADMIN,
+    name: 'Super Admin',
+    description: 'Bypass-all permission.',
+  },
+  {
+    permissionENUM: PermissionENUM.PLATFORM_ADMIN,
+    name: 'Platform Admin',
+    description: 'Cross-org platform admin actions.',
+  },
+  {
+    permissionENUM: PermissionENUM.ORGANIZATION_READ,
+    name: 'Read Organization',
+    description: 'View an organization.',
+  },
+  {
+    permissionENUM: PermissionENUM.ORGANIZATION_UPDATE,
+    name: 'Update Organization',
+    description: 'Edit organization settings.',
+  },
+  {
+    permissionENUM: PermissionENUM.ORGANIZATION_DELETE,
+    name: 'Delete Organization',
+    description: 'Delete the organization.',
+  },
+  {
+    permissionENUM: PermissionENUM.FLOW_READ,
+    name: 'Read Flow',
+    description: 'View flows.',
+  },
+  {
+    permissionENUM: PermissionENUM.FLOW_EDIT,
+    name: 'Edit Flow',
+    description: 'Create, modify, delete flows.',
+  },
+  {
+    permissionENUM: PermissionENUM.FLOW_EXECUTE,
+    name: 'Execute Flow',
+    description: 'Run flows.',
+  },
+  {
+    permissionENUM: PermissionENUM.MEMBERSHIP_MANAGE,
+    name: 'Manage Memberships',
+    description: 'Invite, remove, change roles.',
+  },
+  {
+    permissionENUM: PermissionENUM.SECRET_MANAGE,
+    name: 'Manage Secrets',
+    description: 'Create, update, delete secrets.',
+  },
 ];
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
-  [RoleENUM.VIEWER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ],
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
+  [RoleENUM.VIEWER]: [
+    PermissionENUM.ORGANIZATION_READ,
+    PermissionENUM.FLOW_READ,
+  ],
+  [RoleENUM.MEMBER]: [
+    PermissionENUM.ORGANIZATION_READ,
+    PermissionENUM.FLOW_READ,
+    PermissionENUM.FLOW_EDIT,
+  ],
+  [RoleENUM.OPERATOR]: [
+    PermissionENUM.ORGANIZATION_READ,
+    PermissionENUM.FLOW_READ,
+    PermissionENUM.FLOW_EXECUTE,
+  ],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -70,8 +161,10 @@ export class RbacSeedService implements OnApplicationBootstrap {
 
   constructor(
     @InjectRepository(Role) private readonly roleRepo: Repository<Role>,
-    @InjectRepository(Permission) private readonly permissionRepo: Repository<Permission>,
-    @InjectRepository(RolePermission) private readonly rolePermissionRepo: Repository<RolePermission>,
+    @InjectRepository(Permission)
+    private readonly permissionRepo: Repository<Permission>,
+    @InjectRepository(RolePermission)
+    private readonly rolePermissionRepo: Repository<RolePermission>,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -83,7 +176,9 @@ export class RbacSeedService implements OnApplicationBootstrap {
 
   private async seedPermissions(): Promise<void> {
     for (const def of PERMISSION_DEFS) {
-      const existing = await this.permissionRepo.findOne({ where: { permissionENUM: def.permissionENUM } });
+      const existing = await this.permissionRepo.findOne({
+        where: { permissionENUM: def.permissionENUM },
+      });
       if (!existing) {
         await this.permissionRepo.save(this.permissionRepo.create(def));
       }
@@ -92,7 +187,9 @@ export class RbacSeedService implements OnApplicationBootstrap {
 
   private async seedRoles(): Promise<void> {
     for (const def of ROLE_DEFS) {
-      const existing = await this.roleRepo.findOne({ where: { roleENUM: def.roleENUM } });
+      const existing = await this.roleRepo.findOne({
+        where: { roleENUM: def.roleENUM },
+      });
       if (!existing) {
         await this.roleRepo.save(this.roleRepo.create(def));
       }
@@ -102,7 +199,9 @@ export class RbacSeedService implements OnApplicationBootstrap {
   private async seedGrants(): Promise<void> {
     const allRoles = await this.roleRepo.find();
     const allPermissions = await this.permissionRepo.find();
-    const permByEnum = new Map(allPermissions.map((p) => [p.permissionENUM, p]));
+    const permByEnum = new Map(
+      allPermissions.map((p) => [p.permissionENUM, p]),
+    );
 
     for (const role of allRoles) {
       if (role.roleENUM === null) continue; // skip future custom roles
@@ -114,10 +213,15 @@ export class RbacSeedService implements OnApplicationBootstrap {
         if (!perm) continue;
 
         const existing = await this.rolePermissionRepo.findOne({
-          where: { role: { roleId: role.roleId }, permission: { permissionId: perm.permissionId } },
+          where: {
+            role: { roleId: role.roleId },
+            permission: { permissionId: perm.permissionId },
+          },
         });
         if (!existing) {
-          await this.rolePermissionRepo.save(this.rolePermissionRepo.create({ role, permission: perm }));
+          await this.rolePermissionRepo.save(
+            this.rolePermissionRepo.create({ role, permission: perm }),
+          );
         }
       }
     }

@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   BulkSetRolePermissionsDTO,
@@ -15,9 +20,12 @@ import { DataSource, In, Repository } from 'typeorm';
 export class RolesAndPermissionService {
   constructor(
     @InjectRepository(Role) private readonly roleRepo: Repository<Role>,
-    @InjectRepository(Role, 'read') private readonly roleReadRepo: Repository<Role>,
-    @InjectRepository(Permission, 'read') private readonly permissionReadRepo: Repository<Permission>,
-    @InjectRepository(RoleMembership, 'read') private readonly roleMembershipReadRepo: Repository<RoleMembership>,
+    @InjectRepository(Role, 'read')
+    private readonly roleReadRepo: Repository<Role>,
+    @InjectRepository(Permission, 'read')
+    private readonly permissionReadRepo: Repository<Permission>,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly roleMembershipReadRepo: Repository<RoleMembership>,
     @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
@@ -36,8 +44,11 @@ export class RolesAndPermissionService {
   }
 
   async getPermission(permissionId: string): Promise<Permission> {
-    const row = await this.permissionReadRepo.findOne({ where: { permissionId } });
-    if (!row) throw new NotFoundException(`Permission not found: ${permissionId}`);
+    const row = await this.permissionReadRepo.findOne({
+      where: { permissionId },
+    });
+    if (!row)
+      throw new NotFoundException(`Permission not found: ${permissionId}`);
     return row;
   }
 
@@ -83,12 +94,17 @@ export class RolesAndPermissionService {
       where: { roleId, isActive: true },
     });
     if (activeCount > 0) {
-      throw new ConflictException(`Cannot delete role with ${activeCount} active membership(s)`);
+      throw new ConflictException(
+        `Cannot delete role with ${activeCount} active membership(s)`,
+      );
     }
     await this.roleRepo.softDelete({ roleId });
   }
 
-  async setRolePermissions(roleId: string, dto: BulkSetRolePermissionsDTO): Promise<Role> {
+  async setRolePermissions(
+    roleId: string,
+    dto: BulkSetRolePermissionsDTO,
+  ): Promise<Role> {
     const existing = await this.getRole(roleId);
     if (existing.roleENUM !== null) {
       throw new ConflictException('Cannot modify permissions of built-in role');
@@ -97,11 +113,15 @@ export class RolesAndPermissionService {
     const ids = Array.from(new Set(dto.permissionIds ?? []));
 
     if (ids.length > 0) {
-      const found = await this.permissionReadRepo.find({ where: { permissionId: In(ids) } });
+      const found = await this.permissionReadRepo.find({
+        where: { permissionId: In(ids) },
+      });
       if (found.length !== ids.length) {
         const known = new Set(found.map((p) => p.permissionId));
         const unknown = ids.filter((id) => !known.has(id));
-        throw new BadRequestException(`Unknown permissionId(s): ${unknown.join(', ')}`);
+        throw new BadRequestException(
+          `Unknown permissionId(s): ${unknown.join(', ')}`,
+        );
       }
     }
 

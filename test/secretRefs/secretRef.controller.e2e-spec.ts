@@ -16,7 +16,11 @@ const ORG = '11111111-1111-1111-1111-111111111111';
 const JWT_SECRET = process.env.ACCESS_TOKEN_SECRET ?? 'dev-access-secret';
 const USER_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 
-function makeToken(orgId: string, permissions: string[], userId: string): string {
+function makeToken(
+  orgId: string,
+  permissions: string[],
+  userId: string,
+): string {
   return jwt.sign(
     {
       sub: userId,
@@ -87,7 +91,11 @@ describe('SecretRef CRUD (e2e)', () => {
     const res = await request(app.getHttpServer())
       .post(`/organizations/${ORG}/secret-refs`)
       .set('Authorization', `Bearer ${TOKEN_EDIT}`)
-      .send({ name: 'test-1', kind: SecretKindENUM.API_KEY, value: 'plaintext' });
+      .send({
+        name: 'test-1',
+        kind: SecretKindENUM.API_KEY,
+        value: 'plaintext',
+      });
     expect(res.status).toBe(201);
     expect(res.body.secretRefId).toMatch(/^[0-9a-f-]{36}$/);
     expect(res.body).not.toHaveProperty('value');
@@ -99,13 +107,17 @@ describe('SecretRef CRUD (e2e)', () => {
 
   it('POST — Vault failure leaves no DB row', async () => {
     vaultWriteMock.mockRejectedValueOnce(new Error('vault down'));
-    const before = await ds.getRepository(SecretRef).count({ where: { organizationId: ORG } });
+    const before = await ds
+      .getRepository(SecretRef)
+      .count({ where: { organizationId: ORG } });
     const res = await request(app.getHttpServer())
       .post(`/organizations/${ORG}/secret-refs`)
       .set('Authorization', `Bearer ${TOKEN_EDIT}`)
       .send({ name: 'bad', kind: SecretKindENUM.API_KEY, value: 'x' });
     expect(res.status).toBeGreaterThanOrEqual(500);
-    const after = await ds.getRepository(SecretRef).count({ where: { organizationId: ORG } });
+    const after = await ds
+      .getRepository(SecretRef)
+      .count({ where: { organizationId: ORG } });
     expect(after).toBe(before);
   });
 
@@ -121,7 +133,9 @@ describe('SecretRef CRUD (e2e)', () => {
       .get(`/organizations/${ORG}/secret-refs`)
       .set('Authorization', `Bearer ${TOKEN_EDIT}`);
     expect(res.status).toBe(200);
-    expect(res.body.find((x: { name: string }) => x.name === 'inactive-ref')).toBeUndefined();
+    expect(
+      res.body.find((x: { name: string }) => x.name === 'inactive-ref'),
+    ).toBeUndefined();
     await ds.getRepository(SecretRef).delete({ secretRefId: r.secretRefId });
   });
 
@@ -140,7 +154,9 @@ describe('SecretRef CRUD (e2e)', () => {
     expect(res1.status).toBe(200);
     expect(res1.body.hardDeleted).toBe(true);
     expect(
-      await ds.getRepository(SecretRef).findOne({ where: { secretRefId: refUnused.secretRefId } }),
+      await ds
+        .getRepository(SecretRef)
+        .findOne({ where: { secretRefId: refUnused.secretRefId } }),
     ).toBeNull();
 
     // Create a SecretRef bound by a Flow → soft delete only

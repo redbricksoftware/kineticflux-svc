@@ -35,8 +35,10 @@ const JOB_OPTS = {
 export class RunsEnqueueService {
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
-    @InjectRepository(Organization, 'read') private readonly orgReadRepo: Repository<Organization>,
-    @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
+    @InjectRepository(Organization, 'read')
+    private readonly orgReadRepo: Repository<Organization>,
+    @InjectRepository(Flow, 'read')
+    private readonly flowReadRepo: Repository<Flow>,
     @InjectQueue('runs-default') private readonly defaultQueue: Queue,
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
@@ -44,8 +46,13 @@ export class RunsEnqueueService {
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
-    const org = await this.orgReadRepo.findOne({ where: { organizationId: input.organizationId } });
-    if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    const org = await this.orgReadRepo.findOne({
+      where: { organizationId: input.organizationId },
+    });
+    if (!org)
+      throw new NotFoundException(
+        `Organization not found: ${input.organizationId}`,
+      );
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },

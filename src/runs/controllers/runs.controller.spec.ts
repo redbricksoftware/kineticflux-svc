@@ -23,27 +23,37 @@ describe('RunsController', () => {
         { provide: RunsQueryService, useValue: query },
       ],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = moduleRef.get(RunsController);
   });
 
   it('POST /:flowRunId/rerun delegates to RunsRerunService with actorUserId from token', async () => {
-    rerun.rerun.mockResolvedValueOnce({ flowRunId: 'fr-new' } as FlowRun);
+    rerun.rerun.mockResolvedValueOnce({ flowRunId: 'fr-new' });
     const out = await controller.rerunRun(
       'org-1',
       'fr-orig',
       { inputs: { o: 1 } },
       { sub: 'user-1' } as never,
     );
-    expect(rerun.rerun).toHaveBeenCalledWith('org-1', 'fr-orig', { inputs: { o: 1 } }, 'user-1');
+    expect(rerun.rerun).toHaveBeenCalledWith(
+      'org-1',
+      'fr-orig',
+      { inputs: { o: 1 } },
+      'user-1',
+    );
     expect(out).toEqual({ flowRunId: 'fr-new' });
   });
 
   it('GET /:flowRunId delegates to RunsQueryService.get', async () => {
-    const row = { flowRunId: 'fr-1', status: RunStatusENUM.SUCCEEDED } as FlowRun;
+    const row = {
+      flowRunId: 'fr-1',
+      status: RunStatusENUM.SUCCEEDED,
+    } as FlowRun;
     query.get.mockResolvedValueOnce(row);
     const out = await controller.get('org-1', 'fr-1');
     expect(query.get).toHaveBeenCalledWith('org-1', 'fr-1');
@@ -52,7 +62,11 @@ describe('RunsController', () => {
 
   it('GET / delegates to RunsQueryService.list with the parsed query', async () => {
     query.list.mockResolvedValueOnce([]);
-    await controller.list('org-1', { flowId: 'flow-1', status: RunStatusENUM.FAILED, exhausted: true });
+    await controller.list('org-1', {
+      flowId: 'flow-1',
+      status: RunStatusENUM.FAILED,
+      exhausted: true,
+    });
     expect(query.list).toHaveBeenCalledWith('org-1', {
       flowId: 'flow-1',
       status: RunStatusENUM.FAILED,

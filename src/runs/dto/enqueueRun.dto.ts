@@ -3,7 +3,10 @@ import { IsEnum, IsInt, IsObject, IsOptional, Min } from 'class-validator';
 import { RunTriggerENUM } from '@integrationbuilder/shared-dto';
 
 export class EnqueueRunRequestDTO {
-  @ApiPropertyOptional({ description: 'Input payload for the run', example: {} })
+  @ApiPropertyOptional({
+    description: 'Input payload for the run',
+    example: {},
+  })
   @IsObject()
   @IsOptional()
   inputs?: object;
@@ -16,13 +19,18 @@ export class EnqueueRunRequestDTO {
   @IsOptional()
   triggeredBy?: RunTriggerENUM;
 
-  @ApiPropertyOptional({ description: 'Per-run timeout in seconds; clamped to global ceiling' })
+  @ApiPropertyOptional({
+    description: 'Per-run timeout in seconds; clamped to global ceiling',
+  })
   @IsInt()
   @Min(1)
   @IsOptional()
   timeoutSeconds?: number;
 
-  @ApiPropertyOptional({ description: 'Maximum retry attempts including the first', example: 3 })
+  @ApiPropertyOptional({
+    description: 'Maximum retry attempts including the first',
+    example: 3,
+  })
   @IsInt()
   @Min(1)
   @IsOptional()

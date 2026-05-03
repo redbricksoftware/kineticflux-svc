@@ -12,7 +12,10 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import {
+  bootstrapTestUser,
+  deleteBootstrappedUser,
+} from '../helpers/authBootstrap';
 
 describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
   let app: INestApplication;
@@ -20,41 +23,86 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
   let jwt: JwtService;
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({ transform: true, whitelist: true }),
+    );
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
   });
 
-  afterAll(async () => { await app?.close(); });
+  afterAll(async () => {
+    await app?.close();
+  });
 
-  async function seedThreeRuns(orgId: string, flowId: string, snapshot: FlowGraph): Promise<{ succeeded: FlowRun; failedFresh: FlowRun; failedExhausted: FlowRun }> {
+  async function seedThreeRuns(
+    orgId: string,
+    flowId: string,
+    snapshot: FlowGraph,
+  ): Promise<{
+    succeeded: FlowRun;
+    failedFresh: FlowRun;
+    failedExhausted: FlowRun;
+  }> {
     const repo = ds.getRepository(FlowRun);
-    const succeeded = await repo.save(repo.create({
-      organizationId: orgId, flowId, status: RunStatusENUM.SUCCEEDED,
-      triggeredBy: RunTriggerENUM.API, priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 1, maxRetries: 3, autoRetry: true, inputs: {}, flowSnapshot: snapshot,
-    }));
-    const failedFresh = await repo.save(repo.create({
-      organizationId: orgId, flowId, status: RunStatusENUM.FAILED,
-      triggeredBy: RunTriggerENUM.API, priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 1, maxRetries: 3, autoRetry: true, inputs: {}, flowSnapshot: snapshot,
-      error: { type: 'X', message: 'transient' },
-    }));
-    const failedExhausted = await repo.save(repo.create({
-      organizationId: orgId, flowId, status: RunStatusENUM.FAILED,
-      triggeredBy: RunTriggerENUM.API, priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 3, maxRetries: 3, autoRetry: true, inputs: {}, flowSnapshot: snapshot,
-      error: { type: 'X', message: 'exhausted' },
-    }));
+    const succeeded = await repo.save(
+      repo.create({
+        organizationId: orgId,
+        flowId,
+        status: RunStatusENUM.SUCCEEDED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: snapshot,
+      }),
+    );
+    const failedFresh = await repo.save(
+      repo.create({
+        organizationId: orgId,
+        flowId,
+        status: RunStatusENUM.FAILED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: snapshot,
+        error: { type: 'X', message: 'transient' },
+      }),
+    );
+    const failedExhausted = await repo.save(
+      repo.create({
+        organizationId: orgId,
+        flowId,
+        status: RunStatusENUM.FAILED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 3,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: snapshot,
+        error: { type: 'X', message: 'exhausted' },
+      }),
+    );
     return { succeeded, failedFresh, failedExhausted };
   }
 
   it('GET /:flowRunId returns the row (org-scoped)', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const { succeeded } = await seedThreeRuns(org.organizationId, flow.flowId, flow.data);
+    const { succeeded } = await seedThreeRuns(
+      org.organizationId,
+      flow.flowId,
+      flow.data,
+    );
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
@@ -92,12 +140,18 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
 
   it('GET /?status=FAILED&exhausted=true returns only retry-exhausted FAILED rows', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const { failedExhausted } = await seedThreeRuns(org.organizationId, flow.flowId, flow.data);
+    const { failedExhausted } = await seedThreeRuns(
+      org.organizationId,
+      flow.flowId,
+      flow.data,
+    );
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
       const res = await request(app.getHttpServer())
-        .get(`/organizations/${org.organizationId}/runs?status=FAILED&exhausted=true`)
+        .get(
+          `/organizations/${org.organizationId}/runs?status=FAILED&exhausted=true`,
+        )
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .expect(200);
 
@@ -112,7 +166,11 @@ describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
   it('GET /:flowRunId returns 404 when the row is in a different org', async () => {
     const { org: orgA } = await seedOrgAndFlow(ds);
     const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
-    const { succeeded: rowB } = await seedThreeRuns(orgB.organizationId, flowB.flowId, flowB.data);
+    const { succeeded: rowB } = await seedThreeRuns(
+      orgB.organizationId,
+      flowB.flowId,
+      flowB.data,
+    );
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
 
     try {

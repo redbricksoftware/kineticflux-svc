@@ -7,7 +7,9 @@ import { RunsQueryService } from './runsQuery.service';
 
 describe('RunsQueryService', () => {
   let service: RunsQueryService;
-  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne' | 'createQueryBuilder'>>;
+  let runsReadRepo: jest.Mocked<
+    Pick<Repository<FlowRun>, 'findOne' | 'createQueryBuilder'>
+  >;
 
   beforeEach(async () => {
     runsReadRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
@@ -15,7 +17,10 @@ describe('RunsQueryService', () => {
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
         RunsQueryService,
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
+        {
+          provide: getRepositoryToken(FlowRun, 'read'),
+          useValue: runsReadRepo,
+        },
       ],
     }).compile();
 
@@ -23,7 +28,9 @@ describe('RunsQueryService', () => {
   });
 
   it('get() org-scopes the lookup', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce({ flowRunId: 'fr-1' } as FlowRun);
+    runsReadRepo.findOne.mockResolvedValueOnce({
+      flowRunId: 'fr-1',
+    } as FlowRun);
     const out = await service.get('org-1', 'fr-1');
     expect(runsReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowRunId: 'fr-1', organizationId: 'org-1' },
@@ -33,7 +40,9 @@ describe('RunsQueryService', () => {
 
   it('get() throws NotFound when the row is in a different org', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(null);
-    await expect(service.get('org-x', 'fr-1')).rejects.toThrow(NotFoundException);
+    await expect(service.get('org-x', 'fr-1')).rejects.toThrow(
+      NotFoundException,
+    );
   });
 
   it('list() applies flowId, status, exhausted, limit, offset', async () => {
@@ -44,7 +53,9 @@ describe('RunsQueryService', () => {
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(
+      qb as unknown as SelectQueryBuilder<FlowRun>,
+    );
 
     await service.list('org-1', {
       flowId: 'flow-1',
@@ -55,7 +66,9 @@ describe('RunsQueryService', () => {
     });
 
     // Order-of-andWhere matters less than that all the conditions made it on.
-    const calls = (qb.andWhere as jest.Mock).mock.calls.map((c: unknown[]) => c[0]);
+    const calls = (qb.andWhere as jest.Mock).mock.calls.map(
+      (c: unknown[]) => c[0],
+    );
     expect(calls).toContain('run.organizationId = :orgId');
     expect(calls).toContain('run.flowId = :flowId');
     expect(calls).toContain('run.status = :status');
@@ -72,7 +85,9 @@ describe('RunsQueryService', () => {
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(
+      qb as unknown as SelectQueryBuilder<FlowRun>,
+    );
 
     await service.list('org-1', {});
     expect(qb.take).toHaveBeenCalledWith(50);
@@ -87,10 +102,17 @@ describe('RunsQueryService', () => {
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(
+      qb as unknown as SelectQueryBuilder<FlowRun>,
+    );
 
-    await service.list('org-1', { status: RunStatusENUM.SUCCEEDED, exhausted: true });
-    const calls = (qb.andWhere as jest.Mock).mock.calls.map((c: unknown[]) => c[0]);
+    await service.list('org-1', {
+      status: RunStatusENUM.SUCCEEDED,
+      exhausted: true,
+    });
+    const calls = (qb.andWhere as jest.Mock).mock.calls.map(
+      (c: unknown[]) => c[0],
+    );
     expect(calls).not.toContain('run.attempt >= run.maxRetries');
   });
 });

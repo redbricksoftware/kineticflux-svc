@@ -8,7 +8,8 @@ import { RunsEnqueueService } from './runsEnqueue.service';
 @Injectable()
 export class RunsRerunService {
   constructor(
-    @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
+    @InjectRepository(FlowRun, 'read')
+    private readonly runsReadRepo: Repository<FlowRun>,
     private readonly enqueue: RunsEnqueueService,
   ) {}
 
@@ -29,7 +30,7 @@ export class RunsRerunService {
       organizationId,
       flowId: original.flowId,
       actorUserId,
-      inputs: body.inputs ?? (original.inputs as object),
+      inputs: body.inputs ?? original.inputs,
       triggeredBy: RunTriggerENUM.MANUAL_RERUN,
       parentFlowRunId: original.flowRunId,
     });
