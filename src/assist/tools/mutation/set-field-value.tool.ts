@@ -22,9 +22,22 @@ export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.in
     if (typeof args.value === 'string' && looksLikeSecret(args.value)) {
       throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
     }
-    const verts = ctx.workingFlowData.vertices as Array<{ id: string; data?: { config?: Record<string, unknown> } }>;
+    const verts = ctx.workingFlowData.vertices as Array<{ id: string; componentId?: string; data?: { config?: Record<string, unknown> } }>;
     const vertex = verts.find((v) => v.id === args.vertexId);
     if (!vertex) throw new Error(`vertex not found: ${args.vertexId}`);
+
+    // Validate the field name against the component manifest so a misbehaving
+    // model cannot invent keys that the runner silently ignores.
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; inputs: Array<{ name: string }> }> }).listManifests();
+    const manifest = manifests.find((m) => m.componentId === vertex.componentId);
+    if (!manifest) {
+      throw new Error(`no manifest found for componentId: ${vertex.componentId ?? '(unknown)'}`);
+    }
+    const knownInputNames = manifest.inputs.map((i) => i.name);
+    if (!knownInputNames.includes(args.fieldName)) {
+      throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${vertex.componentId}. Known inputs: ${knownInputNames.join(', ')}`);
+    }
+
     if (!vertex.data) vertex.data = { config: {} };
     if (!vertex.data.config) vertex.data.config = {};
     vertex.data.config[args.fieldName] = args.value as unknown;

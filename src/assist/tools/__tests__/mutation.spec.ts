@@ -77,6 +77,21 @@ describe('mutation tools', () => {
       await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }, ctx))
         .rejects.toThrow(/looks like a secret/i);
     });
+
+    it('rejects a fieldName that is not in the manifest', async () => {
+      const ctx = buildCtx();
+      ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request', data: { config: {} } });
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'madeUpField', value: 'some-value' }, ctx))
+        .rejects.toThrow(/field not in manifest/i);
+    });
+
+    it('rejects when the vertex componentId resolves to no manifest', async () => {
+      const ctx = buildCtx();
+      // componentId 'unknown.component' is not registered in the mock manifest list
+      ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'unknown.component', data: { config: {} } });
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx))
+        .rejects.toThrow(/no manifest found/i);
+    });
   });
 
   describe('looksLikeSecret', () => {
