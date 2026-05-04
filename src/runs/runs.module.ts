@@ -5,6 +5,7 @@ import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowExecutionController } from './controllers/flowExecution.controller';
+import { FlowPartialRunController } from './controllers/flowPartialRun.controller';
 import { RunInspectorController } from './controllers/runInspector.controller';
 import { RunsController } from './controllers/runs.controller';
 import { RunInspectorService } from './services/runInspector.service';
@@ -19,6 +20,6 @@ const ENTITIES = [Flow, FlowRun, Organization];
   imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
   providers: [KFEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService, RunInspectorService],
   exports: [RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService, RunInspectorService],
-  controllers: [FlowExecutionController, RunsController, RunInspectorController],
+  controllers: [FlowExecutionController, FlowPartialRunController, RunsController, RunInspectorController],
 })
 export class RunsModule {}
