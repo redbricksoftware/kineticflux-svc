@@ -17,6 +17,8 @@ interface ModelPricing {
 // conservative upper bound, not exact.
 const PRICING: Record<string, ModelPricing> = {
   'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
+  'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
+  'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
 };
 
 export interface CalculatedCost {
@@ -37,5 +39,9 @@ export class CostCalculatorService {
 
   isKnownModel(modelId: string): boolean {
     return Boolean(PRICING[modelId]);
+  }
+
+  listModels(): Array<{ id: string; inputPerMtok: number; outputPerMtok: number }> {
+    return Object.entries(PRICING).map(([id, p]) => ({ id, inputPerMtok: p.inputPerMtok, outputPerMtok: p.outputPerMtok }));
   }
 }
