@@ -60,6 +60,7 @@ function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
   self.leftJoin = jest.fn(() => self);
   self.groupBy = jest.fn(() => self);
   self.setParameters = jest.fn(() => self);
+  self.comment = jest.fn(() => self);
   self.getQuery = jest.fn(() => '(SUBQUERY)');
   self.getParameters = jest.fn(() => ({}));
   self.getManyAndCount = jest.fn(async () => [self.result.rows, self.result.total] as const);
@@ -231,6 +232,61 @@ describe('AdminUserService', () => {
     await expect(sut.get('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('get returns AdminUserDetail with mapped memberships and platformRole derived', async () => {
+    const u: User = {
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      isAccountActive: true,
+      standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as any,
+    } as User;
+    const created = new Date('2026-02-01T00:00:00Z');
+    const { sut } = build(
+      [u],
+      [],
+      [],
+      [
+        {
+          rows: [],
+          total: 0,
+          raw: [
+            { roleMembershipId: 'rm-platform', roleENUM: RoleENUM.PLATFORM_ADMIN, organizationId: null, isActive: true, createdDate: created },
+            { roleMembershipId: 'rm-org', roleENUM: RoleENUM.MEMBER, organizationId: 'org-A', isActive: true, createdDate: created },
+            { roleMembershipId: 'rm-revoked', roleENUM: RoleENUM.SUPER_ADMIN, organizationId: null, isActive: false, createdDate: created },
+          ],
+        },
+      ],
+    );
+
+    const out = await sut.get('u1');
+
+    expect(out.userId).toBe('u1');
+    expect(out.platformRole).toBe(RoleENUM.PLATFORM_ADMIN); // revoked SUPER_ADMIN ignored
+    expect(out.memberships).toHaveLength(3);
+    const platform = out.memberships.find((m) => m.roleMembershipId === 'rm-platform')!;
+    expect(platform.roleENUM).toBe(RoleENUM.PLATFORM_ADMIN);
+    expect(platform.organizationId).toBeNull();
+    expect(platform.createdAt).toBe('2026-02-01T00:00:00.000Z');
+    const org = out.memberships.find((m) => m.roleMembershipId === 'rm-org')!;
+    expect(org.organizationId).toBe('org-A');
+  });
+
+  it('get with no memberships returns platformRole=null and empty array', async () => {
+    const u: User = {
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      isAccountActive: true,
+      standardFields: { createdDate: new Date(0) } as any,
+    } as User;
+    const { sut } = build([u], [], [], [{ rows: [], total: 0, raw: [] }]);
+
+    const out = await sut.get('u1');
+
+    expect(out.platformRole).toBeNull();
+    expect(out.memberships).toEqual([]);
+  });
+
   it('update patches name and isAccountActive', async () => {
     const u: User = {
       userId: 'u1',
@@ -316,5 +372,27 @@ describe('AdminUserService', () => {
     const { sut } = build([{ userId: 'u1' } as User], [orgMembership]);
     await expect(sut.revokePlatformRole('u1', 'rm-org')).rejects.toBeInstanceOf(NotFoundException);
     await expect(sut.revokePlatformRole('u1', 'rm-missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('revokePlatformRole findOne where-clause includes organizationId IsNull so the MissingOrgFilter guard allows it', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const m: RoleMembership = {
+      roleMembershipId: 'rm1',
+      userId: 'u1',
+      roleId: 'r-platform',
+      organizationId: undefined,
+      isActive: true,
+    };
+    const { sut, membershipReadRepo } = build([u], [m]);
+
+    await sut.revokePlatformRole('u1', 'rm1');
+
+    const findOneCall = (membershipReadRepo.findOne as jest.Mock).mock.calls[0]?.[0];
+    expect(findOneCall?.where).toBeDefined();
+    expect(findOneCall.where.roleMembershipId).toBe('rm1');
+    expect(findOneCall.where.userId).toBe('u1');
+    expect(findOneCall.where.organizationId).toBeDefined();
+    // IsNull() → an Object whose @instanceof tag classifies it as a FindOperator.
+    expect(typeof findOneCall.where.organizationId).toBe('object');
   });
 });

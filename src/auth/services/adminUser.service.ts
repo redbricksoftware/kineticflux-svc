@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
+import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
@@ -8,6 +8,21 @@ const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, 
 const PASSWORD_BCRYPT_ROUNDS = 10;
 const DEFAULT_PAGE_SIZE = 20;
 const PLATFORM_ROLE_VALUES = [RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN] as const;
+
+/**
+ * Reduce a user's memberships down to the highest-tier platform role grant.
+ * SUPER_ADMIN wins over PLATFORM_ADMIN when both are held; org-scoped and
+ * inactive memberships are ignored.
+ */
+function pickPlatformRole(memberships: AdminUserMembershipDTO[]): RoleENUM | null {
+  let out: RoleENUM | null = null;
+  for (const m of memberships) {
+    if (m.organizationId !== null || !m.isActive) continue;
+    if (m.roleENUM === RoleENUM.SUPER_ADMIN) return RoleENUM.SUPER_ADMIN;
+    if (m.roleENUM === RoleENUM.PLATFORM_ADMIN) out = RoleENUM.PLATFORM_ADMIN;
+  }
+  return out;
+}
 
 function toAdminSummary(u: User, platformRole: RoleENUM | null): AdminUserSummaryDTO {
   return {
@@ -122,10 +137,42 @@ export class AdminUserService {
     return out;
   }
 
-  async get(userId: string): Promise<UserSummaryDTO> {
+  async get(userId: string): Promise<AdminUserDetailDTO> {
     const row = await this.userReadRepo.findOne({ where: { userId } });
     if (!row) throw new NotFoundException(`User not found: ${userId}`);
-    return toUserSummary(row);
+    const memberships = await this.fetchUserMemberships(userId);
+    const platformRole = pickPlatformRole(memberships);
+    return {
+      ...toAdminSummary(row, platformRole),
+      memberships,
+    };
+  }
+
+  /**
+   * Cross-org by design: admin user detail surfaces every membership the user
+   * holds across every org plus platform-level grants. The `@cross-org:`
+   * marker opts this query out of the MissingOrgFilter guard.
+   */
+  private async fetchUserMemberships(userId: string): Promise<AdminUserMembershipDTO[]> {
+    const rows = await this.membershipReadRepo
+      .createQueryBuilder('rm')
+      .innerJoin(Role, 'r', 'r.roleId = rm.roleId')
+      .select('rm.roleMembershipId', 'roleMembershipId')
+      .addSelect('r.roleENUM', 'roleENUM')
+      .addSelect('rm.organizationId', 'organizationId')
+      .addSelect('rm.isActive', 'isActive')
+      .addSelect('rm.createdDate', 'createdDate')
+      .where('rm.userId = :userId', { userId })
+      .comment('@cross-org: admin user detail membership list across all orgs')
+      .getRawMany<{ roleMembershipId: string; roleENUM: RoleENUM; organizationId: string | null; isActive: boolean; createdDate: Date | null }>();
+
+    return rows.map((r) => ({
+      roleMembershipId: r.roleMembershipId,
+      roleENUM: r.roleENUM,
+      organizationId: r.organizationId ?? null,
+      isActive: r.isActive,
+      createdAt: (r.createdDate ?? new Date(0)).toISOString(),
+    }));
   }
 
   async create(dto: CreateUserDTO): Promise<UserSummaryDTO> {
@@ -153,7 +200,9 @@ export class AdminUserService {
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
     await this.userRepo.update({ userId }, patch);
-    return this.get(userId);
+    const refreshed = await this.userReadRepo.findOne({ where: { userId } });
+    if (!refreshed) throw new NotFoundException(`User not found: ${userId}`);
+    return toUserSummary(refreshed);
   }
 
   /** Internal 404 guard — reads the raw row but does not return it. */
@@ -190,10 +239,13 @@ export class AdminUserService {
   }
 
   async revokePlatformRole(userId: string, roleMembershipId: string): Promise<void> {
+    // Filter on (userId, organizationId IS NULL) directly so the WHERE clause
+    // satisfies the MissingOrgFilter guard's tenant-scope check without
+    // needing the @cross-org marker — this lookup is platform-only by design.
     const m = await this.membershipReadRepo.findOne({
-      where: { roleMembershipId },
+      where: { roleMembershipId, userId, organizationId: IsNull() },
     });
-    if (!m || m.userId !== userId || (m.organizationId ?? null) !== null) {
+    if (!m) {
       throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
     await this.membershipRepo.update({ roleMembershipId }, { isActive: false, deactivatedAt: new Date() });
