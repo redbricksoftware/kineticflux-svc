@@ -1,6 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, FlowGraph, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
+import { plainToInstance } from 'class-transformer';
+import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 
@@ -46,6 +48,7 @@ export class FlowGraphValidator {
       }
       componentNodeIds.add(node.id);
       errors.push(...validateInputValues(node, manifest));
+      errors.push(...validateComponentConfig(node, manifest));
     }
 
     errors.push(...validateEdges(graph, componentNodeIds, this.manifestById));
@@ -410,4 +413,74 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
     }
   }
   return errors;
+}
+
+// ----- per-component config validation -----
+
+/**
+ * Map componentId → config class for components whose `node.data.config`
+ * payload should be class-validator-checked at the API boundary. Add a new
+ * entry whenever a component's config has security-critical or shape
+ * constraints that the runner-side parser/validator alone shouldn't be
+ * the only barrier.
+ */
+const CONFIG_CLASS_BY_COMPONENT_ID: ReadonlyMap<string, new () => object> = new Map<string, new () => object>([
+  ['core.data-mapper', DataMapperConfigDTO],
+]);
+
+function validateComponentConfig(
+  node: FlowGraph['nodes'][number],
+  manifest: ComponentManifestDTO,
+): ValidationError[] {
+  const configClass = CONFIG_CLASS_BY_COMPONENT_ID.get(manifest.componentId);
+  if (!configClass) return [];
+
+  const configRaw = (node.data as Record<string, unknown>)?.config;
+  if (configRaw === undefined || configRaw === null || typeof configRaw !== 'object') {
+    return [
+      {
+        code: 'INVALID_COMPONENT_CONFIG',
+        nodeId: node.id,
+        componentId: manifest.componentId,
+        field: 'config',
+        message: 'config object is missing',
+      },
+    ];
+  }
+
+  const instance = plainToInstance(configClass, configRaw);
+  const errs = validateSync(instance as object, { stopAtFirstError: false });
+  if (errs.length === 0) return [];
+
+  return flattenClassValidatorErrors(errs).map((flat) => ({
+    code: 'INVALID_COMPONENT_CONFIG' as const,
+    nodeId: node.id,
+    componentId: manifest.componentId,
+    field: flat.path,
+    message: flat.message,
+  }));
+}
+
+interface FlatError {
+  path: string;
+  message: string;
+}
+
+function flattenClassValidatorErrors(
+  errs: ClassValidationError[],
+  parentPath: string[] = [],
+): FlatError[] {
+  const out: FlatError[] = [];
+  for (const e of errs) {
+    const path = [...parentPath, e.property];
+    if (e.constraints) {
+      for (const message of Object.values(e.constraints)) {
+        out.push({ path: path.join('.'), message });
+      }
+    }
+    if (e.children && e.children.length > 0) {
+      out.push(...flattenClassValidatorErrors(e.children, path));
+    }
+  }
+  return out;
 }

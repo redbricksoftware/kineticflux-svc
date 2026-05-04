@@ -426,3 +426,125 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
     });
   });
 });
+
+// ─── Per-component config validation (data-mapper) ────────────────────────
+
+describe('FlowGraphValidator — per-component config validation', () => {
+  const DATA_MAPPER_MANIFEST: ComponentManifestDTO = {
+    componentId: 'core.data-mapper',
+    vendor: 'core',
+    name: 'data-mapper',
+    displayName: 'Data Mapper',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [
+      { type: InputTypeENUM.HANDLE, name: 'source', displayName: 'Source', accepts: 'json' },
+    ],
+    outputs: [
+      { type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' },
+    ],
+  };
+
+  const validConfig = {
+    mode: 'manual',
+    source: { kind: 'json' },
+    target: { kind: 'json' },
+    mappings: [
+      { id: 'm1', scope: '$', sourcePath: '$.foo', targetPath: '$.bar', transforms: [] },
+    ],
+    dynamicFields: [],
+    outputMode: 'single',
+    errorMode: 'fail',
+    cacheMode: 'byHash',
+  };
+
+  function dataMapperNode(nodeId: string, config: object): FlowGraph['nodes'][number] {
+    return {
+      id: nodeId,
+      type: COMPONENT_NODE_TYPE,
+      position: { x: 0, y: 0 },
+      data: { componentId: 'core.data-mapper', config },
+    };
+  }
+
+  it('accepts a Data Mapper node with valid config', async () => {
+    const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [dataMapperNode('n1', validConfig)];
+
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG')).toEqual([]);
+  });
+
+  it('rejects a Data Mapper node with __proto__ in targetPath', async () => {
+    const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [
+      dataMapperNode('n1', {
+        ...validConfig,
+        mappings: [
+          { id: 'm1', scope: '$', sourcePath: '$.foo', targetPath: '$.__proto__.isAdmin', transforms: [] },
+        ],
+      }),
+    ];
+
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    const configErrs = errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG');
+    expect(configErrs).toHaveLength(1);
+    const err = configErrs[0]! as Extract<typeof configErrs[number], { code: 'INVALID_COMPONENT_CONFIG' }>;
+    expect(err.nodeId).toBe('n1');
+    expect(err.componentId).toBe('core.data-mapper');
+    expect(err.field).toContain('targetPath');
+    expect(err.message).toContain('forbidden');
+  });
+
+  it('rejects a Data Mapper node with missing required config field', async () => {
+    const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [
+      dataMapperNode('n1', {
+        source: { kind: 'json' },
+        target: { kind: 'json' },
+        outputMode: 'single',
+        errorMode: 'fail',
+        cacheMode: 'byHash',
+      } as object),
+    ];
+
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    const configErrs = errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG');
+    expect(configErrs.length).toBeGreaterThan(0);
+  });
+
+  it('skips component-config validation for nodes whose componentId has no registered config class', async () => {
+    const v = new FlowGraphValidator([FULL_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [node('n1', 'test.full', { sReq: 'present' })];
+
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG')).toEqual([]);
+  });
+
+  it('reports the mapping array index in the error field for the OFFENDING mapping', async () => {
+    const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [
+      dataMapperNode('n1', {
+        ...validConfig,
+        mappings: [
+          { id: 'm1', scope: '$', sourcePath: '$.a', targetPath: '$.b', transforms: [] },
+          { id: 'm2', scope: '$', sourcePath: '$.c', targetPath: '$.__proto__.bad', transforms: [] },
+        ],
+      }),
+    ];
+
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    const configErrs = errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG');
+    expect(configErrs).toHaveLength(1);
+    const err = configErrs[0]! as Extract<typeof configErrs[number], { code: 'INVALID_COMPONENT_CONFIG' }>;
+    expect(err.field).toMatch(/mappings\.1\.targetPath|mappings\[1\].targetPath/);
+  });
+});
