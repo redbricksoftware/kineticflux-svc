@@ -12,6 +12,7 @@ import { TemplateService } from '../templates/services/template.service';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { AssistController } from './controllers/assist.controller';
 import { AssistConversation } from './entities/assist-conversation.entity';
 import { AssistMessage } from './entities/assist-message.entity';
 import { AssistService } from './services/assist.service';
@@ -31,7 +32,7 @@ import { FlowTemplateContextService } from './services/flow-template-context.ser
     TypeOrmModule.forFeature([AssistConversation, AssistMessage]),
     TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
   ],
-  controllers: [], // populated as controllers are added in later tasks
+  controllers: [AssistController],
   providers: [
     KFEventEmitterV2,
     CostCalculatorService,
