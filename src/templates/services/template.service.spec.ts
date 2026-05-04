@@ -5,7 +5,7 @@ import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
 import { Category, CreateTemplateDTO, Flow, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
+import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { TemplateService, type TemplateCaller } from './template.service';
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
@@ -79,11 +79,15 @@ function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
 }
 
 function makePlatformAdminCaller(): TemplateCaller {
+  // Includes ORG_A as a membership so PLATFORM-scoped template create/update
+  // tests (which re-source from a flow whose organizationId === ORG_A) pass
+  // the new _loadSourceFlow membership check introduced by the security-audit
+  // followup. PLATFORM_ADMIN no longer bypasses source-flow org membership.
   return {
     userId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(true),
     hasOrgRole: jest.fn().mockReturnValue(false),
-    membershipOrgIds: [],
+    membershipOrgIds: [ORG_A],
   };
 }
 
@@ -783,5 +787,145 @@ describe('TemplateService', () => {
       expect(flowRead.find).not.toHaveBeenCalled();
       expect(templateWrite.delete).not.toHaveBeenCalled();
     });
+  });
+});
+
+// ─── Cross-org platform-ingest fix (Phase 1 of security-audit followups) ────
+
+describe('TemplateService: PLATFORM-scoped template ingest org-membership check', () => {
+  const ORG_FOREIGN = 'org-ffff-0000-0000-000000000099';
+
+  function setup(opts: { callerMembershipOrgIds: string[]; flowOrgId: string }) {
+    const caller: TemplateCaller = {
+      userId: USER_ID,
+      hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+      hasOrgRole: jest.fn().mockReturnValue(false),
+      membershipOrgIds: opts.callerMembershipOrgIds,
+    };
+    const flow = makeFlow({ organizationId: opts.flowOrgId });
+    const flowReadFind = jest.fn().mockResolvedValue(flow);
+    const templateWriteSave = jest.fn().mockImplementation(async (_: unknown, t: Template) => ({
+      ...t,
+      templateId: TPL_ID,
+    }));
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const dataSource = {
+      transaction: async (cb: (em: { create: jest.Mock; save: jest.Mock }) => Promise<unknown>) => cb({ create: jest.fn().mockImplementation((_, t) => t), save: templateWriteSave }),
+    };
+    return { caller, flow, flowReadFind, templateWriteSave, events, dataSource };
+  }
+
+  function makeService(args: { flowReadFind: jest.Mock; events: { sendMessage: jest.Mock }; dataSource: { transaction: (...a: unknown[]) => unknown } }): TemplateService {
+    const templateRepo = { findOne: jest.fn().mockResolvedValue(makeTemplate()) } as unknown as Repository<Template>;
+    const flowRepo = { findOne: args.flowReadFind } as unknown as Repository<Flow>;
+    const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
+    return new TemplateService(
+      templateRepo, // write
+      templateRepo, // read
+      flowRepo, // flow read
+      categoryRepo,
+      args.dataSource as unknown as DataSource,
+      args.events as unknown as KFEventEmitterV2,
+    );
+  }
+
+  it('rejects PLATFORM template create when caller is not a member of the source flow org', async () => {
+    const t = setup({ callerMembershipOrgIds: [ORG_A], flowOrgId: ORG_FOREIGN });
+    const svc = makeService(t);
+    const dto: CreateTemplateDTO = {
+      scope: TemplateScopeENUM.PLATFORM,
+      name: 'X',
+      sourceFlowId: FLOW_ID,
+      categoryIds: [],
+      blankedFields: [],
+    };
+
+    await expect(svc.create(dto, t.caller)).rejects.toThrow(NotFoundException);
+  });
+
+  it('allows PLATFORM template create when caller IS a member of the source flow org', async () => {
+    const t = setup({ callerMembershipOrgIds: [ORG_A], flowOrgId: ORG_A });
+    const svc = makeService(t);
+    const dto: CreateTemplateDTO = {
+      scope: TemplateScopeENUM.PLATFORM,
+      name: 'X',
+      sourceFlowId: FLOW_ID,
+      categoryIds: [],
+      blankedFields: [],
+    };
+
+    await expect(svc.create(dto, t.caller)).resolves.toBeDefined();
+  });
+
+  it('emits TEMPLATE_PLATFORM_INGESTED_FROM_ORG audit event on successful PLATFORM create', async () => {
+    const t = setup({ callerMembershipOrgIds: [ORG_A], flowOrgId: ORG_A });
+    const templateRepo = {
+      findOne: jest.fn().mockResolvedValue({ ...makeTemplate(), scope: TemplateScopeENUM.PLATFORM }),
+    } as unknown as Repository<Template>;
+    const flowRepo = { findOne: t.flowReadFind } as unknown as Repository<Flow>;
+    const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
+    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
+
+    const dto: CreateTemplateDTO = {
+      scope: TemplateScopeENUM.PLATFORM,
+      name: 'X',
+      sourceFlowId: FLOW_ID,
+      categoryIds: [],
+      blankedFields: [],
+    };
+    await svc.create(dto, t.caller);
+
+    const calls = t.events.sendMessage.mock.calls.map(([eventName]) => eventName);
+    expect(calls).toContain(TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
+    const ingestCall = t.events.sendMessage.mock.calls.find(([n]) => n === TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
+    expect(ingestCall![1]).toMatchObject({
+      actorUserId: USER_ID,
+      sourceFlowId: FLOW_ID,
+      sourceOrganizationId: ORG_A,
+      targetTemplateId: TPL_ID,
+    });
+  });
+
+  it('does NOT emit TEMPLATE_PLATFORM_INGESTED_FROM_ORG for ORG-scoped templates', async () => {
+    const t = setup({ callerMembershipOrgIds: [ORG_A], flowOrgId: ORG_A });
+    t.caller.hasPlatformPermission = jest.fn().mockReturnValue(false);
+    t.caller.hasOrgRole = jest.fn().mockReturnValue(true);
+    const svc = makeService(t);
+    const dto: CreateTemplateDTO = {
+      scope: TemplateScopeENUM.ORG,
+      organizationId: ORG_A,
+      name: 'X',
+      sourceFlowId: FLOW_ID,
+      categoryIds: [],
+      blankedFields: [],
+    };
+    await svc.create(dto, t.caller);
+
+    const calls = t.events.sendMessage.mock.calls.map(([eventName]) => eventName);
+    expect(calls).not.toContain(TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
+  });
+
+  it('rejects PLATFORM template UPDATE when caller is not a member of the new source flow org', async () => {
+    const t = setup({ callerMembershipOrgIds: [ORG_A], flowOrgId: ORG_FOREIGN });
+    // canEditTemplate requires PLATFORM_ADMIN to edit a PLATFORM-scoped template,
+    // so we need to grant that here. The point of this test is that PLATFORM_ADMIN
+    // status STILL doesn't bypass the source-flow membership check in _loadSourceFlow.
+    t.caller.hasPlatformPermission = jest.fn().mockReturnValue(true);
+    const existingTemplate = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, organizationId: null });
+    const templateRepo = {
+      findOne: jest.fn().mockResolvedValue(existingTemplate),
+    } as unknown as Repository<Template>;
+    const flowRepo = { findOne: t.flowReadFind } as unknown as Repository<Flow>;
+    const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
+    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
+
+    const dto: UpdateTemplateDTO = {
+      sourceFlowId: FLOW_ID,
+      name: 'X',
+      categoryIds: [],
+      blankedFields: [],
+    };
+
+    await expect(svc.update(TPL_ID, dto, t.caller)).rejects.toThrow(NotFoundException);
   });
 });

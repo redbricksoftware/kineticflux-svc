@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
+import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { applyBlanking } from './templateBlanking';
 import { canEditTemplate } from './templatePermissions';
 
@@ -145,7 +145,7 @@ export class TemplateService {
     }
 
     // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId, dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : undefined);
+    const flow = await this._loadSourceFlow(dto.sourceFlowId, dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : undefined, caller);
 
     // Apply blanking
     const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
@@ -186,6 +186,16 @@ export class TemplateService {
       actorUserId: caller.userId,
     });
 
+    if (saved.scope === TemplateScopeENUM.PLATFORM) {
+      await this.events.sendMessage(TEMPLATE_PLATFORM_INGESTED_FROM_ORG, {
+        templateId: saved.templateId,
+        targetTemplateId: saved.templateId,
+        sourceFlowId: dto.sourceFlowId,
+        sourceOrganizationId: flow.organizationId,
+        actorUserId: caller.userId,
+      });
+    }
+
     return this._reload(saved.templateId);
   }
 
@@ -195,7 +205,7 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
 
     // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined);
+    const flow = await this._loadSourceFlow(dto.sourceFlowId, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined, caller);
 
     const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
     const edges = flow.data.edges ?? [];
@@ -227,6 +237,16 @@ export class TemplateService {
       name: saved.name,
       actorUserId: caller.userId,
     });
+
+    if (saved.scope === TemplateScopeENUM.PLATFORM) {
+      await this.events.sendMessage(TEMPLATE_PLATFORM_INGESTED_FROM_ORG, {
+        templateId: saved.templateId,
+        targetTemplateId: saved.templateId,
+        sourceFlowId: dto.sourceFlowId,
+        sourceOrganizationId: flow.organizationId,
+        actorUserId: caller.userId,
+      });
+    }
 
     return this._reload(saved.templateId);
   }
@@ -375,16 +395,32 @@ export class TemplateService {
   }
 
   /**
-   * Load a flow by id. When orgId is provided (ORG-scoped template), also
-   * assert the flow belongs to that org (returns 404 on mismatch).
+   * Load a flow by id and authorize the caller against its owning org.
+   *
+   * - For ORG-scoped templates, the source flow MUST belong to the same org
+   *   as the template (returns 404 on mismatch — preserves existence parity).
+   * - For PLATFORM-scoped templates (orgId === undefined), the caller MUST
+   *   be a member of the source flow's org. PLATFORM_ADMIN does NOT bypass
+   *   this check — the goal is to prevent a platform admin from silently
+   *   ingesting an org's flow data into a globally-visible template row
+   *   without that org having any record of an admin presence.
+   *
+   * Both authorization failures return 404 (not 403) to avoid leaking flow
+   * existence to non-members.
    */
-  private async _loadSourceFlow(sourceFlowId: string, orgId?: string): Promise<Flow> {
+  private async _loadSourceFlow(sourceFlowId: string, orgId: string | undefined, caller: TemplateCaller): Promise<Flow> {
     const flow = await this.flowRead.findOne({ where: { flowId: sourceFlowId } });
     if (!flow) {
       throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
-    if (orgId !== undefined && flow.organizationId !== orgId) {
-      throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
+    if (orgId !== undefined) {
+      if (flow.organizationId !== orgId) {
+        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
+      }
+    } else {
+      if (!caller.membershipOrgIds.includes(flow.organizationId)) {
+        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
+      }
     }
     return flow;
   }
