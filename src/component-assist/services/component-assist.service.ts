@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
@@ -134,7 +135,7 @@ export class ComponentAssistService {
       aiSystemPromptNotes: aiMeta.aiSystemPromptNotes ?? '',
     });
 
-    const messageId = `local-${Date.now()}`;
+    const messageId = randomUUID();
     const validFieldNames = manifest.inputs.map((i) => i.name);
 
     // 7. Validation-retry loop (max 2 attempts).
