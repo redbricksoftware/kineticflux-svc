@@ -1,7 +1,7 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
@@ -11,6 +11,22 @@ const SAMPLE_FLOW_DATA = {
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 };
+
+function makeGraphWithVertex(vertexId: string) {
+  return {
+    nodes: [{ id: vertexId, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: {} }],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
+
+function makeGraphWithTriggerVertex(vertexId: string) {
+  return {
+    nodes: [{ id: vertexId, type: 'non-component-trigger', position: { x: 0, y: 0 }, data: {} }],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
 
 describe('RunsEnqueueService', () => {
   let service: RunsEnqueueService;
@@ -191,5 +207,101 @@ describe('RunsEnqueueService', () => {
     });
     expect(runsRepo.save).not.toHaveBeenCalled();
     expect(queues['runs-default'].add).not.toHaveBeenCalled();
+  });
+
+  describe('enqueuePartial', () => {
+    it('inserts a FlowRun with kind=PARTIAL, sets targetVertexId, snapshots full flow', async () => {
+      const graphData = makeGraphWithVertex('vertex-A');
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+
+      const run = await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'vertex-A',
+        actorUserId: 'user-1',
+      });
+
+      expect(run.kind).toBe(FlowRunKindENUM.PARTIAL);
+      expect(run.targetVertexId).toBe('vertex-A');
+      expect(run.flowSnapshot).toEqual(graphData);
+
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'run.partial.enqueued',
+        expect.objectContaining({ flowRunId: run.flowRunId }),
+      );
+      expect(queues['runs-default'].add).toHaveBeenCalledWith(
+        'run',
+        { flowRunId: run.flowRunId },
+        expect.anything(),
+      );
+    });
+
+    it('throws NotFound when targetVertexId is not in flow.data.nodes', async () => {
+      const graphData = makeGraphWithVertex('vertex-A');
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+
+      await expect(
+        service.enqueuePartial({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          targetVertexId: 'vertex-NOPE',
+        }),
+      ).rejects.toMatchObject({ response: { code: 'VERTEX_NOT_FOUND' } });
+
+      expect(runsRepo.save).not.toHaveBeenCalled();
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequest when targetVertexId references a non-component node', async () => {
+      const graphData = makeGraphWithTriggerVertex('trigger-A');
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+
+      await expect(
+        service.enqueuePartial({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          targetVertexId: 'trigger-A',
+        }),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
+
+      expect(runsRepo.save).not.toHaveBeenCalled();
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    });
+
+    it('throws Conflict when flow is disabled', async () => {
+      const graphData = makeGraphWithVertex('vertex-A');
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: false,
+        data: graphData,
+      } as unknown as Flow);
+
+      await expect(
+        service.enqueuePartial({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          targetVertexId: 'vertex-A',
+        }),
+      ).rejects.toMatchObject({ response: { code: 'FLOW_DISABLED' } });
+
+      expect(runsRepo.save).not.toHaveBeenCalled();
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    });
   });
 });
