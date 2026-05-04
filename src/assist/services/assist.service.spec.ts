@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistMessageRoleENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistService } from './assist.service';
 import { AssistStreamService } from './assist-stream.service';
@@ -105,6 +105,13 @@ function fakeFlowsService() {
   };
 }
 
+function fakeFlowsServiceThatThrows(error: Error) {
+  return {
+    getById: (_orgId: string, _flowId: string) => Promise.reject(error),
+    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
+  };
+}
+
 function fakeTemplatesService() {
   return {
     listForOrg: (_orgId: string) => Promise.resolve([]),
@@ -193,6 +200,52 @@ describe('AssistService — greet/load/reset', () => {
       const b = await svc.loadConversation('org-1', 'flow-1', 'user-1');
       expect(b.id).not.toBe(a.id);
     });
+
+    it('rejects with NotFoundException when flowsService.getById throws (cross-org / missing flow)', async () => {
+      const notFound = new NotFoundException('flow not found');
+      const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
+      const svcWithReject = new AssistService(
+        repos.conv as never,
+        repos.conv as never,
+        repos.msg as never,
+        repos.msg as never,
+        eventEmitter as never,
+        {} as never,
+        {} as never,
+        fakeFlowTemplateContext() as never,
+        {} as never,
+        rejectingFlows as never,
+        fakeTemplatesService() as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+      await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('does NOT create a conversation row when flowsService.getById rejects', async () => {
+      const notFound = new NotFoundException('flow not found');
+      const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
+      const localRepos = fakeRepoFactory();
+      const svcWithReject = new AssistService(
+        localRepos.conv as never,
+        localRepos.conv as never,
+        localRepos.msg as never,
+        localRepos.msg as never,
+        eventEmitter as never,
+        {} as never,
+        {} as never,
+        fakeFlowTemplateContext() as never,
+        {} as never,
+        rejectingFlows as never,
+        fakeTemplatesService() as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+      await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
+      expect(localRepos.conversations).toHaveLength(0);
+    });
   });
 
   describe('reset', () => {
@@ -200,6 +253,52 @@ describe('AssistService — greet/load/reset', () => {
       const fresh = await svc.reset('org-1', 'flow-nonexistent', 'user-1');
       expect(fresh.flowId).toBe('flow-nonexistent');
       expect(fresh.archived).toBe(false);
+    });
+
+    it('rejects with NotFoundException when flowsService.getById throws (cross-org / missing flow)', async () => {
+      const notFound = new NotFoundException('flow not found');
+      const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
+      const svcWithReject = new AssistService(
+        repos.conv as never,
+        repos.conv as never,
+        repos.msg as never,
+        repos.msg as never,
+        eventEmitter as never,
+        {} as never,
+        {} as never,
+        fakeFlowTemplateContext() as never,
+        {} as never,
+        rejectingFlows as never,
+        fakeTemplatesService() as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+      await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('does NOT create a conversation row when flowsService.getById rejects on reset', async () => {
+      const notFound = new NotFoundException('flow not found');
+      const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
+      const localRepos = fakeRepoFactory();
+      const svcWithReject = new AssistService(
+        localRepos.conv as never,
+        localRepos.conv as never,
+        localRepos.msg as never,
+        localRepos.msg as never,
+        eventEmitter as never,
+        {} as never,
+        {} as never,
+        fakeFlowTemplateContext() as never,
+        {} as never,
+        rejectingFlows as never,
+        fakeTemplatesService() as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+      await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
+      expect(localRepos.conversations).toHaveLength(0);
     });
   });
 });

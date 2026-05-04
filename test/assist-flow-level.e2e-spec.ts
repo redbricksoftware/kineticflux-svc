@@ -24,10 +24,8 @@ import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-moc
  *    in this project. Composed equivalents inline using `seedOrgAndFlow` +
  *    `bootstrapTestUser` (which already exist and are used by the rest of the
  *    e2e suite).
- *  - Cross-org test hits `POST /assist/greet` rather than `GET /conversation`
- *    because greet calls `flowsService.getById` (which 404s on org mismatch);
- *    `loadConversation` would otherwise auto-create a stranded conversation
- *    against a foreign flowId.
+ *  - Cross-org tests now hit GET /conversation and POST /reset directly since
+ *    both methods call flowsService.getById at entry and 404 on org mismatch.
  */
 describe('Assist (e2e) — flow level', () => {
   let app: INestApplication;
@@ -237,6 +235,26 @@ describe('Assist (e2e) — flow level', () => {
     // flowsService.getById which throws NotFoundException for cross-org access.
     const res = await request(app.getHttpServer())
       .post(`/organizations/${a.orgId}/flows/${b.flowId}/assist/greet`)
+      .set('Authorization', `Bearer ${a.token}`);
+    expect(res.status).toBe(404);
+  });
+
+  it('cross-org → 404 (GET /conversation against a flow that lives in another org)', async () => {
+    const a = await seedScenario();
+    const b = await seedScenario();
+
+    const res = await request(app.getHttpServer())
+      .get(`/organizations/${a.orgId}/flows/${b.flowId}/assist/conversation`)
+      .set('Authorization', `Bearer ${a.token}`);
+    expect(res.status).toBe(404);
+  });
+
+  it('cross-org → 404 (POST /reset against a flow that lives in another org)', async () => {
+    const a = await seedScenario();
+    const b = await seedScenario();
+
+    const res = await request(app.getHttpServer())
+      .post(`/organizations/${a.orgId}/flows/${b.flowId}/assist/reset`)
       .set('Authorization', `Bearer ${a.token}`);
     expect(res.status).toBe(404);
   });

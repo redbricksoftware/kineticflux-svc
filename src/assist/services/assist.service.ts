@@ -99,6 +99,7 @@ export class AssistService {
     flowId: string,
     actorUserId: string,
   ): Promise<AssistConversationDTO> {
+    await this.flowsService.getById(orgId, flowId);
     let conv = await this.convRepoRead.findOne({
       where: { organizationId: orgId, flowId, archived: false },
     });
@@ -166,6 +167,7 @@ export class AssistService {
     flowId: string,
     actorUserId: string,
   ): Promise<AssistConversationDTO> {
+    await this.flowsService.getById(orgId, flowId);
     const active = await this.convRepo.findOne({
       where: { organizationId: orgId, flowId, archived: false },
     });
