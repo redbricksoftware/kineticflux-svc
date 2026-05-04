@@ -7,6 +7,7 @@ import {
   listCompatibleOutputsTool,
   getTemplateInstructionsTool,
 } from './catalog';
+import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool } from './mutation';
 
 /**
  * Single source of truth for Assist tools. Tasks 13-16 + 34 will populate the
@@ -20,4 +21,8 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   getComponentSchemaTool,
   listCompatibleOutputsTool,
   getTemplateInstructionsTool,
+  addNodeTool,
+  addEdgeTool,
+  setFieldValueTool,
+  applyTemplateTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;
