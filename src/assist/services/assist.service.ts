@@ -619,6 +619,6 @@ export class AssistService {
 
   /** Test seam — inject a fake AssistConfigService. NEVER call from production paths. */
   public setAssistConfigForTest(svc: AssistConfigService): void {
-    (this as { assistConfig: AssistConfigService }).assistConfig = svc;
+    (this as unknown as { assistConfig: AssistConfigService }).assistConfig = svc;
   }
 }
