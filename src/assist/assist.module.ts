@@ -9,6 +9,7 @@ import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { AssistConversation } from './entities/assist-conversation.entity';
 import { AssistMessage } from './entities/assist-message.entity';
+import { CostCalculatorService } from './services/cost-calculator.service';
 
 @Module({
   imports: [
@@ -22,7 +23,7 @@ import { AssistMessage } from './entities/assist-message.entity';
     TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
   ],
   controllers: [], // populated as controllers are added in later tasks
-  providers: [KFEventEmitterV2], // services added in later tasks
-  exports: [],
+  providers: [KFEventEmitterV2, CostCalculatorService], // services added in later tasks
+  exports: [CostCalculatorService],
 })
 export class AssistModule {}
