@@ -43,10 +43,18 @@ describe('createSseSink', () => {
     const written: string[] = [];
     let endCalled = 0;
     return {
-      write: (s: string) => { written.push(s); },
-      end: () => { endCalled++; },
-      get written() { return written; },
-      get endCalled() { return endCalled; },
+      write: (s: string) => {
+        written.push(s);
+      },
+      end: () => {
+        endCalled++;
+      },
+      get written() {
+        return written;
+      },
+      get endCalled() {
+        return endCalled;
+      },
     };
   }
 

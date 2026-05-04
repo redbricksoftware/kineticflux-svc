@@ -11,11 +11,9 @@ describe('CanvasSummaryService', () => {
 
   it('lists vertices with displayName + key configured fields', () => {
     const out = svc.summarize({
-      vertices: [
-        { id: 'v-1', componentId: 'http.request', data: { config: { url: 'https://example.com', method: 'GET' } } },
-      ],
+      vertices: [{ id: 'v-1', componentId: 'http.request', data: { config: { url: 'https://example.com', method: 'GET' } } }],
       edges: [],
-    } as unknown);
+    });
     expect(out).toContain('http.request');
     expect(out).toContain('url=https://example.com');
   });
@@ -26,10 +24,8 @@ describe('CanvasSummaryService', () => {
         { id: 'v-1', componentId: 'http.request' },
         { id: 'v-2', componentId: 'slack.send' },
       ],
-      edges: [
-        { source: 'v-1', sourceHandle: 'body', target: 'v-2', targetHandle: 'channel' },
-      ],
-    } as unknown);
+      edges: [{ source: 'v-1', sourceHandle: 'body', target: 'v-2', targetHandle: 'channel' }],
+    });
     expect(out).toContain('v-1.body -> v-2.channel');
   });
 });

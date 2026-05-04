@@ -64,7 +64,7 @@ describe('PlatformTemplateController (write routes)', () => {
       archive: jest.fn(),
       unarchive: jest.fn(),
       delete: jest.fn(),
-    } as unknown as jest.Mocked<TemplateService>;
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [PlatformTemplateController],
@@ -129,16 +129,16 @@ describe('PlatformTemplateController (write routes)', () => {
     });
 
     it('throws BadRequestException when scope is not PLATFORM', async () => {
-      await expect(controller.createPlatform({ ...validBody, scope: TemplateScopeENUM.ORG } as any, PLATFORM_ADMIN_REQ)).rejects.toThrow(BadRequestException);
+      await expect(controller.createPlatform({ ...validBody, scope: TemplateScopeENUM.ORG }, PLATFORM_ADMIN_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when organizationId is supplied', async () => {
-      await expect(controller.createPlatform({ ...validBody, organizationId: ORG_ID } as any, PLATFORM_ADMIN_REQ)).rejects.toThrow(BadRequestException);
+      await expect(controller.createPlatform({ ...validBody, organizationId: ORG_ID }, PLATFORM_ADMIN_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('propagates ForbiddenException from service', async () => {
       service.create.mockRejectedValue(new ForbiddenException());
-      await expect(controller.createPlatform(validBody as any, PLATFORM_ADMIN_REQ)).rejects.toThrow(ForbiddenException);
+      await expect(controller.createPlatform(validBody, PLATFORM_ADMIN_REQ)).rejects.toThrow(ForbiddenException);
     });
   });
 
@@ -159,7 +159,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
     it('propagates NotFoundException from service', async () => {
       service.update.mockRejectedValue(new NotFoundException());
-      await expect(controller.update(TEMPLATE_ID, dto as any, PLATFORM_ADMIN_REQ)).rejects.toThrow(NotFoundException);
+      await expect(controller.update(TEMPLATE_ID, dto, PLATFORM_ADMIN_REQ)).rejects.toThrow(NotFoundException);
     });
   });
 
@@ -240,7 +240,7 @@ describe('PlatformTemplateReadController (GET routes)', () => {
       archive: jest.fn(),
       unarchive: jest.fn(),
       delete: jest.fn(),
-    } as unknown as jest.Mocked<TemplateService>;
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [PlatformTemplateReadController],

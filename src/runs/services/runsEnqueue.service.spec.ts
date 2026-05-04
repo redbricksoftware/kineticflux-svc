@@ -35,9 +35,7 @@ function makeGraphWithTriggerVertex(vertexId: string) {
 import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 
-const TEST_MANIFEST_BY_ID = new Map<string, ComponentManifestDTO>(
-  (RUNNER_MANIFESTS as ReadonlyArray<ComponentManifestDTO>).map((m) => [m.componentId, m] as const),
-);
+const TEST_MANIFEST_BY_ID = new Map<string, ComponentManifestDTO>(RUNNER_MANIFESTS.map((m) => [m.componentId, m] as const));
 // Use a real componentId so production's manifest registry returns a hit.
 const TEST_COMPONENT_ID = 'core.halt';
 
@@ -85,10 +83,7 @@ function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string
         fromOutputName: e.sourceHandle ?? 'out',
         toInputName: e.targetHandle ?? 'in',
       }));
-    hashes[node.id] = computeVertexConfigHash(
-      { componentId, manifestVersion: String(manifest.version), data },
-      incoming,
-    );
+    hashes[node.id] = computeVertexConfigHash({ componentId, manifestVersion: String(manifest.version), data }, incoming);
   }
   return hashes;
 }
@@ -209,7 +204,7 @@ describe('RunsEnqueueService', () => {
       organizationId: 'org-2',
       runsPriorityTier: RunPriorityTierENUM.HIGH,
       runsMaxConcurrent: 5,
-    } as Organization);
+    });
 
     await service.enqueue({
       organizationId: 'org-2',
@@ -265,7 +260,7 @@ describe('RunsEnqueueService', () => {
       organizationId: 'org-1',
       isActive: false,
       data: SAMPLE_FLOW_DATA,
-    } as unknown as Flow);
+    });
 
     await expect(
       service.enqueue({
@@ -289,7 +284,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       const run = await service.enqueuePartial({
         organizationId: 'org-1',
@@ -302,15 +297,8 @@ describe('RunsEnqueueService', () => {
       expect(run.targetVertexId).toBe('vertex-A');
       expect(run.flowSnapshot).toEqual(graphData);
 
-      expect(events.sendMessage).toHaveBeenCalledWith(
-        'run.partial.enqueued',
-        expect.objectContaining({ flowRunId: run.flowRunId }),
-      );
-      expect(queues['runs-default'].add).toHaveBeenCalledWith(
-        'run',
-        { flowRunId: run.flowRunId },
-        expect.anything(),
-      );
+      expect(events.sendMessage).toHaveBeenCalledWith('run.partial.enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
+      expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: run.flowRunId }, expect.anything());
     });
 
     it('throws NotFound when targetVertexId is not in flow.data.nodes', async () => {
@@ -320,7 +308,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       await expect(
         service.enqueuePartial({
@@ -341,7 +329,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       await expect(
         service.enqueuePartial({
@@ -362,7 +350,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: false,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       await expect(
         service.enqueuePartial({
@@ -385,7 +373,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
       runsReadRepo.find.mockResolvedValueOnce([]);
 
       const result = await service.previewReuse({
@@ -407,7 +395,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
       const now = new Date();
       runsReadRepo.find.mockResolvedValueOnce([
         {
@@ -416,7 +404,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: hashes,
           enqueuedAt: now,
-        } as unknown as FlowRun,
+        },
       ]);
 
       const result = await service.previewReuse({
@@ -440,7 +428,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
       runsReadRepo.find.mockResolvedValueOnce([
         {
           flowRunId: 'fr-prior-2',
@@ -448,7 +436,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: { ...hashes, A: 'stale-hash' },
           enqueuedAt: new Date(),
-        } as unknown as FlowRun,
+        },
       ]);
 
       const result = await service.previewReuse({
@@ -470,7 +458,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
       // Two separate runs: one has A's output, one has B's output
       const olderRun = {
         flowRunId: 'fr-older',
@@ -512,7 +500,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       runsReadRepo.find.mockResolvedValueOnce([
         {
@@ -521,7 +509,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: hashes,
           enqueuedAt: priorRunAt,
-        } as unknown as FlowRun,
+        },
       ]);
 
       await service.enqueuePartial({
@@ -545,7 +533,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       runsReadRepo.find.mockResolvedValueOnce([
         {
@@ -554,7 +542,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 } } },
           vertexConfigHashes: hashes,
           enqueuedAt: new Date(),
-        } as unknown as FlowRun,
+        },
       ]);
 
       await service.enqueuePartial({
@@ -577,7 +565,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         isActive: true,
         data: graphData,
-      } as unknown as Flow);
+      });
 
       // No prior runs → previewReuse returns seedOutputs=undefined
       runsReadRepo.find.mockResolvedValueOnce([]);

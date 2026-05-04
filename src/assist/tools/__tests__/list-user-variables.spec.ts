@@ -21,9 +21,7 @@ function buildCtx(orgId: string, flowId: string, listFn: jest.Mock): AssistToolC
 
 describe('list_user_variables', () => {
   it('returns names only (no values)', async () => {
-    const list = jest.fn().mockResolvedValue([
-      { variableName: 'KF_VAR_apiKey_abc', displayName: 'My Stripe key', kind: 'API_KEY' },
-    ]);
+    const list = jest.fn().mockResolvedValue([{ variableName: 'KF_VAR_apiKey_abc', displayName: 'My Stripe key', kind: 'API_KEY' }]);
     const r = (await listUserVariablesTool.handler({}, buildCtx('org-1', 'flow-1', list))) as {
       variables: Array<{ variableName: string; displayName: string | null; kind: string | null }>;
     };

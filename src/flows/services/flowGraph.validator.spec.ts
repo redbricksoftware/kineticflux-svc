@@ -440,21 +440,15 @@ describe('FlowGraphValidator — per-component config validation', () => {
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
-    inputs: [
-      { type: InputTypeENUM.HANDLE, name: 'source', displayName: 'Source', accepts: 'json' },
-    ],
-    outputs: [
-      { type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' },
-    ],
+    inputs: [{ type: InputTypeENUM.HANDLE, name: 'source', displayName: 'Source', accepts: 'json' }],
+    outputs: [{ type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' }],
   };
 
   const validConfig = {
     mode: 'manual',
     source: { kind: 'json' },
     target: { kind: 'json' },
-    mappings: [
-      { id: 'm1', scope: '$', sourcePath: '$.foo', targetPath: '$.bar', transforms: [] },
-    ],
+    mappings: [{ id: 'm1', scope: '$', sourcePath: '$.foo', targetPath: '$.bar', transforms: [] }],
     dynamicFields: [],
     outputMode: 'single',
     errorMode: 'fail',
@@ -488,16 +482,14 @@ describe('FlowGraphValidator — per-component config validation', () => {
     g.nodes = [
       dataMapperNode('n1', {
         ...validConfig,
-        mappings: [
-          { id: 'm1', scope: '$', sourcePath: '$.foo', targetPath: '$.__proto__.isAdmin', transforms: [] },
-        ],
+        mappings: [{ id: 'm1', scope: '$', sourcePath: '$.foo', targetPath: '$.__proto__.isAdmin', transforms: [] }],
       }),
     ];
 
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     const configErrs = errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG');
     expect(configErrs).toHaveLength(1);
-    const err = configErrs[0]! as Extract<typeof configErrs[number], { code: 'INVALID_COMPONENT_CONFIG' }>;
+    const err = configErrs[0];
     expect(err.nodeId).toBe('n1');
     expect(err.componentId).toBe('core.data-mapper');
     expect(err.field).toContain('targetPath');
@@ -514,7 +506,7 @@ describe('FlowGraphValidator — per-component config validation', () => {
         outputMode: 'single',
         errorMode: 'fail',
         cacheMode: 'byHash',
-      } as object),
+      }),
     ];
 
     const errs = await v.validate(g, ORG, buildEntityManager([]));
@@ -547,7 +539,7 @@ describe('FlowGraphValidator — per-component config validation', () => {
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     const configErrs = errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG');
     expect(configErrs).toHaveLength(1);
-    const err = configErrs[0]! as Extract<typeof configErrs[number], { code: 'INVALID_COMPONENT_CONFIG' }>;
+    const err = configErrs[0];
     expect(err.field).toMatch(/mappings\.1\.targetPath|mappings\[1\].targetPath/);
   });
 

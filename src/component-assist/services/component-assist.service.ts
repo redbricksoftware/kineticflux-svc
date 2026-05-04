@@ -18,10 +18,7 @@ import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.t
  * total — third attempt would burn tokens for diminishing returns.
  */
 interface FlowsServiceLike {
-  getById: (
-    orgId: string,
-    flowId: string,
-  ) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
+  getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
 }
 
 interface ComponentManifestLike {
@@ -37,9 +34,7 @@ interface ComponentsServiceLike {
 }
 
 interface ComponentAIMetadataServiceLike {
-  resolveForComponent: (
-    id: string,
-  ) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>;
+  resolveForComponent: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>;
 }
 
 interface FlowNodeLike {
@@ -82,13 +77,7 @@ export class ComponentAssistService {
     return this.anthropic ?? (this.anthropic = new Anthropic());
   }
 
-  async stream$(
-    orgId: string,
-    flowId: string,
-    vertexId: string,
-    userPrompt: string,
-    sink: SseSink,
-  ): Promise<void> {
+  async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
     // 1. Load flow (cross-org → 404 surfaces here through FlowService.findOne).
     const flow = await this.flowsService.getById(orgId, flowId);
     const graph = (flow.data as FlowGraphLike) ?? { nodes: [], edges: [] };
@@ -99,14 +88,11 @@ export class ComponentAssistService {
     const target = nodes.find((n) => n.id === vertexId);
     if (!target) throw new NotFoundException(`vertex ${vertexId} not found`);
 
-    const componentId =
-      typeof target.data?.componentId === 'string' ? target.data.componentId : undefined;
+    const componentId = typeof target.data?.componentId === 'string' ? target.data.componentId : undefined;
     if (!componentId) throw new NotFoundException(`vertex ${vertexId} has no componentId`);
 
     // 3. Resolve manifest. Missing manifest OR assistEnabled=false → 404.
-    const manifest = this.componentsService
-      .listManifests()
-      .find((m) => m.componentId === componentId);
+    const manifest = this.componentsService.listManifests().find((m) => m.componentId === componentId);
     if (!manifest) throw new NotFoundException(`component ${componentId} not found`);
     if (manifest.assistEnabled === false) {
       throw new NotFoundException(`component ${componentId} does not support Assist`);
@@ -125,12 +111,8 @@ export class ComponentAssistService {
     const targetCfg = target.data?.config ?? {};
     const systemPrompt = buildComponentSystemPrompt({
       targetVertex: `${target.id} [${componentId}] config: ${JSON.stringify(targetCfg)}`,
-      upstreamNeighbors: upstream
-        .map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`)
-        .join('\n'),
-      downstreamNeighbors: downstream
-        .map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`)
-        .join('\n'),
+      upstreamNeighbors: upstream.map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`).join('\n'),
+      downstreamNeighbors: downstream.map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`).join('\n'),
       componentSchema: `Inputs: ${JSON.stringify(manifest.inputs)}\nOutputs: ${JSON.stringify(manifest.outputs)}`,
       aiSystemPromptNotes: aiMeta.aiSystemPromptNotes ?? '',
     });
@@ -141,8 +123,7 @@ export class ComponentAssistService {
     // 7. Validation-retry loop (max 2 attempts).
     let lastError: string | null = null;
     for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
-      const userTurnText =
-        userPrompt + (lastError ? `\n\nPrevious attempt failed: ${lastError}` : '');
+      const userTurnText = userPrompt + (lastError ? `\n\nPrevious attempt failed: ${lastError}` : '');
       const messages = [{ role: 'user', content: userTurnText }];
 
       const llmStream = this.getClient().messages.stream({
@@ -174,10 +155,7 @@ export class ComponentAssistService {
         type: string;
         [k: string]: unknown;
       }>) {
-        if (
-          ev.type === 'content_block_start' &&
-          (ev.content_block as { type: string }).type === 'tool_use'
-        ) {
+        if (ev.type === 'content_block_start' && (ev.content_block as { type: string }).type === 'tool_use') {
           const tu = ev.content_block as {
             id: string;
             name: string;
@@ -204,13 +182,7 @@ export class ComponentAssistService {
       }
 
       // Success — emit tool-call + tool-result + done and return.
-      this.stream.emitToolCall(
-        sink,
-        messageId,
-        toolUseId,
-        AssistToolNameENUM.PROPOSE_CONFIG_UPDATE,
-        { patch: proposedPatch, rationale: proposedRationale },
-      );
+      this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: proposedPatch, rationale: proposedRationale });
       this.stream.emitToolResult(sink, messageId, toolUseId, {
         patch: proposedPatch,
         rationale: proposedRationale,
@@ -220,12 +192,7 @@ export class ComponentAssistService {
     }
 
     // Both attempts failed — surface the last validation error and close.
-    this.stream.emitError(
-      sink,
-      messageId,
-      'invalid_proposal',
-      lastError ?? 'Validation failed',
-    );
+    this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
     this.stream.emitDone(sink, messageId);
   }
 }

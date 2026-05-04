@@ -4,11 +4,13 @@ import { AssistToolDefinition } from '../types';
 import { looksLikeSecret } from './secret-pattern-detector';
 
 const VarRef = z.object({ variableName: z.string().min(1) }).strict();
-const Input = z.object({
-  vertexId: z.string().min(1),
-  fieldName: z.string().min(1),
-  value: z.union([z.string(), z.number(), z.boolean(), z.null(), VarRef, z.record(z.string(), z.unknown()), z.array(z.unknown())]),
-}).strict();
+const Input = z
+  .object({
+    vertexId: z.string().min(1),
+    fieldName: z.string().min(1),
+    value: z.union([z.string(), z.number(), z.boolean(), z.null(), VarRef, z.record(z.string(), z.unknown()), z.array(z.unknown())]),
+  })
+  .strict();
 const Output = z.object({ applied: z.boolean() });
 
 export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
@@ -40,7 +42,7 @@ export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.in
 
     if (!vertex.data) vertex.data = { config: {} };
     if (!vertex.data.config) vertex.data.config = {};
-    vertex.data.config[args.fieldName] = args.value as unknown;
+    vertex.data.config[args.fieldName] = args.value;
     return { applied: true };
   },
 };

@@ -2,17 +2,21 @@ import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
-const Input = z.object({
-  query: z.string().min(1).max(200),
-  category: z.string().optional(),
-}).strict();
-const Output = z.object({
-  results: z.array(z.object({
-    componentId: z.string(),
-    displayName: z.string(),
+const Input = z
+  .object({
+    query: z.string().min(1).max(200),
     category: z.string().optional(),
-    aiSummary: z.string().optional(),
-  })),
+  })
+  .strict();
+const Output = z.object({
+  results: z.array(
+    z.object({
+      componentId: z.string(),
+      displayName: z.string(),
+      category: z.string().optional(),
+      aiSummary: z.string().optional(),
+    }),
+  ),
 });
 
 export const searchComponentsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
@@ -26,10 +30,10 @@ export const searchComponentsTool: AssistToolDefinition<z.infer<typeof Input>, z
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName: string; category?: string; aiSummary?: string }> }).listManifests();
     const q = args.query.toLowerCase();
     const out = manifests
-      .filter(m => (!args.category || m.category === args.category))
-      .filter(m => m.displayName.toLowerCase().includes(q) || m.componentId.toLowerCase().includes(q))
+      .filter((m) => !args.category || m.category === args.category)
+      .filter((m) => m.displayName.toLowerCase().includes(q) || m.componentId.toLowerCase().includes(q))
       .slice(0, 25)
-      .map(m => ({ componentId: m.componentId, displayName: m.displayName, category: m.category, aiSummary: m.aiSummary }));
+      .map((m) => ({ componentId: m.componentId, displayName: m.displayName, category: m.category, aiSummary: m.aiSummary }));
     return { results: out };
   },
 };

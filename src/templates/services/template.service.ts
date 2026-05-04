@@ -107,9 +107,7 @@ export class TemplateService {
    * Returns templates visible to `orgId` — both PLATFORM-scoped templates
    * and ORG-scoped templates owned by the same org. Excludes archived/deleted.
    */
-  async listForOrg(
-    orgId: string,
-  ): Promise<Array<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null }>> {
+  async listForOrg(orgId: string): Promise<Array<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null }>> {
     const rows = await this.templateRead
       .createQueryBuilder('t')
       .where('t.deletedAt IS NULL')
@@ -135,10 +133,7 @@ export class TemplateService {
    * tenant). No throw — callers (AssistService) treat missing templates as
    * "no template context."
    */
-  async getById(
-    orgId: string,
-    templateId: string,
-  ): Promise<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null } | null> {
+  async getById(orgId: string, templateId: string): Promise<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null } | null> {
     const t = await this.templateRead.findOne({ where: { templateId } });
     if (!t || t.deletedAt != null || t.archivedAt != null) return null;
     if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) return null;
@@ -156,10 +151,7 @@ export class TemplateService {
    * NotFoundException when the template is not visible — callers expect a
    * resolved graph.
    */
-  async applyTo(
-    orgId: string,
-    templateId: string,
-  ): Promise<{ vertices: unknown[]; edges: unknown[] }> {
+  async applyTo(orgId: string, templateId: string): Promise<{ vertices: unknown[]; edges: unknown[] }> {
     const t = await this.templateRead.findOne({ where: { templateId } });
     if (!t || t.deletedAt != null || t.archivedAt != null) {
       throw new NotFoundException(`Template ${templateId} not found`);

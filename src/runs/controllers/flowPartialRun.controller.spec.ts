@@ -17,12 +17,7 @@ describe('FlowPartialRunController', () => {
     });
 
     it('returns the created FlowRun with kind=PARTIAL', async () => {
-      const result = await controller.createPartialRun(
-        'org-1',
-        'flow-1',
-        { targetVertexId: 'vertex-A' },
-        { sub: 'user-1' } as any,
-      );
+      const result = await controller.createPartialRun('org-1', 'flow-1', { targetVertexId: 'vertex-A' }, { sub: 'user-1' } as any);
       expect(enqueue.enqueuePartial).toHaveBeenCalledWith({
         organizationId: 'org-1',
         flowId: 'flow-1',
@@ -45,12 +40,7 @@ describe('FlowPartialRunController', () => {
     });
 
     it('forwards reuseStrategy to enqueuePartial', async () => {
-      await controller.createPartialRun(
-        'org-3',
-        'flow-3',
-        { targetVertexId: 'v-C', reuseStrategy: 'REUSE' },
-        { sub: 'user-3' } as any,
-      );
+      await controller.createPartialRun('org-3', 'flow-3', { targetVertexId: 'v-C', reuseStrategy: 'REUSE' }, { sub: 'user-3' } as any);
       expect(enqueue.enqueuePartial).toHaveBeenCalledWith({
         organizationId: 'org-3',
         flowId: 'flow-3',

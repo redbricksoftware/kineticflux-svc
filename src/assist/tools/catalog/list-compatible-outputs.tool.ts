@@ -2,16 +2,20 @@ import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
-const Input = z.object({
-  componentId: z.string().min(1),
-  inputName: z.string().min(1),
-}).strict();
+const Input = z
+  .object({
+    componentId: z.string().min(1),
+    inputName: z.string().min(1),
+  })
+  .strict();
 const Output = z.object({
-  compatibleOutputs: z.array(z.object({
-    componentId: z.string(),
-    outputName: z.string(),
-    type: z.string(),
-  })),
+  compatibleOutputs: z.array(
+    z.object({
+      componentId: z.string(),
+      outputName: z.string(),
+      type: z.string(),
+    }),
+  ),
 });
 
 export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
@@ -23,9 +27,9 @@ export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Inpu
   surface: 'flow',
   handler: async (args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; inputs: Array<{ name: string; type: string }>; outputs: Array<{ name: string; type: string }> }> }).listManifests();
-    const target = manifests.find(m => m.componentId === args.componentId);
+    const target = manifests.find((m) => m.componentId === args.componentId);
     if (!target) throw new Error(`unknown componentId: ${args.componentId}`);
-    const targetInput = target.inputs.find(i => i.name === args.inputName);
+    const targetInput = target.inputs.find((i) => i.name === args.inputName);
     if (!targetInput) throw new Error(`unknown inputName: ${args.inputName}`);
     const compatible: Array<{ componentId: string; outputName: string; type: string }> = [];
     for (const m of manifests) {

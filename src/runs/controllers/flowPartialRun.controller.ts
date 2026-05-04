@@ -23,12 +23,7 @@ export class FlowPartialRunController {
   @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
   @Version('1')
   @Post('partial')
-  async createPartialRun(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: CreatePartialRunDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<{ flowRunId: string; kind: string }> {
+  async createPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreatePartialRunDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; kind: string }> {
     const run: FlowRun = await this.enqueue.enqueuePartial({
       organizationId: orgId,
       flowId,
@@ -47,11 +42,7 @@ export class FlowPartialRunController {
   @HttpCode(200)
   @Version('1')
   @Post('partial/preview')
-  async previewPartialRun(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: PartialRunPreviewRequestDTO,
-  ): Promise<PartialRunPreviewResponseDTO> {
+  async previewPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: PartialRunPreviewRequestDTO): Promise<PartialRunPreviewResponseDTO> {
     const r = await this.enqueue.previewReuse({
       organizationId: orgId,
       flowId,

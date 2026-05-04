@@ -13,10 +13,7 @@ const Output = z.object({
   ),
 });
 
-type ListVariableNamesForFlow = (
-  organizationId: string,
-  flowId: string,
-) => Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>>;
+type ListVariableNamesForFlow = (organizationId: string, flowId: string) => Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>>;
 
 export const listUserVariablesTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.LIST_USER_VARIABLES,

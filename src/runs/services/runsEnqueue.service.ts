@@ -5,9 +5,7 @@ import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunP
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 
-const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(
-  (ALL_MANIFESTS as ReadonlyArray<ComponentManifestDTO>).map((m) => [m.componentId, m] as const),
-);
+const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -246,10 +244,7 @@ export class RunsEnqueueService {
           fromOutputName: e.sourceHandle ?? 'out',
           toInputName: e.targetHandle ?? 'in',
         }));
-      currentHashes[id] = computeVertexConfigHash(
-        { componentId, manifestVersion, data },
-        incoming,
-      );
+      currentHashes[id] = computeVertexConfigHash({ componentId, manifestVersion, data }, incoming);
     }
 
     // 3. Query recent successful FlowRuns for this flow
@@ -330,10 +325,7 @@ export class RunsEnqueueService {
  * Topological sort of a subgraph, restricted to the given node ids.
  * Returns nodes in processing order (ancestors before descendants).
  */
-function topoOrderSubgraph(
-  ids: ReadonlySet<string>,
-  upstream: ReadonlyMap<string, string[]>,
-): string[] {
+function topoOrderSubgraph(ids: ReadonlySet<string>, upstream: ReadonlyMap<string, string[]>): string[] {
   // Build downstream adjacency restricted to subgraph
   const downstream = new Map<string, string[]>();
   for (const id of ids) downstream.set(id, []);

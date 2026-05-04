@@ -12,14 +12,14 @@ const Output = z.object({
 
 export const getTemplateInstructionsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.GET_TEMPLATE_INSTRUCTIONS,
-  description: 'Pull a template\'s name + AI usage notes for one templateId. Use after list_templates / available templates surface to plan an apply_template call.',
+  description: "Pull a template's name + AI usage notes for one templateId. Use after list_templates / available templates surface to plan an apply_template call.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
   surface: 'flow',
   handler: async (args, ctx) => {
     const tpls = await (ctx.services.templates as { listForOrg: (orgId: string) => Promise<Array<{ id: string; name: string; aiSummary?: string | null; aiUsageNotes?: string | null }>> }).listForOrg(ctx.organizationId);
-    const tpl = tpls.find(t => t.id === args.templateId);
+    const tpl = tpls.find((t) => t.id === args.templateId);
     if (!tpl) throw new Error(`template not visible to this org: ${args.templateId}`);
     return {
       templateId: tpl.id,

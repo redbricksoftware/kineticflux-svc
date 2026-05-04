@@ -15,7 +15,10 @@ export class CanvasSummaryService {
     lines.push(`Vertices (${f.vertices?.length ?? 0}):`);
     for (const v of f.vertices ?? []) {
       const cfg = v.data?.config ?? {};
-      const fields = Object.entries(cfg).slice(0, 4).map(([k, val]) => `${k}=${this.stringifyValue(val)}`).join(', ');
+      const fields = Object.entries(cfg)
+        .slice(0, 4)
+        .map(([k, val]) => `${k}=${this.stringifyValue(val)}`)
+        .join(', ');
       lines.push(`  - ${v.id} [${v.componentId}]${fields ? ` (${fields})` : ''}`);
     }
     lines.push(`Edges (${f.edges?.length ?? 0}):`);

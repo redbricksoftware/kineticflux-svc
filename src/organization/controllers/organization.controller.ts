@@ -1,13 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  CreateOrganizationDTO,
-  ListOrgsQueryDTO,
-  ListOrgsResponseDTO,
-  Organization,
-  PermissionENUM,
-  UpdateOrganizationDTO,
-} from '@kineticflux/shared-dto';
+import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';

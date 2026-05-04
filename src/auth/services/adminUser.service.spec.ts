@@ -106,12 +106,7 @@ describe('AdminUserService', () => {
     { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
   ];
 
-  function build(
-    users: User[] = [],
-    memberships: RoleMembership[] = [],
-    userQbResults: Array<QbResult<User>> = [],
-    membershipQbResults: Array<QbResult<RoleMembership>> = [],
-  ) {
+  function build(users: User[] = [], memberships: RoleMembership[] = [], userQbResults: Array<QbResult<User>> = [], membershipQbResults: Array<QbResult<RoleMembership>> = []) {
     const userRepo = repoStub<User>([]);
     const userReadRepo = repoStub<User>(users, userQbResults);
     const roleReadRepo = repoStub<Role>(adminRoles);
@@ -151,7 +146,7 @@ describe('AdminUserService', () => {
     await sut.list({ search: 'AlIcE', status: 'inactive', page: 3, pageSize: 7 });
 
     const qb = userReadRepo.qbCalls[0];
-    expect(qb.whereClauses.some((w) => w.params && (w.params as Record<string, unknown>).q === '%alice%')).toBe(true);
+    expect(qb.whereClauses.some((w) => w.params && w.params.q === '%alice%')).toBe(true);
     expect(qb.whereClauses.some((w) => w.sql === 'u.isAccountActive = false')).toBe(true);
     expect(qb.skip).toHaveBeenCalledWith(14); // (3 - 1) * 7
     expect(qb.take).toHaveBeenCalledWith(7);

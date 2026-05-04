@@ -1,15 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  CreateOrganizationDTO,
-  ListOrgsQueryDTO,
-  ListOrgsResponseDTO,
-  Organization,
-  OrganizationSummaryDTO,
-  PermissionENUM,
-  RoleMembership,
-  UpdateOrganizationDTO,
-} from '@kineticflux/shared-dto';
+import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 

@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../../assist/tools/types';
 
-const Input = z.object({
-  patch: z.record(z.string(), z.unknown()),
-  rationale: z.string().min(1).max(2000),
-}).strict();
+const Input = z
+  .object({
+    patch: z.record(z.string(), z.unknown()),
+    rationale: z.string().min(1).max(2000),
+  })
+  .strict();
 
 const Output = z.object({
   patch: z.record(z.string(), z.unknown()),

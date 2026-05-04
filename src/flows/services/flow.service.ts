@@ -67,10 +67,7 @@ export class FlowService {
    * minimal projection — `id` (== flowId), `data`, and the
    * `basedOnTemplateId` linkage — without surfacing the full Flow row.
    */
-  async getById(
-    organizationId: string,
-    flowId: string,
-  ): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
+  async getById(organizationId: string, flowId: string): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
     const flow = await this.findOne(organizationId, flowId);
     return {
       id: flow.flowId,
@@ -84,11 +81,7 @@ export class FlowService {
    * through the validated `update` path so size limits + secret bindings stay
    * consistent.
    */
-  async updateData(
-    organizationId: string,
-    flowId: string,
-    data: FlowGraph,
-  ): Promise<void> {
+  async updateData(organizationId: string, flowId: string, data: FlowGraph): Promise<void> {
     await this.update(organizationId, flowId, { data });
   }
 

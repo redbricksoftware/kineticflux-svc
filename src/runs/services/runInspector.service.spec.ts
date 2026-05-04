@@ -12,10 +12,7 @@ describe('RunInspectorService', () => {
   beforeEach(async () => {
     runsReadRepo = { findOne: jest.fn() };
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [
-        RunInspectorService,
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
-      ],
+      providers: [RunInspectorService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo }],
     }).compile();
     service = moduleRef.get(RunInspectorService);
   });
@@ -26,7 +23,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: { outputs: { 'v-1': { hello: 'world' } } },
-      } as unknown as FlowRun);
+      });
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
       expect(runsReadRepo.findOne).toHaveBeenCalledWith({
         where: { flowRunId: 'fr-1', organizationId: 'org-1' },
@@ -39,7 +36,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: null,
-      } as unknown as FlowRun);
+      });
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
       expect(out).toEqual({ output: null });
     });
@@ -49,7 +46,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: { outputs: { 'other-vertex': {} } },
-      } as unknown as FlowRun);
+      });
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
       expect(out).toEqual({ output: null });
     });
@@ -67,7 +64,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         error: err,
-      } as unknown as FlowRun);
+      });
       const out = await service.getError('org-1', 'fr-1');
       expect(out).toEqual({ error: err });
     });
@@ -77,7 +74,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         error: null,
-      } as unknown as FlowRun);
+      });
       const out = await service.getError('org-1', 'fr-1');
       expect(out).toEqual({ error: null });
     });

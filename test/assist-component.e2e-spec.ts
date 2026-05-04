@@ -34,7 +34,7 @@ import { FakeAnthropic, toolUse } from './helpers/anthropic-mock';
 // goes through the production path. Pick one with at least one input.
 const ENABLED_COMPONENT = ALL_MANIFESTS.find((m) => m.inputs.length > 0)!;
 const ENABLED_COMPONENT_ID = ENABLED_COMPONENT.componentId;
-const ENABLED_INPUT_NAME = ENABLED_COMPONENT.inputs[0]!.name;
+const ENABLED_INPUT_NAME = ENABLED_COMPONENT.inputs[0].name;
 
 // For the disabled scenario we'll mark this same componentId disabled via a
 // service override on a per-suite basis. Disabled assertions use a separate
@@ -44,9 +44,7 @@ let listManifestsOverride: 'enabled' | 'disabled' = 'enabled';
 const componentsServiceStub = {
   listManifests: () => {
     if (listManifestsOverride === 'disabled') {
-      return ALL_MANIFESTS.map((m) =>
-        m.componentId === ENABLED_COMPONENT_ID ? { ...m, assistEnabled: false } : m,
-      );
+      return ALL_MANIFESTS.map((m) => (m.componentId === ENABLED_COMPONENT_ID ? { ...m, assistEnabled: false } : m));
     }
     return ALL_MANIFESTS;
   },
@@ -83,13 +81,7 @@ describe('Component Assist (e2e)', () => {
       },
     });
     seededOrgs.push(fixture.org.organizationId);
-    const editor = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ],
-      RoleENUM.ADMIN,
-    );
+    const editor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
     seededUsers.push(editor);
     return {
       orgId: fixture.org.organizationId,
@@ -157,10 +149,7 @@ describe('Component Assist (e2e)', () => {
       }),
     ]);
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ vertexId, userPrompt: 'set the field' });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'set the field' });
 
     // SSE responses surface as 201 (POST default) — what matters is the body.
     expect(res.status).toBe(201);
@@ -170,13 +159,9 @@ describe('Component Assist (e2e)', () => {
 
     // Popover is intentionally ephemeral — no persisted conversation/message
     // rows for this org's flow.
-    const convRows = await ds
-      .getRepository(AssistConversation)
-      .find({ where: { organizationId: orgId, flowId } });
+    const convRows = await ds.getRepository(AssistConversation).find({ where: { organizationId: orgId, flowId } });
     expect(convRows).toHaveLength(0);
-    const msgRows = await ds
-      .getRepository(AssistMessage)
-      .find({ where: { organizationId: orgId } });
+    const msgRows = await ds.getRepository(AssistMessage).find({ where: { organizationId: orgId } });
     expect(msgRows).toHaveLength(0);
   });
 
@@ -186,10 +171,7 @@ describe('Component Assist (e2e)', () => {
 
     // Actor in org A targets a vertex on a flow that lives in org B. The
     // org-scoped FlowService.findOne short-circuits with NotFoundException.
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${a.orgId}/flows/${b.flowId}/component-assist/stream`)
-      .set('Authorization', `Bearer ${a.token}`)
-      .send({ vertexId: b.vertexId, userPrompt: 'x' });
+    const res = await request(app.getHttpServer()).post(`/organizations/${a.orgId}/flows/${b.flowId}/component-assist/stream`).set('Authorization', `Bearer ${a.token}`).send({ vertexId: b.vertexId, userPrompt: 'x' });
 
     expect(res.status).toBe(404);
   });
@@ -198,10 +180,7 @@ describe('Component Assist (e2e)', () => {
     const { orgId, flowId, token, vertexId } = await seedScenarioWithVertex();
     listManifestsOverride = 'disabled';
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ vertexId, userPrompt: 'x' });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'x' });
 
     expect(res.status).toBe(404);
   });

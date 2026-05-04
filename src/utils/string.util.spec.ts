@@ -4,7 +4,7 @@ describe('StringUtil', () => {
   describe('isUndefinedOrBlank', () => {
     it.each([
       [undefined, true],
-      [null as unknown as undefined, true],
+      [null, true],
       ['', true],
       ['   ', true],
       ['a', false],

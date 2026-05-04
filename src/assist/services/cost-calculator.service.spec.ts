@@ -24,9 +24,7 @@ describe('CostCalculatorService', () => {
 
   it('throws on cost >= 1_000_000 (numeric(12,6) overflow)', () => {
     // $25/Mtok output × 40_000_000_000 tokens → $1_000_000 exactly → overflow.
-    expect(() => svc.calculate('claude-opus-4-7', 0, 40_000_000_000)).toThrow(
-      /cost overflow for numeric\(12,6\)/,
-    );
+    expect(() => svc.calculate('claude-opus-4-7', 0, 40_000_000_000)).toThrow(/cost overflow for numeric\(12,6\)/);
   });
 
   it('isKnownModel returns true for claude-opus-4-7 and false for unknown', () => {

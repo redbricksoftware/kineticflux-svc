@@ -1,10 +1,4 @@
-const KNOWN_BAD_LITERALS: ReadonlySet<string> = new Set([
-  'changeme',
-  'dev-access-secret',
-  'dev-refresh-secret',
-  'local-dev-access-secret',
-  'local-dev-refresh-secret',
-]);
+const KNOWN_BAD_LITERALS: ReadonlySet<string> = new Set(['changeme', 'dev-access-secret', 'dev-refresh-secret', 'local-dev-access-secret', 'local-dev-refresh-secret']);
 
 const MIN_SECRET_LENGTH = 32;
 

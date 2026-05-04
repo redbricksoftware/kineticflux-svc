@@ -22,15 +22,9 @@ export class SecretsFromFormController {
   @Post('from-form')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary:
-      'Frontend-direct secret intake from inline form. Encrypts at rest via Vault. Body and value are NEVER sent to the LLM.',
+    summary: 'Frontend-direct secret intake from inline form. Encrypts at rest via Vault. Body and value are NEVER sent to the LLM.',
   })
-  async create(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: SecretFromFormDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<{ variableName: string }> {
+  async create(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: SecretFromFormDTO, @CurrentUser() user: RequestUser): Promise<{ variableName: string }> {
     return this.svc.create(orgId, flowId, user.sub, body);
   }
 }

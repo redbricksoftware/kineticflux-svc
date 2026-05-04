@@ -52,7 +52,7 @@ describe('VertexRunService', () => {
       organizationId: 'org-1',
       isActive: true,
       data,
-    } as Flow);
+    });
 
     const out = await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
     expect(out).toEqual({ vertexId: 'v1', output: { value: 'hi' } });

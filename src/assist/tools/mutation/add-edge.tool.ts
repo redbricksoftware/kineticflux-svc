@@ -3,12 +3,14 @@ import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
-const Input = z.object({
-  sourceVertexId: z.string().min(1),
-  sourceOutput: z.string().min(1),
-  targetVertexId: z.string().min(1),
-  targetInput: z.string().min(1),
-}).strict();
+const Input = z
+  .object({
+    sourceVertexId: z.string().min(1),
+    sourceOutput: z.string().min(1),
+    targetVertexId: z.string().min(1),
+    targetInput: z.string().min(1),
+  })
+  .strict();
 const Output = z.object({ edgeId: z.string() });
 
 export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
@@ -35,21 +37,13 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     // inputs. TODO: revisit if runner cardinality rules are tightened — see
     // docs/superpowers/plans/2026-05-04-security-audit-followups.md.
     const edges = ctx.workingFlowData.edges as Array<{ source: string; sourceHandle: string; target: string; targetHandle: string }>;
-    const isDuplicateQuad = edges.some(
-      (e) =>
-        e.source === args.sourceVertexId &&
-        e.sourceHandle === args.sourceOutput &&
-        e.target === args.targetVertexId &&
-        e.targetHandle === args.targetInput,
-    );
+    const isDuplicateQuad = edges.some((e) => e.source === args.sourceVertexId && e.sourceHandle === args.sourceOutput && e.target === args.targetVertexId && e.targetHandle === args.targetInput);
     if (isDuplicateQuad) {
-      throw new Error(
-        `duplicate edge rejected: an edge from ${args.sourceVertexId}[${args.sourceOutput}] to ${args.targetVertexId}[${args.targetInput}] already exists`,
-      );
+      throw new Error(`duplicate edge rejected: an edge from ${args.sourceVertexId}[${args.sourceOutput}] to ${args.targetVertexId}[${args.targetInput}] already exists`);
     }
 
     const edgeId = randomUUID();
-    (ctx.workingFlowData.edges as Array<unknown>).push({
+    ctx.workingFlowData.edges.push({
       id: edgeId,
       source: args.sourceVertexId,
       sourceHandle: args.sourceOutput,

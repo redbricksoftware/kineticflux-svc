@@ -42,7 +42,7 @@ describe('CategoryController (write routes)', () => {
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
-    } as unknown as jest.Mocked<CategoryService>;
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CategoryController],
@@ -138,7 +138,7 @@ describe('CategoryReadController (GET list)', () => {
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
-    } as unknown as jest.Mocked<CategoryService>;
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CategoryReadController],

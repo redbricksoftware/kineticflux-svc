@@ -14,7 +14,19 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
     workingFlowData: { vertices: [], edges: [] },
     emit: jest.fn(),
     services: {
-      components: { listManifests: () => [{ componentId: 'http.request', displayName: 'HTTP Request', inputs: [{ name: 'url', type: 'string' }, { name: 'apiKey', type: 'string' }], outputs: [{ name: 'body', type: 'string' }] }] },
+      components: {
+        listManifests: () => [
+          {
+            componentId: 'http.request',
+            displayName: 'HTTP Request',
+            inputs: [
+              { name: 'url', type: 'string' },
+              { name: 'apiKey', type: 'string' },
+            ],
+            outputs: [{ name: 'body', type: 'string' }],
+          },
+        ],
+      },
       flows: {},
       templates: { applyTo: jest.fn().mockResolvedValue({ vertices: [{ id: 'v-new', componentId: 'http.request' }], edges: [] }) },
       secretRefs: {},
@@ -28,7 +40,7 @@ describe('mutation tools', () => {
   describe('add_node', () => {
     it('inserts a vertex into workingFlowData', async () => {
       const ctx = buildCtx();
-      const r = await addNodeTool.handler({ componentId: 'http.request', position: { x: 100, y: 200 } }, ctx) as { vertexId: string };
+      const r = (await addNodeTool.handler({ componentId: 'http.request', position: { x: 100, y: 200 } }, ctx)) as { vertexId: string };
       expect(ctx.workingFlowData.vertices).toHaveLength(1);
       expect(r.vertexId).toBeTruthy();
     });
@@ -44,7 +56,7 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request' });
       ctx.workingFlowData.vertices.push({ id: 'v-2', componentId: 'http.request' });
-      const r = await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx) as { edgeId: string };
+      const r = (await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)) as { edgeId: string };
       expect(ctx.workingFlowData.edges).toHaveLength(1);
       expect(r.edgeId).toBeTruthy();
     });
@@ -57,9 +69,7 @@ describe('mutation tools', () => {
     it('rejects self-loop (sourceVertexId === targetVertexId)', async () => {
       const ctx = buildCtx();
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request' });
-      await expect(
-        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-1', targetInput: 'url' }, ctx),
-      ).rejects.toThrow(/self-loop/i);
+      await expect(addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-1', targetInput: 'url' }, ctx)).rejects.toThrow(/self-loop/i);
     });
 
     it('rejects duplicate quad (same source/sourceHandle/target/targetHandle, different id)', async () => {
@@ -69,9 +79,7 @@ describe('mutation tools', () => {
       // First call succeeds
       await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx);
       // Second call with the same quad must be rejected
-      await expect(
-        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx),
-      ).rejects.toThrow(/duplicate edge/i);
+      await expect(addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)).rejects.toThrow(/duplicate edge/i);
     });
 
     it('allows fan-in: different source into the same target handle', async () => {
@@ -82,7 +90,7 @@ describe('mutation tools', () => {
       ctx.workingFlowData.vertices.push({ id: 'v-3', componentId: 'http.request' });
       await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx);
       // Different source (v-2) into same target handle — allowed
-      const r = await addEdgeTool.handler({ sourceVertexId: 'v-2', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx) as { edgeId: string };
+      const r = (await addEdgeTool.handler({ sourceVertexId: 'v-2', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx)) as { edgeId: string };
       expect(r.edgeId).toBeTruthy();
       expect(ctx.workingFlowData.edges).toHaveLength(2);
     });
@@ -92,7 +100,7 @@ describe('mutation tools', () => {
     it('writes a non-secret value into the vertex config', async () => {
       const ctx = buildCtx();
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request', data: { config: {} } });
-      const r = await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx) as { applied: boolean };
+      const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
       expect((ctx.workingFlowData.vertices[0] as { data: { config: { url: string } } }).data.config.url).toBe('https://example.com');
     });
@@ -100,30 +108,27 @@ describe('mutation tools', () => {
     it('writes a variable-name reference for secret fields', async () => {
       const ctx = buildCtx();
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request', data: { config: {} } });
-      const r = await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_apiKey_abc' } }, ctx) as { applied: boolean };
+      const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_apiKey_abc' } }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
     });
 
     it('rejects values that look like raw secrets', async () => {
       const ctx = buildCtx();
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request', data: { config: {} } });
-      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }, ctx))
-        .rejects.toThrow(/looks like a secret/i);
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }, ctx)).rejects.toThrow(/looks like a secret/i);
     });
 
     it('rejects a fieldName that is not in the manifest', async () => {
       const ctx = buildCtx();
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request', data: { config: {} } });
-      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'madeUpField', value: 'some-value' }, ctx))
-        .rejects.toThrow(/field not in manifest/i);
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'madeUpField', value: 'some-value' }, ctx)).rejects.toThrow(/field not in manifest/i);
     });
 
     it('rejects when the vertex componentId resolves to no manifest', async () => {
       const ctx = buildCtx();
       // componentId 'unknown.component' is not registered in the mock manifest list
       ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'unknown.component', data: { config: {} } });
-      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx))
-        .rejects.toThrow(/no manifest found/i);
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx)).rejects.toThrow(/no manifest found/i);
     });
   });
 
@@ -153,7 +158,7 @@ describe('mutation tools', () => {
   describe('apply_template', () => {
     it('regenerates ids and merges into workingFlowData on empty flow', async () => {
       const ctx = buildCtx();
-      const r = await applyTemplateTool.handler({ templateId: 't-1' }, ctx) as { appliedVertexCount: number; appliedEdgeCount: number };
+      const r = (await applyTemplateTool.handler({ templateId: 't-1' }, ctx)) as { appliedVertexCount: number; appliedEdgeCount: number };
       expect(r.appliedVertexCount).toBeGreaterThan(0);
       expect(ctx.workingFlowData.vertices.length).toBeGreaterThan(0);
     });

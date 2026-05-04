@@ -3,11 +3,13 @@ import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
-const Input = z.object({
-  componentId: z.string().min(1),
-  position: z.object({ x: z.number(), y: z.number() }),
-  initialConfig: z.record(z.string(), z.unknown()).optional(),
-}).strict();
+const Input = z
+  .object({
+    componentId: z.string().min(1),
+    position: z.object({ x: z.number(), y: z.number() }),
+    initialConfig: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 const Output = z.object({ vertexId: z.string() });
 
 export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
@@ -23,7 +25,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       throw new Error(`unknown componentId: ${args.componentId}`);
     }
     const id = randomUUID();
-    (ctx.workingFlowData.vertices as Array<unknown>).push({
+    ctx.workingFlowData.vertices.push({
       id,
       componentId: args.componentId,
       position: args.position,

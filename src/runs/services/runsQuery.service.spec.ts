@@ -28,7 +28,7 @@ describe('RunsQueryService', () => {
   it('get() org-scopes the lookup', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce({
       flowRunId: 'fr-1',
-    } as FlowRun);
+    });
     const out = await service.get('org-1', 'fr-1');
     expect(runsReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowRunId: 'fr-1', organizationId: 'org-1' },
@@ -49,7 +49,7 @@ describe('RunsQueryService', () => {
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
 
     await service.list('org-1', {
       flowId: 'flow-1',
@@ -77,7 +77,7 @@ describe('RunsQueryService', () => {
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
 
     await service.list('org-1', {});
     expect(qb.take).toHaveBeenCalledWith(50);
@@ -92,7 +92,7 @@ describe('RunsQueryService', () => {
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
 
     await service.list('org-1', {
       status: RunStatusENUM.SUCCEEDED,

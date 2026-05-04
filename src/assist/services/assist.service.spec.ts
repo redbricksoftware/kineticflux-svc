@@ -42,8 +42,7 @@ function fakeRepoFactory() {
   }
 
   const conv = {
-    findOne: (opts: { where: Record<string, unknown> }) =>
-      Promise.resolve(conversations.find((c) => matchWhere(c, opts.where))),
+    findOne: (opts: { where: Record<string, unknown> }) => Promise.resolve(conversations.find((c) => matchWhere(c, opts.where))),
     save: (row: Partial<ConvRow>) => {
       const existing = row.id ? conversations.find((c) => c.id === row.id) : null;
       if (existing) {
@@ -63,17 +62,11 @@ function fakeRepoFactory() {
       conversations.push(created);
       return Promise.resolve(created);
     },
-    find: (opts: { where: Record<string, unknown>; order?: unknown }) =>
-      Promise.resolve(conversations.filter((c) => matchWhere(c, opts.where))),
+    find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(conversations.filter((c) => matchWhere(c, opts.where))),
   };
 
   const msg = {
-    find: (opts: { where: Record<string, unknown>; order?: unknown }) =>
-      Promise.resolve(
-        messages
-          .filter((m) => matchWhere(m, opts.where))
-          .sort((a, b) => +a.createdAt - +b.createdAt),
-      ),
+    find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(messages.filter((m) => matchWhere(m, opts.where)).sort((a, b) => +a.createdAt - +b.createdAt)),
     save: (row: Partial<MsgRow>) => {
       const id = row.id ?? `msg-${++n}`;
       const created: MsgRow = {
@@ -100,8 +93,7 @@ function fakeRepoFactory() {
 
 function fakeFlowsService() {
   return {
-    getById: (_orgId: string, flowId: string) =>
-      Promise.resolve({ id: flowId, data: { vertices: [], edges: [] }, basedOnTemplateId: null }),
+    getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { vertices: [], edges: [] }, basedOnTemplateId: null }),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
   };
 }
@@ -117,19 +109,13 @@ function fakeTemplatesService() {
   return {
     listForOrg: (_orgId: string) => Promise.resolve([]),
     getById: (_orgId: string, _id: string) => Promise.resolve(null),
-    applyTo: (_orgId: string, _id: string) =>
-      Promise.resolve({ vertices: [], edges: [] }),
+    applyTo: (_orgId: string, _id: string) => Promise.resolve({ vertices: [], edges: [] }),
   };
 }
 
 function fakeFlowTemplateContext() {
   return {
-    buildContext: (
-      _orgId: string,
-      _flowId: string,
-      _flows: unknown,
-      _templates: unknown,
-    ) => Promise.resolve(''),
+    buildContext: (_orgId: string, _flowId: string, _flows: unknown, _templates: unknown) => Promise.resolve(''),
   };
 }
 
@@ -157,10 +143,10 @@ describe('AssistService — greet/load/reset', () => {
       eventEmitter as never, // KFEventEmitterV2
       {} as never, // CostCalculatorService — unused by greet/load/reset
       {} as never, // CanvasSummaryService — unused
-      fakeFlowTemplateContext() as never, // FlowTemplateContextService
+      fakeFlowTemplateContext(), // FlowTemplateContextService
       {} as never, // AssistStreamService — unused
-      fakeFlowsService() as never, // FlowsService
-      fakeTemplatesService() as never, // TemplatesService
+      fakeFlowsService(), // FlowsService
+      fakeTemplatesService(), // TemplatesService
       {} as never, // SecretRefsService — unused
       {} as never, // ComponentsService — unused
       {} as never, // ComponentAIMetadataService — unused
@@ -213,10 +199,10 @@ describe('AssistService — greet/load/reset', () => {
         eventEmitter as never,
         {} as never,
         {} as never,
-        fakeFlowTemplateContext() as never,
+        fakeFlowTemplateContext(),
         {} as never,
-        rejectingFlows as never,
-        fakeTemplatesService() as never,
+        rejectingFlows,
+        fakeTemplatesService(),
         {} as never,
         {} as never,
         {} as never,
@@ -236,10 +222,10 @@ describe('AssistService — greet/load/reset', () => {
         eventEmitter as never,
         {} as never,
         {} as never,
-        fakeFlowTemplateContext() as never,
+        fakeFlowTemplateContext(),
         {} as never,
-        rejectingFlows as never,
-        fakeTemplatesService() as never,
+        rejectingFlows,
+        fakeTemplatesService(),
         {} as never,
         {} as never,
         {} as never,
@@ -267,10 +253,10 @@ describe('AssistService — greet/load/reset', () => {
         eventEmitter as never,
         {} as never,
         {} as never,
-        fakeFlowTemplateContext() as never,
+        fakeFlowTemplateContext(),
         {} as never,
-        rejectingFlows as never,
-        fakeTemplatesService() as never,
+        rejectingFlows,
+        fakeTemplatesService(),
         {} as never,
         {} as never,
         {} as never,
@@ -290,10 +276,10 @@ describe('AssistService — greet/load/reset', () => {
         eventEmitter as never,
         {} as never,
         {} as never,
-        fakeFlowTemplateContext() as never,
+        fakeFlowTemplateContext(),
         {} as never,
-        rejectingFlows as never,
-        fakeTemplatesService() as never,
+        rejectingFlows,
+        fakeTemplatesService(),
         {} as never,
         {} as never,
         {} as never,
@@ -366,17 +352,17 @@ describe('AssistService — sendUserMessage', () => {
       repos.msg as never,
       repos.msg as never,
       eventEmitter as never,
-      new CostCalculatorService() as never,
-      new CanvasSummaryService() as never,
-      fakeFlowTemplateContext() as never,
-      new AssistStreamService() as never,
-      fakeFlowsService() as never,
-      fakeTemplatesService() as never,
+      new CostCalculatorService(),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
       {} as never,
       {} as never,
       {} as never,
     );
-    svc.setAnthropicClientForTest(anthropicMock as never);
+    svc.setAnthropicClientForTest(anthropicMock);
   });
 
   it('runs a simple user message through to a final assistant text', async () => {
@@ -387,7 +373,7 @@ describe('AssistService — sendUserMessage', () => {
       ]),
     );
     const sink = fakeSink();
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink as never);
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
     expect(sink.events.find((e) => e.type === 'text-delta')).toBeTruthy();
     expect(sink.events.find((e) => e.type === 'usage')).toBeTruthy();
     expect(sink.events.at(-1)?.type).toBe('done');
@@ -409,13 +395,7 @@ describe('AssistService — sendUserMessage', () => {
       ]),
     );
     const sink = fakeSink();
-    await svc.sendUserMessage(
-      'org-1',
-      'flow-1',
-      'user-1',
-      { text: 'connect to slack' },
-      sink as never,
-    );
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to slack' }, sink);
     const formPrompt = sink.events.find((e) => e.type === 'form-prompt');
     expect(formPrompt).toBeTruthy();
     expect(sink.events.at(-1)?.type).toBe('done');
@@ -444,7 +424,7 @@ describe('AssistService — sendUserMessage', () => {
         ]),
       );
       const sink1 = fakeSink();
-      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set label' }, sink1 as never);
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set label' }, sink1);
       const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
 
       anthropicMock.messages.stream.mockReturnValueOnce(
@@ -454,11 +434,7 @@ describe('AssistService — sendUserMessage', () => {
         ]),
       );
       const sink2 = fakeSink();
-      await svc.sendUserMessage(
-        'org-1', 'flow-1', 'user-1',
-        { formSubmission: { callId: fp!.callId, values: { label: 'A'.repeat(32) } } },
-        sink2 as never,
-      );
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: fp!.callId, values: { label: 'A'.repeat(32) } } }, sink2);
       const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
       expect(echo!.values.label).toBe('A'.repeat(32));
     });
@@ -479,7 +455,7 @@ describe('AssistService — sendUserMessage', () => {
         ]),
       );
       const sink1 = fakeSink();
-      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect slack' }, sink1 as never);
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect slack' }, sink1);
       const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
 
       anthropicMock.messages.stream.mockReturnValueOnce(
@@ -490,11 +466,7 @@ describe('AssistService — sendUserMessage', () => {
       );
       const sink2 = fakeSink();
       // Simulate a misbehaving client that sends a raw 40-char API key string
-      await svc.sendUserMessage(
-        'org-1', 'flow-1', 'user-1',
-        { formSubmission: { callId: fp!.callId, values: { apiKey: 'sk_live_' + 'X'.repeat(32) } } },
-        sink2 as never,
-      );
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: fp!.callId, values: { apiKey: 'sk_live_' + 'X'.repeat(32) } } }, sink2);
       const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
       expect(echo!.values.apiKey).toBe('[REDACTED]');
     });
@@ -517,10 +489,8 @@ describe('AssistService — sendUserMessage', () => {
       ]),
     );
     const sink1 = fakeSink();
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'use slack' }, sink1 as never);
-    const formPrompt = sink1.events.find((e) => e.type === 'form-prompt') as
-      | { type: 'form-prompt'; callId: string }
-      | undefined;
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'use slack' }, sink1);
+    const formPrompt = sink1.events.find((e) => e.type === 'form-prompt') as { type: 'form-prompt'; callId: string } | undefined;
     expect(formPrompt).toBeTruthy();
 
     // Second turn — submit form (with secret already swapped to variableName by frontend)
@@ -541,11 +511,9 @@ describe('AssistService — sendUserMessage', () => {
           values: { apiKey: { variableName: 'KF_VAR_apiKey_xyz' } },
         },
       },
-      sink2 as never,
+      sink2,
     );
-    const echo = sink2.events.find((e) => e.type === 'form-submission') as
-      | { type: 'form-submission'; values: Record<string, unknown> }
-      | undefined;
+    const echo = sink2.events.find((e) => e.type === 'form-submission') as { type: 'form-submission'; values: Record<string, unknown> } | undefined;
     expect(echo).toBeTruthy();
     expect(echo!.values.apiKey).toEqual({ variableName: 'KF_VAR_apiKey_xyz' });
   });
@@ -592,7 +560,7 @@ describe('AssistService — sendUserMessage', () => {
     };
 
     const sink = fakeSink();
-    await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink as never);
+    await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink);
 
     // Verify Anthropic was called with at most 41 messages (40 history + 1 new).
     const callArgs = anthropicMock.messages.stream.mock.calls[0]![0] as {
@@ -627,15 +595,10 @@ describe('AssistService — sendUserMessage', () => {
     const loggerWarnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn');
 
     const sink = fakeSink();
-    await expect(
-      svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'loop forever' }, sink as never),
-    ).resolves.toBeUndefined();
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'loop forever' }, sink)).resolves.toBeUndefined();
 
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(12);
-    expect(loggerWarnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('dispatch loop cap hit'),
-      expect.any(Object),
-    );
+    expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining('dispatch loop cap hit'), expect.any(Object));
     expect(sink.events.at(-1)?.type).toBe('done');
     loggerWarnSpy.mockRestore();
   });
@@ -673,11 +636,16 @@ describe('AssistService — outputSchema dispatch validation', () => {
   it('surfaces tool_output_invalid when handler returns wrong shape', async () => {
     // Re-require after mock is installed
     jest.resetModules();
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+
     const { AssistService: LocalAssistService } = require('./assist.service') as typeof import('./assist.service');
     const repos = fakeRepoFactory();
     const events: Array<{ name: string; payload: unknown }> = [];
-    const eventEmitter = { emit: (n: string, p: unknown) => { events.push({ name: n, payload: p }); return true; } };
+    const eventEmitter = {
+      emit: (n: string, p: unknown) => {
+        events.push({ name: n, payload: p });
+        return true;
+      },
+    };
     const msg = repos.msg as unknown as {
       update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
     };
@@ -692,20 +660,21 @@ describe('AssistService — outputSchema dispatch validation', () => {
       repos.msg as never,
       repos.msg as never,
       eventEmitter as never,
-      new CostCalculatorService() as never,
-      new CanvasSummaryService() as never,
-      fakeFlowTemplateContext() as never,
-      new AssistStreamService() as never,
-      fakeFlowsService() as never,
-      fakeTemplatesService() as never,
+      new CostCalculatorService(),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
       {} as never,
-      { listManifests: () => [] } as never,
+      { listManifests: () => [] },
       {} as never,
     );
 
     const anthropicMock2 = {
       messages: {
-        stream: jest.fn()
+        stream: jest
+          .fn()
           .mockReturnValueOnce(
             asyncIterable([
               {
@@ -728,7 +697,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
           ),
       },
     };
-    localSvc.setAnthropicClientForTest(anthropicMock2 as never);
+    localSvc.setAnthropicClientForTest(anthropicMock2);
 
     const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
     const sink = {
@@ -737,11 +706,9 @@ describe('AssistService — outputSchema dispatch validation', () => {
       close: jest.fn(),
     };
 
-    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink as never);
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
 
-    const errorEvent = sinkEvents.find(
-      (e) => e.type === 'error' && (e as { code: string }).code === 'tool_output_invalid',
-    );
+    const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as { code: string }).code === 'tool_output_invalid');
     expect(errorEvent).toBeDefined();
     expect(sinkEvents.at(-1)?.type).toBe('done');
   });

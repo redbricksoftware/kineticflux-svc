@@ -18,28 +18,18 @@ export class AssistController {
   @Post('greet')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary:
-      'Idempotent proactive greeting. 409 if active conversation already has any assistant message.',
+    summary: 'Idempotent proactive greeting. 409 if active conversation already has any assistant message.',
   })
-  async greet(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async greet(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.greet(orgId, flowId, user.sub);
   }
 
   @Get('conversation')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary:
-      'Load active (non-archived) conversation with all messages. Auto-creates on first call.',
+    summary: 'Load active (non-archived) conversation with all messages. Auto-creates on first call.',
   })
-  async conversation(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async conversation(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.loadConversation(orgId, flowId, user.sub);
   }
 
@@ -48,28 +38,16 @@ export class AssistController {
   @ApiOperation({
     summary: 'Archive active conversation; create a fresh empty one. Re-enables greet.',
   })
-  async reset(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async reset(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.reset(orgId, flowId, user.sub);
   }
 
   @Post('messages')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary:
-      'Send a user turn. Streams text-delta / tool-call / tool-result / form-prompt / usage / done events via SSE.',
+    summary: 'Send a user turn. Streams text-delta / tool-call / tool-result / form-prompt / usage / done events via SSE.',
   })
-  async messages(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: StartAssistMessageDTO,
-    @CurrentUser() user: RequestUser,
-    @Req() req: Request,
-    @Res() res: Response,
-  ): Promise<void> {
+  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');

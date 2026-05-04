@@ -43,15 +43,15 @@ describe('CategoryService', () => {
       save: jest.fn(),
       findOne: jest.fn(),
       delete: jest.fn(),
-    } as unknown as jest.Mocked<Repository<Category>>;
+    };
 
     readRepo = {
       find: jest.fn(),
-    } as unknown as jest.Mocked<Repository<Category>>;
+    };
 
     events = {
       sendMessage: jest.fn().mockResolvedValue(undefined),
-    } as unknown as jest.Mocked<KFEventEmitterV2>;
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [CategoryService, { provide: getRepositoryToken(Category), useValue: repo }, { provide: getRepositoryToken(Category, 'read'), useValue: readRepo }, { provide: KFEventEmitterV2, useValue: events }],

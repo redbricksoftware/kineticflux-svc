@@ -37,12 +37,14 @@ const Field = z.discriminatedUnion('kind', [
   }),
 ]);
 
-const Input = z.object({
-  title: z.string().optional(),
-  description: z.string().optional(),
-  submitLabel: z.string().optional(),
-  fields: z.array(Field).min(1).max(10),
-}).strict();
+const Input = z
+  .object({
+    title: z.string().optional(),
+    description: z.string().optional(),
+    submitLabel: z.string().optional(),
+    fields: z.array(Field).min(1).max(10),
+  })
+  .strict();
 
 export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.REQUEST_USER_INPUT,
@@ -50,7 +52,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
     'Render an inline form in the chat to collect structured input from the user. Use for any deterministic value (IDs, file paths) AND for secrets (kind: "secret"). ' +
     'Secret-kind fields will be encrypted at rest; you will only ever receive a variable name back, never the raw value. ' +
     'NEVER ask for secret values in plain chat text. NEVER echo a secret value in your replies. ' +
-    'After the user submits, you will resume with the form values as this tool\'s result. Then call set_field_value with the appropriate variable names.',
+    "After the user submits, you will resume with the form values as this tool's result. Then call set_field_value with the appropriate variable names.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

@@ -72,12 +72,7 @@ describe('ComponentAssistService', () => {
 
   it('emits a valid proposal on first attempt when patch fields match manifest', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(
-      stream,
-      flows as never,
-      componentsEnabled as never,
-      ai as never,
-    );
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai);
 
     const anth = {
       messages: {
@@ -99,13 +94,11 @@ describe('ComponentAssistService', () => {
     svc.setAnthropicClientForTest(anth);
 
     const sink = fakeSink();
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink as never);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
 
     expect(anth.messages.stream).toHaveBeenCalledTimes(1);
     expect(sink.events.find((e) => e.type === 'tool-call')).toBeTruthy();
-    const toolResult = sink.events.find((e) => e.type === 'tool-result') as
-      | { result: { patch: Record<string, unknown>; rationale: string } }
-      | undefined;
+    const toolResult = sink.events.find((e) => e.type === 'tool-result') as { result: { patch: Record<string, unknown>; rationale: string } } | undefined;
     expect(toolResult).toBeDefined();
     expect(toolResult!.result.patch).toEqual({ url: 'https://x.com' });
     expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
@@ -113,12 +106,7 @@ describe('ComponentAssistService', () => {
 
   it('retries once on invalid field name and surfaces error on second failure', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(
-      stream,
-      flows as never,
-      componentsEnabled as never,
-      ai as never,
-    );
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai);
 
     const anth = {
       messages: {
@@ -155,12 +143,10 @@ describe('ComponentAssistService', () => {
     svc.setAnthropicClientForTest(anth);
 
     const sink = fakeSink();
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'set something', sink as never);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set something', sink);
 
     expect(anth.messages.stream).toHaveBeenCalledTimes(2);
-    const errorEvent = sink.events.find((e) => e.type === 'error') as
-      | { code: string; message: string }
-      | undefined;
+    const errorEvent = sink.events.find((e) => e.type === 'error') as { code: string; message: string } | undefined;
     expect(errorEvent).toBeDefined();
     expect(errorEvent!.code).toBe('invalid_proposal');
     expect(errorEvent!.message).toContain('Invalid field names');
@@ -171,7 +157,7 @@ describe('ComponentAssistService', () => {
     const secondCallArgs = anth.messages.stream.mock.calls[1]![0] as {
       messages: Array<{ content: string }>;
     };
-    expect(secondCallArgs.messages[0]!.content).toContain('Previous attempt failed');
+    expect(secondCallArgs.messages[0].content).toContain('Previous attempt failed');
   });
 
   it('surfaces error when LLM emits text only with no tool_use', async () => {
@@ -180,38 +166,29 @@ describe('ComponentAssistService', () => {
     // MAX_VALIDATION_RETRIES times. After exhausting retries, an error event
     // is emitted (code: 'invalid_proposal').
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(
-      stream,
-      flows as never,
-      componentsEnabled as never,
-      ai as never,
-    );
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai);
 
     const anth = {
       messages: {
         // Both attempts return text only — no tool_use block.
-        stream: jest
-          .fn()
-          .mockReturnValue(
-            asyncIter([
-              {
-                type: 'content_block_delta',
-                delta: { type: 'text_delta', text: 'Here is my suggestion...' },
-              },
-            ]),
-          ),
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_delta',
+              delta: { type: 'text_delta', text: 'Here is my suggestion...' },
+            },
+          ]),
+        ),
       },
     };
     svc.setAnthropicClientForTest(anth);
 
     const sink = fakeSink();
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'configure me', sink as never);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'configure me', sink);
 
     // Both retries exhausted — should surface an error event.
     expect(anth.messages.stream).toHaveBeenCalledTimes(2);
-    const errorEvent = sink.events.find((e) => e.type === 'error') as
-      | { code: string; message: string }
-      | undefined;
+    const errorEvent = sink.events.find((e) => e.type === 'error') as { code: string; message: string } | undefined;
     expect(errorEvent).toBeDefined();
     expect(errorEvent!.code).toBe('invalid_proposal');
     expect(errorEvent!.message).toContain('No proposal returned');
@@ -222,16 +199,9 @@ describe('ComponentAssistService', () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(
-      stream,
-      flows as never,
-      componentsDisabled as never,
-      ai as never,
-    );
+    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai);
 
     const sink = fakeSink();
-    await expect(
-      svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink as never),
-    ).rejects.toThrow(NotFoundException);
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink)).rejects.toThrow(NotFoundException);
   });
 });

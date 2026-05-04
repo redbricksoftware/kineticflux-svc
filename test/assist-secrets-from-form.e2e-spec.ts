@@ -57,13 +57,7 @@ describe('Assist secrets-from-form (e2e)', () => {
     vaultWriteMock = vault.write as jest.Mock;
 
     fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });
-    user = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ],
-      RoleENUM.ADMIN,
-    );
+    user = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
 
     // Seed a real AssistConversation + AssistMessage with a form-prompt block
     // so the replay-protection path has something to validate against.
@@ -120,16 +114,13 @@ describe('Assist secrets-from-form (e2e)', () => {
     const flowId = fixture.flow.flowId;
     const secret = 'sk_live_THIS_MUST_NOT_BE_ECHOED_IN_RESPONSE_xyz';
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId,
-        callId,
-        fieldName: 'apiKey',
-        secretValue: secret,
-        displayName: 'stripe',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId,
+      callId,
+      fieldName: 'apiKey',
+      secretValue: secret,
+      displayName: 'stripe',
+    });
 
     expect(res.status).toBe(201);
     // Response body must contain ONLY the variableName — no plaintext echo.
@@ -145,9 +136,7 @@ describe('Assist secrets-from-form (e2e)', () => {
     expect(vaultWriteMock).toHaveBeenCalledTimes(1);
     expect(vaultWriteMock.mock.calls[0][1]).toBe(secret);
 
-    const refs = await ds
-      .getRepository(SecretRef)
-      .find({ where: { organizationId: orgId, name: variableName } });
+    const refs = await ds.getRepository(SecretRef).find({ where: { organizationId: orgId, name: variableName } });
     expect(refs.length).toBe(1);
     expect(refs[0].isActive).toBe(true);
     // The DB row must NEVER store the plaintext.
@@ -189,15 +178,12 @@ describe('Assist secrets-from-form (e2e)', () => {
       modelId: null,
     } as AssistMessage);
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId: replayMsgId,
-        callId: replayCallId,
-        fieldName: 'tok',
-        secretValue: 'any-secret',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId: replayMsgId,
+      callId: replayCallId,
+      fieldName: 'tok',
+      secretValue: 'any-secret',
+    });
 
     expect(res.status).toBe(409);
   });
@@ -208,15 +194,12 @@ describe('Assist secrets-from-form (e2e)', () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId: foreignMessageId,
-        callId: randomUUID(),
-        fieldName: 'apiKey',
-        secretValue: 'secret',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId: foreignMessageId,
+      callId: randomUUID(),
+      fieldName: 'apiKey',
+      secretValue: 'secret',
+    });
 
     expect(res.status).toBe(404);
   });
@@ -233,15 +216,12 @@ describe('Assist secrets-from-form (e2e)', () => {
       isActive: true,
     } as never);
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/flows/${secondFlowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId,   // messageId belongs to fixture.flow, not secondFlowId
-        callId,
-        fieldName: 'apiKey',
-        secretValue: 'secret',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/flows/${secondFlowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId, // messageId belongs to fixture.flow, not secondFlowId
+      callId,
+      fieldName: 'apiKey',
+      secretValue: 'secret',
+    });
 
     expect(res.status).toBe(404);
   });
@@ -250,15 +230,12 @@ describe('Assist secrets-from-form (e2e)', () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId,
-        callId: randomUUID(),  // valid UUID but not matching any form-prompt block
-        fieldName: 'apiKey',
-        secretValue: 'secret',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId,
+      callId: randomUUID(), // valid UUID but not matching any form-prompt block
+      fieldName: 'apiKey',
+      secretValue: 'secret',
+    });
 
     expect(res.status).toBe(404);
   });
@@ -267,15 +244,12 @@ describe('Assist secrets-from-form (e2e)', () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId,
-        callId,
-        fieldName: 'nonExistentField',
-        secretValue: 'secret',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId,
+      callId,
+      fieldName: 'nonExistentField',
+      secretValue: 'secret',
+    });
 
     expect(res.status).toBe(400);
   });
@@ -284,15 +258,12 @@ describe('Assist secrets-from-form (e2e)', () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId,
-        callId,
-        fieldName: 'username',  // 'username' is kind: 'text' in the seeded form-prompt
-        secretValue: 'secret',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId,
+      callId,
+      fieldName: 'username', // 'username' is kind: 'text' in the seeded form-prompt
+      secretValue: 'secret',
+    });
 
     expect(res.status).toBe(400);
   });
@@ -301,15 +272,12 @@ describe('Assist secrets-from-form (e2e)', () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`)
-      .set('Authorization', `Bearer ${user.accessToken}`)
-      .send({
-        messageId: 'not-a-uuid',
-        callId: randomUUID(),
-        fieldName: 'apiKey',
-        secretValue: 'plaintext',
-      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
+      messageId: 'not-a-uuid',
+      callId: randomUUID(),
+      fieldName: 'apiKey',
+      secretValue: 'plaintext',
+    });
 
     expect(res.status).toBe(400);
   });

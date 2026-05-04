@@ -427,14 +427,9 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
  * constraints that the runner-side parser/validator alone shouldn't be
  * the only barrier.
  */
-const CONFIG_CLASS_BY_COMPONENT_ID: ReadonlyMap<string, new () => object> = new Map<string, new () => object>([
-  ['core.data-mapper', DataMapperConfigDTO],
-]);
+const CONFIG_CLASS_BY_COMPONENT_ID: ReadonlyMap<string, new () => object> = new Map<string, new () => object>([['core.data-mapper', DataMapperConfigDTO]]);
 
-function validateComponentConfig(
-  node: FlowGraph['nodes'][number],
-  manifest: ComponentManifestDTO,
-): ValidationError[] {
+function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const configClass = CONFIG_CLASS_BY_COMPONENT_ID.get(manifest.componentId);
   if (!configClass) return [];
 
@@ -452,7 +447,7 @@ function validateComponentConfig(
   }
 
   const instance = plainToInstance(configClass, configRaw);
-  const errs = validateSync(instance as object, { stopAtFirstError: false });
+  const errs = validateSync(instance, { stopAtFirstError: false });
   if (errs.length === 0) return [];
 
   return flattenClassValidatorErrors(errs).map((flat) => ({
@@ -469,10 +464,7 @@ interface FlatError {
   message: string;
 }
 
-function flattenClassValidatorErrors(
-  errs: ClassValidationError[],
-  parentPath: string[] = [],
-): FlatError[] {
+function flattenClassValidatorErrors(errs: ClassValidationError[], parentPath: string[] = []): FlatError[] {
   const out: FlatError[] = [];
   for (const e of errs) {
     const path = [...parentPath, e.property];

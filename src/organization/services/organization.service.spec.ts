@@ -122,12 +122,7 @@ describe('OrganizationService', () => {
   }
 
   it('list returns ALL orgs when user has PLATFORM_ADMIN platform-level perm', async () => {
-    const { sut, orgReadRepo } = build(
-      orgs,
-      [],
-      [{ rows: orgs, total: 2 }],
-      [{ rows: [], total: 0, raw: [] }],
-    );
+    const { sut, orgReadRepo } = build(orgs, [], [{ rows: orgs, total: 2 }], [{ rows: [], total: 0, raw: [] }]);
     const out = await sut.list({
       sub: 'u1',
       username: 'a@b',
@@ -145,12 +140,7 @@ describe('OrganizationService', () => {
 
   it('list returns ONLY orgs the user has active membership in', async () => {
     const memberships: RoleMembership[] = [{ userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership];
-    const { sut, orgReadRepo } = build(
-      orgs,
-      memberships,
-      [{ rows: [orgs[1]], total: 1 }],
-      [{ rows: [], total: 0, raw: [] }],
-    );
+    const { sut, orgReadRepo } = build(orgs, memberships, [{ rows: [orgs[1]], total: 1 }], [{ rows: [], total: 0, raw: [] }]);
     const out = await sut.list({
       sub: 'u1',
       username: 'a@b',
@@ -180,12 +170,7 @@ describe('OrganizationService', () => {
   });
 
   it('list applies search + isActive filters and pagination math', async () => {
-    const { sut, orgReadRepo } = build(
-      orgs,
-      [],
-      [{ rows: [orgs[0]], total: 1 }],
-      [{ rows: [], total: 0, raw: [] }],
-    );
+    const { sut, orgReadRepo } = build(orgs, [], [{ rows: [orgs[0]], total: 1 }], [{ rows: [], total: 0, raw: [] }]);
     const out = await sut.list(
       {
         sub: 'p',
@@ -199,19 +184,14 @@ describe('OrganizationService', () => {
     expect(out.pageSize).toBe(5);
 
     const qb = orgReadRepo.qbCalls[0];
-    expect(qb.whereClauses.some((w) => w.params && (w.params as Record<string, unknown>).q === '%acme%')).toBe(true);
+    expect(qb.whereClauses.some((w) => w.params && w.params.q === '%acme%')).toBe(true);
     expect(qb.whereClauses.some((w) => w.sql === 'o.isActive = true')).toBe(true);
     expect(qb.skip).toHaveBeenCalledWith(5);
     expect(qb.take).toHaveBeenCalledWith(5);
   });
 
   it('list hydrates memberCount from active memberships', async () => {
-    const { sut } = build(
-      orgs,
-      [],
-      [{ rows: orgs, total: 2 }],
-      [{ rows: [], total: 0, raw: [{ organizationId: 'org-A', memberCount: '3' }] }],
-    );
+    const { sut } = build(orgs, [], [{ rows: orgs, total: 2 }], [{ rows: [], total: 0, raw: [{ organizationId: 'org-A', memberCount: '3' }] }]);
     const out = await sut.list({
       sub: 'p',
       username: 'p@p',

@@ -37,9 +37,9 @@ describe('ComponentAIMetadataService', () => {
   const manifests: ComponentManifestDTO[] = [makeManifest('test.with_default', { displayName: 'With Default', aiSummary: 'manifest-default-summary' }), makeManifest('test.without_default', { displayName: 'Without Default' })];
 
   beforeEach(async () => {
-    repo = { save: jest.fn(), delete: jest.fn() } as unknown as jest.Mocked<Repository<ComponentAIMetadata>>;
-    readRepo = { find: jest.fn().mockResolvedValue([]), findOne: jest.fn() } as unknown as jest.Mocked<Repository<ComponentAIMetadata>>;
-    events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as jest.Mocked<KFEventEmitterV2>;
+    repo = { save: jest.fn(), delete: jest.fn() };
+    readRepo = { find: jest.fn().mockResolvedValue([]), findOne: jest.fn() };
+    events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -104,7 +104,7 @@ describe('ComponentAIMetadataService', () => {
 
   describe('upsert()', () => {
     it('persists provided values, normalizes empty string to null, emits upserted event', async () => {
-      repo.save.mockResolvedValue({} as ComponentAIMetadata);
+      repo.save.mockResolvedValue({});
       await service.upsert('test.with_default', { aiSummary: 'admin-summary', aiSystemPromptNotes: '' }, ACTOR_ID);
       expect(repo.save).toHaveBeenCalledWith({ componentId: 'test.with_default', aiSummary: 'admin-summary', aiSystemPromptNotes: null });
       expect(events.sendMessage).toHaveBeenCalledWith(COMPONENT_AI_METADATA_UPSERTED, expect.objectContaining({ componentId: 'test.with_default', actorUserId: ACTOR_ID }));
@@ -117,8 +117,8 @@ describe('ComponentAIMetadataService', () => {
     });
 
     it('allows editing an existing orphan row (DB row exists for unknown componentId)', async () => {
-      readRepo.findOne.mockResolvedValue({ componentId: 'test.removed_component', aiSummary: 'old', aiSystemPromptNotes: null } as ComponentAIMetadata);
-      repo.save.mockResolvedValue({} as ComponentAIMetadata);
+      readRepo.findOne.mockResolvedValue({ componentId: 'test.removed_component', aiSummary: 'old', aiSystemPromptNotes: null });
+      repo.save.mockResolvedValue({});
       await service.upsert('test.removed_component', { aiSummary: 'new' }, ACTOR_ID);
       expect(repo.save).toHaveBeenCalled();
     });

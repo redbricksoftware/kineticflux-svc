@@ -16,20 +16,13 @@ export class RunInspectorController {
 
   @Get('vertices/:vertexId/output')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  getVertexOutput(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Param('vertexId') vertexId: string,
-  ): Promise<RunVertexOutputDTO> {
+  getVertexOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string): Promise<RunVertexOutputDTO> {
     return this.inspector.getVertexOutput(orgId, flowRunId, vertexId);
   }
 
   @Get('error')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  getError(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-  ): Promise<RunErrorDTO> {
+  getError(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<RunErrorDTO> {
     return this.inspector.getError(orgId, flowRunId);
   }
 }

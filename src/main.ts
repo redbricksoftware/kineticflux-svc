@@ -34,7 +34,11 @@ assertMailProductionConfig();
 // set explicitly (refusing to default to a wildcard since credentials are on).
 function resolveCorsOrigins(): string[] {
   const raw = process.env.CORS_ALLOWED_ORIGINS;
-  if (raw) return raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (raw)
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
   if (process.env.NODE_ENV === 'production') {
     throw new Error('FATAL: CORS_ALLOWED_ORIGINS must be set in production (e.g. https://kineticflux.ai).');
   }

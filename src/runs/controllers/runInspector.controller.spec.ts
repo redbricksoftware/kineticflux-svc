@@ -13,7 +13,7 @@ describe('RunInspectorController', () => {
     service = {
       getVertexOutput: jest.fn(),
       getError: jest.fn(),
-    } as unknown as jest.Mocked<RunInspectorService>;
+    };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [RunInspectorController],
@@ -39,14 +39,8 @@ describe('RunInspectorController', () => {
 
   it('routes carry FLOW_READ permission decorator', () => {
     const reflector = new Reflector();
-    const outputPerms = reflector.get<PermissionENUM[]>(
-      PERMISSIONS_KEY,
-      RunInspectorController.prototype.getVertexOutput,
-    );
-    const errorPerms = reflector.get<PermissionENUM[]>(
-      PERMISSIONS_KEY,
-      RunInspectorController.prototype.getError,
-    );
+    const outputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getVertexOutput);
+    const errorPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getError);
     expect(outputPerms).toContain(PermissionENUM.FLOW_READ);
     expect(errorPerms).toContain(PermissionENUM.FLOW_READ);
   });

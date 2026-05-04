@@ -128,25 +128,25 @@ describe('TemplateService', () => {
       save: jest.fn(),
       delete: jest.fn(),
       create: jest.fn(),
-    } as unknown as jest.Mocked<Repository<Template>>;
+    };
 
     templateRead = {
       findOne: jest.fn(),
       createQueryBuilder: jest.fn(),
-    } as unknown as jest.Mocked<Repository<Template>>;
+    };
 
     flowRead = {
       findOne: jest.fn(),
       find: jest.fn(),
-    } as unknown as jest.Mocked<Repository<Flow>>;
+    };
 
     categoryRead = {
       findByIds: jest.fn(),
-    } as unknown as jest.Mocked<Repository<Category>>;
+    };
 
     events = {
       sendMessage: jest.fn().mockResolvedValue(undefined),
-    } as unknown as jest.Mocked<KFEventEmitterV2>;
+    };
 
     // Simple transaction mock that runs the callback with a fake EntityManager.
     // Tests that need custom em behaviour override with mockImplementationOnce.

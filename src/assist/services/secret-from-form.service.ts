@@ -17,13 +17,7 @@ import { AssistMessage } from '../entities/assist-message.entity';
  * `req.body.secretValue` paths.
  */
 interface SecretRefsServiceLike {
-  createFromForm: (
-    orgId: string,
-    flowId: string,
-    actorUserId: string,
-    plaintext: string,
-    displayName?: string,
-  ) => Promise<{ variableName: string; secretRefId: string }>;
+  createFromForm: (orgId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string) => Promise<{ variableName: string; secretRefId: string }>;
 }
 
 @Injectable()
@@ -35,12 +29,7 @@ export class SecretFromFormService {
     @InjectRepository(AssistConversation, 'read') private readonly convRepoRead: Repository<AssistConversation>,
   ) {}
 
-  async create(
-    orgId: string,
-    flowId: string,
-    actorUserId: string,
-    body: SecretFromFormDTO,
-  ): Promise<{ variableName: string }> {
+  async create(orgId: string, flowId: string, actorUserId: string, body: SecretFromFormDTO): Promise<{ variableName: string }> {
     // 1. Verify the message exists and belongs to this org.
     const message = await this.msgRepoRead.findOne({
       where: { id: body.messageId, organizationId: orgId },
@@ -58,17 +47,15 @@ export class SecretFromFormService {
     }
 
     // 3. Verify the message contains a form-prompt block with the given callId.
-    const formPromptBlock = message.blocks.find(
-      (b) => b.kind === 'form-prompt' && (b as { kind: 'form-prompt'; callId: string }).callId === body.callId,
-    ) as { kind: 'form-prompt'; callId: string; form: { fields: Array<{ name: string; kind: string }> } } | undefined;
+    const formPromptBlock = message.blocks.find((b) => b.kind === 'form-prompt' && (b as { kind: 'form-prompt'; callId: string }).callId === body.callId) as
+      | { kind: 'form-prompt'; callId: string; form: { fields: Array<{ name: string; kind: string }> } }
+      | undefined;
     if (!formPromptBlock) {
       throw new NotFoundException('form-prompt block not found for the given callId');
     }
 
     // 4. Replay guard — reject if a form-submission with the same callId already exists.
-    const alreadySubmitted = message.blocks.some(
-      (b) => b.kind === 'form-submission' && (b as { kind: 'form-submission'; callId: string }).callId === body.callId,
-    );
+    const alreadySubmitted = message.blocks.some((b) => b.kind === 'form-submission' && (b as { kind: 'form-submission'; callId: string }).callId === body.callId);
     if (alreadySubmitted) {
       throw new ConflictException('form has already been submitted for this callId');
     }
@@ -82,13 +69,7 @@ export class SecretFromFormService {
       throw new BadRequestException(`fieldName '${body.fieldName}' is kind '${field.kind}', not 'secret'`);
     }
 
-    const { variableName, secretRefId } = await this.secretRefs.createFromForm(
-      orgId,
-      flowId,
-      actorUserId,
-      body.secretValue,
-      body.displayName,
-    );
+    const { variableName, secretRefId } = await this.secretRefs.createFromForm(orgId, flowId, actorUserId, body.secretValue, body.displayName);
     this.events.emit(ASSIST_EVENTS.SECRET_CREATED_FROM_FORM, {
       secretRefId,
       organizationId: orgId,

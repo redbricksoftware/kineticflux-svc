@@ -22,7 +22,7 @@ export const getComponentSchemaTool: AssistToolDefinition<z.infer<typeof Input>,
   surface: 'flow',
   handler: async (args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName: string; category?: string; inputs: unknown[]; outputs: unknown[]; aiSummary?: string }> }).listManifests();
-    const m = manifests.find(x => x.componentId === args.componentId);
+    const m = manifests.find((x) => x.componentId === args.componentId);
     if (!m) throw new Error(`unknown componentId: ${args.componentId}`);
     const aiMeta = await (ctx.services.componentAiMetadata as { resolveForComponent: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }> }).resolveForComponent(args.componentId);
     return {

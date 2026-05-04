@@ -2,9 +2,7 @@ import { DataSource } from 'typeorm';
 
 export class MissingOrgFilterError extends Error {
   constructor(table: string, sql: string) {
-    super(
-      `MissingOrgFilterError: query against tenant-scoped table "${table}" lacks an organizationId predicate.\nSQL: ${sql}`,
-    );
+    super(`MissingOrgFilterError: query against tenant-scoped table "${table}" lacks an organizationId predicate.\nSQL: ${sql}`);
     this.name = 'MissingOrgFilterError';
   }
 }
@@ -64,10 +62,7 @@ export function installMissingOrgFilterGuard(ds: DataSource): void {
     // of the QueryResult and crashes on `rawResults.length`.
     qr.query = async (sql: string, ...rest: unknown[]) => {
       const lower = sql.toLowerCase().trimStart();
-      const isMutativeOrSelect =
-        lower.startsWith('select') ||
-        lower.startsWith('update') ||
-        lower.startsWith('delete');
+      const isMutativeOrSelect = lower.startsWith('select') || lower.startsWith('update') || lower.startsWith('delete');
       if (isMutativeOrSelect) {
         for (const table of TENANT_SCOPED_TABLES) {
           if (lower.includes(table)) {

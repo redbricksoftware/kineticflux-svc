@@ -16,9 +16,7 @@ export class DropSecretAccessLogsSecretRefFK1777856524048 implements MigrationIn
         AND a.attname = 'secretRefId'
     `);
     for (const { conname } of rows) {
-      await queryRunner.query(
-        `ALTER TABLE "SecretAccessLogs" DROP CONSTRAINT "${conname}"`,
-      );
+      await queryRunner.query(`ALTER TABLE "SecretAccessLogs" DROP CONSTRAINT "${conname}"`);
     }
   }
 

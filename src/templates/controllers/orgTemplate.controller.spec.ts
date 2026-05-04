@@ -69,7 +69,7 @@ describe('OrgTemplateController', () => {
       archive: jest.fn(),
       unarchive: jest.fn(),
       delete: jest.fn(),
-    } as unknown as jest.Mocked<TemplateService>;
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [OrgTemplateController],
@@ -124,16 +124,16 @@ describe('OrgTemplateController', () => {
     });
 
     it('throws BadRequestException when scope is not ORG', async () => {
-      await expect(controller.createOrg(ORG_ID, { ...validBody, scope: TemplateScopeENUM.PLATFORM } as any, ORG_MEMBER_REQ)).rejects.toThrow(BadRequestException);
+      await expect(controller.createOrg(ORG_ID, { ...validBody, scope: TemplateScopeENUM.PLATFORM }, ORG_MEMBER_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when body.organizationId does not match path :orgId', async () => {
-      await expect(controller.createOrg(ORG_ID, { ...validBody, organizationId: OTHER_ORG_ID } as any, ORG_MEMBER_REQ)).rejects.toThrow(BadRequestException);
+      await expect(controller.createOrg(ORG_ID, { ...validBody, organizationId: OTHER_ORG_ID }, ORG_MEMBER_REQ)).rejects.toThrow(BadRequestException);
     });
 
     it('propagates ForbiddenException from service', async () => {
       service.create.mockRejectedValue(new ForbiddenException());
-      await expect(controller.createOrg(ORG_ID, validBody as any, ORG_MEMBER_REQ)).rejects.toThrow(ForbiddenException);
+      await expect(controller.createOrg(ORG_ID, validBody, ORG_MEMBER_REQ)).rejects.toThrow(ForbiddenException);
     });
   });
 

@@ -1,12 +1,6 @@
 // svc/src/assist/tools/registry.ts
 import { AssistToolDefinition } from './types';
-import {
-  listCategoriesTool,
-  searchComponentsTool,
-  getComponentSchemaTool,
-  listCompatibleOutputsTool,
-  getTemplateInstructionsTool,
-} from './catalog';
+import { listCategoriesTool, searchComponentsTool, getComponentSchemaTool, listCompatibleOutputsTool, getTemplateInstructionsTool } from './catalog';
 import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool } from './mutation';
 import { requestUserInputTool } from './inline-form';
 import { listUserVariablesTool } from './secrets';

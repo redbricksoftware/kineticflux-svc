@@ -11,8 +11,7 @@ export interface SystemPromptInputs {
 }
 
 function renderToolsManifest(): string {
-  return ASSIST_TOOLS
-    .filter(t => t.surface === 'flow')
+  return ASSIST_TOOLS.filter((t) => t.surface === 'flow')
     .map((t: AssistToolDefinition) => `- ${t.name}: ${t.description}`)
     .join('\n');
 }
@@ -40,5 +39,4 @@ ${inputs.flowTemplateContext || '(no template context)'}
 ## Tools available
 ${renderToolsManifest()}
 ${inputs.extraNote ? `\n## Note\n${inputs.extraNote}` : ''}`;
-
 }

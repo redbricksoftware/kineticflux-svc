@@ -28,19 +28,21 @@ describe('RunInspector (e2e)', () => {
 
   async function seedRun(orgId: string, flowId: string, overrides: Partial<FlowRun>): Promise<FlowRun> {
     const repo = ds.getRepository(FlowRun);
-    return repo.save(repo.create({
-      organizationId: orgId,
-      flowId,
-      status: RunStatusENUM.SUCCEEDED,
-      triggeredBy: RunTriggerENUM.API,
-      priorityTier: RunPriorityTierENUM.DEFAULT,
-      attempt: 1,
-      maxRetries: 3,
-      autoRetry: true,
-      inputs: {},
-      flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
-      ...overrides,
-    }));
+    return repo.save(
+      repo.create({
+        organizationId: orgId,
+        flowId,
+        status: RunStatusENUM.SUCCEEDED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        ...overrides,
+      }),
+    );
   }
 
   describe('GET /vertices/:vertexId/output', () => {
@@ -53,9 +55,7 @@ describe('RunInspector (e2e)', () => {
       });
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ output: { ok: true, count: 3 } });
       } finally {
@@ -67,12 +67,10 @@ describe('RunInspector (e2e)', () => {
     it('returns 200 with { output: null } when the vertex has no output', async () => {
       const { org, flow } = await seedOrgAndFlow(ds);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
-      const run = await seedRun(org.organizationId, flow.flowId, { result: null as unknown as FlowRun['result'] });
+      const run = await seedRun(org.organizationId, flow.flowId, { result: null });
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-x/output`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-x/output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ output: null });
       } finally {
@@ -90,9 +88,7 @@ describe('RunInspector (e2e)', () => {
       });
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${orgA.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(404);
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
@@ -107,9 +103,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(org.organizationId, flow.flowId, {});
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
@@ -122,8 +116,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(org.organizationId, flow.flowId, {});
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/v-1/output`);
         expect(res.status).toBe(401);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
@@ -139,9 +132,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(org.organizationId, flow.flowId, { status: RunStatusENUM.FAILED, error: errBody });
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ error: errBody });
       } finally {
@@ -156,9 +147,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(org.organizationId, flow.flowId, { status: RunStatusENUM.SUCCEEDED });
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ error: null });
       } finally {
@@ -174,9 +163,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(orgB.organizationId, flowB.flowId, { status: RunStatusENUM.FAILED, error: { type: 'X', message: 'y' } });
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${orgA.organizationId}/runs/${run.flowRunId}/error`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${run.flowRunId}/error`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(404);
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
@@ -191,9 +178,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(org.organizationId, flow.flowId, {});
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
@@ -206,8 +191,7 @@ describe('RunInspector (e2e)', () => {
       const run = await seedRun(org.organizationId, flow.flowId, {});
 
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/error`);
         expect(res.status).toBe(401);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);

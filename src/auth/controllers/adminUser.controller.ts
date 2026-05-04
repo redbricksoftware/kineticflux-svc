@@ -1,15 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import {
-  CreateUserDTO,
-  GrantPlatformRoleDTO,
-  ListUsersQueryDTO,
-  ListUsersResponseDTO,
-  PermissionENUM,
-  RoleMembership,
-  UpdateUserDTO,
-  UserSummaryDTO,
-} from '@kineticflux/shared-dto';
+import { CreateUserDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';

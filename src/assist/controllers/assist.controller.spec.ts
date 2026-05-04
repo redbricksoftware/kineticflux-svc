@@ -19,10 +19,7 @@ describe('AssistController — messages client-disconnect', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AssistController],
-      providers: [
-        { provide: AssistService, useValue: assistService },
-        Reflector,
-      ],
+      providers: [{ provide: AssistService, useValue: assistService }, Reflector],
     }).compile();
 
     controller = module.get(AssistController);
@@ -34,16 +31,28 @@ describe('AssistController — messages client-disconnect', () => {
     return {
       setHeader: jest.fn(),
       flushHeaders: jest.fn(),
-      write: (s: string) => { written.push(s); },
-      end: () => { endCalled++; },
-      get written() { return written; },
-      get endCalled() { return endCalled; },
+      write: (s: string) => {
+        written.push(s);
+      },
+      end: () => {
+        endCalled++;
+      },
+      get written() {
+        return written;
+      },
+      get endCalled() {
+        return endCalled;
+      },
     };
   }
 
   it('closes the sink when the request emits "close" (client disconnect)', async () => {
     // sendUserMessage never resolves — simulates a slow in-flight Anthropic call
-    assistService.sendUserMessage.mockReturnValue(new Promise(() => { /* never */ }));
+    assistService.sendUserMessage.mockReturnValue(
+      new Promise(() => {
+        /* never */
+      }),
+    );
 
     const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
@@ -51,14 +60,7 @@ describe('AssistController — messages client-disconnect', () => {
 
     // Don't await — the promise never resolves; we just want to check the
     // close side-effect of the req 'close' event.
-    const pending = controller.messages(
-      'org-id',
-      'flow-id',
-      { text: 'hi' } as never,
-      user,
-      fakeReq as never,
-      fakeRes as never,
-    );
+    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as never, fakeRes as never);
 
     // Simulate client disconnect
     fakeReq.emit('close');
@@ -68,7 +70,9 @@ describe('AssistController — messages client-disconnect', () => {
     expect(fakeRes.endCalled).toBe(1);
 
     // Terminate the hanging promise so Jest doesn't leak it
-    pending.catch(() => { /* ignore */ });
+    pending.catch(() => {
+      /* ignore */
+    });
   });
 
   it('close() via req "close" is idempotent when dispatch also calls sink.close()', async () => {
@@ -79,14 +83,7 @@ describe('AssistController — messages client-disconnect', () => {
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as never;
 
-    const pending = controller.messages(
-      'org-id',
-      'flow-id',
-      { text: 'hi' } as never,
-      user,
-      fakeReq as never,
-      fakeRes as never,
-    );
+    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as never, fakeRes as never);
 
     // Fire client-close after the dispatch already ran
     fakeReq.emit('close');

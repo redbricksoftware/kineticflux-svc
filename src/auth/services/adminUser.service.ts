@@ -1,17 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  AdminUserSummaryDTO,
-  CreateUserDTO,
-  ListUsersQueryDTO,
-  ListUsersResponseDTO,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  UpdateUserDTO,
-  User,
-  UserSummaryDTO,
-} from '@kineticflux/shared-dto';
+import { AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
@@ -82,12 +71,7 @@ export class AdminUserService {
       // Subquery: userIds that have an active platform-level membership for the
       // given role (or any platform role, when filter is NONE).
       const subAlias = 'rm';
-      const platformSub = this.membershipReadRepo
-        .createQueryBuilder(subAlias)
-        .select(`${subAlias}.userId`)
-        .innerJoin(Role, 'r', `r.roleId = ${subAlias}.roleId`)
-        .where(`${subAlias}.organizationId IS NULL`)
-        .andWhere(`${subAlias}.isActive = true`);
+      const platformSub = this.membershipReadRepo.createQueryBuilder(subAlias).select(`${subAlias}.userId`).innerJoin(Role, 'r', `r.roleId = ${subAlias}.roleId`).where(`${subAlias}.organizationId IS NULL`).andWhere(`${subAlias}.isActive = true`);
 
       if (query.platformRole === 'NONE') {
         platformSub.andWhere('r.roleENUM IN (:...platformRoles)', { platformRoles: PLATFORM_ROLE_VALUES });

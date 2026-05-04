@@ -1,10 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import {
-  AssistStreamEvent,
-  AssistToolNameENUM,
-  AssistFormDescriptor,
-  AssistFormSubmissionValues,
-} from '@kineticflux/shared-dto';
+import { AssistStreamEvent, AssistToolNameENUM, AssistFormDescriptor, AssistFormSubmissionValues } from '@kineticflux/shared-dto';
 
 export interface SseSink {
   emit(event: AssistStreamEvent): void;
@@ -17,13 +12,7 @@ export class AssistStreamService {
     sink.emit({ type: 'text-delta', messageId, delta });
   }
 
-  emitToolCall(
-    sink: SseSink,
-    messageId: string,
-    callId: string,
-    toolName: AssistToolNameENUM,
-    args: unknown,
-  ): void {
+  emitToolCall(sink: SseSink, messageId: string, callId: string, toolName: AssistToolNameENUM, args: unknown): void {
     sink.emit({ type: 'tool-call', messageId, callId, toolName, args });
   }
 
@@ -31,33 +20,16 @@ export class AssistStreamService {
     sink.emit({ type: 'tool-result', messageId, callId, result });
   }
 
-  emitFormPrompt(
-    sink: SseSink,
-    messageId: string,
-    callId: string,
-    form: AssistFormDescriptor,
-  ): void {
+  emitFormPrompt(sink: SseSink, messageId: string, callId: string, form: AssistFormDescriptor): void {
     sink.emit({ type: 'form-prompt', messageId, callId, form });
   }
 
-  emitFormSubmission(
-    sink: SseSink,
-    messageId: string,
-    callId: string,
-    values: AssistFormSubmissionValues,
-  ): void {
+  emitFormSubmission(sink: SseSink, messageId: string, callId: string, values: AssistFormSubmissionValues): void {
     // Caller MUST have already redacted secrets to { variableName }
     sink.emit({ type: 'form-submission', messageId, callId, values });
   }
 
-  emitUsage(
-    sink: SseSink,
-    messageId: string,
-    inputTokens: number,
-    outputTokens: number,
-    costUsd: string,
-    modelId: string,
-  ): void {
+  emitUsage(sink: SseSink, messageId: string, inputTokens: number, outputTokens: number, costUsd: string, modelId: string): void {
     sink.emit({ type: 'usage', messageId, inputTokens, outputTokens, costUsd, modelId });
   }
 

@@ -33,16 +33,9 @@ export class ComponentAssistController {
   @Post('stream')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary:
-      'Ephemeral per-vertex proposal stream. No persistence. Emits one tool-call/tool-result/done per turn.',
+    summary: 'Ephemeral per-vertex proposal stream. No persistence. Emits one tool-call/tool-result/done per turn.',
   })
-  async stream(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: StreamComponentAssistDTO,
-    @Req() _req: Request,
-    @Res() res: Response,
-  ): Promise<void> {
+  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StreamComponentAssistDTO, @Req() _req: Request, @Res() res: Response): Promise<void> {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');

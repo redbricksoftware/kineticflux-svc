@@ -42,17 +42,10 @@ export class SecretRefService {
    * Used by the Assist `list_user_variables` tool so the LLM can see what
    * credentials the user has already provided and avoid re-prompting.
    */
-  async listVariableNamesForFlow(
-    organizationId: string,
-    flowId: string,
-  ): Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>> {
+  async listVariableNamesForFlow(organizationId: string, flowId: string): Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>> {
     const rows = await this.readRepo
       .createQueryBuilder('sr')
-      .innerJoin(
-        FlowSecretBinding,
-        'fsb',
-        'fsb.secretRefId = sr.secretRefId',
-      )
+      .innerJoin(FlowSecretBinding, 'fsb', 'fsb.secretRefId = sr.secretRefId')
       .where('sr.organizationId = :organizationId', { organizationId })
       .andWhere('sr.isActive = TRUE')
       .andWhere('fsb.flowId = :flowId', { flowId })
@@ -118,17 +111,15 @@ export class SecretRefService {
    * Returns the user-facing variableName (== SecretRef.name) plus the
    * SecretRef id for downstream binding.
    */
-  async createFromForm(
-    organizationId: string,
-    flowId: string,
-    actorUserId: string,
-    plaintext: string,
-    displayName?: string,
-  ): Promise<{ variableName: string; secretRefId: string }> {
+  async createFromForm(organizationId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string): Promise<{ variableName: string; secretRefId: string }> {
     // Build a stable, distinguishable variable name. Pattern aligns with the
     // Assist tool contract: KF_VAR_<slug>_<rand>. The slug comes from the
     // displayName when provided so users can recognize the variable later.
-    const slugSource = (displayName ?? 'secret').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'secret';
+    const slugSource =
+      (displayName ?? 'secret')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'secret';
     const rand = randomUUID().split('-')[0];
     const variableName = `KF_VAR_${slugSource}_${rand}`;
     const created = await this.create(
@@ -137,7 +128,7 @@ export class SecretRefService {
         name: variableName,
         kind: SecretKindENUM.GENERIC,
         value: plaintext,
-      } as CreateSecretRefDTO,
+      },
       actorUserId,
     );
     // flowId is captured for the audit trail / future binding; the bindings

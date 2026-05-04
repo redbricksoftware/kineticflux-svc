@@ -51,18 +51,9 @@ function defaultConversation() {
   return { id: CONV_ID, organizationId: ORG_ID, flowId: FLOW_ID };
 }
 
-function makeService(
-  message: unknown | null,
-  conversation: unknown | null,
-  secretRefs = makeSecretRefs(),
-) {
+function makeService(message: unknown | null, conversation: unknown | null, secretRefs = makeSecretRefs()) {
   const events = makeEvents();
-  const svc = new SecretFromFormService(
-    secretRefs as never,
-    events as never,
-    makeMsgRepoRead(message) as never,
-    makeConvRepoRead(conversation) as never,
-  );
+  const svc = new SecretFromFormService(secretRefs, events as never, makeMsgRepoRead(message) as never, makeConvRepoRead(conversation) as never);
   return { svc, events, secretRefs };
 }
 
@@ -83,13 +74,7 @@ describe('SecretFromFormService', () => {
     const r = await svc.create(ORG_ID, FLOW_ID, 'user-1', validBody);
 
     expect(r).toEqual({ variableName: 'KF_VAR_my_key_xyz' });
-    expect(secretRefs.createFromForm).toHaveBeenCalledWith(
-      ORG_ID,
-      FLOW_ID,
-      'user-1',
-      'plaintext-secret',
-      'My key',
-    );
+    expect(secretRefs.createFromForm).toHaveBeenCalledWith(ORG_ID, FLOW_ID, 'user-1', 'plaintext-secret', 'My key');
     expect(events.emit).toHaveBeenCalledWith(
       'assist.secret.created_from_form',
       expect.objectContaining({
@@ -123,10 +108,7 @@ describe('SecretFromFormService', () => {
 
   describe('replay protection', () => {
     it('throws ConflictException when form-submission block with same callId already exists', async () => {
-      const msg = defaultMessage([
-        makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]),
-        makeFormSubmissionBlock(CALL_ID),
-      ]);
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID)]);
       const { svc } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
     });
@@ -135,9 +117,7 @@ describe('SecretFromFormService', () => {
   describe('field validation', () => {
     it('throws BadRequestException when fieldName does not exist in the form descriptor', async () => {
       const { svc } = makeService(defaultMessage(), defaultConversation());
-      await expect(
-        svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'nonExistentField' }),
-      ).rejects.toThrow(BadRequestException);
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'nonExistentField' })).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when fieldName exists but is kind "text" (not secret)', async () => {
@@ -148,9 +128,7 @@ describe('SecretFromFormService', () => {
         ]),
       ]);
       const { svc } = makeService(msg, defaultConversation());
-      await expect(
-        svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'username' }),
-      ).rejects.toThrow(BadRequestException);
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'username' })).rejects.toThrow(BadRequestException);
     });
 
     it('does NOT call secretRefs.createFromForm when validation fails', async () => {
