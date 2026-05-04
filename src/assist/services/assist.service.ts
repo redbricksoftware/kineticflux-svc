@@ -434,12 +434,16 @@ export class AssistService {
 
     // Loop ended without deferral. Persist mutated flow if changed.
     await this.flowsService.updateData(orgId, flowId, workingFlowData);
+    // FlowGraph keys are `nodes`/`edges` (React Flow shape). Read defensively
+    // — older drafts of this code typed working data as `{ vertices, edges }`,
+    // and a stale read on `vertices` here would crash any text-only turn.
+    const fg = workingFlowData as unknown as { nodes?: unknown[]; edges?: unknown[] };
     this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
       conversationId: conv.id,
       flowId,
       organizationId: orgId,
-      vertexCount: (workingFlowData.vertices as unknown[]).length,
-      edgeCount: (workingFlowData.edges as unknown[]).length,
+      vertexCount: Array.isArray(fg.nodes) ? fg.nodes.length : 0,
+      edgeCount: Array.isArray(fg.edges) ? fg.edges.length : 0,
     });
 
     await this.finalizeAssistantMessage(
