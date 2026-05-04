@@ -1,0 +1,53 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { RunInspectorController } from './runInspector.controller';
+import { RunInspectorService } from '../services/runInspector.service';
+import { Reflector } from '@nestjs/core';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+
+describe('RunInspectorController', () => {
+  let controller: RunInspectorController;
+  let service: jest.Mocked<RunInspectorService>;
+
+  beforeEach(async () => {
+    service = {
+      getVertexOutput: jest.fn(),
+      getError: jest.fn(),
+    } as unknown as jest.Mocked<RunInspectorService>;
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      controllers: [RunInspectorController],
+      providers: [{ provide: RunInspectorService, useValue: service }],
+    }).compile();
+
+    controller = moduleRef.get(RunInspectorController);
+  });
+
+  it('getVertexOutput delegates to the service', async () => {
+    service.getVertexOutput.mockResolvedValueOnce({ output: { ok: true } });
+    const out = await controller.getVertexOutput('org-1', 'fr-1', 'v-1');
+    expect(service.getVertexOutput).toHaveBeenCalledWith('org-1', 'fr-1', 'v-1');
+    expect(out).toEqual({ output: { ok: true } });
+  });
+
+  it('getError delegates to the service', async () => {
+    service.getError.mockResolvedValueOnce({ error: { type: 'X', message: 'y' } });
+    const out = await controller.getError('org-1', 'fr-1');
+    expect(service.getError).toHaveBeenCalledWith('org-1', 'fr-1');
+    expect(out).toEqual({ error: { type: 'X', message: 'y' } });
+  });
+
+  it('routes carry FLOW_READ permission decorator', () => {
+    const reflector = new Reflector();
+    const outputPerms = reflector.get<PermissionENUM[]>(
+      PERMISSIONS_KEY,
+      RunInspectorController.prototype.getVertexOutput,
+    );
+    const errorPerms = reflector.get<PermissionENUM[]>(
+      PERMISSIONS_KEY,
+      RunInspectorController.prototype.getError,
+    );
+    expect(outputPerms).toContain(PermissionENUM.FLOW_READ);
+    expect(errorPerms).toContain(PermissionENUM.FLOW_READ);
+  });
+});
