@@ -53,6 +53,39 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       await expect(addEdgeTool.handler({ sourceVertexId: 'nope', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)).rejects.toThrow();
     });
+
+    it('rejects self-loop (sourceVertexId === targetVertexId)', async () => {
+      const ctx = buildCtx();
+      ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request' });
+      await expect(
+        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-1', targetInput: 'url' }, ctx),
+      ).rejects.toThrow(/self-loop/i);
+    });
+
+    it('rejects duplicate quad (same source/sourceHandle/target/targetHandle, different id)', async () => {
+      const ctx = buildCtx();
+      ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request' });
+      ctx.workingFlowData.vertices.push({ id: 'v-2', componentId: 'http.request' });
+      // First call succeeds
+      await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx);
+      // Second call with the same quad must be rejected
+      await expect(
+        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx),
+      ).rejects.toThrow(/duplicate edge/i);
+    });
+
+    it('allows fan-in: different source into the same target handle', async () => {
+      // Fan-in is permitted — runner and canvas do not enforce single-inbound.
+      const ctx = buildCtx();
+      ctx.workingFlowData.vertices.push({ id: 'v-1', componentId: 'http.request' });
+      ctx.workingFlowData.vertices.push({ id: 'v-2', componentId: 'http.request' });
+      ctx.workingFlowData.vertices.push({ id: 'v-3', componentId: 'http.request' });
+      await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx);
+      // Different source (v-2) into same target handle — allowed
+      const r = await addEdgeTool.handler({ sourceVertexId: 'v-2', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx) as { edgeId: string };
+      expect(r.edgeId).toBeTruthy();
+      expect(ctx.workingFlowData.edges).toHaveLength(2);
+    });
   });
 
   describe('set_field_value', () => {
