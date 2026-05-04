@@ -2,6 +2,12 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
+
+const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(
+  (ALL_MANIFESTS as ReadonlyArray<ComponentManifestDTO>).map((m) => [m.componentId, m] as const),
+);
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -236,11 +242,9 @@ export class RunsEnqueueService {
       const data = (n.data ?? {}) as Record<string, unknown>;
       const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
       if (!componentId) continue;
-      // TODO: look up actual manifest version from a registry when one is wired in.
-      // Using '0.0.0' as placeholder — the cache still functions correctly because
-      // a matching hash means matching config. Manifest-version-bump invalidation
-      // will arrive when the registry is available.
-      const manifestVersion = '0.0.0';
+      const manifest = MANIFEST_BY_ID.get(componentId);
+      if (!manifest) continue;
+      const manifestVersion = String(manifest.version);
       const incoming = flow.data.edges
         .filter((e) => e.target === id)
         .map((e) => ({

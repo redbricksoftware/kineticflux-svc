@@ -32,16 +32,26 @@ function makeGraphWithTriggerVertex(vertexId: string) {
 // Helpers for previewReuse tests
 // ---------------------------------------------------------------------------
 
+import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+
+const TEST_MANIFEST_BY_ID = new Map<string, ComponentManifestDTO>(
+  (RUNNER_MANIFESTS as ReadonlyArray<ComponentManifestDTO>).map((m) => [m.componentId, m] as const),
+);
+// Use a real componentId so production's manifest registry returns a hit.
+const TEST_COMPONENT_ID = 'core.halt';
+
 /**
  * Builds a linear chain flow graph: A → B → C …
- * Each node is a COMPONENT_NODE_TYPE with a componentId equal to its id.
+ * Each node uses TEST_COMPONENT_ID so the hash function finds a manifest.
+ * Distinct hashes still result from distinct incoming edges per node.
  */
 function makeChain(...ids: string[]) {
   const nodes = ids.map((id) => ({
     id,
     type: COMPONENT_NODE_TYPE,
     position: { x: 0, y: 0 },
-    data: { componentId: id },
+    data: { componentId: TEST_COMPONENT_ID },
   }));
   const edges = ids.slice(1).map((id, i) => ({
     id: `e-${ids[i]}-${id}`,
@@ -54,8 +64,10 @@ function makeChain(...ids: string[]) {
 }
 
 /**
- * Computes the current hashes for all component nodes in the given flow graph
- * using the same algorithm the production code uses.
+ * Computes hashes via the same algorithm + manifest registry the production
+ * code uses. If the production code drifts (e.g., switches version source),
+ * this helper must drift with it — otherwise tests pass while the real
+ * cache lookup misses every time.
  */
 function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string, string> {
   const hashes: Record<string, string> = {};
@@ -64,6 +76,8 @@ function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string
     const data = node.data as Record<string, unknown>;
     const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
     if (!componentId) continue;
+    const manifest = TEST_MANIFEST_BY_ID.get(componentId);
+    if (!manifest) continue;
     const incoming = flowData.edges
       .filter((e) => e.target === node.id)
       .map((e) => ({
@@ -71,7 +85,10 @@ function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string
         fromOutputName: e.sourceHandle ?? 'out',
         toInputName: e.targetHandle ?? 'in',
       }));
-    hashes[node.id] = computeVertexConfigHash({ componentId, manifestVersion: '0.0.0', data }, incoming);
+    hashes[node.id] = computeVertexConfigHash(
+      { componentId, manifestVersion: String(manifest.version), data },
+      incoming,
+    );
   }
   return hashes;
 }
