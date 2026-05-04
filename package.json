@@ -25,6 +25,7 @@
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/data-source.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.92.0",
     "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#main",
     "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto",
     "@nestjs/bullmq": "^11.0.4",
