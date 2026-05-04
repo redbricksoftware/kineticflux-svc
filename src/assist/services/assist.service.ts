@@ -12,6 +12,7 @@ import {
   AssistMessageRoleENUM,
   AssistStreamEvent,
   AssistToolNameENUM,
+  FlowGraph,
   StartAssistMessageDTO,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -36,7 +37,8 @@ interface FlowsServiceLike {
     orgId: string,
     flowId: string,
   ) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
-  updateData: (orgId: string, flowId: string, data: unknown) => Promise<void>;
+  /** Persists mutated flow graph. `data` must conform to FlowGraph (nodes/edges/viewport). */
+  updateData: (orgId: string, flowId: string, data: FlowGraph) => Promise<void>;
 }
 
 interface TemplatesServiceLike {
@@ -435,7 +437,9 @@ export class AssistService {
     }
 
     // Loop ended without deferral. Persist mutated flow if changed.
-    await this.flowsService.updateData(orgId, flowId, workingFlowData);
+    // workingFlowData was parsed from Flow.data (a FlowGraph) so it is
+    // structurally compatible; cast is safe.
+    await this.flowsService.updateData(orgId, flowId, workingFlowData as unknown as FlowGraph);
     // FlowGraph keys are `nodes`/`edges` (React Flow shape). Read defensively
     // — older drafts of this code typed working data as `{ vertices, edges }`,
     // and a stale read on `vertices` here would crash any text-only turn.
