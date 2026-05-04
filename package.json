@@ -26,7 +26,7 @@
   },
   "dependencies": {
     "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#main",
-    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#main",
+    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto",
     "@nestjs/bullmq": "^11.0.4",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
