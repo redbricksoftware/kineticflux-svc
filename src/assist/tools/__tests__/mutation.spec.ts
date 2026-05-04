@@ -86,6 +86,17 @@ describe('mutation tools', () => {
       ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature_x', true],
       ['hello world', false],
       ['https://example.com', false],
+      // whitespace tolerance
+      ['   sk_live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', true],
+      ['sk_live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA   ', true],
+      // AWS access key
+      ['AKIAIOSFODNN7EXAMPLE', true],
+      // Google API key (AIzaSy + exactly 33 chars)
+      ['AIzaSy' + 'A'.repeat(33), true],
+      // GitHub fine-grained PAT (github_pat_ + 82 chars)
+      ['github_pat_' + 'A'.repeat(82), true],
+      // regression: plain string still false
+      ['hello world again', false],
     ])('detects %p -> %p', (v, expected) => {
       expect(looksLikeSecret(v as string)).toBe(expected);
     });
