@@ -9,6 +9,7 @@ import { AssistConversation } from './assist/entities/assist-conversation.entity
 import { AssistMessage } from './assist/entities/assist-message.entity';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AssistConfigModule } from './assist-config/assist-config.module';
 import { AssistModule } from './assist/assist.module';
 import { AuthModule } from './auth/auth.module';
 import { CategoriesModule } from './categories/categories.module';
@@ -65,6 +66,7 @@ const ENTITIES = [AssistConversation, AssistMessage, AssistOrgConfig, AssistPlat
       }),
     }),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+    AssistConfigModule,
     AssistModule,
     AuthModule,
     CategoriesModule,

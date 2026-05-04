@@ -95,7 +95,7 @@ export class AssistConfigService {
       provider: cfg.provider,
       modelId: cfg.modelId,
       hasApiKey: Boolean(cfg.apiKeyVaultPath),
-      updatedAt: cfg.standardFields?.updatedAt instanceof Date ? cfg.standardFields.updatedAt.toISOString() : (cfg.standardFields?.updatedAt as string | null) ?? null,
+      updatedAt: cfg.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
     };
   }
 
@@ -108,7 +108,7 @@ export class AssistConfigService {
       provider: cfg?.provider ?? null,
       modelId: cfg?.modelId ?? null,
       hasApiKey: Boolean(cfg?.apiKeySecretRefId),
-      updatedAt: cfg?.standardFields?.updatedAt instanceof Date ? cfg.standardFields.updatedAt.toISOString() : (cfg?.standardFields?.updatedAt as string | null) ?? null,
+      updatedAt: cfg?.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
     };
   }
 
