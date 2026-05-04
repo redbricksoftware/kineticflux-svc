@@ -174,6 +174,50 @@ describe('ComponentAssistService', () => {
     expect(secondCallArgs.messages[0]!.content).toContain('Previous attempt failed');
   });
 
+  it('surfaces error when LLM emits text only with no tool_use', async () => {
+    // When the model returns text but no propose_config_update call, the
+    // dispatch loop ends with proposedPatch = null and retries up to
+    // MAX_VALIDATION_RETRIES times. After exhausting retries, an error event
+    // is emitted (code: 'invalid_proposal').
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(
+      stream,
+      flows as never,
+      componentsEnabled as never,
+      ai as never,
+    );
+
+    const anth = {
+      messages: {
+        // Both attempts return text only — no tool_use block.
+        stream: jest
+          .fn()
+          .mockReturnValue(
+            asyncIter([
+              {
+                type: 'content_block_delta',
+                delta: { type: 'text_delta', text: 'Here is my suggestion...' },
+              },
+            ]),
+          ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'configure me', sink as never);
+
+    // Both retries exhausted — should surface an error event.
+    expect(anth.messages.stream).toHaveBeenCalledTimes(2);
+    const errorEvent = sink.events.find((e) => e.type === 'error') as
+      | { code: string; message: string }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.code).toBe('invalid_proposal');
+    expect(errorEvent!.message).toContain('No proposal returned');
+    expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
+  });
+
   it('rejects vertex on a component with assistEnabled: false (404)', async () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
