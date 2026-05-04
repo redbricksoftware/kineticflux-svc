@@ -28,7 +28,7 @@ export class AssistMessage {
   @Column({ type: 'numeric', precision: 12, scale: 6, nullable: true }) costUsd!: string | null;
   @Column({ type: 'text', nullable: true }) modelId!: string | null;
 
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamp with time zone' }) createdAt!: Date;
 
   @ManyToOne(() => AssistConversation, (c) => c.messages, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'conversationId' })

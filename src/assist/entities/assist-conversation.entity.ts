@@ -21,8 +21,8 @@ export class AssistConversation {
   @Column({ type: 'boolean', default: false }) greeted!: boolean;
   @Column({ type: 'boolean', default: false }) archived!: boolean;
 
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamp with time zone' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamp with time zone' }) updatedAt!: Date;
 
   @OneToMany(() => AssistMessage, (m) => m.conversation)
   messages!: AssistMessage[];
