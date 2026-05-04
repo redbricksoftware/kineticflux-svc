@@ -4,6 +4,7 @@ import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions';
+import { assertMailProductionConfig } from './mail/mailStartupAssertions';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
 
 /**
@@ -23,6 +24,7 @@ function assertRedisNotPublic(redisUrl: string): void {
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
 assertVaultProductionConfig();
 assertAuthProductionConfig();
+assertMailProductionConfig();
 
 // Browser origins allowed to call this API. Comma-separated; in dev the
 // default lets the Vite dev server in, in prod CORS_ALLOWED_ORIGINS must be
