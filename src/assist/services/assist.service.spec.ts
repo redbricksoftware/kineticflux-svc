@@ -550,6 +550,43 @@ describe('AssistService — sendUserMessage', () => {
     expect(echo!.values.apiKey).toEqual({ variableName: 'KF_VAR_apiKey_xyz' });
   });
 
+  it('exits gracefully and warns when dispatch loop hits MAX_DISPATCH_LOOPS cap', async () => {
+    // Mock Anthropic to ALWAYS return a tool_use with no final text. The loop
+    // cap (12 iterations) should terminate the turn cleanly rather than looping
+    // forever. The last-iteration check emits a WARN log and finalizeAssistantMessage
+    // closes with done. We also verify no crash occurs.
+    const toolCallEvent = asyncIterable([
+      {
+        type: 'content_block_start',
+        content_block: {
+          type: 'tool_use',
+          id: 'tu-loop',
+          name: AssistToolNameENUM.LIST_CATEGORIES,
+          input: {},
+        },
+      },
+      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+    // Mock 12 iterations all returning a tool call
+    for (let i = 0; i < 12; i++) {
+      anthropicMock.messages.stream.mockReturnValueOnce(toolCallEvent);
+    }
+
+    const loggerWarnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn');
+
+    const sink = fakeSink();
+    await expect(
+      svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'loop forever' }, sink as never),
+    ).resolves.toBeUndefined();
+
+    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(12);
+    expect(loggerWarnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('dispatch loop cap hit'),
+      expect.any(Object),
+    );
+    expect(sink.events.at(-1)?.type).toBe('done');
+    loggerWarnSpy.mockRestore();
+  });
 });
 
 // ─── outputSchema dispatch validation ────────────────────────────────────────

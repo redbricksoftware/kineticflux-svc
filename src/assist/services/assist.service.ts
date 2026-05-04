@@ -452,6 +452,16 @@ export class AssistService {
         },
       ];
     }
+    // If the loop ran to the cap (MAX_DISPATCH_LOOPS) and the last iteration
+    // still had pending tool uses, the assistant message has N tool-call blocks
+    // but no final text. Log a warning so ops can detect runaway tool loops.
+    // The message is still finalized below so the turn closes cleanly.
+    if (blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
+      this.logger.warn(
+        `dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`,
+        { flowId, conversationId: conv.id, organizationId: orgId },
+      );
+    }
 
     // Loop ended without deferral. Persist mutated flow if changed.
     // workingFlowData was parsed from Flow.data (a FlowGraph) so it is
