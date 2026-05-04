@@ -31,6 +31,12 @@ export const WEB_BASE_URL_INJECT = 'WEB_BASE_URL_INJECT';
 const REFRESH_BCRYPT_ROUNDS = 10;
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
 
+export interface BuiltSession {
+  response: LoginResponseDTO;
+  refreshToken: string;
+  refreshMaxAgeMs: number;
+}
+
 function expiresInToMs(spec: string): number {
   const m = /^(\d+)([smhd])$/.exec(spec.trim());
   if (!m) throw new Error(`invalid expires-in spec: ${spec}`);
@@ -68,7 +74,7 @@ export class AuthService {
     @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
   ) {}
 
-  async login(dto: LoginDTO): Promise<LoginResponseDTO> {
+  async login(dto: LoginDTO): Promise<BuiltSession> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
     if (!user || !user.hashedPassword) throw new UnauthorizedException();
     const ok = await bcrypt.compare(dto.password, user.hashedPassword);
@@ -76,7 +82,7 @@ export class AuthService {
     return this.buildSession(user);
   }
 
-  async refresh(payload: { sub: string; jti: string }): Promise<LoginResponseDTO> {
+  async refresh(payload: { sub: string; jti: string }): Promise<BuiltSession> {
     const user = await this.userService.findActiveById(payload.sub);
     if (!user) throw new UnauthorizedException();
 
@@ -179,7 +185,7 @@ export class AuthService {
     return null;
   }
 
-  async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<LoginResponseDTO> {
+  async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<BuiltSession> {
     const userPermissions = await this.userService.computeUserPermissions(user.userId);
 
     const accessToken = await this.jwt.signAsync(
@@ -202,7 +208,8 @@ export class AuthService {
     } as JwtSignOptions);
 
     const refreshTokenHash = await bcrypt.hash(jti, REFRESH_BCRYPT_ROUNDS);
-    const expiresAt = new Date(Date.now() + expiresInToMs(this.refreshExpiresIn));
+    const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
+    const expiresAt = new Date(Date.now() + refreshMaxAgeMs);
     await this.sessionRepo.save(
       this.sessionRepo.create({
         refreshTokenHash,
@@ -215,9 +222,12 @@ export class AuthService {
     );
 
     return {
-      accessToken,
+      response: {
+        accessToken,
+        user: this.toSummary(user),
+      },
       refreshToken,
-      user: this.toSummary(user),
+      refreshMaxAgeMs,
     };
   }
 

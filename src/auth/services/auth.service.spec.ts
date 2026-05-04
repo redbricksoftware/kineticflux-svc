@@ -97,9 +97,10 @@ describe('AuthService.login', () => {
       password: 'right-password',
     });
 
-    expect(out.accessToken).toMatch(/^signed:/);
+    expect(out.response.accessToken).toMatch(/^signed:/);
     expect(out.refreshToken).toMatch(/^signed:/);
-    expect(out.user).toEqual({
+    expect(out.refreshMaxAgeMs).toBeGreaterThan(0);
+    expect(out.response.user).toEqual({
       userId: 'u1',
       emailOrUserName: 'a@b',
       name: 'A',
@@ -181,7 +182,8 @@ describe('AuthService.refresh', () => {
 
     const out = await sut.refresh({ sub: 'u1', jti: 'theJti' });
 
-    expect(out.accessToken).toBe('new-token');
+    expect(out.response.accessToken).toBe('new-token');
+    expect(out.refreshToken).toBe('new-token');
     expect(sessionRepo.delete).toHaveBeenCalledWith({
       refreshTokenSessionId: 's1',
     });

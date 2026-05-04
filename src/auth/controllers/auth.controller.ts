@@ -1,11 +1,32 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, RefreshTokenRequestDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
+import type { CookieOptions, Response } from 'express';
+import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../decorators/user.decorator';
 import type { RequestUser } from '../decorators/user.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard';
-import { AuthService } from '../services/auth.service';
+import { AuthService, BuiltSession } from '../services/auth.service';
+import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy';
+
+function refreshCookieOptions(maxAgeMs: number): CookieOptions {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/auth',
+    maxAge: maxAgeMs,
+  };
+}
+
+function setRefreshCookie(res: Response, session: BuiltSession): void {
+  res.cookie(REFRESH_COOKIE_NAME, session.refreshToken, refreshCookieOptions(session.refreshMaxAgeMs));
+}
+
+function clearRefreshCookie(res: Response): void {
+  // Match the original Path so the browser actually clears the cookie.
+  res.clearCookie(REFRESH_COOKIE_NAME, { path: '/auth' });
+}
 
 @ApiTags('auth')
 @Controller('auth')
@@ -14,29 +35,34 @@ export class AuthController {
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  login(@Body() dto: LoginDTO): Promise<LoginResponseDTO> {
-    return this.auth.login(dto);
+  async login(@Body() dto: LoginDTO, @Res({ passthrough: true }) res: Response): Promise<LoginResponseDTO> {
+    const session = await this.auth.login(dto);
+    setRefreshCookie(res, session);
+    return session.response;
   }
 
   @Post('refresh_token')
   @HttpCode(HttpStatus.OK)
   @UseGuards(RefreshTokenGuard)
-  refresh(
-    @Body() _dto: RefreshTokenRequestDTO,
+  async refresh(
     @CurrentUser()
     user: { sub: string; jti: string } | { payload: { sub: string; jti: string } },
+    @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponseDTO> {
     // RefreshTokenStrategy.validate returns { payload, rawToken } — pull the payload out either way.
     const payload = (user as any).payload ?? user;
-    return this.auth.refresh({ sub: payload.sub, jti: payload.jti });
+    const session = await this.auth.refresh({ sub: payload.sub, jti: payload.jti });
+    setRefreshCookie(res, session);
+    return session.response;
   }
 
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(RefreshTokenGuard)
-  async logout(@Body() _dto: RefreshTokenRequestDTO, @CurrentUser() user: any): Promise<void> {
+  async logout(@CurrentUser() user: any, @Res({ passthrough: true }) res: Response): Promise<void> {
     const payload = user.payload ?? user;
     await this.auth.logout({ sub: payload.sub, jti: payload.jti });
+    clearRefreshCookie(res);
   }
 
   @Post('change-password')

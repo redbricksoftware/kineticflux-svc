@@ -1,5 +1,6 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
@@ -21,9 +22,28 @@ function assertRedisNotPublic(redisUrl: string): void {
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
 assertVaultProductionConfig();
 
+// Browser origins allowed to call this API. Comma-separated; in dev the
+// default lets the Vite dev server in, in prod CORS_ALLOWED_ORIGINS must be
+// set explicitly (refusing to default to a wildcard since credentials are on).
+function resolveCorsOrigins(): string[] {
+  const raw = process.env.CORS_ALLOWED_ORIGINS;
+  if (raw) return raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: CORS_ALLOWED_ORIGINS must be set in production (e.g. https://kineticflux.ai).');
+  }
+  return ['http://localhost:5173'];
+}
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   logVaultAuthMethod();
+  app.use(cookieParser());
+  app.enableCors({
+    origin: resolveCorsOrigins(),
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type'],
+  });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
