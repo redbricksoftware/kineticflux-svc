@@ -30,8 +30,11 @@ export const TENANT_SCOPED_TABLES = [
   'assist_message',
   'flows',
   'flowruns',
-  'secretrefs',
   'flowsecretbindings',
+  // Note: organizationId is nullable for platform admins; queries that filter by `organizationId IS NULL` are legitimate.
+  'rolememberships',
+  'secretaccesslogs',
+  'secretrefs',
 ] as const;
 
 // Matches `organizationId = ...`, `organizationId IN (...)`, `organizationId IS NULL`.
