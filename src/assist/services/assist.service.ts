@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
@@ -15,8 +15,8 @@ import { AssistStreamService, SseSink } from './assist-stream.service';
 import { ASSIST_TOOLS } from '../tools/registry';
 import { AssistToolContext, AssistToolDefinition, isDeferredResult } from '../tools/types';
 import { buildSystemPrompt } from '../prompts/system-prompt.template';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service';
 
-const ASSIST_MODEL = 'claude-opus-4-7';
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 
 // Phase 1 conversation history hard cap.
@@ -74,6 +74,7 @@ export class AssistService {
     @Inject('SecretRefsService') private readonly secretRefsService: SecretRefsServiceLike,
     @Inject('ComponentsService') private readonly componentsService: ComponentsServiceLike,
     @Inject('ComponentAIMetadataService') private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
+    private readonly assistConfig: AssistConfigService,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -93,6 +94,7 @@ export class AssistService {
   }
 
   async greet(orgId: string, flowId: string, actorUserId: string): Promise<AssistMessageDTO> {
+    await this.resolveOrThrow(orgId);
     const conv = await this.getOrCreateActive(orgId, flowId, actorUserId);
     const existing = await this.msgRepoRead.find({
       where: {
@@ -220,7 +222,8 @@ export class AssistService {
       allMsgs = allMsgs.slice(allMsgs.length - HISTORY_HARD_CAP);
     }
 
-    const anthropic = this.getAnthropicClient();
+    const resolved = await this.resolveOrThrow(orgId);
+    const anthropic = this.buildClient(resolved.apiKey);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
@@ -232,7 +235,7 @@ export class AssistService {
     let pendingMessages = this.toAnthropicMessages(allMsgs);
     for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
       const stream = anthropic.messages.stream({
-        model: ASSIST_MODEL,
+        model: resolved.modelId,
         max_tokens: 4096,
         system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never,
         tools: this.buildAnthropicToolsManifest('flow') as never,
@@ -320,7 +323,7 @@ export class AssistService {
                 fields: form.fields,
               },
             });
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, sink);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, resolved.modelId, sink);
             return;
           }
           blocks.push({ kind: 'tool-result', callId: tu.id, result });
@@ -382,7 +385,7 @@ export class AssistService {
       edgeCount: Array.isArray(fg.edges) ? fg.edges.length : 0,
     });
 
-    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, sink);
+    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, resolved.modelId, sink);
   }
 
   // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -452,8 +455,8 @@ export class AssistService {
 
   // ─── sendUserMessage helpers ─────────────────────────────────────────────────
 
-  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, sink: SseSink): Promise<void> {
-    const cost = this.cost.isKnownModel(ASSIST_MODEL) ? this.cost.calculate(ASSIST_MODEL, inputTokens, outputTokens) : { costUsd: '0.000000' };
+  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, modelId: string, sink: SseSink): Promise<void> {
+    const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate(modelId, inputTokens, outputTokens) : { costUsd: '0.000000' };
     await this.msgRepo.update(
       { id: messageId },
       {
@@ -461,17 +464,17 @@ export class AssistService {
         inputTokens,
         outputTokens,
         costUsd: cost.costUsd,
-        modelId: ASSIST_MODEL,
+        modelId,
       },
     );
-    this.stream.emitUsage(sink, messageId, inputTokens, outputTokens, cost.costUsd, ASSIST_MODEL);
+    this.stream.emitUsage(sink, messageId, inputTokens, outputTokens, cost.costUsd, modelId);
     this.events.emit(ASSIST_EVENTS.MESSAGE_COMPLETED, {
       messageId,
       organizationId: orgId,
       inputTokens,
       outputTokens,
       costUsd: cost.costUsd,
-      modelId: ASSIST_MODEL,
+      modelId,
     });
     this.stream.emitDone(sink, messageId);
   }
@@ -598,14 +601,24 @@ export class AssistService {
     return out;
   }
 
-  private anthropicClient?: Anthropic;
-
-  private getAnthropicClient(): Anthropic {
-    return this.anthropicClient ?? (this.anthropicClient = new Anthropic());
+  private buildClient(apiKey: string): Anthropic {
+    return new Anthropic({ apiKey });
   }
 
-  /** Test seam — inject a mocked client. NEVER call from production paths. */
-  public setAnthropicClientForTest(client: unknown): void {
-    this.anthropicClient = client as Anthropic;
+  private async resolveOrThrow(orgId: string): Promise<{ provider: string; modelId: string; apiKey: string }> {
+    const r = await this.assistConfig.resolveForOrg(orgId);
+    if (r.status === 'DISABLED') {
+      throw new ForbiddenException({ code: 'assist_disabled', message: 'Assist is disabled for this organization.' });
+    }
+    if (r.status === 'NOT_CONFIGURED') {
+      const code = r.reason === 'platform_key_not_set' ? 'assist_platform_not_configured' : 'assist_org_not_configured';
+      throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
+    }
+    return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey };
+  }
+
+  /** Test seam — inject a fake AssistConfigService. NEVER call from production paths. */
+  public setAssistConfigForTest(svc: AssistConfigService): void {
+    (this as { assistConfig: AssistConfigService }).assistConfig = svc;
   }
 }

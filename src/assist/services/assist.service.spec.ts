@@ -1,7 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
-import { AssistMessageRoleENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistService } from './assist.service';
+import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service';
 import { AssistStreamService } from './assist-stream.service';
 import { CostCalculatorService } from './cost-calculator.service';
 import { CanvasSummaryService } from './canvas-summary.service';
@@ -89,6 +90,19 @@ function fakeRepoFactory() {
   return { conv, msg, conversations, messages };
 }
 
+// ─── AssistConfigService fake helpers ─────────────────────────────────────────
+
+function fakeResolver(result: ResolvedAssistConfig): AssistConfigService {
+  return { resolveForOrg: jest.fn().mockResolvedValue(result) } as unknown as AssistConfigService;
+}
+
+const defaultOkResolver = fakeResolver({
+  status: 'OK',
+  provider: AssistProviderENUM.ANTHROPIC,
+  modelId: 'claude-opus-4-7',
+  apiKey: 'sk-ant-test',
+});
+
 // ─── Functional stubs for the deps greet/load/reset actually exercise ─────────
 
 function fakeFlowsService() {
@@ -150,6 +164,7 @@ describe('AssistService — greet/load/reset', () => {
       {} as never, // SecretRefsService — unused
       {} as never, // ComponentsService — unused
       {} as never, // ComponentAIMetadataService — unused
+      defaultOkResolver, // AssistConfigService
     );
   });
 
@@ -206,6 +221,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -229,6 +245,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -260,6 +277,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -283,6 +301,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -361,8 +380,10 @@ describe('AssistService — sendUserMessage', () => {
       {} as never,
       {} as never,
       {} as never,
+      defaultOkResolver, // AssistConfigService
     );
-    svc.setAnthropicClientForTest(anthropicMock);
+    // Stub buildClient so tests control the Anthropic SDK mock without network.
+    jest.spyOn(svc as unknown as { buildClient: (apiKey: string) => unknown }, 'buildClient').mockReturnValue(anthropicMock);
   });
 
   it('runs a simple user message through to a final assistant text', async () => {
@@ -669,6 +690,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as never,
       { listManifests: () => [] },
       {} as never,
+      defaultOkResolver, // AssistConfigService
     );
 
     const anthropicMock2 = {
@@ -697,7 +719,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
           ),
       },
     };
-    localSvc.setAnthropicClientForTest(anthropicMock2);
+    jest.spyOn(localSvc as unknown as { buildClient: (apiKey: string) => unknown }, 'buildClient').mockReturnValue(anthropicMock2);
 
     const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
     const sink = {
@@ -711,5 +733,78 @@ describe('AssistService — outputSchema dispatch validation', () => {
     const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as { code: string }).code === 'tool_output_invalid');
     expect(errorEvent).toBeDefined();
     expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+});
+
+// ─── AssistService — config resolver gates ────────────────────────────────────
+
+describe('AssistService — config resolver gates', () => {
+  let service: AssistService;
+  let repos: ReturnType<typeof fakeRepoFactory>;
+  const events2: Array<{ name: string; payload: unknown }> = [];
+  const eventEmitter2 = {
+    emit: (name: string, payload: unknown) => {
+      events2.push({ name, payload });
+      return true;
+    },
+  };
+
+  const orgId = 'org-1';
+  const flowId = 'flow-1';
+  const userId = 'user-1';
+
+  beforeEach(() => {
+    repos = fakeRepoFactory();
+    events2.length = 0;
+    const msg = repos.msg as unknown as {
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    service = new AssistService(
+      repos.conv as never,
+      repos.conv as never,
+      repos.msg as never,
+      repos.msg as never,
+      eventEmitter2 as never,
+      new CostCalculatorService(),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as never,
+      {} as never,
+      {} as never,
+      defaultOkResolver, // AssistConfigService (will be overridden per test)
+    );
+  });
+
+  it('greet throws 403 when assistMode is DISABLED', async () => {
+    service.setAssistConfigForTest(fakeResolver({ status: 'DISABLED' }));
+    await expect(service.greet(orgId, flowId, userId)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('sendUserMessage throws 503 when platform key not set', async () => {
+    service.setAssistConfigForTest(fakeResolver({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }));
+    const sink = { emit: jest.fn(), close: jest.fn() } as never;
+    await expect(service.sendUserMessage(orgId, flowId, userId, { text: 'hi' } as never, sink)).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('uses the resolved modelId on the Anthropic stream call', async () => {
+    service.setAssistConfigForTest(
+      fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test' }),
+    );
+    const streamSpy = jest.fn(() =>
+      asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]),
+    );
+    const mockAnthropicInstance = { messages: { stream: streamSpy } };
+    jest.spyOn(service as unknown as { buildClient: (apiKey: string) => unknown }, 'buildClient').mockReturnValue(mockAnthropicInstance);
+    const sink = { emit: jest.fn(), close: jest.fn() } as never;
+    await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' } as never, sink);
+    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
   });
 });

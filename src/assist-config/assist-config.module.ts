@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AssistOrgConfig, AssistPlatformConfig, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { AssistModule } from '../assist/assist.module';
@@ -13,7 +13,7 @@ import { AssistModelRegistryService } from './services/assist-model-registry.ser
     TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, Organization, SecretRef]),
     TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, Organization, SecretRef], 'read'),
     SecretRefsModule,
-    AssistModule,
+    forwardRef(() => AssistModule),
   ],
   providers: [AssistConfigService, AssistModelRegistryService],
   controllers: [AssistPlatformConfigController, AssistOrgConfigController],
