@@ -1,8 +1,11 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
+import { DataSource } from 'typeorm';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
+import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
@@ -41,6 +44,13 @@ function resolveCorsOrigins(): string[] {
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   logVaultAuthMethod();
+  // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.
+  // Wraps both DataSources (default writer + 'read' replica). Early-returns in
+  // production for zero overhead.
+  const dsDefault = app.get(DataSource);
+  installMissingOrgFilterGuard(dsDefault);
+  const dsRead = app.get<DataSource>(getDataSourceToken('read'));
+  installMissingOrgFilterGuard(dsRead);
   app.use(cookieParser());
   app.enableCors({
     origin: resolveCorsOrigins(),
