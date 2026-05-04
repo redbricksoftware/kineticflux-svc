@@ -1,7 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, type FlowGraph } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, type FlowGraph } from '@kineticflux/shared-dto';
 import { Executor, defaultRegistry } from '@kineticflux/runner';
 import { Repository } from 'typeorm';
 import { z } from 'zod';
@@ -43,7 +43,9 @@ describe('VertexRunService', () => {
 
   it('runs the named vertex via Executor.runVertex and returns its output', async () => {
     const data: FlowGraph = {
-      nodes: [{ id: 'v1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
+      nodes: [
+        { id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'echo' } },
+      ],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
