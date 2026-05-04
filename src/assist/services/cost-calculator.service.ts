@@ -5,9 +5,18 @@ interface ModelPricing {
   outputPerMtok: number;
 }
 
+// Verified 2026-05-04 against https://platform.claude.com/docs/en/about-claude/pricing.
+// Note: this calculator currently uses BASE INPUT pricing only — it does NOT
+// discount cache reads ($0.50 / Mtok = 0.1× base) even though AssistService
+// caches the system prompt via `cache_control: { type: 'ephemeral' }`. That
+// means actual Anthropic billing is lower than what we record here whenever
+// the system prompt is cache-hit. Tightening this is queued (followups doc:
+// "Cost across logical turn for form-prompt round-trips" + future work to
+// thread Anthropic's `cache_creation_input_tokens` / `cache_read_input_tokens`
+// fields through the dispatch loop). Until then, our recorded cost is a
+// conservative upper bound, not exact.
 const PRICING: Record<string, ModelPricing> = {
-  // VERIFY before ship — pricing per Mtok input/output as of plan authoring date
-  'claude-opus-4-7': { inputPerMtok: 15.0, outputPerMtok: 75.0 },
+  'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
 };
 
 export interface CalculatedCost {

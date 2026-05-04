@@ -7,8 +7,10 @@ describe('CostCalculatorService', () => {
   });
 
   it('returns numeric(12,6) string-encoded cost for known model', () => {
+    // Opus 4.7: $5 / Mtok input, $25 / Mtok output (verified 2026-05-04).
+    // 1000 input × $5e-6 + 500 output × $25e-6 = 0.005 + 0.0125 = 0.0175.
     const r = svc.calculate('claude-opus-4-7', 1000, 500);
-    expect(r.costUsd).toBe('0.052500');
+    expect(r.costUsd).toBe('0.017500');
   });
 
   it('throws on unknown model', () => {
