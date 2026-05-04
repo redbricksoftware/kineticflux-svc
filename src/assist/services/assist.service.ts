@@ -209,19 +209,28 @@ export class AssistService {
     ) as { vertices: unknown[]; edges: unknown[] };
 
     // Persist the user-side block(s) and emit the form-submission echo when resuming.
+    let persistedUserMessage: AssistMessage;
     if (body.text) {
-      await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.USER, [
-        { kind: 'text', text: body.text },
-      ]);
+      persistedUserMessage = await this.persistMessage(
+        conv.id,
+        orgId,
+        AssistMessageRoleENUM.USER,
+        [{ kind: 'text', text: body.text }],
+      );
     } else if (body.formSubmission) {
       const redactedValues = this.redactSecretValues(body.formSubmission.values);
-      await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.TOOL, [
-        {
-          kind: 'form-submission',
-          callId: body.formSubmission.callId,
-          values: redactedValues,
-        },
-      ]);
+      persistedUserMessage = await this.persistMessage(
+        conv.id,
+        orgId,
+        AssistMessageRoleENUM.TOOL,
+        [
+          {
+            kind: 'form-submission',
+            callId: body.formSubmission.callId,
+            values: redactedValues,
+          },
+        ],
+      );
       this.stream.emitFormSubmission(
         sink,
         conv.id,
@@ -250,10 +259,17 @@ export class AssistService {
       availableTemplates,
     });
 
-    const allMsgs = await this.msgRepoRead.find({
+    // Load history from the read replica, but defensively merge in the
+    // just-persisted user/tool message in case the replica hasn't caught up.
+    // Without this guard, replica lag would drop the latest turn from the
+    // LLM context and the model would respond to stale history.
+    const dbMessages = await this.msgRepoRead.find({
       where: { conversationId: conv.id, organizationId: orgId },
       order: { createdAt: 'ASC' },
     });
+    const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id)
+      ? dbMessages
+      : [...dbMessages, persistedUserMessage];
     const anthropic = this.getAnthropicClient();
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
