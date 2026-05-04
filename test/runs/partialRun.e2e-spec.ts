@@ -161,8 +161,10 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
     });
   });
 
-  describe('404: targetVertexId not in flow snapshot', () => {
-    it('returns 404 with code VERTEX_NOT_FOUND when vertex id is absent from the graph', async () => {
+  describe('400: targetVertexId not in flow snapshot', () => {
+    // Unified with the non-component case to avoid leaking vertex existence
+    // via status code differences (security review SEV-M finding).
+    it('returns 400 with code INVALID_PARTIAL_TARGET when vertex id is absent from the graph', async () => {
       const { org, flow } = await seedOrgAndFlow(ds, { flowGraph: componentGraph('v-1') });
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [
         PermissionENUM.FLOW_EXECUTE,
@@ -175,8 +177,8 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
           .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
           .send({ targetVertexId: 'v-NOPE' });
 
-        expect(res.status).toBe(404);
-        expect(res.body?.message?.code ?? res.body?.code).toBe('VERTEX_NOT_FOUND');
+        expect(res.status).toBe(400);
+        expect(res.body?.message?.code ?? res.body?.code).toBe('INVALID_PARTIAL_TARGET');
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);

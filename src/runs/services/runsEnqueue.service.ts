@@ -141,14 +141,11 @@ export class RunsEnqueueService {
       });
     }
 
+    // Both "vertex doesn't exist" and "vertex is not a component" return 400
+    // with the same code. Splitting them (404 vs 400) would leak vertex
+    // existence to a user without FLOW_READ via status code differences.
     const node = flow.data.nodes.find((n) => n.id === input.targetVertexId);
-    if (!node) {
-      throw new NotFoundException({
-        code: 'VERTEX_NOT_FOUND',
-        message: `Vertex ${input.targetVertexId} not found in flow ${input.flowId}.`,
-      });
-    }
-    if (node.type !== COMPONENT_NODE_TYPE) {
+    if (!node || node.type !== COMPONENT_NODE_TYPE) {
       throw new BadRequestException({
         code: 'INVALID_PARTIAL_TARGET',
         message: `Vertex ${input.targetVertexId} is not a component node.`,
@@ -212,10 +209,7 @@ export class RunsEnqueueService {
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 
     const node = flow.data.nodes.find((n) => n.id === input.targetVertexId);
-    if (!node) {
-      throw new NotFoundException({ code: 'VERTEX_NOT_FOUND', message: `Vertex not found` });
-    }
-    if (node.type !== COMPONENT_NODE_TYPE) {
+    if (!node || node.type !== COMPONENT_NODE_TYPE) {
       throw new BadRequestException({ code: 'INVALID_PARTIAL_TARGET', message: `Vertex is not a component` });
     }
 

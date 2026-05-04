@@ -328,7 +328,7 @@ describe('RunsEnqueueService', () => {
           flowId: 'flow-1',
           targetVertexId: 'vertex-NOPE',
         }),
-      ).rejects.toMatchObject({ response: { code: 'VERTEX_NOT_FOUND' } });
+      ).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
 
       expect(runsRepo.save).not.toHaveBeenCalled();
       expect(queues['runs-default'].add).not.toHaveBeenCalled();
