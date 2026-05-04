@@ -1,0 +1,44 @@
+import { listUserVariablesTool } from '../secrets/list-user-variables.tool';
+import { AssistToolContext } from '../types';
+
+function buildCtx(orgId: string, flowId: string, listFn: jest.Mock): AssistToolContext {
+  return {
+    organizationId: orgId,
+    actorUserId: 'user-1',
+    flowId,
+    conversationId: 'conv-1',
+    workingFlowData: { vertices: [], edges: [] },
+    emit: jest.fn(),
+    services: {
+      components: {},
+      flows: {},
+      templates: {},
+      componentAiMetadata: {},
+      secretRefs: { listVariableNamesForFlow: listFn },
+    },
+  };
+}
+
+describe('list_user_variables', () => {
+  it('returns names only (no values)', async () => {
+    const list = jest.fn().mockResolvedValue([
+      { variableName: 'KF_VAR_apiKey_abc', displayName: 'My Stripe key', kind: 'API_KEY' },
+    ]);
+    const r = (await listUserVariablesTool.handler({}, buildCtx('org-1', 'flow-1', list))) as {
+      variables: Array<{ variableName: string; displayName: string | null; kind: string | null }>;
+    };
+    expect(r.variables).toHaveLength(1);
+    expect(r.variables[0].variableName).toBe('KF_VAR_apiKey_abc');
+    expect(JSON.stringify(r)).not.toContain('value');
+  });
+
+  it('filters by both organizationId AND flowId (regression for langflow leak)', async () => {
+    const list = jest.fn().mockResolvedValue([]);
+    await listUserVariablesTool.handler({}, buildCtx('org-1', 'flow-1', list));
+    expect(list).toHaveBeenCalledWith('org-1', 'flow-1');
+  });
+
+  it('mcpReadOnly is true (catalog/read surface)', () => {
+    expect(listUserVariablesTool.mcpReadOnly).toBe(true);
+  });
+});

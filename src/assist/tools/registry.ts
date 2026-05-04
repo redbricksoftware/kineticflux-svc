@@ -9,6 +9,7 @@ import {
 } from './catalog';
 import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool } from './mutation';
 import { requestUserInputTool } from './inline-form';
+import { listUserVariablesTool } from './secrets';
 
 /**
  * Single source of truth for Assist tools. Tasks 13-16 + 34 will populate the
@@ -27,4 +28,5 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   setFieldValueTool,
   applyTemplateTool,
   requestUserInputTool,
+  listUserVariablesTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;

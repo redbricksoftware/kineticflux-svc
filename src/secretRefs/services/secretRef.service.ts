@@ -29,6 +29,45 @@ export class SecretRefService {
     });
   }
 
+  /**
+   * List the user-facing names of secrets bound to a specific flow within a
+   * specific organization. Returns names only — never values.
+   *
+   * The query joins SecretRefs to FlowSecretBindings and filters by BOTH
+   * organizationId AND flowId. Filtering by only one (the langflow regression)
+   * would leak variable names across orgs/flows. Distinct-on the secretRef
+   * because a single secret can be bound to multiple node fields in the same
+   * flow.
+   *
+   * Used by the Assist `list_user_variables` tool so the LLM can see what
+   * credentials the user has already provided and avoid re-prompting.
+   */
+  async listVariableNamesForFlow(
+    organizationId: string,
+    flowId: string,
+  ): Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>> {
+    const rows = await this.readRepo
+      .createQueryBuilder('sr')
+      .innerJoin(
+        FlowSecretBinding,
+        'fsb',
+        'fsb.secretRefId = sr.secretRefId',
+      )
+      .where('sr.organizationId = :organizationId', { organizationId })
+      .andWhere('sr.isActive = TRUE')
+      .andWhere('fsb.flowId = :flowId', { flowId })
+      .select('sr.name', 'name')
+      .addSelect('sr.kind', 'kind')
+      .distinct(true)
+      .orderBy('sr.name', 'ASC')
+      .getRawMany<{ name: string; kind: string | null }>();
+    return rows.map((r) => ({
+      variableName: r.name,
+      displayName: r.name,
+      kind: r.kind ?? null,
+    }));
+  }
+
   async create(dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     const secretRefId = randomUUID();
     const vaultPath = `secret/data/orgs/${dto.organizationId}/${secretRefId}`;
