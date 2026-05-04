@@ -126,6 +126,16 @@ const PERMISSION_DEFS: Array<{
     name: 'Manage Categories',
     description: 'CRUD the platform-global category taxonomy.',
   },
+  {
+    permissionENUM: PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
+    name: 'ASSIST_PLATFORM_CONFIGURE',
+    description: 'Configure platform-wide Assist provider/model/key',
+  },
+  {
+    permissionENUM: PermissionENUM.ASSIST_ORG_CONFIGURE,
+    name: 'ASSIST_ORG_CONFIGURE',
+    description: "Configure own org's Assist mode and ORG_KEY config",
+  },
 ];
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
@@ -137,7 +147,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // model that opens template authorship to org users. See §7 of the template spec.
   [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
-  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE],
+  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -147,6 +157,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.ASSIST_ORG_CONFIGURE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -163,6 +174,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.TEMPLATE_EDIT,
     PermissionENUM.TEMPLATE_DELETE,
     PermissionENUM.CATEGORY_MANAGE,
+    PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
+    PermissionENUM.ASSIST_ORG_CONFIGURE,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM),
 };

@@ -57,8 +57,8 @@ export class AssistConfigService {
       const path = vaultPath ?? `secret/data/assist/platform/${randomUUID()}`;
       await this.vault.write(path, body.apiKey, {
         organizationId: 'platform',
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'assist-platform-config-update',
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: actorUserId,
         source: SecretAccessSourceENUM.SVC,
       });
       vaultPath = path;
@@ -132,7 +132,7 @@ export class AssistConfigService {
     // ORG_KEY
     const cfg = await this.orgRepoRead.findOne({ where: { organizationId } });
     if (!cfg || !cfg.apiKeySecretRefId) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
-    const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId } });
+    const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId } });
     if (!ref) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
     const apiKey = await this.vault.read(ref.vaultPath, {
       organizationId,

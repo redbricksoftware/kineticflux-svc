@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AssistOrgConfigViewDTO, PermissionENUM, UpdateAssistOrgConfigDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -19,7 +19,7 @@ export class AssistOrgConfigController {
   @ApiResponse({ status: 200, description: 'Org config view.' })
   @Get()
   @RequirePermissions(PermissionENUM.ASSIST_ORG_CONFIGURE)
-  async get(@Param('orgId') orgId: string): Promise<AssistOrgConfigViewDTO> {
+  async get(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AssistOrgConfigViewDTO> {
     return this.svc.getOrgConfigView(orgId);
   }
 
@@ -28,7 +28,7 @@ export class AssistOrgConfigController {
   @Patch()
   @RequirePermissions(PermissionENUM.ASSIST_ORG_CONFIGURE)
   async patch(
-    @Param('orgId') orgId: string,
+    @Param('orgId', ParseUUIDPipe) orgId: string,
     @CurrentUser() user: RequestUser,
     @Body() body: UpdateAssistOrgConfigDTO,
   ): Promise<AssistOrgConfigViewDTO> {
