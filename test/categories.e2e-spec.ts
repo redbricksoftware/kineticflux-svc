@@ -71,7 +71,7 @@ async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<
       userPermissions: [{ organizationId: null, permissions: platformPerms }],
     },
     {
-      secret: process.env.ACCESS_TOKEN_SECRET ?? 'e2e-access-secret',
+      secret: process.env.JWT_ACCESS_SECRET ?? 'e2e-access-secret-with-enough-entropy-for-prod-check',
       expiresIn: '15m',
     },
   );

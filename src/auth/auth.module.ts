@@ -43,12 +43,12 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
     {
       provide: ACCESS_TOKEN_SECRET_INJECT,
       inject: [ConfigService],
-      useFactory: (config: ConfigService): string => config.get<string>('ACCESS_TOKEN_SECRET') ?? 'dev-access-secret',
+      useFactory: (config: ConfigService): string => config.get<string>('JWT_ACCESS_SECRET') ?? 'dev-access-secret',
     },
     {
       provide: REFRESH_TOKEN_SECRET_INJECT,
       inject: [ConfigService],
-      useFactory: (config: ConfigService): string => config.get<string>('REFRESH_TOKEN_SECRET') ?? 'dev-refresh-secret',
+      useFactory: (config: ConfigService): string => config.get<string>('JWT_REFRESH_SECRET') ?? 'dev-refresh-secret',
     },
     {
       provide: JWT_ACCESS_EXPIRES_IN_INJECT,
