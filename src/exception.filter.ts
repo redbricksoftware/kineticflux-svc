@@ -11,21 +11,35 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
 
-    let message: string | object = 'Internal server error';
-    let error = 'InternalServerError';
-
     if (exception instanceof HttpException) {
       const resp = exception.getResponse();
       if (typeof resp === 'string') {
-        message = resp;
-      } else if (resp && typeof resp === 'object') {
-        message = (resp as { message?: string | object }).message ?? message;
-        error = (resp as { error?: string }).error ?? exception.constructor.name;
+        response.status(status).json({
+          statusCode: status,
+          message: resp,
+          error: exception.constructor.name,
+        });
+        return;
       }
-    } else if (exception instanceof Error) {
+      const body = (resp ?? {}) as Record<string, unknown>;
+      // Spread the full HttpException response so callers see fields like
+      // `errors` (validator), `details`, etc — not just `message`.
+      response.status(status).json({
+        statusCode: status,
+        error: exception.constructor.name,
+        ...body,
+      });
+      return;
+    }
+
+    if (exception instanceof Error) {
       this.logger.error(exception.stack);
     }
 
-    response.status(status).json({ statusCode: status, message, error });
+    response.status(status).json({
+      statusCode: status,
+      message: 'Internal server error',
+      error: 'InternalServerError',
+    });
   }
 }
