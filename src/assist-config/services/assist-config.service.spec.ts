@@ -1,5 +1,5 @@
-import { ForbiddenException } from '@nestjs/common';
-import { AssistModeENUM, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { AssistConfigService } from './assist-config.service';
 
@@ -174,5 +174,80 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   it('rejects when actor lacks ASSIST_PLATFORM_CONFIGURE', async () => {
     const { svc } = buildSvc({ existing: null });
     await expect(svc.updatePlatformConfig(actorUserId, [], { apiKey: 'sk-ant-1' })).rejects.toThrow(ForbiddenException);
+  });
+});
+
+describe('AssistConfigService.updateOrgConfig', () => {
+  const orgId = 'org-1';
+  const actorUserId = 'user-1';
+
+  function buildSvc({
+    currentMode, existingOrgConfig, existingSecretRef,
+  }: {
+    currentMode: AssistModeENUM,
+    existingOrgConfig: AssistOrgConfig | null,
+    existingSecretRef: { secretRefId: string; vaultPath: string } | null,
+  }) {
+    const organizationRepo = {
+      findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode }),
+      save: jest.fn().mockImplementation(async (e: unknown) => e),
+    } as never;
+    const orgConfigRepo = {
+      findOne: jest.fn().mockResolvedValue(existingOrgConfig),
+      save: jest.fn().mockImplementation(async (e: unknown) => e),
+    } as never;
+    const secretRepo = {
+      findOne: jest.fn().mockResolvedValue(existingSecretRef),
+      save: jest.fn().mockImplementation(async (e: { secretRefId?: string }) => ({ ...e, secretRefId: e.secretRefId ?? 'new-ref' })),
+    } as never;
+    const events = { emit: jest.fn() } as never;
+    const vault = {
+      write: jest.fn().mockResolvedValue('secret/data/assist/org/x'),
+    } as never;
+    const svc = new AssistConfigService(
+      null as never, null as never,
+      orgConfigRepo, null as never,
+      null as never, events, vault,
+      null as never,
+    );
+    (svc as never as { secretRefRepo: unknown }).secretRefRepo = secretRepo;
+    (svc as never as { organizationRepo: unknown }).organizationRepo = organizationRepo;
+    return { svc, events, vault, orgConfigRepo, secretRepo, organizationRepo };
+  }
+
+  it('descent transition (PLATFORM_KEY → DISABLED) is allowed for org admin and emits mode.changed', async () => {
+    const { svc, events, organizationRepo } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
+    expect(organizationRepo.save).toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('assist.mode.changed', expect.objectContaining({ from: AssistModeENUM.PLATFORM_KEY, to: AssistModeENUM.DISABLED, orgId, actorUserId }));
+  });
+
+  it('ascent transition (DISABLED → ORG_KEY) is rejected for org admin', async () => {
+    const { svc } = buildSvc({ currentMode: AssistModeENUM.DISABLED, existingOrgConfig: null, existingSecretRef: null });
+    await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.ORG_KEY })).rejects.toThrow(ForbiddenException);
+  });
+
+  it('rejects provider/model/apiKey when target mode is not ORG_KEY', async () => {
+    const { svc } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+    await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
+  });
+
+  it('first-time ORG_KEY: creates SecretRef + AssistOrgConfig row', async () => {
+    const { svc, vault, secretRepo, orgConfigRepo } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1',
+    });
+    expect(vault.write).toHaveBeenCalledWith(expect.stringContaining('secret/data/assist/org/'), 'sk-ant-1', expect.any(Object));
+    expect(secretRepo.save).toHaveBeenCalled();
+    expect(orgConfigRepo.save).toHaveBeenCalled();
+  });
+
+  it('rotation: writes new value at existing SecretRef.vaultPath', async () => {
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'secret/data/assist/org/orig' };
+    const { svc, vault, secretRepo } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
+    expect(vault.write).toHaveBeenCalledWith('secret/data/assist/org/orig', 'sk-ant-2', expect.any(Object));
+    expect(secretRepo.save).not.toHaveBeenCalled(); // SecretRef row already exists
   });
 });

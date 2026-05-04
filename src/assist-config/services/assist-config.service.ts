@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
-import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
@@ -23,12 +23,14 @@ export class AssistConfigService {
   constructor(
     @InjectRepository(AssistPlatformConfig) private readonly platformRepo: Repository<AssistPlatformConfig>,
     @InjectRepository(AssistPlatformConfig, 'read') private readonly platformRepoRead: Repository<AssistPlatformConfig>,
-    @InjectRepository(AssistOrgConfig) private readonly orgRepo: Repository<AssistOrgConfig>,
+    @InjectRepository(AssistOrgConfig) private readonly orgConfigRepo: Repository<AssistOrgConfig>,
     @InjectRepository(AssistOrgConfig, 'read') private readonly orgRepoRead: Repository<AssistOrgConfig>,
     @InjectRepository(Organization, 'read') private readonly organizationRepoRead: Repository<Organization>,
     private readonly events: KFEventEmitterV2,
     private readonly vault: VaultClient,
     @InjectRepository(SecretRef, 'read') private readonly secretRefRepoRead: Repository<SecretRef>,
+    @InjectRepository(SecretRef) private secretRefRepo: Repository<SecretRef>,
+    @InjectRepository(Organization) private organizationRepo: Repository<Organization>,
   ) {}
 
   validateModeTransition(actorPermissions: PermissionENUM[], from: AssistModeENUM, to: AssistModeENUM): void {
@@ -116,5 +118,109 @@ export class AssistConfigService {
       source: SecretAccessSourceENUM.SVC,
     });
     return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey };
+  }
+
+  async updateOrgConfig(
+    organizationId: string,
+    actorUserId: string,
+    actorPermissions: PermissionENUM[],
+    body: UpdateAssistOrgConfigDTO,
+  ): Promise<{ org: Organization; orgConfig: AssistOrgConfig | null }> {
+    const org = await this.organizationRepo.findOne({ where: { organizationId } });
+    if (!org) throw new NotFoundException(`Organization ${organizationId} not found`);
+
+    const targetMode = body.mode ?? org.assistMode;
+    if (body.mode && body.mode !== org.assistMode) {
+      this.validateModeTransition(actorPermissions, org.assistMode, body.mode);
+    }
+    if (targetMode !== AssistModeENUM.ORG_KEY && (body.provider || body.modelId || body.apiKey)) {
+      throw new BadRequestException('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
+    }
+
+    // Apply mode change first.
+    let modeChanged = false;
+    let from: AssistModeENUM | null = null;
+    if (body.mode && body.mode !== org.assistMode) {
+      from = org.assistMode;
+      org.assistMode = body.mode;
+      await this.organizationRepo.save(org);
+      modeChanged = true;
+    }
+
+    // Org-key write path (only meaningful when target mode is ORG_KEY).
+    let orgConfig: AssistOrgConfig | null = null;
+    if (targetMode === AssistModeENUM.ORG_KEY) {
+      const existing = await this.orgConfigRepo.findOne({ where: { organizationId } });
+      let secretRef = existing?.apiKeySecretRefId
+        ? await this.secretRefRepo.findOne({ where: { secretRefId: existing.apiKeySecretRefId } })
+        : null;
+
+      if (body.apiKey) {
+        if (!secretRef) {
+          const vaultPath = `secret/data/assist/org/${organizationId}/${randomUUID()}`;
+          await this.vault.write(vaultPath, body.apiKey, {
+            organizationId,
+            actorType: SecretAccessActorTypeENUM.USER,
+            actorId: actorUserId,
+            source: SecretAccessSourceENUM.SVC,
+          });
+          secretRef = await this.secretRefRepo.save({
+            secretRefId: randomUUID(),
+            organizationId,
+            name: '__assist_org_key__',
+            kind: SecretKindENUM.API_KEY,
+            vaultPath,
+            isActive: true,
+          } as SecretRef);
+        } else {
+          await this.vault.write(secretRef.vaultPath, body.apiKey, {
+            organizationId,
+            actorType: SecretAccessActorTypeENUM.USER,
+            actorId: actorUserId,
+            source: SecretAccessSourceENUM.SVC,
+          });
+        }
+      }
+
+      if (!existing && (body.provider || body.modelId || body.apiKey)) {
+        if (!body.provider || !body.modelId) {
+          throw new BadRequestException('provider and modelId required when first configuring ORG_KEY');
+        }
+        orgConfig = await this.orgConfigRepo.save({
+          organizationId,
+          provider: body.provider,
+          modelId: body.modelId,
+          apiKeySecretRefId: secretRef?.secretRefId ?? null,
+          updatedByUserId: actorUserId,
+        } as AssistOrgConfig);
+      } else if (existing) {
+        orgConfig = await this.orgConfigRepo.save({
+          ...existing,
+          provider: body.provider ?? existing.provider,
+          modelId: body.modelId ?? existing.modelId,
+          apiKeySecretRefId: secretRef?.secretRefId ?? existing.apiKeySecretRefId,
+          updatedByUserId: actorUserId,
+        } as AssistOrgConfig);
+      }
+
+      this.events.emit(ASSIST_CONFIG_EVENTS.ORG_CONFIG_UPDATED, {
+        organizationId,
+        provider: orgConfig?.provider,
+        modelId: orgConfig?.modelId,
+        rotatedKey: Boolean(body.apiKey),
+        updatedByUserId: actorUserId,
+      });
+    }
+
+    if (modeChanged) {
+      this.events.emit(ASSIST_CONFIG_EVENTS.MODE_CHANGED, {
+        orgId: organizationId,
+        from,
+        to: org.assistMode,
+        actorUserId,
+      });
+    }
+
+    return { org, orgConfig };
   }
 }
