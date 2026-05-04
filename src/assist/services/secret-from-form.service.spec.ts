@@ -1,27 +1,91 @@
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { SecretFromFormService } from './secret-from-form.service';
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function makeFormPromptBlock(callId: string, fields: Array<{ name: string; kind: string }>) {
+  return {
+    kind: 'form-prompt',
+    callId,
+    form: { fields },
+  };
+}
+
+function makeFormSubmissionBlock(callId: string) {
+  return { kind: 'form-submission', callId, values: {} };
+}
+
+function makeMsgRepoRead(message: unknown | null) {
+  return {
+    findOne: jest.fn().mockResolvedValue(message),
+  };
+}
+
+function makeConvRepoRead(conversation: unknown | null) {
+  return {
+    findOne: jest.fn().mockResolvedValue(conversation),
+  };
+}
+
+function makeSecretRefs(variableName = 'KF_VAR_my_key_xyz', secretRefId = 'sr-1') {
+  return {
+    createFromForm: jest.fn().mockResolvedValue({ variableName, secretRefId }),
+  };
+}
+
+function makeEvents() {
+  return { emit: jest.fn() };
+}
+
+const CALL_ID = '00000000-0000-0000-0000-000000000001';
+const MSG_ID = '00000000-0000-0000-0000-000000000002';
+const CONV_ID = '00000000-0000-0000-0000-000000000003';
+const ORG_ID = 'org-1';
+const FLOW_ID = 'flow-1';
+
+function defaultMessage(blocks: unknown[] = [makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }])]) {
+  return { id: MSG_ID, conversationId: CONV_ID, organizationId: ORG_ID, blocks };
+}
+
+function defaultConversation() {
+  return { id: CONV_ID, organizationId: ORG_ID, flowId: FLOW_ID };
+}
+
+function makeService(
+  message: unknown | null,
+  conversation: unknown | null,
+  secretRefs = makeSecretRefs(),
+) {
+  const events = makeEvents();
+  const svc = new SecretFromFormService(
+    secretRefs as never,
+    events as never,
+    makeMsgRepoRead(message) as never,
+    makeConvRepoRead(conversation) as never,
+  );
+  return { svc, events, secretRefs };
+}
+
+const validBody = {
+  messageId: MSG_ID,
+  callId: CALL_ID,
+  fieldName: 'apiKey',
+  secretValue: 'plaintext-secret',
+  displayName: 'My key',
+};
+
+// ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('SecretFromFormService', () => {
   it('encrypts via SecretRefsService, emits assist.secret.created_from_form, and returns variableName', async () => {
-    const secretRefs = {
-      createFromForm: jest
-        .fn()
-        .mockResolvedValue({ variableName: 'KF_VAR_my_key_xyz', secretRefId: 'sr-1' }),
-    };
-    const events = { emit: jest.fn() };
-    const svc = new SecretFromFormService(secretRefs as never, events as never);
+    const { svc, events, secretRefs } = makeService(defaultMessage(), defaultConversation());
 
-    const r = await svc.create('org-1', 'flow-1', 'user-1', {
-      messageId: 'm-1',
-      callId: 'c-1',
-      fieldName: 'apiKey',
-      secretValue: 'plaintext-secret',
-      displayName: 'My key',
-    });
+    const r = await svc.create(ORG_ID, FLOW_ID, 'user-1', validBody);
 
     expect(r).toEqual({ variableName: 'KF_VAR_my_key_xyz' });
     expect(secretRefs.createFromForm).toHaveBeenCalledWith(
-      'org-1',
-      'flow-1',
+      ORG_ID,
+      FLOW_ID,
       'user-1',
       'plaintext-secret',
       'My key',
@@ -30,10 +94,69 @@ describe('SecretFromFormService', () => {
       'assist.secret.created_from_form',
       expect.objectContaining({
         secretRefId: 'sr-1',
-        organizationId: 'org-1',
-        flowId: 'flow-1',
+        organizationId: ORG_ID,
+        flowId: FLOW_ID,
         actorUserId: 'user-1',
       }),
     );
+  });
+
+  describe('message existence / org-scoping', () => {
+    it('throws NotFoundException when message does not exist in this org (cross-org messageId)', async () => {
+      const { svc } = makeService(null, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException when conversation does not match flowId (cross-flow messageId)', async () => {
+      const { svc } = makeService(defaultMessage(), null);
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('callId validation', () => {
+    it('throws NotFoundException when message has no form-prompt block with the given callId', async () => {
+      const msg = defaultMessage([makeFormPromptBlock('other-call-id', [{ name: 'apiKey', kind: 'secret' }])]);
+      const { svc } = makeService(msg, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('replay protection', () => {
+    it('throws ConflictException when form-submission block with same callId already exists', async () => {
+      const msg = defaultMessage([
+        makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]),
+        makeFormSubmissionBlock(CALL_ID),
+      ]);
+      const { svc } = makeService(msg, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('field validation', () => {
+    it('throws BadRequestException when fieldName does not exist in the form descriptor', async () => {
+      const { svc } = makeService(defaultMessage(), defaultConversation());
+      await expect(
+        svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'nonExistentField' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException when fieldName exists but is kind "text" (not secret)', async () => {
+      const msg = defaultMessage([
+        makeFormPromptBlock(CALL_ID, [
+          { name: 'apiKey', kind: 'secret' },
+          { name: 'username', kind: 'text' },
+        ]),
+      ]);
+      const { svc } = makeService(msg, defaultConversation());
+      await expect(
+        svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'username' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('does NOT call secretRefs.createFromForm when validation fails', async () => {
+      const { svc, secretRefs } = makeService(null, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow();
+      expect(secretRefs.createFromForm).not.toHaveBeenCalled();
+    });
   });
 });

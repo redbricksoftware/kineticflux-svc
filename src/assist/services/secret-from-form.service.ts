@@ -1,7 +1,11 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { SecretFromFormDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ASSIST_EVENTS } from '../events/assist.events';
+import { AssistConversation } from '../entities/assist-conversation.entity';
+import { AssistMessage } from '../entities/assist-message.entity';
 
 /**
  * Frontend-direct secret intake. Plaintext arrives over an explicitly
@@ -27,6 +31,8 @@ export class SecretFromFormService {
   constructor(
     @Inject('SecretRefsService') private readonly secretRefs: SecretRefsServiceLike,
     private readonly events: KFEventEmitterV2,
+    @InjectRepository(AssistMessage, 'read') private readonly msgRepoRead: Repository<AssistMessage>,
+    @InjectRepository(AssistConversation, 'read') private readonly convRepoRead: Repository<AssistConversation>,
   ) {}
 
   async create(
@@ -35,6 +41,47 @@ export class SecretFromFormService {
     actorUserId: string,
     body: SecretFromFormDTO,
   ): Promise<{ variableName: string }> {
+    // 1. Verify the message exists and belongs to this org.
+    const message = await this.msgRepoRead.findOne({
+      where: { id: body.messageId, organizationId: orgId },
+    });
+    if (!message) {
+      throw new NotFoundException('message not found');
+    }
+
+    // 2. Verify the message belongs to a conversation whose flowId matches.
+    const conversation = await this.convRepoRead.findOne({
+      where: { id: message.conversationId, organizationId: orgId, flowId },
+    });
+    if (!conversation) {
+      throw new NotFoundException('message does not belong to this flow');
+    }
+
+    // 3. Verify the message contains a form-prompt block with the given callId.
+    const formPromptBlock = message.blocks.find(
+      (b) => b.kind === 'form-prompt' && (b as { kind: 'form-prompt'; callId: string }).callId === body.callId,
+    ) as { kind: 'form-prompt'; callId: string; form: { fields: Array<{ name: string; kind: string }> } } | undefined;
+    if (!formPromptBlock) {
+      throw new NotFoundException('form-prompt block not found for the given callId');
+    }
+
+    // 4. Replay guard — reject if a form-submission with the same callId already exists.
+    const alreadySubmitted = message.blocks.some(
+      (b) => b.kind === 'form-submission' && (b as { kind: 'form-submission'; callId: string }).callId === body.callId,
+    );
+    if (alreadySubmitted) {
+      throw new ConflictException('form has already been submitted for this callId');
+    }
+
+    // 5. Validate that fieldName exists in the form descriptor and is kind: 'secret'.
+    const field = formPromptBlock.form.fields.find((f) => f.name === body.fieldName);
+    if (!field) {
+      throw new BadRequestException(`fieldName '${body.fieldName}' does not exist in the form descriptor`);
+    }
+    if (field.kind !== 'secret') {
+      throw new BadRequestException(`fieldName '${body.fieldName}' is kind '${field.kind}', not 'secret'`);
+    }
+
     const { variableName, secretRefId } = await this.secretRefs.createFromForm(
       orgId,
       flowId,
