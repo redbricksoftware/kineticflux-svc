@@ -31,6 +31,9 @@ export class CostCalculatorService {
     const cost =
       (inputTokens / 1_000_000) * p.inputPerMtok +
       (outputTokens / 1_000_000) * p.outputPerMtok;
+    if (cost >= 1_000_000) {
+      throw new Error(`cost overflow for numeric(12,6): ${cost}`);
+    }
     return { costUsd: cost.toFixed(6) };
   }
 
