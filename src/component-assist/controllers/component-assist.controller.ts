@@ -62,6 +62,9 @@ export class ComponentAssistController {
       // Mid-stream failure (rare — most validation errors are caught inside
       // the loop and emitted as 'error' events). Emit a generic SSE error so
       // the client gets a terminal signal.
+      // messageId is '' here per the AssistStreamEvent convention documented in
+      // shared-dto/src/assist/assist-stream-event.dto.ts: catch-all errors that
+      // fire before any assistant message is allocated use an empty string.
       sink.emit({
         type: 'error',
         messageId: '',

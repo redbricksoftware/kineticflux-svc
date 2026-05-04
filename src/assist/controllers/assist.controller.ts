@@ -79,6 +79,9 @@ export class AssistController {
     try {
       await this.assist.sendUserMessage(orgId, flowId, user.sub, body, sink);
     } catch (e) {
+      // messageId is '' here per the AssistStreamEvent convention documented in
+      // shared-dto/src/assist/assist-stream-event.dto.ts: catch-all errors that
+      // fire before any assistant message is allocated use an empty string.
       sink.emit({
         type: 'error',
         messageId: '',
