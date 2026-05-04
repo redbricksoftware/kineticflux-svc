@@ -10,7 +10,7 @@ export class CreateAssistTables1777908772393 implements MigrationInterface {
 
     await queryRunner.query(`
       CREATE TABLE assist_conversation (
-        id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
         "organizationId"    UUID NOT NULL,
         "flowId"            UUID NOT NULL,
         "createdByUserId"   UUID NOT NULL,
@@ -29,7 +29,7 @@ export class CreateAssistTables1777908772393 implements MigrationInterface {
 
     await queryRunner.query(`
       CREATE TABLE assist_message (
-        id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
         "conversationId"    UUID NOT NULL REFERENCES assist_conversation(id) ON DELETE CASCADE,
         "organizationId"    UUID NOT NULL,
         role                assist_message_role NOT NULL,
@@ -46,9 +46,18 @@ export class CreateAssistTables1777908772393 implements MigrationInterface {
       CREATE INDEX assist_message_by_conversation
         ON assist_message ("conversationId", "createdAt");
     `);
+
+    await queryRunner.query(`ALTER TABLE "assist_conversation" ADD CONSTRAINT "FK_assist_conversation_organizationId" FOREIGN KEY ("organizationId") REFERENCES "Organizations"("organizationId") ON DELETE NO ACTION ON UPDATE NO ACTION;`);
+    await queryRunner.query(`ALTER TABLE "assist_conversation" ADD CONSTRAINT "FK_assist_conversation_flowId" FOREIGN KEY ("flowId") REFERENCES "Flows"("flowId") ON DELETE CASCADE ON UPDATE NO ACTION;`);
+    await queryRunner.query(`ALTER TABLE "assist_conversation" ADD CONSTRAINT "FK_assist_conversation_createdByUserId" FOREIGN KEY ("createdByUserId") REFERENCES "Users"("userId") ON DELETE NO ACTION ON UPDATE NO ACTION;`);
+    await queryRunner.query(`ALTER TABLE "assist_message" ADD CONSTRAINT "FK_assist_message_organizationId" FOREIGN KEY ("organizationId") REFERENCES "Organizations"("organizationId") ON DELETE NO ACTION ON UPDATE NO ACTION;`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`ALTER TABLE "assist_message" DROP CONSTRAINT IF EXISTS "FK_assist_message_organizationId";`);
+    await queryRunner.query(`ALTER TABLE "assist_conversation" DROP CONSTRAINT IF EXISTS "FK_assist_conversation_createdByUserId";`);
+    await queryRunner.query(`ALTER TABLE "assist_conversation" DROP CONSTRAINT IF EXISTS "FK_assist_conversation_flowId";`);
+    await queryRunner.query(`ALTER TABLE "assist_conversation" DROP CONSTRAINT IF EXISTS "FK_assist_conversation_organizationId";`);
     await queryRunner.query(`DROP INDEX IF EXISTS assist_message_by_conversation;`);
     await queryRunner.query(`DROP TABLE IF EXISTS assist_message;`);
     await queryRunner.query(`DROP INDEX IF EXISTS assist_conversation_active_per_flow;`);
