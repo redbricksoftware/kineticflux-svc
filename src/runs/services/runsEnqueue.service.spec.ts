@@ -1,7 +1,7 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
@@ -28,9 +28,60 @@ function makeGraphWithTriggerVertex(vertexId: string) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Helpers for previewReuse tests
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds a linear chain flow graph: A → B → C …
+ * Each node is a COMPONENT_NODE_TYPE with a componentId equal to its id.
+ */
+function makeChain(...ids: string[]) {
+  const nodes = ids.map((id) => ({
+    id,
+    type: COMPONENT_NODE_TYPE,
+    position: { x: 0, y: 0 },
+    data: { componentId: id },
+  }));
+  const edges = ids.slice(1).map((id, i) => ({
+    id: `e-${ids[i]}-${id}`,
+    source: ids[i],
+    target: id,
+    sourceHandle: 'out',
+    targetHandle: 'in',
+  }));
+  return { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } };
+}
+
+/**
+ * Computes the current hashes for all component nodes in the given flow graph
+ * using the same algorithm the production code uses.
+ */
+function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string, string> {
+  const hashes: Record<string, string> = {};
+  for (const node of flowData.nodes) {
+    if (node.type !== COMPONENT_NODE_TYPE) continue;
+    const data = node.data as Record<string, unknown>;
+    const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+    if (!componentId) continue;
+    const incoming = flowData.edges
+      .filter((e) => e.target === node.id)
+      .map((e) => ({
+        fromVertexId: e.source,
+        fromOutputName: e.sourceHandle ?? 'out',
+        toInputName: e.targetHandle ?? 'in',
+      }));
+    hashes[node.id] = computeVertexConfigHash({ componentId, manifestVersion: '0.0.0', data }, incoming);
+  }
+  return hashes;
+}
+
+// ---------------------------------------------------------------------------
+
 describe('RunsEnqueueService', () => {
   let service: RunsEnqueueService;
   let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
+  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'find'>>;
   let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
   const queues = {
@@ -49,6 +100,9 @@ describe('RunsEnqueueService', () => {
     runsRepo = {
       create: jest.fn((x) => x as FlowRun),
       save: jest.fn(async (x) => ({ ...x, flowRunId: 'fr-1' }) as FlowRun),
+    };
+    runsReadRepo = {
+      find: jest.fn(async () => [] as FlowRun[]),
     };
     orgReadRepo = {
       findOne: jest.fn(
@@ -76,6 +130,7 @@ describe('RunsEnqueueService', () => {
       providers: [
         RunsEnqueueService,
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
         {
           provide: getRepositoryToken(Organization, 'read'),
           useValue: orgReadRepo,
@@ -302,6 +357,129 @@ describe('RunsEnqueueService', () => {
 
       expect(runsRepo.save).not.toHaveBeenCalled();
       expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('previewReuse', () => {
+    it('returns reusable=[] when there are no prior successful runs', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+      runsReadRepo.find.mockResolvedValueOnce([]);
+
+      const result = await service.previewReuse({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+      });
+
+      expect(result.reusable).toEqual([]);
+      expect(result.mustReExecute.sort()).toEqual(['A', 'B', 'C']);
+      expect(result.lastRunAt).toBeNull();
+    });
+
+    it('marks vertices reusable when a prior run produced a matching hash + present output', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      const hashes = computeHashesFor(graphData);
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+      const now = new Date();
+      runsReadRepo.find.mockResolvedValueOnce([
+        {
+          flowRunId: 'fr-prior-1',
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
+          vertexConfigHashes: hashes,
+          enqueuedAt: now,
+        } as unknown as FlowRun,
+      ]);
+
+      const result = await service.previewReuse({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+      });
+
+      expect(result.reusable.sort()).toEqual(['A', 'B']);
+      expect(result.mustReExecute).toEqual(['C']);
+      expect(result.lastRunAt).toBeInstanceOf(Date);
+      expect(result.primarySourceRunId).toBe('fr-prior-1');
+      expect(result.seedOutputs).toMatchObject({ A: { value: 1 }, B: { value: 2 } });
+    });
+
+    it('applies transitive invalidation: ancestor with hash mismatch invalidates descendants', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      const hashes = computeHashesFor(graphData);
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+      runsReadRepo.find.mockResolvedValueOnce([
+        {
+          flowRunId: 'fr-prior-2',
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
+          vertexConfigHashes: { ...hashes, A: 'stale-hash' },
+          enqueuedAt: new Date(),
+        } as unknown as FlowRun,
+      ]);
+
+      const result = await service.previewReuse({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+      });
+
+      // A has stale hash → not reusable. B depends on A → also not reusable.
+      expect(result.reusable).toEqual([]);
+      expect(result.mustReExecute.sort()).toEqual(['A', 'B', 'C']);
+    });
+
+    it('walks back across the most recent N runs per-vertex to find matching outputs', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      const hashes = computeHashesFor(graphData);
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+      // Two separate runs: one has A's output, one has B's output
+      const olderRun = {
+        flowRunId: 'fr-older',
+        status: RunStatusENUM.SUCCEEDED,
+        result: { outputs: { A: { value: 1 } } },
+        vertexConfigHashes: { A: hashes.A },
+        enqueuedAt: new Date(Date.now() - 60_000),
+      } as unknown as FlowRun;
+      const newerRun = {
+        flowRunId: 'fr-newer',
+        status: RunStatusENUM.SUCCEEDED,
+        result: { outputs: { B: { value: 2 } } },
+        vertexConfigHashes: { B: hashes.B },
+        enqueuedAt: new Date(Date.now() - 30_000),
+      } as unknown as FlowRun;
+      // Sorted DESC by enqueuedAt, so newer first
+      runsReadRepo.find.mockResolvedValueOnce([newerRun, olderRun]);
+
+      const result = await service.previewReuse({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+      });
+
+      expect(result.reusable.sort()).toEqual(['A', 'B']);
+      expect(result.mustReExecute).toEqual(['C']);
     });
   });
 });

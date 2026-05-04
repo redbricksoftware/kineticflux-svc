@@ -1,10 +1,27 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+
+const RECENT_RUN_LIMIT = 10;
+
+export interface PreviewReuseInput {
+  organizationId: string;
+  flowId: string;
+  targetVertexId: string;
+}
+
+export interface PreviewReuseResult {
+  reusable: string[];
+  mustReExecute: string[];
+  lastRunAt: Date | null;
+  /** Internal — used by enqueuePartial when reuseStrategy === REUSE. */
+  seedOutputs?: Record<string, unknown>;
+  primarySourceRunId?: string;
+}
 
 export interface EnqueuePartialInput {
   organizationId: string;
@@ -38,6 +55,7 @@ const JOB_OPTS = {
 export class RunsEnqueueService {
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
+    @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
     @InjectRepository(Organization, 'read')
     private readonly orgReadRepo: Repository<Organization>,
     @InjectRepository(Flow, 'read')
@@ -165,6 +183,122 @@ export class RunsEnqueueService {
     return run;
   }
 
+  async previewReuse(input: PreviewReuseInput): Promise<PreviewReuseResult> {
+    const flow = await this.flowReadRepo.findOne({
+      where: { flowId: input.flowId, organizationId: input.organizationId },
+    });
+    if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
+
+    const node = flow.data.nodes.find((n) => n.id === input.targetVertexId);
+    if (!node) {
+      throw new NotFoundException({ code: 'VERTEX_NOT_FOUND', message: `Vertex not found` });
+    }
+    if (node.type !== COMPONENT_NODE_TYPE) {
+      throw new BadRequestException({ code: 'INVALID_PARTIAL_TARGET', message: `Vertex is not a component` });
+    }
+
+    // 1. Compute upstream subgraph (BFS over edges)
+    const upstream = new Map<string, string[]>();
+    for (const n of flow.data.nodes) upstream.set(n.id, []);
+    for (const e of flow.data.edges) {
+      upstream.get(e.target)?.push(e.source);
+    }
+    const subgraphIds = new Set<string>();
+    const queue: string[] = [input.targetVertexId];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      if (subgraphIds.has(id)) continue;
+      subgraphIds.add(id);
+      for (const u of upstream.get(id) ?? []) queue.push(u);
+    }
+
+    // 2. Compute current hashes for component nodes in the subgraph
+    const currentHashes: Record<string, string> = {};
+    for (const id of subgraphIds) {
+      const n = flow.data.nodes.find((node) => node.id === id);
+      if (!n || n.type !== COMPONENT_NODE_TYPE) continue;
+      const data = (n.data ?? {}) as Record<string, unknown>;
+      const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+      if (!componentId) continue;
+      // TODO: look up actual manifest version from a registry when one is wired in.
+      // Using '0.0.0' as placeholder — the cache still functions correctly because
+      // a matching hash means matching config. Manifest-version-bump invalidation
+      // will arrive when the registry is available.
+      const manifestVersion = '0.0.0';
+      const incoming = flow.data.edges
+        .filter((e) => e.target === id)
+        .map((e) => ({
+          fromVertexId: e.source,
+          fromOutputName: e.sourceHandle ?? 'out',
+          toInputName: e.targetHandle ?? 'in',
+        }));
+      currentHashes[id] = computeVertexConfigHash(
+        { componentId, manifestVersion, data },
+        incoming,
+      );
+    }
+
+    // 3. Query recent successful FlowRuns for this flow
+    const recentRuns = await this.runsReadRepo.find({
+      where: {
+        flowId: input.flowId,
+        organizationId: input.organizationId,
+        status: RunStatusENUM.SUCCEEDED,
+      },
+      order: { enqueuedAt: 'DESC' },
+      take: RECENT_RUN_LIMIT,
+    });
+
+    // 4. Per-vertex walk-back: find the most recent run with a matching hash + output
+    const candidateByVertex = new Map<string, { run: FlowRun; output: unknown }>();
+    for (const id of subgraphIds) {
+      const ch = currentHashes[id];
+      if (!ch) continue;
+      for (const r of recentRuns) {
+        const rh = r.vertexConfigHashes?.[id];
+        const ro = (r.result as { outputs?: Record<string, unknown> } | null)?.outputs?.[id];
+        if (rh === ch && ro !== undefined) {
+          candidateByVertex.set(id, { run: r, output: ro });
+          break;
+        }
+      }
+    }
+
+    // 5. Transitive invalidation: a vertex is reusable iff every ancestor in the subgraph is reusable
+    const order = topoOrderSubgraph(subgraphIds, upstream);
+    const reusableSet = new Set<string>();
+    for (const id of order) {
+      if (id === input.targetVertexId) continue; // never reuse the target itself
+      const ancestorsInSubgraph = (upstream.get(id) ?? []).filter((a) => subgraphIds.has(a));
+      const ancestorsReusable = ancestorsInSubgraph.every((a) => reusableSet.has(a));
+      if (ancestorsReusable && candidateByVertex.has(id)) reusableSet.add(id);
+    }
+
+    const reusable = [...reusableSet];
+    const mustReExecute = [...subgraphIds].filter((id) => !reusableSet.has(id));
+
+    // 6. Build seedOutputs + lastRunAt
+    const seedOutputs: Record<string, unknown> = {};
+    let lastRunAt: Date | null = null;
+    let primarySourceRunId: string | undefined;
+    for (const id of reusable) {
+      const cand = candidateByVertex.get(id)!;
+      seedOutputs[id] = cand.output;
+      if (!lastRunAt || cand.run.enqueuedAt > lastRunAt) {
+        lastRunAt = cand.run.enqueuedAt;
+        primarySourceRunId = cand.run.flowRunId;
+      }
+    }
+
+    return {
+      reusable,
+      mustReExecute,
+      lastRunAt,
+      seedOutputs: reusable.length ? seedOutputs : undefined,
+      primarySourceRunId,
+    };
+  }
+
   private queueForTier(tier: RunPriorityTierENUM): Queue {
     switch (tier) {
       case RunPriorityTierENUM.HIGH:
@@ -176,4 +310,38 @@ export class RunsEnqueueService {
         return this.defaultQueue;
     }
   }
+}
+
+/**
+ * Topological sort of a subgraph, restricted to the given node ids.
+ * Returns nodes in processing order (ancestors before descendants).
+ */
+function topoOrderSubgraph(
+  ids: ReadonlySet<string>,
+  upstream: ReadonlyMap<string, string[]>,
+): string[] {
+  // Build downstream adjacency restricted to subgraph
+  const downstream = new Map<string, string[]>();
+  for (const id of ids) downstream.set(id, []);
+  for (const id of ids) {
+    for (const u of upstream.get(id) ?? []) {
+      if (ids.has(u)) downstream.get(u)!.push(id);
+    }
+  }
+  const indeg = new Map<string, number>();
+  for (const id of ids) {
+    indeg.set(id, (upstream.get(id) ?? []).filter((a) => ids.has(a)).length);
+  }
+  const queue: string[] = [...ids].filter((id) => indeg.get(id) === 0);
+  const out: string[] = [];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    out.push(id);
+    for (const d of downstream.get(id) ?? []) {
+      const next = (indeg.get(d) ?? 0) - 1;
+      indeg.set(d, next);
+      if (next === 0) queue.push(d);
+    }
+  }
+  return out;
 }
