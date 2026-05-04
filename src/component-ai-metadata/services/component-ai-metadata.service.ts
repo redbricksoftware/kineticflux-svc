@@ -97,6 +97,20 @@ export class ComponentAIMetadataService {
     await this.writeRepo.delete({ componentId });
     await this.events.sendMessage(COMPONENT_AI_METADATA_REMOVED, { componentId, actorUserId });
   }
+
+  /**
+   * AssistService-facing projection: resolve a component's AI metadata
+   * (DB override falling back to manifest baseline). Returns null fields
+   * when neither source has a value, instead of throwing — Assist treats
+   * unknown components as "no AI hint."
+   */
+  async resolveForComponent(componentId: string): Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }> {
+    const manifest = this.manifests.find((m) => m.componentId === componentId);
+    const db = (await this.readRepo.findOne({ where: { componentId } })) ?? undefined;
+    const summary = resolve(db?.aiSummary, manifest?.aiSummary);
+    const notes = resolve(db?.aiSystemPromptNotes, manifest?.aiSystemPromptNotes);
+    return { aiSummary: summary.value, aiSystemPromptNotes: notes.value };
+  }
 }
 
 function normalize(v: string | null | undefined): string | null {

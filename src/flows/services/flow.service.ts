@@ -61,6 +61,37 @@ export class FlowService {
     return flow;
   }
 
+  /**
+   * Thin wrapper used by feature areas (e.g. AssistService) that consume
+   * FlowService through a string-token injection contract. Returns a
+   * minimal projection — `id` (== flowId), `data`, and the
+   * `basedOnTemplateId` linkage — without surfacing the full Flow row.
+   */
+  async getById(
+    organizationId: string,
+    flowId: string,
+  ): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
+    const flow = await this.findOne(organizationId, flowId);
+    return {
+      id: flow.flowId,
+      data: flow.data,
+      basedOnTemplateId: flow.basedOnTemplateId ?? null,
+    };
+  }
+
+  /**
+   * AssistService-only entry point for replacing graph data in-place. Routes
+   * through the validated `update` path so size limits + secret bindings stay
+   * consistent.
+   */
+  async updateData(
+    organizationId: string,
+    flowId: string,
+    data: FlowGraph,
+  ): Promise<void> {
+    await this.update(organizationId, flowId, { data });
+  }
+
   async listForOrg(organizationId: string): Promise<FlowRowDTO[]> {
     const rows = await this.flowReadRepo.find({
       where: { organizationId },

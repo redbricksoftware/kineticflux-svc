@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateSecretRefDTO, FlowSecretBinding, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, FlowSecretBinding, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -107,6 +107,44 @@ export class SecretRefService {
         .catch(() => {});
       throw err;
     }
+  }
+
+  /**
+   * AssistService-only entry point: encrypt a plaintext provided through an
+   * inline form and persist a SecretRef the LLM can reference by name. Never
+   * called from a route the LLM has visibility into — the secret value comes
+   * straight from the frontend on a separate (redacted) channel.
+   *
+   * Returns the user-facing variableName (== SecretRef.name) plus the
+   * SecretRef id for downstream binding.
+   */
+  async createFromForm(
+    organizationId: string,
+    flowId: string,
+    actorUserId: string,
+    plaintext: string,
+    displayName?: string,
+  ): Promise<{ variableName: string; secretRefId: string }> {
+    // Build a stable, distinguishable variable name. Pattern aligns with the
+    // Assist tool contract: KF_VAR_<slug>_<rand>. The slug comes from the
+    // displayName when provided so users can recognize the variable later.
+    const slugSource = (displayName ?? 'secret').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'secret';
+    const rand = randomUUID().split('-')[0];
+    const variableName = `KF_VAR_${slugSource}_${rand}`;
+    const created = await this.create(
+      {
+        organizationId,
+        name: variableName,
+        kind: SecretKindENUM.GENERIC,
+        value: plaintext,
+      } as CreateSecretRefDTO,
+      actorUserId,
+    );
+    // flowId is captured for the audit trail / future binding; the bindings
+    // table is rebuilt by FlowService.update when the secret is wired into a
+    // node, so no immediate insert here.
+    void flowId;
+    return { variableName: created.name, secretRefId: created.secretRefId };
   }
 
   async softDelete(organizationId: string, secretRefId: string, actorUserId: string, ipAddress?: string): Promise<{ hardDeleted: boolean }> {

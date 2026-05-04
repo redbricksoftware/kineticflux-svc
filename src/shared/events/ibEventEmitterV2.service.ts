@@ -1,8 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
-// <feature>.<action>, where action may use snake_case (lowercase letters joined by underscores).
+// Two-segment <feature>.<action>, where each segment is lowercase letters
+// optionally joined by underscores.
 const EVENT_NAME_REGEX = /^[a-z]+\.[a-z]+(?:_[a-z]+)*$/;
+
+// Permissive form used by feature areas (e.g. assist) that adopt a
+// three-segment <feature>.<subject>.<action> vocabulary. Each segment is
+// lowercase letters optionally joined by underscores. 2 or 3 segments allowed.
+const EVENT_NAME_REGEX_PERMISSIVE = /^[a-z][a-z_]*(?:\.[a-z][a-z_]*){1,2}$/;
 
 @Injectable()
 export class KFEventEmitterV2 {
@@ -13,5 +19,18 @@ export class KFEventEmitterV2 {
       throw new Error(`event name must match <feature>.<action>: got "${eventName}"`);
     }
     this.eventEmitter.emit(eventName, payload);
+  }
+
+  /**
+   * Synchronous emit — accepts both two-segment (<feature>.<action>) and
+   * three-segment (<feature>.<subject>.<action>) names. Returns true once
+   * dispatched (mirrors EventEmitter2.emit). Use `sendMessage` for the
+   * stricter two-segment vocabulary used by older feature areas.
+   */
+  emit(eventName: string, payload: unknown): boolean {
+    if (!EVENT_NAME_REGEX_PERMISSIVE.test(eventName)) {
+      throw new Error(`event name must match <feature>.<action> or <feature>.<subject>.<action>: got "${eventName}"`);
+    }
+    return this.eventEmitter.emit(eventName, payload);
   }
 }

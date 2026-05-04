@@ -13,4 +13,13 @@ export class ComponentService {
     // organizationId reserved for future per-tenant filtering (plan tiers, feature flags).
     return this.manifests;
   }
+
+  /**
+   * Org-agnostic manifest catalog used by AssistService through string-token DI.
+   * Returns the same data as `list()` but with a name aligned to the contract
+   * AssistService expects (`listManifests`).
+   */
+  listManifests(): ReadonlyArray<ComponentManifestDTO> {
+    return this.manifests;
+  }
 }

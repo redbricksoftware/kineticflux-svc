@@ -99,6 +99,80 @@ export class TemplateService {
     return qb.getMany();
   }
 
+  // ─── assist-facing wrappers (no caller permission check; relies on caller
+  //     being already org-scoped at the controller level via FLOW_EDIT) ────
+
+  /**
+   * Org-scoped projection used by AssistService through string-token DI.
+   * Returns templates visible to `orgId` — both PLATFORM-scoped templates
+   * and ORG-scoped templates owned by the same org. Excludes archived/deleted.
+   */
+  async listForOrg(
+    orgId: string,
+  ): Promise<Array<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null }>> {
+    const rows = await this.templateRead
+      .createQueryBuilder('t')
+      .where('t.deletedAt IS NULL')
+      .andWhere('t.archivedAt IS NULL')
+      .andWhere('(t.scope = :platform OR (t.scope = :org AND t.organizationId = :orgId))', {
+        platform: TemplateScopeENUM.PLATFORM,
+        org: TemplateScopeENUM.ORG,
+        orgId,
+      })
+      .orderBy('t.name', 'ASC')
+      .getMany();
+    return rows.map((t) => ({
+      id: t.templateId,
+      name: t.name,
+      aiSummary: null,
+      aiUsageNotes: null,
+    }));
+  }
+
+  /**
+   * Org-scoped fetch by id. Returns null when the template is not visible
+   * to the org (does not exist, archived/deleted, or org-scoped to another
+   * tenant). No throw — callers (AssistService) treat missing templates as
+   * "no template context."
+   */
+  async getById(
+    orgId: string,
+    templateId: string,
+  ): Promise<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null } | null> {
+    const t = await this.templateRead.findOne({ where: { templateId } });
+    if (!t || t.deletedAt != null || t.archivedAt != null) return null;
+    if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) return null;
+    return {
+      id: t.templateId,
+      name: t.name,
+      aiSummary: null,
+      aiUsageNotes: null,
+    };
+  }
+
+  /**
+   * Returns the template's nodes/edges in a shape AssistService can splice
+   * into a working flow graph. Same visibility rules as `getById`. Throws
+   * NotFoundException when the template is not visible — callers expect a
+   * resolved graph.
+   */
+  async applyTo(
+    orgId: string,
+    templateId: string,
+  ): Promise<{ vertices: unknown[]; edges: unknown[] }> {
+    const t = await this.templateRead.findOne({ where: { templateId } });
+    if (!t || t.deletedAt != null || t.archivedAt != null) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
+    if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
+    return {
+      vertices: t.nodes ?? [],
+      edges: t.edges ?? [],
+    };
+  }
+
   // ─── get ─────────────────────────────────────────────────────────────────────
 
   async get(templateId: string, caller: TemplateCaller): Promise<Template> {

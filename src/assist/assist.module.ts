@@ -2,17 +2,23 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { ComponentsModule } from '../components/components.module';
+import { ComponentService } from '../components/services/component.service';
 import { ComponentAIMetadataModule } from '../component-ai-metadata/component-ai-metadata.module';
+import { ComponentAIMetadataService } from '../component-ai-metadata/services/component-ai-metadata.service';
 import { FlowsModule } from '../flows/flows.module';
+import { FlowService } from '../flows/services/flow.service';
 import { TemplatesModule } from '../templates/templates.module';
+import { TemplateService } from '../templates/services/template.service';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
+import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { AssistConversation } from './entities/assist-conversation.entity';
 import { AssistMessage } from './entities/assist-message.entity';
-import { CostCalculatorService } from './services/cost-calculator.service';
-import { CanvasSummaryService } from './services/canvas-summary.service';
-import { FlowTemplateContextService } from './services/flow-template-context.service';
+import { AssistService } from './services/assist.service';
 import { AssistStreamService } from './services/assist-stream.service';
+import { CanvasSummaryService } from './services/canvas-summary.service';
+import { CostCalculatorService } from './services/cost-calculator.service';
+import { FlowTemplateContextService } from './services/flow-template-context.service';
 
 @Module({
   imports: [
@@ -26,7 +32,29 @@ import { AssistStreamService } from './services/assist-stream.service';
     TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
   ],
   controllers: [], // populated as controllers are added in later tasks
-  providers: [KFEventEmitterV2, CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService], // services added in later tasks
-  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService],
+  providers: [
+    KFEventEmitterV2,
+    CostCalculatorService,
+    CanvasSummaryService,
+    FlowTemplateContextService,
+    AssistStreamService,
+    AssistService,
+    // String-token bindings: AssistService injects cross-module services via
+    // these tokens so the dependency edges live only in the module config —
+    // keeps the service file free of direct imports that would otherwise
+    // pull a (potentially circular) module surface in.
+    { provide: 'FlowsService', useExisting: FlowService },
+    { provide: 'TemplatesService', useExisting: TemplateService },
+    { provide: 'SecretRefsService', useExisting: SecretRefService },
+    { provide: 'ComponentsService', useExisting: ComponentService },
+    { provide: 'ComponentAIMetadataService', useExisting: ComponentAIMetadataService },
+  ],
+  exports: [
+    CostCalculatorService,
+    CanvasSummaryService,
+    FlowTemplateContextService,
+    AssistStreamService,
+    AssistService,
+  ],
 })
 export class AssistModule {}
