@@ -5,8 +5,11 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { Category, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
+import { AssistConversation } from './assist/entities/assist-conversation.entity';
+import { AssistMessage } from './assist/entities/assist-message.entity';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AssistModule } from './assist/assist.module';
 import { AuthModule } from './auth/auth.module';
 import { CategoriesModule } from './categories/categories.module';
 import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-metadata.module';
@@ -19,7 +22,7 @@ import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { TemplatesModule } from './templates/templates.module';
 import { runLevel } from './shared/config/runLevel';
 
-const ENTITIES = [Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User];
+const ENTITIES = [AssistConversation, AssistMessage, Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User];
 
 @Module({
   imports: [
@@ -61,6 +64,7 @@ const ENTITIES = [Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBindin
       }),
     }),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+    AssistModule,
     AuthModule,
     CategoriesModule,
     ComponentAIMetadataModule,
