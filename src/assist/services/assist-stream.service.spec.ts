@@ -1,4 +1,4 @@
-import { AssistStreamService, SseSink } from './assist-stream.service';
+import { AssistStreamService, SseSink, createSseSink } from './assist-stream.service';
 
 class FakeSink implements SseSink {
   events: string[] = [];
@@ -35,5 +35,42 @@ describe('AssistStreamService', () => {
     svc.emitDone(sink, 'msg-1');
     expect(sink.events.at(-1)).toContain('done');
     expect(sink.closed).toBe(true);
+  });
+});
+
+describe('createSseSink', () => {
+  function fakeRes() {
+    const written: string[] = [];
+    let endCalled = 0;
+    return {
+      write: (s: string) => { written.push(s); },
+      end: () => { endCalled++; },
+      get written() { return written; },
+      get endCalled() { return endCalled; },
+    };
+  }
+
+  it('after close(), subsequent emit() does NOT call res.write', () => {
+    const res = fakeRes();
+    const sink = createSseSink(res);
+    sink.close();
+    sink.emit({ type: 'text-delta', messageId: 'msg-1', delta: 'hi' } as never);
+    expect(res.written).toHaveLength(0);
+  });
+
+  it('close() is idempotent — calling twice only calls res.end() once', () => {
+    const res = fakeRes();
+    const sink = createSseSink(res);
+    sink.close();
+    sink.close();
+    expect(res.endCalled).toBe(1);
+  });
+
+  it('emit() works before close()', () => {
+    const res = fakeRes();
+    const sink = createSseSink(res);
+    sink.emit({ type: 'done', messageId: 'msg-1' } as never);
+    expect(res.written.length).toBeGreaterThan(0);
+    expect(res.written.join('')).toContain('done');
   });
 });

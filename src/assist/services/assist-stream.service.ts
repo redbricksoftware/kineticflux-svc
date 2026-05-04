@@ -74,14 +74,23 @@ export class AssistStreamService {
 /**
  * Build a real SseSink wrapping a NestJS Response. Controllers call this and
  * pass the sink to AssistService.sendUserMessage.
+ *
+ * The sink tracks a closed flag so that once close() is called (either by the
+ * controller's req 'close' listener or by the normal dispatch-loop teardown),
+ * any subsequent emit() calls become no-ops. This prevents
+ * Cannot write after end rejections when the client disconnects mid-stream.
  */
 export function createSseSink(res: { write: (s: string) => void; end: () => void }): SseSink {
+  let closed = false;
   return {
     emit(event: AssistStreamEvent): void {
+      if (closed) return;
       res.write(`event: ${event.type}\n`);
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     },
     close(): void {
+      if (closed) return;
+      closed = true;
       res.end();
     },
   };

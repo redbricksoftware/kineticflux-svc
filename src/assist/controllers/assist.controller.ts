@@ -67,7 +67,7 @@ export class AssistController {
     @Param('flowId', ParseUUIDPipe) flowId: string,
     @Body() body: StartAssistMessageDTO,
     @CurrentUser() user: RequestUser,
-    @Req() _req: Request,
+    @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
     res.setHeader('Content-Type', 'text/event-stream');
@@ -75,6 +75,7 @@ export class AssistController {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
     const sink = createSseSink(res);
+    req.on('close', () => sink.close());
     try {
       await this.assist.sendUserMessage(orgId, flowId, user.sub, body, sink);
     } catch (e) {
