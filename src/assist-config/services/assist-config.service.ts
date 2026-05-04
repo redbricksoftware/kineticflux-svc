@@ -1,9 +1,11 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
+import { randomUUID } from 'crypto';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
+import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
 
 export type ResolvedAssistConfig =
   | { status: 'DISABLED' }
@@ -35,6 +37,53 @@ export class AssistConfigService {
     if (MODE_RANK[to] > MODE_RANK[from]) {
       throw new ForbiddenException(`Org admins cannot transition assistMode from ${from} to ${to}; only platform admins can.`);
     }
+  }
+
+  async updatePlatformConfig(
+    actorUserId: string,
+    actorPermissions: PermissionENUM[],
+    body: UpdateAssistPlatformConfigDTO,
+  ): Promise<AssistPlatformConfig> {
+    if (!actorPermissions.includes(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)) {
+      throw new ForbiddenException('ASSIST_PLATFORM_CONFIGURE required');
+    }
+
+    const existing = await this.platformRepo.findOne({ where: {} });
+    let vaultPath = existing?.apiKeyVaultPath ?? null;
+
+    if (body.apiKey) {
+      const path = vaultPath ?? `secret/data/assist/platform/${randomUUID()}`;
+      await this.vault.write(path, body.apiKey, {
+        organizationId: 'platform',
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'assist-platform-config-update',
+        source: SecretAccessSourceENUM.SVC,
+      });
+      vaultPath = path;
+    }
+
+    const next: Partial<AssistPlatformConfig> = {
+      ...existing,
+      provider: body.provider ?? existing?.provider ?? AssistProviderENUM.ANTHROPIC,
+      modelId: body.modelId ?? existing?.modelId ?? '',
+      apiKeyVaultPath: vaultPath,
+      updatedByUserId: actorUserId,
+    };
+    if (!existing) next.assistPlatformConfigId = randomUUID();
+
+    if (!next.modelId) {
+      throw new BadRequestException('modelId required for first-time platform config');
+    }
+
+    const saved = await this.platformRepo.save(next as AssistPlatformConfig);
+    this.events.emit(ASSIST_CONFIG_EVENTS.PLATFORM_CONFIG_UPDATED, {
+      assistPlatformConfigId: saved.assistPlatformConfigId,
+      provider: saved.provider,
+      modelId: saved.modelId,
+      rotatedKey: Boolean(body.apiKey),
+      updatedByUserId: actorUserId,
+    });
+    return saved;
   }
 
   async resolveForOrg(organizationId: string): Promise<ResolvedAssistConfig> {

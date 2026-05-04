@@ -1,5 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
-import { AssistModeENUM, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { AssistConfigService } from './assist-config.service';
 
 describe('AssistConfigService.validateModeTransition', () => {
@@ -108,5 +109,70 @@ describe('AssistConfigService.resolveForOrg', () => {
       org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
     });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key' });
+  });
+});
+
+describe('AssistConfigService.updatePlatformConfig', () => {
+  const actorUserId = 'user-1';
+  const actorPerms = [PermissionENUM.ASSIST_PLATFORM_CONFIGURE];
+
+  function buildSvc({ existing }: { existing: AssistPlatformConfig | null }) {
+    const platformRepo: Repository<AssistPlatformConfig> = {
+      findOne: jest.fn().mockResolvedValue(existing),
+      save: jest.fn().mockImplementation(async (e: AssistPlatformConfig) => e),
+      manager: { transaction: (fn: (m: { save: jest.Mock }) => Promise<unknown>) => fn({ save: jest.fn().mockImplementation(async (_e: unknown, v: unknown) => v) }) },
+    } as never;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(existing) } as never;
+    const events = { emit: jest.fn() } as never;
+    const vault = {
+      write: jest.fn().mockResolvedValue(undefined),
+      read: jest.fn().mockResolvedValue('plaintext-key'),
+    } as never;
+    return {
+      svc: new AssistConfigService(
+        platformRepo, platformRepoRead,
+        null as never, null as never,
+        null as never, events, vault,
+      ),
+      events,
+      vault,
+      platformRepo,
+    };
+  }
+
+  it('creates the singleton row when missing', async () => {
+    const { svc, vault, platformRepo } = buildSvc({ existing: null });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, {
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-ant-1',
+    });
+    expect(vault.write).toHaveBeenCalledWith(expect.any(String), 'sk-ant-1', expect.any(Object));
+    expect(platformRepo.save).toHaveBeenCalled();
+  });
+
+  it('rotates: writes new value at SAME vaultPath when key already set', async () => {
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'secret/data/assist/platform' } as AssistPlatformConfig;
+    const { svc, vault } = buildSvc({ existing });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { apiKey: 'sk-ant-2' });
+    expect(vault.write).toHaveBeenCalledWith('secret/data/assist/platform', 'sk-ant-2', expect.any(Object));
+  });
+
+  it('does not write to vault when apiKey is omitted', async () => {
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'secret/data/assist/platform' } as AssistPlatformConfig;
+    const { svc, vault } = buildSvc({ existing });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-4-6' });
+    expect(vault.write).not.toHaveBeenCalled();
+  });
+
+  it('emits assistConfig.platform.updated', async () => {
+    const { svc, events } = buildSvc({ existing: null });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' });
+    expect(events.emit).toHaveBeenCalledWith('assistConfig.platform.updated', expect.objectContaining({ updatedByUserId: actorUserId }));
+  });
+
+  it('rejects when actor lacks ASSIST_PLATFORM_CONFIGURE', async () => {
+    const { svc } = buildSvc({ existing: null });
+    await expect(svc.updatePlatformConfig(actorUserId, [], { apiKey: 'sk-ant-1' })).rejects.toThrow(ForbiddenException);
   });
 });
