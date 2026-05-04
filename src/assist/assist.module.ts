@@ -12,6 +12,7 @@ import { AssistMessage } from './entities/assist-message.entity';
 import { CostCalculatorService } from './services/cost-calculator.service';
 import { CanvasSummaryService } from './services/canvas-summary.service';
 import { FlowTemplateContextService } from './services/flow-template-context.service';
+import { AssistStreamService } from './services/assist-stream.service';
 
 @Module({
   imports: [
@@ -25,7 +26,7 @@ import { FlowTemplateContextService } from './services/flow-template-context.ser
     TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
   ],
   controllers: [], // populated as controllers are added in later tasks
-  providers: [KFEventEmitterV2, CostCalculatorService, CanvasSummaryService, FlowTemplateContextService], // services added in later tasks
-  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService],
+  providers: [KFEventEmitterV2, CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService], // services added in later tasks
+  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService],
 })
 export class AssistModule {}
