@@ -550,6 +550,58 @@ describe('AssistService — sendUserMessage', () => {
     expect(echo!.values.apiKey).toEqual({ variableName: 'KF_VAR_apiKey_xyz' });
   });
 
+  it('caps message history at 40 messages before sending to Anthropic', async () => {
+    // Pre-populate 45 user messages in the fake repo so allMsgs.length > 40.
+    // The dispatch loop should only send the last 40 to Anthropic.
+    const convRow = await repos.conv.save({
+      id: 'conv-cap-test',
+      organizationId: 'org-cap',
+      flowId: 'flow-cap',
+      createdByUserId: 'user-1',
+      greeted: false,
+      archived: false,
+    });
+
+    for (let i = 0; i < 45; i++) {
+      await repos.msg.save({
+        id: `cap-msg-${i}`,
+        conversationId: convRow.id,
+        organizationId: 'org-cap',
+        role: AssistMessageRoleENUM.USER,
+        blocks: [{ kind: 'text', text: `message ${i}` }],
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        modelId: null,
+      });
+    }
+
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]),
+    );
+    const msg = repos.msg as unknown as {
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update ??= (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink as never);
+
+    // Verify Anthropic was called with at most 41 messages (40 history + 1 new).
+    const callArgs = anthropicMock.messages.stream.mock.calls[0]![0] as {
+      messages: unknown[];
+    };
+    expect(callArgs.messages.length).toBeLessThanOrEqual(41);
+    expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
   it('exits gracefully and warns when dispatch loop hits MAX_DISPATCH_LOOPS cap', async () => {
     // Mock Anthropic to ALWAYS return a tool_use with no final text. The loop
     // cap (12 iterations) should terminate the turn cleanly rather than looping

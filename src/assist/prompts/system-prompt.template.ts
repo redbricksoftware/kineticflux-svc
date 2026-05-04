@@ -6,6 +6,8 @@ export interface SystemPromptInputs {
   canvasSummary: string;
   flowTemplateContext: string;
   availableTemplates: string;
+  /** Optional one-line note appended to the system prompt (e.g., context-cap hint). */
+  extraNote?: string;
 }
 
 function renderToolsManifest(): string {
@@ -37,5 +39,6 @@ ${inputs.flowTemplateContext || '(no template context)'}
 
 ## Tools available
 ${renderToolsManifest()}
-`;
+${inputs.extraNote ? `\n## Note\n${inputs.extraNote}` : ''}`;
+
 }

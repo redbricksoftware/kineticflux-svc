@@ -30,6 +30,15 @@ import { buildSystemPrompt } from '../prompts/system-prompt.template';
 const ASSIST_MODEL = 'claude-opus-4-7';
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 
+// Phase 1 conversation history hard cap.
+// Rationale: Claude's context window is large (200K tokens) but long
+// conversations accumulate cost and risk hitting it. N=40 gives ~20 back-and-
+// forth turns before the user is prompted to reset. Phase 2 replaces this with
+// Anthropic SDK auto-compaction. The soft warning threshold (35) appends a
+// hint to the system prompt encouraging a reset before the hard cap fires.
+const HISTORY_HARD_CAP = 40;
+const HISTORY_SOFT_WARN_THRESHOLD = 35;
+
 // ─── Cross-module service contracts (string-token DI to avoid circular imports)
 
 interface FlowsServiceLike {
@@ -259,23 +268,40 @@ export class AssistService {
       tpls
         .map((t) => `- ${t.id}: ${t.name}${t.aiSummary ? ` — ${t.aiSummary}` : ''}`)
         .join('\n') || '(none)';
+    // Load db messages early to check soft warning threshold before building
+    // the system prompt so the hint can be embedded there.
+    const dbMessages = await this.msgRepoRead.find({
+      where: { conversationId: conv.id, organizationId: orgId },
+      order: { createdAt: 'ASC' },
+    });
+    const approachingCap = dbMessages.length >= HISTORY_SOFT_WARN_THRESHOLD;
+
     const systemPrompt = buildSystemPrompt({
       canvasSummary: this.canvasSummary.summarize(workingFlowData),
       flowTemplateContext: tplCtx,
       availableTemplates,
+      // Soft cap hint: appended when conversation is approaching the hard limit.
+      extraNote: approachingCap
+        ? 'This conversation is approaching its length limit. Suggest the user reset the conversation to continue.'
+        : undefined,
     });
 
     // Load history from the read replica, but defensively merge in the
     // just-persisted user/tool message in case the replica hasn't caught up.
     // Without this guard, replica lag would drop the latest turn from the
     // LLM context and the model would respond to stale history.
-    const dbMessages = await this.msgRepoRead.find({
-      where: { conversationId: conv.id, organizationId: orgId },
-      order: { createdAt: 'ASC' },
-    });
-    const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id)
+    // (dbMessages already loaded above for the soft-warn threshold check.)
+    let allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id)
       ? dbMessages
       : [...dbMessages, persistedUserMessage];
+
+    // Hard cap: keep only the last HISTORY_HARD_CAP messages sent to Anthropic.
+    // Earlier messages are silently dropped — the user must reset to continue
+    // past this threshold (Phase 2 will replace this with auto-compaction).
+    if (allMsgs.length > HISTORY_HARD_CAP) {
+      allMsgs = allMsgs.slice(allMsgs.length - HISTORY_HARD_CAP);
+    }
+
     const anthropic = this.getAnthropicClient();
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
