@@ -1,8 +1,8 @@
 import { Column, CreateDateColumn, Entity, Index, OneToMany, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 import { AssistMessage } from './assist-message.entity';
 
-@Entity('assist_conversation')
-@Index('assist_conversation_active_per_flow', ['organizationId', 'flowId'], { unique: true, where: 'archived = false' })
+@Entity('assist_conversations')
+@Index('assist_conversations_active_per_flow', ['organizationId', 'flowId'], { unique: true, where: 'archived = false' })
 export class AssistConversation {
   @PrimaryGeneratedColumn('uuid') id!: string;
 

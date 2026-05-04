@@ -2,8 +2,8 @@ import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, Primary
 import { AssistMessageRoleENUM, AssistMessageBlock } from '@kineticflux/shared-dto';
 import { AssistConversation } from './assist-conversation.entity';
 
-@Entity('assist_message')
-@Index('assist_message_by_conversation', ['conversationId', 'createdAt'])
+@Entity('assist_messages')
+@Index('assist_messages_by_conversation', ['conversationId', 'createdAt'])
 export class AssistMessage {
   @PrimaryGeneratedColumn('uuid') id!: string;
 

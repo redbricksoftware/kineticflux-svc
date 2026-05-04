@@ -8,31 +8,25 @@ export class MissingOrgFilterError extends Error {
 }
 
 /**
- * Tenant-scoped tables, expressed in their lowercased form (because we match
- * against `sql.toLowerCase()` and Postgres double-quoted identifiers like
- * `"Flows"` keep their case in the SQL string but lowercase fine for the
- * substring check).
+ * Tenant-scoped tables, in plural snake_case per the table-naming convention.
+ * We match against `sql.toLowerCase()` so the substring check works regardless
+ * of how TypeORM quotes identifiers in the emitted SQL.
  *
- * - assist_conversation, assist_message: lowercase snake_case (unquoted in SQL).
- * - flows, flowruns, secretrefs, flowsecretbindings: TypeORM emits these as
- *   `"Flows"`, `"FlowRuns"`, `"SecretRefs"`, `"FlowSecretBindings"`; after
- *   `toLowerCase()` they become the strings below.
- *
- * `Templates` is intentionally NOT in this list — PLATFORM-scope templates
+ * `templates` is intentionally NOT in this list — PLATFORM-scope templates
  * have `organizationId IS NULL` and are queried that way; including it would
  * either require a per-table exemption or false-positive on legitimate global
  * reads.
  */
 export const TENANT_SCOPED_TABLES = [
-  'assist_conversation',
-  'assist_message',
+  'assist_conversations',
+  'assist_messages',
   'flows',
-  'flowruns',
-  'flowsecretbindings',
+  'flow_runs',
+  'flow_secret_bindings',
   // Note: organizationId is nullable for platform admins; queries that filter by `organizationId IS NULL` are legitimate.
-  'rolememberships',
-  'secretaccesslogs',
-  'secretrefs',
+  'role_memberships',
+  'secret_access_logs',
+  'secret_refs',
 ] as const;
 
 // Matches `organizationId = ...`, `organizationId IN (...)`, `organizationId IS NULL`.
@@ -40,6 +34,35 @@ export const TENANT_SCOPED_TABLES = [
 // alias-prefixed (`f.organizationId`). The leading `\b` covers the alias case;
 // the optional quote characters cover the quoted case.
 const ORG_PREDICATE_RX = /["']?\borganizationId\b["']?\s*(=|IN|IS\s+NULL)/i;
+
+// Strips leading whitespace and SQL comments (`/* ... */` and `-- ... \n`) so
+// we can correctly classify statements that TypeORM prefixes with a comment via
+// `.comment(...)`. Without this, the guard would skip the table check on any
+// query whose first non-whitespace bytes are a comment.
+const LEADING_COMMENTS_RX = /^\s*(?:\/\*[\s\S]*?\*\/\s*|--[^\n]*\n\s*)*/;
+
+// Marker that opts a query out of the tenant-scope check. Required form:
+// `/* @cross-org: <reason> */`. The reason is for the audit trail in the SQL
+// log — the guard does not parse it. Use sparingly: only for identity-layer
+// roll-ups (login, profile) and platform maintenance (TTL pruning) where the
+// query is cross-org by design.
+const CROSS_ORG_MARKER_RX = /@cross-org:/i;
+
+// TypeORM's internal cascade machinery emits its own SELECT-by-PK before
+// every save() of an existing entity (SubjectDatabaseEntityLoader.load — see
+// EntityPersistExecutor). That SELECT has no organizationId predicate, and
+// we can't inject one because TypeORM writes the SQL itself. We exempt these
+// queries by inspecting the call stack: the org check has already happened
+// at the application layer in the org-scoped findOne that loaded the entity
+// in the first place.
+const TYPEORM_INTERNAL_LOADER_RX = /\b(SubjectDatabaseEntityLoader|EntityPersistExecutor)\b/;
+
+function calledByTypeOrmInternalLoader(): boolean {
+  // `Error.stack` lookup is dev-only-cheap — the guard short-circuits in
+  // production via the NODE_ENV check at install time.
+  const stack = new Error().stack;
+  return stack !== undefined && TYPEORM_INTERNAL_LOADER_RX.test(stack);
+}
 
 /**
  * Installs a query interceptor in non-prod environments. For SELECT/UPDATE/
@@ -61,9 +84,10 @@ export function installMissingOrgFilterGuard(ds: DataSource): void {
     // the third arg is preserved; otherwise typeorm sees `undefined` instead
     // of the QueryResult and crashes on `rawResults.length`.
     qr.query = async (sql: string, ...rest: unknown[]) => {
-      const lower = sql.toLowerCase().trimStart();
-      const isMutativeOrSelect = lower.startsWith('select') || lower.startsWith('update') || lower.startsWith('delete');
-      if (isMutativeOrSelect) {
+      const lower = sql.toLowerCase();
+      const stripped = lower.replace(LEADING_COMMENTS_RX, '');
+      const isMutativeOrSelect = stripped.startsWith('select') || stripped.startsWith('update') || stripped.startsWith('delete');
+      if (isMutativeOrSelect && !CROSS_ORG_MARKER_RX.test(sql) && !calledByTypeOrmInternalLoader()) {
         for (const table of TENANT_SCOPED_TABLES) {
           if (lower.includes(table)) {
             const hasPredicate = ORG_PREDICATE_RX.test(sql);

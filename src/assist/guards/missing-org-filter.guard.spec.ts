@@ -1,0 +1,133 @@
+import { DataSource } from 'typeorm';
+import { installMissingOrgFilterGuard, MissingOrgFilterError } from './missing-org-filter.guard';
+
+type QueryFn = (sql: string, ...rest: unknown[]) => Promise<unknown>;
+
+interface FakeQueryRunner {
+  query: QueryFn;
+}
+
+function makeFakeDataSource(): { ds: DataSource; lastSql: string; lastRest: unknown[]; queryCalls: number } {
+  const state = { lastSql: '', lastRest: [] as unknown[], queryCalls: 0 };
+  const innerQuery: QueryFn = async (sql, ...rest) => {
+    state.lastSql = sql;
+    state.lastRest = rest;
+    state.queryCalls += 1;
+    return [];
+  };
+  const ds = {
+    createQueryRunner: () => {
+      const qr: FakeQueryRunner = { query: innerQuery };
+      return qr;
+    },
+  } as unknown as DataSource;
+  return {
+    ds,
+    ...state,
+    get lastSql() {
+      return state.lastSql;
+    },
+    get lastRest() {
+      return state.lastRest;
+    },
+    get queryCalls() {
+      return state.queryCalls;
+    },
+  };
+}
+
+describe('installMissingOrgFilterGuard', () => {
+  const prevEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'test';
+  });
+  afterAll(() => {
+    process.env.NODE_ENV = prevEnv;
+  });
+
+  it('throws on SELECT against tenant-scoped table without organizationId predicate', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('SELECT * FROM "role_memberships" WHERE "userId" = $1', ['u1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+  });
+
+  it('passes when SELECT contains organizationId predicate', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('SELECT * FROM "role_memberships" WHERE "userId" = $1 AND "organizationId" = $2', ['u1', 'org-A'])).resolves.toEqual([]);
+  });
+
+  it('passes when SELECT carries an @cross-org: marker comment, even without organizationId predicate', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    const sql = '/* @cross-org: login permission roll-up */ SELECT * FROM "role_memberships" WHERE "userId" = $1';
+    await expect(qr.query(sql, ['u1'])).resolves.toEqual([]);
+  });
+
+  it('passes when DELETE carries an @cross-org: marker comment', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    const sql = '/* @cross-org: TTL prune across all orgs */ DELETE FROM "secret_access_logs" WHERE "createdAt" < $1';
+    await expect(qr.query(sql, [new Date()])).resolves.toEqual([]);
+  });
+
+  it('still throws when an UNRELATED comment appears but no marker and no orgId predicate', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    const sql = '/* not the marker */ SELECT * FROM "role_memberships" WHERE "userId" = $1';
+    await expect(qr.query(sql, ['u1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+  });
+
+  describe('TypeORM internal-loader exemption', () => {
+    // TypeORM's SubjectDatabaseEntityLoader runs a SELECT-by-PK before every
+    // save() of an existing entity to compute the cascade diff. The query has
+    // no organizationId predicate (TypeORM doesn't know about org-scoping),
+    // and we can't inject one. The org check happened earlier in the same
+    // transaction via the application's org-scoped findOne. We exempt these
+    // queries by inspecting the call stack for TypeORM's internal class names.
+
+    class SubjectDatabaseEntityLoader {
+      async load(qr: { query: QueryFn }, sql: string, params: unknown[]): Promise<unknown> {
+        return qr.query(sql, params);
+      }
+    }
+
+    class EntityPersistExecutor {
+      async execute(qr: { query: QueryFn }, sql: string, params: unknown[]): Promise<unknown> {
+        return qr.query(sql, params);
+      }
+    }
+
+    it('exempts SELECTs originating from SubjectDatabaseEntityLoader (typical save() path)', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      const loader = new SubjectDatabaseEntityLoader();
+      const sql = 'SELECT "Flow"."flowId" FROM "flows" "Flow" WHERE "Flow"."flowId" IN ($1)';
+      await expect(loader.load(qr, sql, ['f1'])).resolves.toEqual([]);
+    });
+
+    it('exempts SELECTs originating from EntityPersistExecutor', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      const executor = new EntityPersistExecutor();
+      const sql = 'SELECT "SecretRef"."secretRefId" FROM "secret_refs" "SecretRef" WHERE "SecretRef"."secretRefId" IN ($1)';
+      await expect(executor.execute(qr, sql, ['s1'])).resolves.toEqual([]);
+    });
+
+    it('still throws for application-code calls that match the same SQL shape', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      // Same-shaped SQL but called directly (no TypeORM internal frame in the stack).
+      const sql = 'SELECT "Flow"."flowId" FROM "flows" "Flow" WHERE "Flow"."flowId" IN ($1)';
+      await expect(qr.query(sql, ['f1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+    });
+  });
+});
