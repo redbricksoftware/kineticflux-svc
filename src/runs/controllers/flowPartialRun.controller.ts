@@ -60,7 +60,7 @@ export class FlowPartialRunController {
     return {
       reusable: r.reusable,
       mustReExecute: r.mustReExecute,
-      lastRunAt: r.lastRunAt?.toISOString() ?? null,
+      lastRunAt: r.lastRunAt?.toISOString(),
     };
   }
 }

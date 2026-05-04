@@ -84,7 +84,7 @@ describe('FlowPartialRunController', () => {
       });
     });
 
-    it('returns null lastRunAt when previewReuse returns null', async () => {
+    it('omits lastRunAt when previewReuse returns null', async () => {
       const enqueue = {
         previewReuse: jest.fn().mockResolvedValue({
           reusable: [],
@@ -97,7 +97,7 @@ describe('FlowPartialRunController', () => {
       expect(result).toEqual({
         reusable: [],
         mustReExecute: ['A'],
-        lastRunAt: null,
+        lastRunAt: undefined,
       });
     });
   });
