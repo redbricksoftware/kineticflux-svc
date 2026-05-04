@@ -689,13 +689,25 @@ export class AssistService {
   /**
    * Defense-in-depth: the frontend already replaces secret-kind values with
    * `{ variableName }`, so a raw secret-shaped string arriving here is a
-   * security violation. We replace anything longer than 512 chars with
+   * security violation. We replace any string value longer than 32 chars with
    * `[REDACTED]` so it never lands in the persisted block or the SSE echo.
+   *
+   * Threshold rationale: legitimate form submissions for secret fields produce
+   * a `{ variableName }` object (not a string), so the string branch is only
+   * reached by non-secret fields or by a misbehaving client that bypasses the
+   * frontend secret flow. Short non-secret free-text values (≤32 chars) are
+   * allowed through; values longer than 32 chars cover all common API-key
+   * formats (typically 32–100+ chars) and are redacted as a precaution.
+   *
+   * Limitation: this redacts ALL non-`{ variableName }` strings >32 chars,
+   * including any legitimate free-text answers that exceed that length. This
+   * is intentional — prefer the per-field-kind plumbing approach if free-text
+   * inputs regularly exceed 32 chars in practice.
    */
   private redactSecretValues(values: AssistFormSubmissionValues): AssistFormSubmissionValues {
     const out: AssistFormSubmissionValues = {};
     for (const [k, v] of Object.entries(values)) {
-      if (typeof v === 'string' && v.length > 512) out[k] = '[REDACTED]';
+      if (typeof v === 'string' && v.length > 32) out[k] = '[REDACTED]';
       else out[k] = v;
     }
     return out;

@@ -425,6 +425,80 @@ describe('AssistService — sendUserMessage', () => {
     expect(persistedBlocks.find((b) => b.kind === 'form-prompt')).toBeTruthy();
   });
 
+  describe('redactSecretValues threshold', () => {
+    it('passes through short strings (≤32 chars) unchanged', async () => {
+      // 32-char string must NOT be redacted
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-rdt-1',
+              name: AssistToolNameENUM.REQUEST_USER_INPUT,
+              input: { fields: [{ name: 'label', label: 'Label', kind: 'text', required: false }] },
+            },
+          },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        ]),
+      );
+      const sink1 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set label' }, sink1 as never);
+      const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
+
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+        ]),
+      );
+      const sink2 = fakeSink();
+      await svc.sendUserMessage(
+        'org-1', 'flow-1', 'user-1',
+        { formSubmission: { callId: fp!.callId, values: { label: 'A'.repeat(32) } } },
+        sink2 as never,
+      );
+      const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
+      expect(echo!.values.label).toBe('A'.repeat(32));
+    });
+
+    it('redacts strings longer than 32 chars', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-rdt-2',
+              name: AssistToolNameENUM.REQUEST_USER_INPUT,
+              input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
+            },
+          },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        ]),
+      );
+      const sink1 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect slack' }, sink1 as never);
+      const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
+
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+        ]),
+      );
+      const sink2 = fakeSink();
+      // Simulate a misbehaving client that sends a raw 40-char API key string
+      await svc.sendUserMessage(
+        'org-1', 'flow-1', 'user-1',
+        { formSubmission: { callId: fp!.callId, values: { apiKey: 'sk_live_' + 'X'.repeat(32) } } },
+        sink2 as never,
+      );
+      const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
+      expect(echo!.values.apiKey).toBe('[REDACTED]');
+    });
+  });
+
   it('resumes on formSubmission, redacting secrets to { variableName } in echo', async () => {
     // First turn — issue form-prompt
     anthropicMock.messages.stream.mockReturnValueOnce(
