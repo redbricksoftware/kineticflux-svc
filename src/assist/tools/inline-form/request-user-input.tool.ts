@@ -3,6 +3,15 @@ import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition, AssistToolDeferredResult } from '../types';
 
+// The "output" of request_user_input is the deferred result object. The form
+// submission values are fed back as the next user turn (not as a direct tool
+// return value), so the output schema captures the in-flight deferral shape.
+const Output = z.object({
+  __deferred: z.literal(true),
+  callId: z.string().uuid(),
+  reason: z.literal('awaiting-form-submission'),
+});
+
 const Field = z.discriminatedUnion('kind', [
   z.object({
     name: z.string().min(1),
@@ -35,7 +44,7 @@ const Input = z.object({
   fields: z.array(Field).min(1).max(10),
 }).strict();
 
-export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, AssistToolDeferredResult> = {
+export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.REQUEST_USER_INPUT,
   description:
     'Render an inline form in the chat to collect structured input from the user. Use for any deterministic value (IDs, file paths) AND for secrets (kind: "secret"). ' +
@@ -43,6 +52,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, A
     'NEVER ask for secret values in plain chat text. NEVER echo a secret value in your replies. ' +
     'After the user submits, you will resume with the form values as this tool\'s result. Then call set_field_value with the appropriate variable names.',
   inputSchema: Input,
+  outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
   handler: async (args, ctx) => {
