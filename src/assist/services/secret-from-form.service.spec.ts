@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { SecretFromFormService } from './secret-from-form.service';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -158,5 +158,66 @@ describe('SecretFromFormService', () => {
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow();
       expect(secretRefs.createFromForm).not.toHaveBeenCalled();
     });
+  });
+});
+
+// ─── No-leak invariant ───────────────────────────────────────────────────────
+
+/**
+ * Pin the no-leak invariant: secret value must never appear in any Logger
+ * output during request handling.
+ *
+ * Why: NestJS's default Logger doesn't auto-log request bodies, but if someone
+ * later adds pino-http/morgan with body logging enabled, this test will fail
+ * and surface the issue before it reaches production.
+ */
+describe('SecretFromFormService — no-leak invariant', () => {
+  const SENTINEL = 'TEST_SECRET_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+  it('secret value does not appear in any Logger output during create()', async () => {
+    const capturedLogArgs: string[] = [];
+
+    // Spy on all Logger output methods
+    const spyMethods: Array<jest.SpyInstance> = [
+      jest.spyOn(Logger.prototype, 'log').mockImplementation((...args) => {
+        capturedLogArgs.push(JSON.stringify(args));
+      }),
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation((...args) => {
+        capturedLogArgs.push(JSON.stringify(args));
+      }),
+      jest.spyOn(Logger.prototype, 'error').mockImplementation((...args) => {
+        capturedLogArgs.push(JSON.stringify(args));
+      }),
+      jest.spyOn(Logger.prototype, 'verbose').mockImplementation((...args) => {
+        capturedLogArgs.push(JSON.stringify(args));
+      }),
+      jest.spyOn(Logger.prototype, 'debug').mockImplementation((...args) => {
+        capturedLogArgs.push(JSON.stringify(args));
+      }),
+    ];
+    // Also spy on process.stdout/stderr writes
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      capturedLogArgs.push(typeof chunk === 'string' ? chunk : chunk.toString());
+      return true;
+    });
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      capturedLogArgs.push(typeof chunk === 'string' ? chunk : chunk.toString());
+      return true;
+    });
+
+    try {
+      const { svc } = makeService(defaultMessage(), defaultConversation());
+      await svc.create(ORG_ID, FLOW_ID, 'user-1', {
+        ...validBody,
+        secretValue: SENTINEL,
+      });
+    } finally {
+      for (const spy of spyMethods) spy.mockRestore();
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+
+    const allOutput = capturedLogArgs.join('\n');
+    expect(allOutput).not.toContain(SENTINEL);
   });
 });
