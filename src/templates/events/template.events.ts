@@ -2,17 +2,14 @@ import type { TemplateScopeENUM } from '@kineticflux/shared-dto';
 
 /**
  * Event names emitted by TemplateService.
- * Single-segment <feature>.<action> per KFEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
+ * <feature>.<action> per KFEventEmitterV2 regex; action may use snake_case.
  */
 export const TEMPLATE_CREATED = 'template.created';
 export const TEMPLATE_UPDATED = 'template.updated';
 export const TEMPLATE_ARCHIVED = 'template.archived';
 export const TEMPLATE_UNARCHIVED = 'template.unarchived';
 export const TEMPLATE_DELETED = 'template.deleted';
-// NOTE: name is intentionally a single-segment <feature>.<action> ('template.platformingest')
-// to comply with KFEventEmitterV2's /^[a-z]+\.[a-z]+$/ regex. The constant identifier
-// preserves the more descriptive _PLATFORM_INGESTED_FROM_ORG suffix for readability.
-export const TEMPLATE_PLATFORM_INGESTED_FROM_ORG = 'template.platformingest';
+export const TEMPLATE_PLATFORM_INGESTED_FROM_ORG = 'template.platform_ingested_from_org';
 
 export interface TemplateMutationPayload {
   templateId: string;

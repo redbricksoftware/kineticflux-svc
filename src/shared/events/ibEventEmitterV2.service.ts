@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
-const EVENT_NAME_REGEX = /^[a-z]+\.[a-z]+$/;
+// <feature>.<action>, where action may use snake_case (lowercase letters joined by underscores).
+const EVENT_NAME_REGEX = /^[a-z]+\.[a-z]+(?:_[a-z]+)*$/;
 
 @Injectable()
 export class KFEventEmitterV2 {
