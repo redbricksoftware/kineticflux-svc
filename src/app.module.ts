@@ -13,6 +13,7 @@ import { AssistModule } from './assist/assist.module';
 import { AuthModule } from './auth/auth.module';
 import { CategoriesModule } from './categories/categories.module';
 import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-metadata.module';
+import { ComponentAssistModule } from './component-assist/component-assist.module';
 import { ComponentsModule } from './components/components.module';
 import { FlowsModule } from './flows/flows.module';
 import { OrganizationModule } from './organization/organization.module';
@@ -68,6 +69,7 @@ const ENTITIES = [AssistConversation, AssistMessage, Category, ComponentAIMetada
     AuthModule,
     CategoriesModule,
     ComponentAIMetadataModule,
+    ComponentAssistModule,
     ComponentsModule,
     FlowsModule,
     OrganizationModule,
