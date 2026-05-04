@@ -482,4 +482,99 @@ describe('RunsEnqueueService', () => {
       expect(result.mustReExecute).toEqual(['C']);
     });
   });
+
+  describe('enqueuePartial with reuseStrategy=REUSE', () => {
+    it('populates seedOutputs and parentFlowRunId when reusable vertices exist', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      const hashes = computeHashesFor(graphData);
+      const priorRunId = 'fr-prior-reuse';
+      const priorRunAt = new Date('2026-05-04T00:00:00Z');
+
+      flowReadRepo.findOne.mockResolvedValue({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+
+      runsReadRepo.find.mockResolvedValueOnce([
+        {
+          flowRunId: priorRunId,
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
+          vertexConfigHashes: hashes,
+          enqueuedAt: priorRunAt,
+        } as unknown as FlowRun,
+      ]);
+
+      await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+        reuseStrategy: 'REUSE',
+      });
+
+      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      expect(saved.seedOutputs).toMatchObject({ A: { value: 1 }, B: { value: 2 } });
+      expect(saved.parentFlowRunId).toBe(priorRunId);
+    });
+
+    it('does NOT populate seedOutputs when reuseStrategy is RERUN_ALL', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      const hashes = computeHashesFor(graphData);
+
+      flowReadRepo.findOne.mockResolvedValue({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+
+      runsReadRepo.find.mockResolvedValueOnce([
+        {
+          flowRunId: 'fr-prior',
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { value: 1 } } },
+          vertexConfigHashes: hashes,
+          enqueuedAt: new Date(),
+        } as unknown as FlowRun,
+      ]);
+
+      await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+        reuseStrategy: 'RERUN_ALL',
+      });
+
+      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      expect(saved.seedOutputs).toBeNull();
+      expect(saved.parentFlowRunId).toBeNull();
+    });
+
+    it('leaves seedOutputs null and parentFlowRunId null when no reusable vertices found', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+
+      flowReadRepo.findOne.mockResolvedValue({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        isActive: true,
+        data: graphData,
+      } as unknown as Flow);
+
+      // No prior runs → previewReuse returns seedOutputs=undefined
+      runsReadRepo.find.mockResolvedValueOnce([]);
+
+      await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+        reuseStrategy: 'REUSE',
+      });
+
+      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      expect(saved.seedOutputs).toBeNull();
+      expect(saved.parentFlowRunId).toBeNull();
+    });
+  });
 });

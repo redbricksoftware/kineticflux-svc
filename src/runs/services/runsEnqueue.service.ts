@@ -28,6 +28,7 @@ export interface EnqueuePartialInput {
   flowId: string;
   targetVertexId: string;
   actorUserId?: string;
+  reuseStrategy?: 'REUSE' | 'RERUN_ALL';
   priorityTier?: RunPriorityTierENUM;
   timeoutSeconds?: number;
   maxRetries?: number;
@@ -151,12 +152,26 @@ export class RunsEnqueueService {
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
 
+    let seedOutputs: Record<string, unknown> | null = null;
+    let parentFlowRunId: string | null = null;
+    if (input.reuseStrategy === 'REUSE') {
+      const preview = await this.previewReuse({
+        organizationId: input.organizationId,
+        flowId: input.flowId,
+        targetVertexId: input.targetVertexId,
+      });
+      if (preview.seedOutputs) {
+        seedOutputs = preview.seedOutputs;
+        parentFlowRunId = preview.primarySourceRunId ?? null;
+      }
+    }
+
     const run = await this.runsRepo.save(
       this.runsRepo.create({
         organizationId: input.organizationId,
         flowId: input.flowId,
         actorUserId: input.actorUserId ?? null,
-        parentFlowRunId: null,
+        parentFlowRunId,
         status: RunStatusENUM.QUEUED,
         triggeredBy: RunTriggerENUM.MANUAL_UI,
         priorityTier: tier,
@@ -164,6 +179,7 @@ export class RunsEnqueueService {
         flowSnapshot: flow.data,
         kind: FlowRunKindENUM.PARTIAL,
         targetVertexId: input.targetVertexId,
+        seedOutputs,
         attempt: 1,
         maxRetries,
         autoRetry: true,

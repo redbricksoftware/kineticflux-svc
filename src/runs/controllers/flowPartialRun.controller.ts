@@ -1,6 +1,6 @@
-import { Body, Controller, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { CreatePartialRunDTO, FlowRun, PermissionENUM } from '@kineticflux/shared-dto';
+import { CreatePartialRunDTO, FlowRun, PartialRunPreviewRequestDTO, PartialRunPreviewResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequireAllPermissions } from '../../auth/decorators/permissions.decorator';
@@ -33,8 +33,34 @@ export class FlowPartialRunController {
       organizationId: orgId,
       flowId,
       targetVertexId: body.targetVertexId,
+      reuseStrategy: body.reuseStrategy,
       actorUserId: user?.sub,
     });
     return { flowRunId: run.flowRunId, kind: run.kind };
+  }
+
+  @ApiOperation({ summary: 'Preview which upstream vertices can be reused for a partial run' })
+  @ApiResponse({ status: 200, description: 'Reuse plan computed.' })
+  @ApiResponse({ status: 400, description: 'targetVertexId is not a component node.' })
+  @ApiResponse({ status: 404, description: 'Organization, flow, or vertex not found.' })
+  @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
+  @HttpCode(200)
+  @Version('1')
+  @Post('partial/preview')
+  async previewPartialRun(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Body() body: PartialRunPreviewRequestDTO,
+  ): Promise<PartialRunPreviewResponseDTO> {
+    const r = await this.enqueue.previewReuse({
+      organizationId: orgId,
+      flowId,
+      targetVertexId: body.targetVertexId,
+    });
+    return {
+      reusable: r.reusable,
+      mustReExecute: r.mustReExecute,
+      lastRunAt: r.lastRunAt?.toISOString() ?? null,
+    };
   }
 }

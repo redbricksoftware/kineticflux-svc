@@ -210,6 +210,49 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
     });
   });
 
+  describe('POST partial/preview', () => {
+    it('200: returns the reuse plan against seeded historical FlowRuns', async () => {
+      const { org, flow } = await seedOrgAndFlow(ds, { flowGraph: componentGraph('v-1') });
+      const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [
+        PermissionENUM.FLOW_EXECUTE,
+        PermissionENUM.FLOW_EDIT,
+      ]);
+
+      try {
+        const res = await request(app.getHttpServer())
+          .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial/preview`)
+          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
+          .send({ targetVertexId: 'v-1' });
+        expect(res.status).toBe(200);
+        expect(res.body).toHaveProperty('reusable');
+        expect(res.body).toHaveProperty('mustReExecute');
+        expect(Array.isArray(res.body.reusable)).toBe(true);
+        expect(Array.isArray(res.body.mustReExecute)).toBe(true);
+      } finally {
+        await deleteSeededOrg(ds, org.organizationId);
+        await deleteBootstrappedUser(ds, bootstrapped);
+      }
+    });
+
+    it('403: user with FLOW_EXECUTE only is rejected from preview', async () => {
+      const { org, flow } = await seedOrgAndFlow(ds, { flowGraph: componentGraph('v-1') });
+      const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [
+        PermissionENUM.FLOW_EXECUTE,
+      ]);
+
+      try {
+        const res = await request(app.getHttpServer())
+          .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial/preview`)
+          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
+          .send({ targetVertexId: 'v-1' });
+        expect(res.status).toBe(403);
+      } finally {
+        await deleteSeededOrg(ds, org.organizationId);
+        await deleteBootstrappedUser(ds, bootstrapped);
+      }
+    });
+  });
+
   describe('403: cross-org access is denied', () => {
     it('returns 403 when a user in orgB attempts to run a flow owned by orgA', async () => {
       const { org: orgA, flow: flowA } = await seedOrgAndFlow(ds, {

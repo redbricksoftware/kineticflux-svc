@@ -27,6 +27,7 @@ describe('FlowPartialRunController', () => {
         organizationId: 'org-1',
         flowId: 'flow-1',
         targetVertexId: 'vertex-A',
+        reuseStrategy: undefined,
         actorUserId: 'user-1',
       });
       expect(result).toEqual({ flowRunId: 'run-1', kind: 'PARTIAL' });
@@ -38,7 +39,65 @@ describe('FlowPartialRunController', () => {
         organizationId: 'org-2',
         flowId: 'flow-2',
         targetVertexId: 'v-B',
+        reuseStrategy: undefined,
         actorUserId: undefined,
+      });
+    });
+
+    it('forwards reuseStrategy to enqueuePartial', async () => {
+      await controller.createPartialRun(
+        'org-3',
+        'flow-3',
+        { targetVertexId: 'v-C', reuseStrategy: 'REUSE' },
+        { sub: 'user-3' } as any,
+      );
+      expect(enqueue.enqueuePartial).toHaveBeenCalledWith({
+        organizationId: 'org-3',
+        flowId: 'flow-3',
+        targetVertexId: 'v-C',
+        reuseStrategy: 'REUSE',
+        actorUserId: 'user-3',
+      });
+    });
+  });
+
+  describe('POST /partial/preview', () => {
+    it('returns reusable / mustReExecute / lastRunAt from previewReuse', async () => {
+      const enqueue = {
+        previewReuse: jest.fn().mockResolvedValue({
+          reusable: ['A', 'B'],
+          mustReExecute: ['C'],
+          lastRunAt: new Date('2026-05-04T00:00:00Z'),
+        }),
+      };
+      const controller = new FlowPartialRunController(enqueue as unknown as RunsEnqueueService);
+      const result = await controller.previewPartialRun('org-1', 'flow-1', { targetVertexId: 'C' });
+      expect(enqueue.previewReuse).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+      });
+      expect(result).toEqual({
+        reusable: ['A', 'B'],
+        mustReExecute: ['C'],
+        lastRunAt: '2026-05-04T00:00:00.000Z',
+      });
+    });
+
+    it('returns null lastRunAt when previewReuse returns null', async () => {
+      const enqueue = {
+        previewReuse: jest.fn().mockResolvedValue({
+          reusable: [],
+          mustReExecute: ['A'],
+          lastRunAt: null,
+        }),
+      };
+      const controller = new FlowPartialRunController(enqueue as unknown as RunsEnqueueService);
+      const result = await controller.previewPartialRun('org-1', 'flow-1', { targetVertexId: 'A' });
+      expect(result).toEqual({
+        reusable: [],
+        mustReExecute: ['A'],
+        lastRunAt: null,
       });
     });
   });
