@@ -1,6 +1,9 @@
 import { ConflictException } from '@nestjs/common';
-import { AssistMessageRoleENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistService } from './assist.service';
+import { AssistStreamService } from './assist-stream.service';
+import { CostCalculatorService } from './cost-calculator.service';
+import { CanvasSummaryService } from './canvas-summary.service';
 
 // ─── In-memory fakes ──────────────────────────────────────────────────────────
 
@@ -198,5 +201,178 @@ describe('AssistService — greet/load/reset', () => {
       expect(fresh.flowId).toBe('flow-nonexistent');
       expect(fresh.archived).toBe(false);
     });
+  });
+});
+
+// ─── sendUserMessage dispatch loop tests ─────────────────────────────────────
+
+function asyncIterable<T>(items: T[]): AsyncIterable<T> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      for (const i of items) yield i;
+    },
+  };
+}
+
+describe('AssistService — sendUserMessage', () => {
+  let svc: AssistService;
+  let repos: ReturnType<typeof fakeRepoFactory>;
+  const events: Array<{ name: string; payload: unknown }> = [];
+  const eventEmitter = {
+    emit: (name: string, payload: unknown) => {
+      events.push({ name, payload });
+      return true;
+    },
+  };
+  const anthropicMock: {
+    streamCalls: unknown[];
+    messages: { stream: jest.Mock };
+  } = {
+    streamCalls: [],
+    messages: { stream: jest.fn() },
+  };
+
+  function fakeSink() {
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    return {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+  }
+
+  beforeEach(() => {
+    repos = fakeRepoFactory();
+    events.length = 0;
+    anthropicMock.streamCalls = [];
+    anthropicMock.messages.stream = jest.fn();
+
+    // Update msg.save so that updates (matching id) replace the existing row
+    // — needed so finalizeAssistantMessage's update() persists. The default
+    // factory always inserts a fresh row.
+    const msg = repos.msg as unknown as {
+      save: (row: Partial<{ id: string; blocks: unknown[]; inputTokens: number | null; outputTokens: number | null; costUsd: string | null; modelId: string | null }>) => Promise<unknown>;
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+
+    svc = new AssistService(
+      repos.conv as never,
+      repos.conv as never,
+      repos.msg as never,
+      repos.msg as never,
+      eventEmitter as never,
+      new CostCalculatorService() as never,
+      new CanvasSummaryService() as never,
+      fakeFlowTemplateContext() as never,
+      new AssistStreamService() as never,
+      fakeFlowsService() as never,
+      fakeTemplatesService() as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    svc.setAnthropicClientForTest(anthropicMock as never);
+  });
+
+  it('runs a simple user message through to a final assistant text', async () => {
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hi there!' } },
+        { type: 'message_stop', usage: { input_tokens: 100, output_tokens: 5 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink as never);
+    expect(sink.events.find((e) => e.type === 'text-delta')).toBeTruthy();
+    expect(sink.events.find((e) => e.type === 'usage')).toBeTruthy();
+    expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  it('suspends on request_user_input (deferred result)', async () => {
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-1',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 200, output_tokens: 50 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage(
+      'org-1',
+      'flow-1',
+      'user-1',
+      { text: 'connect to slack' },
+      sink as never,
+    );
+    const formPrompt = sink.events.find((e) => e.type === 'form-prompt');
+    expect(formPrompt).toBeTruthy();
+    expect(sink.events.at(-1)?.type).toBe('done');
+    // The persisted assistant message should include a form-prompt block.
+    const assistantMsg = repos.messages.find((m) => m.role === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg).toBeTruthy();
+    const persistedBlocks = assistantMsg?.blocks as Array<{ kind: string }>;
+    expect(persistedBlocks.find((b) => b.kind === 'form-prompt')).toBeTruthy();
+  });
+
+  it('resumes on formSubmission, redacting secrets to { variableName } in echo', async () => {
+    // First turn — issue form-prompt
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-1',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 100, output_tokens: 10 } },
+      ]),
+    );
+    const sink1 = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'use slack' }, sink1 as never);
+    const formPrompt = sink1.events.find((e) => e.type === 'form-prompt') as
+      | { type: 'form-prompt'; callId: string }
+      | undefined;
+    expect(formPrompt).toBeTruthy();
+
+    // Second turn — submit form (with secret already swapped to variableName by frontend)
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Got it!' } },
+        { type: 'message_stop', usage: { input_tokens: 150, output_tokens: 5 } },
+      ]),
+    );
+    const sink2 = fakeSink();
+    await svc.sendUserMessage(
+      'org-1',
+      'flow-1',
+      'user-1',
+      {
+        formSubmission: {
+          callId: formPrompt!.callId,
+          values: { apiKey: { variableName: 'KF_VAR_apiKey_xyz' } },
+        },
+      },
+      sink2 as never,
+    );
+    const echo = sink2.events.find((e) => e.type === 'form-submission') as
+      | { type: 'form-submission'; values: Record<string, unknown> }
+      | undefined;
+    expect(echo).toBeTruthy();
+    expect(echo!.values.apiKey).toEqual({ variableName: 'KF_VAR_apiKey_xyz' });
   });
 });
