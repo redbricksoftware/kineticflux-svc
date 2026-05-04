@@ -13,6 +13,7 @@ import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { AssistController } from './controllers/assist.controller';
+import { SecretsFromFormController } from './controllers/secrets-from-form.controller';
 import { AssistConversation } from './entities/assist-conversation.entity';
 import { AssistMessage } from './entities/assist-message.entity';
 import { AssistService } from './services/assist.service';
@@ -20,6 +21,7 @@ import { AssistStreamService } from './services/assist-stream.service';
 import { CanvasSummaryService } from './services/canvas-summary.service';
 import { CostCalculatorService } from './services/cost-calculator.service';
 import { FlowTemplateContextService } from './services/flow-template-context.service';
+import { SecretFromFormService } from './services/secret-from-form.service';
 
 @Module({
   imports: [
@@ -32,7 +34,7 @@ import { FlowTemplateContextService } from './services/flow-template-context.ser
     TypeOrmModule.forFeature([AssistConversation, AssistMessage]),
     TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
   ],
-  controllers: [AssistController],
+  controllers: [AssistController, SecretsFromFormController],
   providers: [
     KFEventEmitterV2,
     CostCalculatorService,
@@ -40,6 +42,7 @@ import { FlowTemplateContextService } from './services/flow-template-context.ser
     FlowTemplateContextService,
     AssistStreamService,
     AssistService,
+    SecretFromFormService,
     // String-token bindings: AssistService injects cross-module services via
     // these tokens so the dependency edges live only in the module config —
     // keeps the service file free of direct imports that would otherwise
