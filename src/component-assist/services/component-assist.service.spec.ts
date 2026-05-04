@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { ComponentAssistService } from './component-assist.service';
 import { AssistStreamService } from '../../assist/services/assist-stream.service';
 
@@ -187,6 +188,6 @@ describe('ComponentAssistService', () => {
     const sink = fakeSink();
     await expect(
       svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink as never),
-    ).rejects.toThrow();
+    ).rejects.toThrow(NotFoundException);
   });
 });
