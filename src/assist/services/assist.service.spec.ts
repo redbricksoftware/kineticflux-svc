@@ -1,4 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { z } from 'zod';
 import { AssistMessageRoleENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistService } from './assist.service';
 import { AssistStreamService } from './assist-stream.service';
@@ -547,5 +548,112 @@ describe('AssistService — sendUserMessage', () => {
       | undefined;
     expect(echo).toBeTruthy();
     expect(echo!.values.apiKey).toEqual({ variableName: 'KF_VAR_apiKey_xyz' });
+  });
+
+});
+
+// ─── outputSchema dispatch validation ────────────────────────────────────────
+
+// Override the tool registry with a single fake tool whose outputSchema rejects
+// the real handler return value. Jest hoists jest.mock calls but we need the
+// mock to apply only for this describe block, so we use jest.doMock + manual
+// re-require inside a fresh describe.
+
+describe('AssistService — outputSchema dispatch validation', () => {
+  const badOutputSchema = z.object({ requiredButMissing: z.string() });
+  const fakeRegistryTools = [
+    {
+      name: AssistToolNameENUM.LIST_CATEGORIES,
+      description: 'test',
+      inputSchema: z.object({}),
+      outputSchema: badOutputSchema, // won't match real handler return { categories: [] }
+      mcpReadOnly: false,
+      surface: 'flow' as const,
+      handler: async () => ({ categories: [] }), // returns { categories } not { requiredButMissing }
+    },
+  ];
+
+  beforeAll(() => {
+    jest.doMock('../tools/registry', () => ({ ASSIST_TOOLS: fakeRegistryTools }));
+  });
+
+  afterAll(() => {
+    jest.dontMock('../tools/registry');
+  });
+
+  it('surfaces tool_output_invalid when handler returns wrong shape', async () => {
+    // Re-require after mock is installed
+    jest.resetModules();
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { AssistService: LocalAssistService } = require('./assist.service') as typeof import('./assist.service');
+    const repos = fakeRepoFactory();
+    const events: Array<{ name: string; payload: unknown }> = [];
+    const eventEmitter = { emit: (n: string, p: unknown) => { events.push({ name: n, payload: p }); return true; } };
+    const msg = repos.msg as unknown as {
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    const localSvc = new LocalAssistService(
+      repos.conv as never,
+      repos.conv as never,
+      repos.msg as never,
+      repos.msg as never,
+      eventEmitter as never,
+      new CostCalculatorService() as never,
+      new CanvasSummaryService() as never,
+      fakeFlowTemplateContext() as never,
+      new AssistStreamService() as never,
+      fakeFlowsService() as never,
+      fakeTemplatesService() as never,
+      {} as never,
+      { listManifests: () => [] } as never,
+      {} as never,
+    );
+
+    const anthropicMock2 = {
+      messages: {
+        stream: jest.fn()
+          .mockReturnValueOnce(
+            asyncIterable([
+              {
+                type: 'content_block_start',
+                content_block: {
+                  type: 'tool_use',
+                  id: 'tu-bad-1',
+                  name: AssistToolNameENUM.LIST_CATEGORIES,
+                  input: {},
+                },
+              },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 2 } },
+            ]),
+          ),
+      },
+    };
+    localSvc.setAnthropicClientForTest(anthropicMock2 as never);
+
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink as never);
+
+    const errorEvent = sinkEvents.find(
+      (e) => e.type === 'error' && (e as { code: string }).code === 'tool_output_invalid',
+    );
+    expect(errorEvent).toBeDefined();
+    expect(sinkEvents.at(-1)?.type).toBe('done');
   });
 });

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
@@ -76,6 +76,8 @@ interface ComponentAIMetadataServiceLike {
 
 @Injectable()
 export class AssistService {
+  private readonly logger = new Logger(AssistService.name);
+
   constructor(
     @InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>,
     @InjectRepository(AssistConversation, 'read') private readonly convRepoRead: Repository<AssistConversation>,
@@ -364,7 +366,7 @@ export class AssistService {
         }
         try {
           const parsed = tool.inputSchema.parse(tu.input);
-          const result = await tool.handler(
+          let result = await tool.handler(
             parsed,
             this.buildToolContext(
               orgId,
@@ -375,6 +377,21 @@ export class AssistService {
               sink,
             ),
           );
+          // Validate the handler's return shape against the tool's outputSchema.
+          // On parse failure, surface a tool_error (keeps the turn alive) and
+          // skip emitting a malformed tool-result to Anthropic.
+          if (tool.outputSchema && !isDeferredResult(result)) {
+            const parsed2 = tool.outputSchema.safeParse(result);
+            if (!parsed2.success) {
+              const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
+              this.logger.warn(errMsg, { toolName: tu.name });
+              blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
+              this.stream.emitError(sink, assistantMsg.id, 'tool_output_invalid', errMsg);
+              toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: errMsg }) });
+              continue;
+            }
+            result = parsed2.data as typeof result;
+          }
           if (isDeferredResult(result)) {
             // request_user_input — pause the conversation. Persist a
             // form-prompt block reflecting the parsed form descriptor so
