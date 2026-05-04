@@ -229,7 +229,7 @@ function validateInputValues(node: FlowGraph['nodes'][number], manifest: Compone
             code: 'INVALID_ENUM_VALUE',
             nodeId: node.id,
             inputName: input.name,
-            value: JSON.stringify(value),
+            value: String(value),
             allowed: opts,
           });
         }
