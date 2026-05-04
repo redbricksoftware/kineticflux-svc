@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
-import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistPlatformConfigViewDTO, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
@@ -86,6 +86,17 @@ export class AssistConfigService {
       updatedByUserId: actorUserId,
     });
     return saved;
+  }
+
+  async getPlatformConfigView(): Promise<AssistPlatformConfigViewDTO> {
+    const cfg = await this.platformRepoRead.findOne({ where: {} });
+    if (!cfg) return { provider: null, modelId: null, hasApiKey: false, updatedAt: null };
+    return {
+      provider: cfg.provider,
+      modelId: cfg.modelId,
+      hasApiKey: Boolean(cfg.apiKeyVaultPath),
+      updatedAt: cfg.standardFields?.updatedAt instanceof Date ? cfg.standardFields.updatedAt.toISOString() : (cfg.standardFields?.updatedAt as string | null) ?? null,
+    };
   }
 
   async resolveForOrg(organizationId: string): Promise<ResolvedAssistConfig> {
