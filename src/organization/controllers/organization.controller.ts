@@ -1,6 +1,13 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { CreateOrganizationDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
+import {
+  CreateOrganizationDTO,
+  ListOrgsQueryDTO,
+  ListOrgsResponseDTO,
+  Organization,
+  PermissionENUM,
+  UpdateOrganizationDTO,
+} from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -15,8 +22,8 @@ export class OrganizationController {
   constructor(private readonly service: OrganizationService) {}
 
   @Get()
-  list(@CurrentUser() user: RequestUser): Promise<Organization[]> {
-    return this.service.list(user);
+  list(@CurrentUser() user: RequestUser, @Query() query: ListOrgsQueryDTO): Promise<ListOrgsResponseDTO> {
+    return this.service.list(user, query);
   }
 
   @Post()

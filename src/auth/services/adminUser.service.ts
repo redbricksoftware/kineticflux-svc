@@ -1,11 +1,37 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateUserDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
+import {
+  AdminUserSummaryDTO,
+  CreateUserDTO,
+  ListUsersQueryDTO,
+  ListUsersResponseDTO,
+  Role,
+  RoleENUM,
+  RoleMembership,
+  UpdateUserDTO,
+  User,
+  UserSummaryDTO,
+} from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 const PASSWORD_BCRYPT_ROUNDS = 10;
+const DEFAULT_PAGE_SIZE = 20;
+const PLATFORM_ROLE_VALUES = [RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN] as const;
+
+function toAdminSummary(u: User, platformRole: RoleENUM | null): AdminUserSummaryDTO {
+  return {
+    userId: u.userId,
+    emailOrUserName: u.emailOrUserName,
+    name: u.name,
+    isAccountActive: u.isAccountActive,
+    preferredLanguage: u.preferredLanguage ?? undefined,
+    preferredTheme: u.preferredTheme ?? undefined,
+    createdAt: (u.standardFields?.createdDate ?? new Date(0)).toISOString(),
+    platformRole,
+  };
+}
 
 /**
  * Map a User entity to its safe summary projection. Drops `hashedPassword`,
@@ -37,9 +63,79 @@ export class AdminUserService {
     private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
-  async list(): Promise<UserSummaryDTO[]> {
-    const rows = await this.userReadRepo.find();
-    return rows.map(toUserSummary);
+  async list(query: ListUsersQueryDTO = {}): Promise<ListUsersResponseDTO> {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? DEFAULT_PAGE_SIZE;
+
+    const qb = this.userReadRepo.createQueryBuilder('u');
+
+    if (query.search) {
+      qb.andWhere('(LOWER(u.name) LIKE :q OR LOWER(u.emailOrUserName) LIKE :q)', {
+        q: `%${query.search.toLowerCase()}%`,
+      });
+    }
+
+    if (query.status === 'active') qb.andWhere('u.isAccountActive = true');
+    if (query.status === 'inactive') qb.andWhere('u.isAccountActive = false');
+
+    if (query.platformRole) {
+      // Subquery: userIds that have an active platform-level membership for the
+      // given role (or any platform role, when filter is NONE).
+      const subAlias = 'rm';
+      const platformSub = this.membershipReadRepo
+        .createQueryBuilder(subAlias)
+        .select(`${subAlias}.userId`)
+        .innerJoin(Role, 'r', `r.roleId = ${subAlias}.roleId`)
+        .where(`${subAlias}.organizationId IS NULL`)
+        .andWhere(`${subAlias}.isActive = true`);
+
+      if (query.platformRole === 'NONE') {
+        platformSub.andWhere('r.roleENUM IN (:...platformRoles)', { platformRoles: PLATFORM_ROLE_VALUES });
+        qb.andWhere(`u.userId NOT IN (${platformSub.getQuery()})`).setParameters(platformSub.getParameters());
+      } else {
+        platformSub.andWhere('r.roleENUM = :platformRole', { platformRole: query.platformRole });
+        qb.andWhere(`u.userId IN (${platformSub.getQuery()})`).setParameters(platformSub.getParameters());
+      }
+    }
+
+    qb.orderBy('u.standardFields.createdDate', 'DESC').addOrderBy('u.userId', 'ASC');
+    qb.skip((page - 1) * pageSize).take(pageSize);
+
+    const [rows, total] = await qb.getManyAndCount();
+    const platformRoles = await this.fetchPlatformRoles(rows.map((r) => r.userId));
+
+    return {
+      items: rows.map((u) => toAdminSummary(u, platformRoles.get(u.userId) ?? null)),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  /**
+   * Fetch active platform-level role grants for a set of users. SUPER_ADMIN
+   * wins over PLATFORM_ADMIN when a user holds both, since SUPER_ADMIN is the
+   * higher tier.
+   */
+  private async fetchPlatformRoles(userIds: string[]): Promise<Map<string, RoleENUM>> {
+    if (userIds.length === 0) return new Map();
+    const rows = await this.membershipReadRepo
+      .createQueryBuilder('rm')
+      .innerJoin(Role, 'r', 'r.roleId = rm.roleId')
+      .select('rm.userId', 'userId')
+      .addSelect('r.roleENUM', 'roleENUM')
+      .where('rm.userId IN (:...userIds)', { userIds })
+      .andWhere('rm.organizationId IS NULL')
+      .andWhere('rm.isActive = true')
+      .andWhere('r.roleENUM IN (:...platformRoles)', { platformRoles: PLATFORM_ROLE_VALUES })
+      .getRawMany<{ userId: string; roleENUM: RoleENUM }>();
+
+    const out = new Map<string, RoleENUM>();
+    for (const r of rows) {
+      const existing = out.get(r.userId);
+      if (!existing || r.roleENUM === RoleENUM.SUPER_ADMIN) out.set(r.userId, r.roleENUM);
+    }
+    return out;
   }
 
   async get(userId: string): Promise<UserSummaryDTO> {

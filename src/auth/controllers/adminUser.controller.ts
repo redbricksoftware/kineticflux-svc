@@ -1,6 +1,15 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { CreateUserDTO, GrantPlatformRoleDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
+import {
+  CreateUserDTO,
+  GrantPlatformRoleDTO,
+  ListUsersQueryDTO,
+  ListUsersResponseDTO,
+  PermissionENUM,
+  RoleMembership,
+  UpdateUserDTO,
+  UserSummaryDTO,
+} from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';
@@ -14,8 +23,8 @@ export class AdminUserController {
 
   @Get()
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
-  list(): Promise<UserSummaryDTO[]> {
-    return this.service.list();
+  list(@Query() query: ListUsersQueryDTO): Promise<ListUsersResponseDTO> {
+    return this.service.list(query);
   }
 
   @Get(':userId')

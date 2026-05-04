@@ -19,8 +19,57 @@ function matches(rowVal: unknown, expected: unknown): boolean {
   return rowVal === expected;
 }
 
-function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
-  const out: any = { rows };
+type QbResult<T> = { rows: T[]; total: number; raw?: unknown[] };
+
+interface RecordingQb<T> {
+  whereClauses: Array<{ sql: string; params?: Record<string, unknown> }>;
+  result: QbResult<T>;
+  andWhere: jest.Mock;
+  where: jest.Mock;
+  orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
+  skip: jest.Mock;
+  take: jest.Mock;
+  select: jest.Mock;
+  addSelect: jest.Mock;
+  innerJoin: jest.Mock;
+  leftJoin: jest.Mock;
+  groupBy: jest.Mock;
+  setParameters: jest.Mock;
+  getQuery: jest.Mock;
+  getParameters: jest.Mock;
+  getManyAndCount: jest.Mock;
+  getRawMany: jest.Mock;
+}
+
+function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
+  const self: any = { whereClauses: [], result };
+  const recordWhere = (sql: string, params?: Record<string, unknown>) => {
+    self.whereClauses.push({ sql, params });
+    return self;
+  };
+  self.where = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.andWhere = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.orderBy = jest.fn(() => self);
+  self.addOrderBy = jest.fn(() => self);
+  self.skip = jest.fn(() => self);
+  self.take = jest.fn(() => self);
+  self.select = jest.fn(() => self);
+  self.addSelect = jest.fn(() => self);
+  self.innerJoin = jest.fn(() => self);
+  self.leftJoin = jest.fn(() => self);
+  self.groupBy = jest.fn(() => self);
+  self.setParameters = jest.fn(() => self);
+  self.getQuery = jest.fn(() => '(SUBQUERY)');
+  self.getParameters = jest.fn(() => ({}));
+  self.getManyAndCount = jest.fn(async () => [self.result.rows, self.result.total] as const);
+  self.getRawMany = jest.fn(async () => self.result.raw ?? []);
+  return self;
+}
+
+function repoStub<T>(rows: T[], qbResults: Array<QbResult<T>> = []): Repository<T> & { rows: T[]; qbCalls: Array<RecordingQb<T>> } {
+  const qbCalls: Array<RecordingQb<T>> = [];
+  const out: any = { rows, qbCalls };
   out.find = jest.fn(async () => rows);
   out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
   out.save = jest.fn(async (entity: any) => {
@@ -32,6 +81,12 @@ function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
     const r: any = rows.find((row: any) => Object.entries(where).every(([k, v]) => row[k] === v));
     if (r) Object.assign(r, patch);
     return { affected: r ? 1 : 0 };
+  });
+  out.createQueryBuilder = jest.fn(() => {
+    const next = qbResults.shift() ?? { rows, total: rows.length };
+    const qb = makeQb<T>(next);
+    qbCalls.push(qb);
+    return qb;
   });
   return out;
 }
@@ -51,15 +106,97 @@ describe('AdminUserService', () => {
     { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
   ];
 
-  function build(users: User[] = [], memberships: RoleMembership[] = []) {
+  function build(
+    users: User[] = [],
+    memberships: RoleMembership[] = [],
+    userQbResults: Array<QbResult<User>> = [],
+    membershipQbResults: Array<QbResult<RoleMembership>> = [],
+  ) {
     const userRepo = repoStub<User>([]);
-    const userReadRepo = repoStub<User>(users);
+    const userReadRepo = repoStub<User>(users, userQbResults);
     const roleReadRepo = repoStub<Role>(adminRoles);
     const membershipRepo = repoStub<RoleMembership>([]);
-    const membershipReadRepo = repoStub<RoleMembership>(memberships);
+    const membershipReadRepo = repoStub<RoleMembership>(memberships, membershipQbResults);
     const sut = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo);
     return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo };
   }
+
+  it('list returns paginated envelope with default page/pageSize', async () => {
+    const u: User = {
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      name: 'A',
+      isAccountActive: true,
+      standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as any,
+    } as User;
+    const { sut } = build([u], [], [{ rows: [u], total: 1 }], [{ rows: [], total: 0, raw: [] }]);
+
+    const out = await sut.list({});
+
+    expect(out.page).toBe(1);
+    expect(out.pageSize).toBe(20);
+    expect(out.total).toBe(1);
+    expect(out.items[0]).toMatchObject({
+      userId: 'u1',
+      emailOrUserName: 'a@b',
+      isAccountActive: true,
+      platformRole: null,
+      createdAt: '2026-01-02T03:04:05.000Z',
+    });
+  });
+
+  it('list applies search + status filters and pagination math', async () => {
+    const { sut, userReadRepo } = build([], [], [{ rows: [], total: 0 }], [{ rows: [], total: 0, raw: [] }]);
+
+    await sut.list({ search: 'AlIcE', status: 'inactive', page: 3, pageSize: 7 });
+
+    const qb = userReadRepo.qbCalls[0];
+    expect(qb.whereClauses.some((w) => w.params && (w.params as Record<string, unknown>).q === '%alice%')).toBe(true);
+    expect(qb.whereClauses.some((w) => w.sql === 'u.isAccountActive = false')).toBe(true);
+    expect(qb.skip).toHaveBeenCalledWith(14); // (3 - 1) * 7
+    expect(qb.take).toHaveBeenCalledWith(7);
+  });
+
+  it('list filters by platformRole=PLATFORM_ADMIN with an IN subquery', async () => {
+    const { sut, userReadRepo } = build([], [], [{ rows: [], total: 0 }], [{ rows: [], total: 0, raw: [] }]);
+    await sut.list({ platformRole: 'PLATFORM_ADMIN' });
+    const qb = userReadRepo.qbCalls[0];
+    expect(qb.whereClauses.some((w) => w.sql.startsWith('u.userId IN'))).toBe(true);
+  });
+
+  it('list filters by platformRole=NONE with a NOT IN subquery', async () => {
+    const { sut, userReadRepo } = build([], [], [{ rows: [], total: 0 }], [{ rows: [], total: 0, raw: [] }]);
+    await sut.list({ platformRole: 'NONE' });
+    const qb = userReadRepo.qbCalls[0];
+    expect(qb.whereClauses.some((w) => w.sql.startsWith('u.userId NOT IN'))).toBe(true);
+  });
+
+  it('list hydrates platformRole, preferring SUPER_ADMIN over PLATFORM_ADMIN', async () => {
+    const u1: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true, standardFields: { createdDate: new Date(0) } as any } as User;
+    const u2: User = { userId: 'u2', emailOrUserName: 'b@b', name: 'B', isAccountActive: true, standardFields: { createdDate: new Date(0) } as any } as User;
+    const { sut } = build(
+      [u1, u2],
+      [],
+      [{ rows: [u1, u2], total: 2 }],
+      [
+        {
+          rows: [],
+          total: 0,
+          raw: [
+            { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN },
+            { userId: 'u1', roleENUM: RoleENUM.SUPER_ADMIN }, // both — SUPER_ADMIN wins
+            { userId: 'u2', roleENUM: RoleENUM.PLATFORM_ADMIN },
+          ],
+        },
+      ],
+    );
+
+    const out = await sut.list({});
+    const u1out = out.items.find((i) => i.userId === 'u1');
+    const u2out = out.items.find((i) => i.userId === 'u2');
+    expect(u1out?.platformRole).toBe(RoleENUM.SUPER_ADMIN);
+    expect(u2out?.platformRole).toBe(RoleENUM.PLATFORM_ADMIN);
+  });
 
   it('create hashes password, sets userVerified=true, saves, returns user', async () => {
     const { sut, userRepo, userReadRepo } = build();

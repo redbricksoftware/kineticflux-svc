@@ -1,10 +1,31 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateOrganizationDTO, Organization, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
-import { In, Repository } from 'typeorm';
+import {
+  CreateOrganizationDTO,
+  ListOrgsQueryDTO,
+  ListOrgsResponseDTO,
+  Organization,
+  OrganizationSummaryDTO,
+  PermissionENUM,
+  RoleMembership,
+  UpdateOrganizationDTO,
+} from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
+const DEFAULT_ORG_PAGE_SIZE = 20;
+
+function toOrgSummary(o: Organization, memberCount: number): OrganizationSummaryDTO {
+  return {
+    organizationId: o.organizationId,
+    name: o.name,
+    slug: o.slug,
+    isActive: o.isActive,
+    memberCount,
+    createdAt: (o.standardFields?.createdDate ?? new Date(0)).toISOString(),
+  };
+}
 
 function deriveSlug(name: string): string {
   return name
@@ -26,16 +47,64 @@ export class OrganizationService {
     private readonly membershipReadRepo: Repository<RoleMembership>,
   ) {}
 
-  async list(user: RequestUser): Promise<Organization[]> {
-    const isPlatform = (user.userPermissions ?? []).some((e) => e.organizationId === null && e.permissions.some((p) => PLATFORM_VIEW_PERMS.has(p)));
-    if (isPlatform) return this.orgReadRepo.find();
+  async list(user: RequestUser, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? DEFAULT_ORG_PAGE_SIZE;
 
-    const memberships = await this.membershipReadRepo.find({
-      where: { userId: user.sub, isActive: true },
-    });
-    const orgIds = Array.from(new Set(memberships.map((m) => m.organizationId).filter((id): id is string => typeof id === 'string')));
-    if (orgIds.length === 0) return [];
-    return this.orgReadRepo.find({ where: { organizationId: In(orgIds) } });
+    const isPlatform = (user.userPermissions ?? []).some((e) => e.organizationId === null && e.permissions.some((p) => PLATFORM_VIEW_PERMS.has(p)));
+
+    let visibleOrgIds: string[] | null = null; // null = unrestricted (platform admin)
+    if (!isPlatform) {
+      const memberships = await this.membershipReadRepo.find({
+        where: { userId: user.sub, isActive: true },
+      });
+      visibleOrgIds = Array.from(new Set(memberships.map((m) => m.organizationId).filter((id): id is string => typeof id === 'string')));
+      if (visibleOrgIds.length === 0) {
+        return { items: [], total: 0, page, pageSize };
+      }
+    }
+
+    const qb = this.orgReadRepo.createQueryBuilder('o');
+
+    if (visibleOrgIds !== null) {
+      qb.andWhere('o.organizationId IN (:...visibleOrgIds)', { visibleOrgIds });
+    }
+
+    if (query.search) {
+      qb.andWhere('(LOWER(o.name) LIKE :q OR LOWER(o.slug) LIKE :q)', { q: `%${query.search.toLowerCase()}%` });
+    }
+
+    if (query.isActive === 'true') qb.andWhere('o.isActive = true');
+    if (query.isActive === 'false') qb.andWhere('o.isActive = false');
+
+    qb.orderBy('o.name', 'ASC').addOrderBy('o.organizationId', 'ASC');
+    qb.skip((page - 1) * pageSize).take(pageSize);
+
+    const [rows, total] = await qb.getManyAndCount();
+    const counts = await this.fetchMemberCounts(rows.map((r) => r.organizationId));
+
+    return {
+      items: rows.map((o) => toOrgSummary(o, counts.get(o.organizationId) ?? 0)),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  /** Active membership count per org, for the supplied org IDs. */
+  private async fetchMemberCounts(orgIds: string[]): Promise<Map<string, number>> {
+    if (orgIds.length === 0) return new Map();
+    const rows = await this.membershipReadRepo
+      .createQueryBuilder('rm')
+      .select('rm.organizationId', 'organizationId')
+      .addSelect('COUNT(DISTINCT rm.userId)', 'memberCount')
+      .where('rm.organizationId IN (:...orgIds)', { orgIds })
+      .andWhere('rm.isActive = true')
+      .groupBy('rm.organizationId')
+      .getRawMany<{ organizationId: string; memberCount: string }>();
+    const out = new Map<string, number>();
+    for (const r of rows) out.set(r.organizationId, Number(r.memberCount));
+    return out;
   }
 
   async get(organizationId: string): Promise<Organization> {

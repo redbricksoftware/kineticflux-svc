@@ -13,8 +13,69 @@ function matchWhere(row: any, where: any): boolean {
   });
 }
 
-function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
-  const out: any = { rows };
+type QbResult<T> = { rows: T[]; total: number; raw?: unknown[] };
+
+interface RecordingQb<T> {
+  whereClauses: Array<{ sql: string; params?: Record<string, unknown> }>;
+  skipValue?: number;
+  takeValue?: number;
+  result: QbResult<T>;
+  // chainable methods
+  andWhere: jest.Mock;
+  where: jest.Mock;
+  orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
+  skip: jest.Mock;
+  take: jest.Mock;
+  select: jest.Mock;
+  addSelect: jest.Mock;
+  innerJoin: jest.Mock;
+  leftJoin: jest.Mock;
+  groupBy: jest.Mock;
+  setParameters: jest.Mock;
+  getQuery: jest.Mock;
+  getParameters: jest.Mock;
+  getManyAndCount: jest.Mock;
+  getRawMany: jest.Mock;
+}
+
+function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
+  const self: any = {
+    whereClauses: [],
+    result,
+  };
+  const recordWhere = (sql: string, params?: Record<string, unknown>) => {
+    self.whereClauses.push({ sql, params });
+    return self;
+  };
+  self.where = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.andWhere = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.orderBy = jest.fn(() => self);
+  self.addOrderBy = jest.fn(() => self);
+  self.skip = jest.fn((n: number) => {
+    self.skipValue = n;
+    return self;
+  });
+  self.take = jest.fn((n: number) => {
+    self.takeValue = n;
+    return self;
+  });
+  self.select = jest.fn(() => self);
+  self.addSelect = jest.fn(() => self);
+  self.innerJoin = jest.fn(() => self);
+  self.leftJoin = jest.fn(() => self);
+  self.groupBy = jest.fn(() => self);
+  self.setParameters = jest.fn(() => self);
+  self.getQuery = jest.fn(() => '(SUBQUERY)');
+  self.getParameters = jest.fn(() => ({}));
+  self.getManyAndCount = jest.fn(async () => [self.result.rows, self.result.total] as const);
+  self.getRawMany = jest.fn(async () => self.result.raw ?? []);
+  return self;
+}
+
+function repoStub<T>(rows: T[], qbResults: Array<QbResult<T>> = []): Repository<T> & { rows: T[]; qbCalls: Array<RecordingQb<T>> } {
+  const qbCalls: Array<RecordingQb<T>> = [];
+  const out: any = { rows, qbCalls };
   out.find = jest.fn(async (opts?: any) => {
     if (!opts?.where) return rows;
     return rows.filter((r: any) => matchWhere(r, opts.where));
@@ -27,6 +88,12 @@ function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
   out.create = jest.fn((d: any) => ({ ...d }));
   out.update = jest.fn(async () => ({ affected: 1 }));
   out.softDelete = jest.fn(async () => ({ affected: 1 }));
+  out.createQueryBuilder = jest.fn((_alias?: string) => {
+    const next = qbResults.shift() ?? { rows, total: rows.length };
+    const qb = makeQb<T>(next);
+    qbCalls.push(qb);
+    return qb;
+  });
   return out;
 }
 
@@ -46,28 +113,44 @@ describe('OrganizationService', () => {
     } as Organization,
   ];
 
-  function build(orgsArg = orgs, memberships: RoleMembership[] = []) {
+  function build(orgsArg = orgs, memberships: RoleMembership[] = [], orgQbResults: Array<QbResult<Organization>> = [], memberQbResults: Array<QbResult<RoleMembership>> = []) {
     const orgRepo = repoStub<Organization>([]);
-    const orgReadRepo = repoStub<Organization>(orgsArg);
-    const membershipReadRepo = repoStub<RoleMembership>(memberships);
+    const orgReadRepo = repoStub<Organization>(orgsArg, orgQbResults);
+    const membershipReadRepo = repoStub<RoleMembership>(memberships, memberQbResults);
     const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo);
-    return { sut, orgRepo, orgReadRepo };
+    return { sut, orgRepo, orgReadRepo, membershipReadRepo };
   }
 
   it('list returns ALL orgs when user has PLATFORM_ADMIN platform-level perm', async () => {
-    const { sut } = build();
+    const { sut, orgReadRepo } = build(
+      orgs,
+      [],
+      [{ rows: orgs, total: 2 }],
+      [{ rows: [], total: 0, raw: [] }],
+    );
     const out = await sut.list({
       sub: 'u1',
       username: 'a@b',
       tokenVersion: 0,
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
     });
-    expect(out.map((o) => o.organizationId)).toEqual(['org-A', 'org-B']);
+    expect(out.items.map((o) => o.organizationId)).toEqual(['org-A', 'org-B']);
+    expect(out.total).toBe(2);
+    expect(out.page).toBe(1);
+    expect(out.pageSize).toBe(20);
+    // Platform admin path doesn't restrict by visibleOrgIds — only the search/isActive filters can apply.
+    const orgListQb = orgReadRepo.qbCalls[0];
+    expect(orgListQb.whereClauses.some((w) => w.sql.includes('visibleOrgIds'))).toBe(false);
   });
 
   it('list returns ONLY orgs the user has active membership in', async () => {
-    const memberships: RoleMembership[] = [{ userId: 'u1', organizationId: 'org-B', isActive: true }];
-    const { sut } = build(orgs, memberships);
+    const memberships: RoleMembership[] = [{ userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership];
+    const { sut, orgReadRepo } = build(
+      orgs,
+      memberships,
+      [{ rows: [orgs[1]], total: 1 }],
+      [{ rows: [], total: 0, raw: [] }],
+    );
     const out = await sut.list({
       sub: 'u1',
       username: 'a@b',
@@ -79,7 +162,66 @@ describe('OrganizationService', () => {
         },
       ],
     });
-    expect(out.map((o) => o.organizationId)).toEqual(['org-B']);
+    expect(out.items.map((o) => o.organizationId)).toEqual(['org-B']);
+    const orgListQb = orgReadRepo.qbCalls[0];
+    expect(orgListQb.whereClauses.find((w) => w.sql.includes('visibleOrgIds'))?.params).toEqual({ visibleOrgIds: ['org-B'] });
+  });
+
+  it('list short-circuits to empty envelope when non-platform user has no memberships', async () => {
+    const { sut, orgReadRepo } = build([], []);
+    const out = await sut.list({
+      sub: 'u-noaccess',
+      username: 'x@y',
+      tokenVersion: 0,
+      userPermissions: [],
+    });
+    expect(out).toEqual({ items: [], total: 0, page: 1, pageSize: 20 });
+    expect(orgReadRepo.qbCalls).toHaveLength(0);
+  });
+
+  it('list applies search + isActive filters and pagination math', async () => {
+    const { sut, orgReadRepo } = build(
+      orgs,
+      [],
+      [{ rows: [orgs[0]], total: 1 }],
+      [{ rows: [], total: 0, raw: [] }],
+    );
+    const out = await sut.list(
+      {
+        sub: 'p',
+        username: 'p@p',
+        tokenVersion: 0,
+        userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+      },
+      { search: 'AcMe', isActive: 'true', page: 2, pageSize: 5 },
+    );
+    expect(out.page).toBe(2);
+    expect(out.pageSize).toBe(5);
+
+    const qb = orgReadRepo.qbCalls[0];
+    expect(qb.whereClauses.some((w) => w.params && (w.params as Record<string, unknown>).q === '%acme%')).toBe(true);
+    expect(qb.whereClauses.some((w) => w.sql === 'o.isActive = true')).toBe(true);
+    expect(qb.skip).toHaveBeenCalledWith(5);
+    expect(qb.take).toHaveBeenCalledWith(5);
+  });
+
+  it('list hydrates memberCount from active memberships', async () => {
+    const { sut } = build(
+      orgs,
+      [],
+      [{ rows: orgs, total: 2 }],
+      [{ rows: [], total: 0, raw: [{ organizationId: 'org-A', memberCount: '3' }] }],
+    );
+    const out = await sut.list({
+      sub: 'p',
+      username: 'p@p',
+      tokenVersion: 0,
+      userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+    });
+    const a = out.items.find((i) => i.organizationId === 'org-A');
+    const b = out.items.find((i) => i.organizationId === 'org-B');
+    expect(a?.memberCount).toBe(3);
+    expect(b?.memberCount).toBe(0);
   });
 
   it('get throws 404 when missing', async () => {
