@@ -1,0 +1,21 @@
+import { z } from 'zod';
+import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolDefinition } from '../types';
+
+const Input = z.object({}).strict();
+const Output = z.object({ categories: z.array(z.string()) });
+
+export const listCategoriesTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
+  name: AssistToolNameENUM.LIST_CATEGORIES,
+  description: 'List all distinct component categories available in the catalog. Use this to navigate the catalog before search_components.',
+  inputSchema: Input,
+  outputSchema: Output,
+  mcpReadOnly: true,
+  surface: 'flow',
+  handler: async (_args, ctx) => {
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ category?: string }> }).listManifests();
+    const set = new Set<string>();
+    for (const m of manifests) if (m.category) set.add(m.category);
+    return { categories: Array.from(set).sort() };
+  },
+};
