@@ -140,7 +140,7 @@ export class RunsEnqueueService {
         actorUserId: input.actorUserId ?? null,
         parentFlowRunId: null,
         status: RunStatusENUM.QUEUED,
-        triggeredBy: RunTriggerENUM.MANUAL,
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
         priorityTier: tier,
         inputs: {},
         flowSnapshot: flow.data,
