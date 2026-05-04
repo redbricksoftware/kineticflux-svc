@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
-import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistPlatformConfigViewDTO, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistOrgConfigViewDTO, AssistPlatformConfig, AssistPlatformConfigViewDTO, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
@@ -96,6 +96,19 @@ export class AssistConfigService {
       modelId: cfg.modelId,
       hasApiKey: Boolean(cfg.apiKeyVaultPath),
       updatedAt: cfg.standardFields?.updatedAt instanceof Date ? cfg.standardFields.updatedAt.toISOString() : (cfg.standardFields?.updatedAt as string | null) ?? null,
+    };
+  }
+
+  async getOrgConfigView(organizationId: string): Promise<AssistOrgConfigViewDTO> {
+    const org = await this.organizationRepoRead.findOne({ where: { organizationId } });
+    if (!org) throw new NotFoundException(`Organization ${organizationId} not found`);
+    const cfg = await this.orgRepoRead.findOne({ where: { organizationId } });
+    return {
+      mode: org.assistMode,
+      provider: cfg?.provider ?? null,
+      modelId: cfg?.modelId ?? null,
+      hasApiKey: Boolean(cfg?.apiKeySecretRefId),
+      updatedAt: cfg?.standardFields?.updatedAt instanceof Date ? cfg.standardFields.updatedAt.toISOString() : (cfg?.standardFields?.updatedAt as string | null) ?? null,
     };
   }
 

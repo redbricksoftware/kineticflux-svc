@@ -1,0 +1,46 @@
+import { AssistModeENUM, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistOrgConfigController } from './assist-org-config.controller';
+
+describe('AssistOrgConfigController', () => {
+  let svc: { getOrgConfigView: jest.Mock; updateOrgConfig: jest.Mock };
+  let ctrl: AssistOrgConfigController;
+
+  beforeEach(() => {
+    svc = { getOrgConfigView: jest.fn(), updateOrgConfig: jest.fn() };
+    ctrl = new AssistOrgConfigController(svc as never);
+  });
+
+  it('GET returns view DTO without API key fields', async () => {
+    svc.getOrgConfigView.mockResolvedValue({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: null });
+    const result = await ctrl.get('org-1');
+    expect(result).toEqual({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: null });
+    expect(JSON.stringify(result)).not.toContain('apiKey');
+  });
+
+  it('PATCH forwards orgId, user.sub, flattened org-scoped permissions, and body to service', async () => {
+    svc.updateOrgConfig.mockResolvedValue(undefined);
+    svc.getOrgConfigView.mockResolvedValue({ mode: AssistModeENUM.DISABLED, provider: null, modelId: null, hasApiKey: false, updatedAt: null });
+    const user = {
+      sub: 'user-1',
+      userPermissions: [
+        { organizationId: 'org-1', permissions: [PermissionENUM.ASSIST_ORG_CONFIGURE] },
+        { organizationId: 'org-2', permissions: [PermissionENUM.ASSIST_ORG_CONFIGURE] }, // wrong org, must be excluded
+      ],
+    };
+    await ctrl.patch('org-1', user as never, { mode: AssistModeENUM.DISABLED });
+    expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'user-1', [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
+  });
+
+  it('PATCH includes platform-level permissions (org-id null) so platform admin gets upward transitions', async () => {
+    svc.updateOrgConfig.mockResolvedValue(undefined);
+    svc.getOrgConfigView.mockResolvedValue({ mode: AssistModeENUM.PLATFORM_KEY, provider: null, modelId: null, hasApiKey: false, updatedAt: null });
+    const user = {
+      sub: 'platform-admin',
+      userPermissions: [
+        { organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] },
+      ],
+    };
+    await ctrl.patch('org-1', user as never, { mode: AssistModeENUM.PLATFORM_KEY });
+    expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'platform-admin', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { mode: AssistModeENUM.PLATFORM_KEY });
+  });
+});
