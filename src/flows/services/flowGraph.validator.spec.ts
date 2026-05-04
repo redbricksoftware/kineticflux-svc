@@ -476,7 +476,10 @@ describe('FlowGraphValidator — per-component config validation', () => {
     g.nodes = [dataMapperNode('n1', validConfig)];
 
     const errs = await v.validate(g, ORG, buildEntityManager([]));
-    expect(errs.filter((e) => e.code === 'INVALID_COMPONENT_CONFIG')).toEqual([]);
+    // Full-equality (not filtered) — guarantees no sibling helper (e.g.
+    // validateInputValues' UNKNOWN_INPUT for the `config` key) emits a
+    // spurious error for valid Data Mapper graphs.
+    expect(errs).toEqual([]);
   });
 
   it('rejects a Data Mapper node with __proto__ in targetPath', async () => {
@@ -546,5 +549,16 @@ describe('FlowGraphValidator — per-component config validation', () => {
     expect(configErrs).toHaveLength(1);
     const err = configErrs[0]! as Extract<typeof configErrs[number], { code: 'INVALID_COMPONENT_CONFIG' }>;
     expect(err.field).toMatch(/mappings\.1\.targetPath|mappings\[1\].targetPath/);
+  });
+
+  it('does not flag the per-node `config` key as UNKNOWN_INPUT for any component', async () => {
+    // Regression: validateInputValues used to only exempt `componentId`,
+    // so any node with `config` (used by per-component config validation)
+    // got a spurious UNKNOWN_INPUT error.
+    const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [dataMapperNode('n1', validConfig)];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'config')).toEqual([]);
   });
 });

@@ -155,9 +155,12 @@ function validateInputValues(node: FlowGraph['nodes'][number], manifest: Compone
   const data = (node.data ?? {}) as Record<string, unknown>;
   const inputByName = new Map(manifest.inputs.map((i) => [i.name, i]));
 
-  // Unknown inputs (keys in data not in manifest, except componentId discriminator).
+  // Unknown inputs (keys in data not in manifest). Reserved per-node metadata
+  // keys are exempted: `componentId` is the manifest discriminator, `config`
+  // is the per-component config blob validated separately by
+  // validateComponentConfig().
   for (const key of Object.keys(data)) {
-    if (key === 'componentId') continue;
+    if (key === 'componentId' || key === 'config') continue;
     if (!inputByName.has(key)) {
       errors.push({ code: 'UNKNOWN_INPUT', nodeId: node.id, inputName: key });
     }
