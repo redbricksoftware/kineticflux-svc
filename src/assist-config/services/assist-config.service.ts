@@ -276,12 +276,14 @@ export class AssistConfigService {
     // Block requests to private/metadata IP ranges (SSRF protection)
     const hostname = parsed.hostname;
     const blockedPatterns = [
-      /^169\.254\./,                      // link-local (AWS metadata)
-      /^10\./,                            // RFC-1918
-      /^172\.(1[6-9]|2\d|3[01])\./,      // RFC-1918
-      /^192\.168\./,                      // RFC-1918
-      /^::1$/,                            // IPv6 loopback
-      /^0\./,                             // 0.0.0.0/8
+      /^169\.254\./,                       // link-local (AWS metadata)
+      /^10\./,                             // RFC-1918
+      /^172\.(1[6-9]|2\d|3[01])\./,       // RFC-1918
+      /^192\.168\./,                       // RFC-1918
+      /^0\./,                              // 0.0.0.0/8
+      /^\[?::1\]?$/,                       // IPv6 loopback (with or without brackets)
+      /^\[?fe[89ab][0-9a-f]:/i,           // IPv6 link-local fe80::/10
+      /^\[?f[cd][0-9a-f]{2}:/i,           // IPv6 ULA fc00::/7
     ];
     if (blockedPatterns.some((p) => p.test(hostname))) return { models: [] };
 

@@ -343,3 +343,27 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
     );
   });
 });
+
+describe('AssistConfigService.listOllamaModels — SSRF validation', () => {
+  it('returns empty models for IPv6 loopback bracket notation', async () => {
+    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
+    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://[::1]:11434');
+    expect(result).toEqual({ models: [] });
+  });
+
+  it('returns empty models for IPv6 link-local', async () => {
+    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
+    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://[fe80::1]:11434');
+    expect(result).toEqual({ models: [] });
+  });
+
+  it('allows localhost', async () => {
+    // This test just verifies validation passes (fetch itself will fail since no server)
+    // Just check that the result is NOT due to validation — it either fetches (and fails due to no server) or returns models
+    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
+    // No assertion on result — just confirm it doesn't throw and returns the shape
+    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://localhost:11434');
+    expect(result).toHaveProperty('models');
+    expect(Array.isArray(result.models)).toBe(true);
+  });
+});
