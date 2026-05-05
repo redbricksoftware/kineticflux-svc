@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AssistPlatformConfigViewDTO, PermissionENUM, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -50,5 +50,13 @@ export class AssistPlatformConfigController {
   @RequirePermissions(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)
   async listModels(): Promise<AssistModelEntry[]> {
     return this.models.list();
+  }
+
+  @ApiOperation({ summary: 'List models available from a local Ollama instance' })
+  @ApiResponse({ status: 200, description: 'Model names from Ollama /api/tags.' })
+  @Get('ollama-models')
+  @RequirePermissions(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)
+  async listOllamaModels(@Query('baseUrl') baseUrl = 'http://localhost:11434'): Promise<{ models: string[] }> {
+    return this.svc.listOllamaModels(baseUrl);
   }
 }

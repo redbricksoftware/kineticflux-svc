@@ -95,7 +95,7 @@ describe('AssistConfigService.resolveForOrg', () => {
 
   it('returns OK when PLATFORM_KEY and key set', async () => {
     const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'secret/data/platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key' });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null });
   });
 
   it('returns NOT_CONFIGURED when ORG_KEY but org row missing', async () => {
@@ -108,7 +108,7 @@ describe('AssistConfigService.resolveForOrg', () => {
       mode: AssistModeENUM.ORG_KEY, platform: null,
       org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
     });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key' });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null });
   });
 });
 
@@ -249,5 +249,87 @@ describe('AssistConfigService.updateOrgConfig', () => {
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
     expect(vault.write).toHaveBeenCalledWith('secret/data/assist/org/orig', 'sk-ant-2', expect.any(Object));
     expect(secretRepo.save).not.toHaveBeenCalled(); // SecretRef row already exists
+  });
+});
+
+describe('AssistConfigService.resolveForOrg — Ollama', () => {
+  const orgId = '00000000-0000-0000-0000-000000000001';
+
+  function buildOllama(mode: AssistModeENUM, path: 'platform' | 'org') {
+    const ollamaPlatform = path === 'platform'
+      ? { apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }
+      : null;
+    const ollamaOrg = path === 'org'
+      ? { apiKeySecretRefId: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }
+      : null;
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as never;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaPlatform) } as never;
+    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaOrg) } as never;
+    const vault = { read: jest.fn() } as never;
+    const svc = new AssistConfigService(
+      null as never, platformRepoRead,
+      null as never, orgConfigRepoRead,
+      orgRepoRead, null as never, vault,
+    );
+    (svc as never as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() } as never;
+    return { svc, vault };
+  }
+
+  it('PLATFORM_KEY + Ollama returns OK without reading vault', async () => {
+    const { svc, vault } = buildOllama(AssistModeENUM.PLATFORM_KEY, 'platform');
+    const result = await svc.resolveForOrg(orgId);
+    expect(result).toEqual({
+      status: 'OK',
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      apiKey: 'ollama',
+      baseUrl: 'http://localhost:11434',
+    });
+    expect(vault.read).not.toHaveBeenCalled();
+  });
+
+  it('PLATFORM_KEY + Ollama with null baseUrl defaults to http://localhost:11434', async () => {
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.PLATFORM_KEY }) } as never;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: null }) } as never;
+    const svc = new AssistConfigService(null as never, platformRepoRead, null as never, null as never, orgRepoRead, null as never, null as never);
+    const result = await svc.resolveForOrg(orgId);
+    expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
+  });
+
+  it('ORG_KEY + Ollama returns OK without reading vault', async () => {
+    const { svc, vault } = buildOllama(AssistModeENUM.ORG_KEY, 'org');
+    const result = await svc.resolveForOrg(orgId);
+    expect(result).toEqual({
+      status: 'OK',
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      apiKey: 'ollama',
+      baseUrl: 'http://localhost:11434',
+    });
+    expect(vault.read).not.toHaveBeenCalled();
+  });
+});
+
+describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () => {
+  const actorUserId = 'user-1';
+  const actorPerms = [PermissionENUM.ASSIST_PLATFORM_CONFIGURE];
+
+  it('saves Ollama config without writing to vault', async () => {
+    const platformRepo = {
+      findOne: jest.fn().mockResolvedValue(null),
+      save: jest.fn().mockImplementation(async (e: unknown) => e),
+    } as never;
+    const vault = { write: jest.fn() } as never;
+    const events = { emit: jest.fn() } as never;
+    const svc = new AssistConfigService(platformRepo, null as never, null as never, null as never, null as never, events, vault);
+    await svc.updatePlatformConfig(actorUserId, actorPerms, {
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      baseUrl: 'http://localhost:11434',
+    });
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(platformRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }),
+    );
   });
 });

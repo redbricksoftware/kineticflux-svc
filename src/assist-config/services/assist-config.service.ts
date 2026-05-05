@@ -10,7 +10,7 @@ import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
 export type ResolvedAssistConfig =
   | { status: 'DISABLED' }
   | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' }
-  | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string };
+  | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null };
 
 const MODE_RANK: Record<AssistModeENUM, number> = {
   [AssistModeENUM.DISABLED]: 0,
@@ -53,7 +53,7 @@ export class AssistConfigService {
     const existing = await this.platformRepo.findOne({ where: {} });
     let vaultPath = existing?.apiKeyVaultPath ?? null;
 
-    if (body.apiKey) {
+    if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
       const path = vaultPath ?? `secret/data/assist/platform/${randomUUID()}`;
       await this.vault.write(path, body.apiKey, {
         organizationId: null,
@@ -69,6 +69,7 @@ export class AssistConfigService {
       provider: body.provider ?? existing?.provider ?? AssistProviderENUM.ANTHROPIC,
       modelId: body.modelId ?? existing?.modelId ?? '',
       apiKeyVaultPath: vaultPath,
+      baseUrl: body.baseUrl !== undefined ? body.baseUrl : (existing?.baseUrl ?? null),
       updatedByUserId: actorUserId,
     };
     if (!existing) next.assistPlatformConfigId = randomUUID();
@@ -90,12 +91,13 @@ export class AssistConfigService {
 
   async getPlatformConfigView(): Promise<AssistPlatformConfigViewDTO> {
     const cfg = await this.platformRepoRead.findOne({ where: {} });
-    if (!cfg) return { provider: null, modelId: null, hasApiKey: false, updatedAt: null };
+    if (!cfg) return { provider: null, modelId: null, hasApiKey: false, updatedAt: null, baseUrl: null };
     return {
       provider: cfg.provider,
       modelId: cfg.modelId,
       hasApiKey: Boolean(cfg.apiKeyVaultPath),
       updatedAt: cfg.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
+      baseUrl: cfg.baseUrl ?? null,
     };
   }
 
@@ -109,6 +111,7 @@ export class AssistConfigService {
       modelId: cfg?.modelId ?? null,
       hasApiKey: Boolean(cfg?.apiKeySecretRefId),
       updatedAt: cfg?.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
+      baseUrl: cfg?.baseUrl ?? null,
     };
   }
 
@@ -119,19 +122,30 @@ export class AssistConfigService {
 
     if (org.assistMode === AssistModeENUM.PLATFORM_KEY) {
       const cfg = await this.platformRepoRead.findOne({ where: {} });
-      if (!cfg || !cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+      if (!cfg) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+
+      if (cfg.provider === AssistProviderENUM.OLLAMA) {
+        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl: cfg.baseUrl ?? 'http://localhost:11434' };
+      }
+
+      if (!cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
       const apiKey = await this.vault.read(cfg.apiKeyVaultPath, {
         organizationId,
         actorType: SecretAccessActorTypeENUM.SYSTEM,
         actorId: 'assist-config-resolver',
         source: SecretAccessSourceENUM.SVC,
       });
-      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey };
+      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null };
     }
 
     // ORG_KEY
     const cfg = await this.orgRepoRead.findOne({ where: { organizationId } });
-    if (!cfg || !cfg.apiKeySecretRefId) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
+    if (!cfg || !cfg.apiKeySecretRefId) {
+      if (cfg?.provider === AssistProviderENUM.OLLAMA) {
+        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl: cfg.baseUrl ?? 'http://localhost:11434' };
+      }
+      return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
+    }
     const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId } });
     if (!ref) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
     const apiKey = await this.vault.read(ref.vaultPath, {
@@ -141,7 +155,7 @@ export class AssistConfigService {
       actorId: 'assist-config-resolver',
       source: SecretAccessSourceENUM.SVC,
     });
-    return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey };
+    return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null };
   }
 
   async updateOrgConfig(
@@ -179,7 +193,7 @@ export class AssistConfigService {
         ? await this.secretRefRepo.findOne({ where: { secretRefId: existing.apiKeySecretRefId } })
         : null;
 
-      if (body.apiKey) {
+      if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
         if (!secretRef) {
           const vaultPath = `secret/data/assist/org/${organizationId}/${randomUUID()}`;
           await this.vault.write(vaultPath, body.apiKey, {
@@ -215,6 +229,7 @@ export class AssistConfigService {
           provider: body.provider,
           modelId: body.modelId,
           apiKeySecretRefId: secretRef?.secretRefId ?? null,
+          baseUrl: body.baseUrl !== undefined ? body.baseUrl : null,
           updatedByUserId: actorUserId,
         } as AssistOrgConfig);
       } else if (existing) {
@@ -223,6 +238,7 @@ export class AssistConfigService {
           provider: body.provider ?? existing.provider,
           modelId: body.modelId ?? existing.modelId,
           apiKeySecretRefId: secretRef?.secretRefId ?? existing.apiKeySecretRefId,
+          baseUrl: body.baseUrl !== undefined ? body.baseUrl : (existing?.baseUrl ?? null),
           updatedByUserId: actorUserId,
         } as AssistOrgConfig);
       }
@@ -246,5 +262,20 @@ export class AssistConfigService {
     }
 
     return { org, orgConfig };
+  }
+
+  async listOllamaModels(baseUrl: string): Promise<{ models: string[] }> {
+    try {
+      const url = new URL('/api/tags', baseUrl).toString();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeoutId);
+      if (!res.ok) return { models: [] };
+      const data = (await res.json()) as { models?: Array<{ name: string }> };
+      return { models: (data.models ?? []).map((m) => m.name) };
+    } catch {
+      return { models: [] };
+    }
   }
 }

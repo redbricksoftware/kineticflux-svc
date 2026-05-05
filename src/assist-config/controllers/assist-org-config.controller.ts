@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AssistOrgConfigViewDTO, PermissionENUM, UpdateAssistOrgConfigDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -41,5 +41,13 @@ export class AssistOrgConfigController {
       .flatMap((e) => e.permissions);
     await this.svc.updateOrgConfig(orgId, user.sub, actorPerms, body);
     return this.svc.getOrgConfigView(orgId);
+  }
+
+  @ApiOperation({ summary: 'List models available from a local Ollama instance (org-scoped)' })
+  @ApiResponse({ status: 200, description: 'Model names from Ollama /api/tags.' })
+  @Get('ollama-models')
+  @RequirePermissions(PermissionENUM.ASSIST_ORG_CONFIGURE)
+  async listOllamaModels(@Query('baseUrl') baseUrl = 'http://localhost:11434'): Promise<{ models: string[] }> {
+    return this.svc.listOllamaModels(baseUrl);
   }
 }
