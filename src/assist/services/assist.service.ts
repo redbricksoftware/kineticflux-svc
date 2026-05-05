@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { AssistConversationDTO, AssistFormDescriptor, AssistFormSubmissionValues, AssistMessageBlock, AssistMessageDTO, AssistMessageRoleENUM, AssistStreamEvent, AssistToolNameENUM, FlowGraph, StartAssistMessageDTO } from '@kineticflux/shared-dto';
+import { AssistConversationDTO, AssistFormDescriptor, AssistFormSubmissionValues, AssistMessageBlock, AssistMessageDTO, AssistMessageRoleENUM, AssistProviderENUM, AssistStreamEvent, AssistToolNameENUM, FlowGraph, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { AssistConversation } from '../entities/assist-conversation.entity';
 import { AssistMessage } from '../entities/assist-message.entity';
@@ -234,7 +234,7 @@ export class AssistService {
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId);
     this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyLen=${resolved.apiKey.length}`);
-    const anthropic = this.buildClient(resolved.apiKey);
+    const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
@@ -246,10 +246,14 @@ export class AssistService {
     let pendingMessages = this.toAnthropicMessages(allMsgs);
     for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
       this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
+      const systemContent =
+        resolved.provider === AssistProviderENUM.OLLAMA
+          ? ([{ type: 'text', text: systemPrompt }] as never)
+          : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
       const stream = anthropic.messages.stream({
         model: resolved.modelId,
         max_tokens: 4096,
-        system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never,
+        system: systemContent,
         tools: this.buildAnthropicToolsManifest('flow') as never,
         messages: pendingMessages as never,
       });
@@ -740,11 +744,11 @@ export class AssistService {
     return out;
   }
 
-  private buildClient(apiKey: string): Anthropic {
-    return new Anthropic({ apiKey });
+  private buildClient(apiKey: string, baseUrl?: string): Anthropic {
+    return new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 
-  private async resolveOrThrow(orgId: string): Promise<{ provider: string; modelId: string; apiKey: string }> {
+  private async resolveOrThrow(orgId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null }> {
     const r = await this.assistConfig.resolveForOrg(orgId);
     if (r.status === 'DISABLED') {
       this.logger.warn(`resolveOrThrow: org=${orgId} DISABLED`);
@@ -755,7 +759,7 @@ export class AssistService {
       this.logger.warn(`resolveOrThrow: org=${orgId} NOT_CONFIGURED reason=${r.reason}`);
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
-    return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey };
+    return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null };
   }
 
   /** Test seam — inject a fake AssistConfigService. NEVER call from production paths. */

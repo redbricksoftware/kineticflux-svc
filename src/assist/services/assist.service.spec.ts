@@ -101,6 +101,7 @@ const defaultOkResolver = fakeResolver({
   provider: AssistProviderENUM.ANTHROPIC,
   modelId: 'claude-opus-4-7',
   apiKey: 'sk-ant-test',
+  baseUrl: null,
 });
 
 // ─── Functional stubs for the deps greet/load/reset actually exercise ─────────
@@ -828,8 +829,9 @@ describe('AssistService — config resolver gates', () => {
   });
 
   it('uses the resolved modelId on the Anthropic stream call', async () => {
+
     service.setAssistConfigForTest(
-      fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test' }),
+      fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null }),
     );
     const streamSpy = jest.fn(() =>
       asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]),
@@ -839,5 +841,31 @@ describe('AssistService — config resolver gates', () => {
     const sink = { emit: jest.fn(), close: jest.fn() } as never;
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' } as never, sink);
     expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
+  });
+});
+
+describe('AssistService.buildClient', () => {
+  it('uses custom baseURL when provided', () => {
+    const svc = new (AssistService as never)(...Array(15).fill(null));
+    const client = (svc as never as { buildClient: (key: string, url?: string) => { apiKey: string; baseURL?: string } }).buildClient('ollama', 'http://localhost:11434');
+    expect((client as unknown as { baseURL: string }).baseURL).toContain('localhost:11434');
+  });
+});
+
+describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
+  it('propagates baseUrl from resolved config', async () => {
+    const svc = new (AssistService as never)(...Array(15).fill(null));
+    const fakeCfgSvc = {
+      resolveForOrg: jest.fn().mockResolvedValue({
+        status: 'OK',
+        provider: 'OLLAMA',
+        modelId: 'gemma4:latest',
+        apiKey: 'ollama',
+        baseUrl: 'http://localhost:11434',
+      }),
+    };
+    svc.setAssistConfigForTest(fakeCfgSvc as never);
+    const result = await (svc as never as { resolveOrThrow: (id: string) => Promise<unknown> }).resolveOrThrow('org-1');
+    expect(result).toMatchObject({ provider: 'OLLAMA', baseUrl: 'http://localhost:11434' });
   });
 });
