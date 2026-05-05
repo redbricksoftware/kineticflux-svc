@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { AssistStreamEvent, AssistToolNameENUM, AssistFormDescriptor, AssistFormSubmissionValues } from '@kineticflux/shared-dto';
+import { AssistStreamEvent, AssistToolNameENUM, AssistFormDescriptor, AssistFormSubmissionValues, FlowGraph } from '@kineticflux/shared-dto';
 
 export interface SseSink {
   emit(event: AssistStreamEvent): void;
@@ -18,6 +18,10 @@ export class AssistStreamService {
 
   emitToolResult(sink: SseSink, messageId: string, callId: string, result: unknown): void {
     sink.emit({ type: 'tool-result', messageId, callId, result });
+  }
+
+  emitFlowSnapshot(sink: SseSink, messageId: string, graph: FlowGraph): void {
+    sink.emit({ type: 'flow-snapshot', messageId, graph });
   }
 
   emitFormPrompt(sink: SseSink, messageId: string, callId: string, form: AssistFormDescriptor): void {
