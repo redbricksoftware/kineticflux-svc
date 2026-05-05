@@ -308,6 +308,16 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
     });
     expect(vault.read).not.toHaveBeenCalled();
   });
+
+  it('ORG_KEY + Ollama with stale apiKeySecretRefId still returns OK without vault', async () => {
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as never;
+    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeySecretRefId: 'stale-ref', provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: null }) } as never;
+    const vault = { read: jest.fn() } as never;
+    const svc = new AssistConfigService(null as never, null as never, null as never, orgConfigRepoRead, orgRepoRead, null as never, vault);
+    const result = await svc.resolveForOrg('00000000-0000-0000-0000-000000000001');
+    expect(result).toMatchObject({ status: 'OK', provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama' });
+    expect(vault.read).not.toHaveBeenCalled();
+  });
 });
 
 describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () => {

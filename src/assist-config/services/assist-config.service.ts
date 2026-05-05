@@ -140,12 +140,13 @@ export class AssistConfigService {
 
     // ORG_KEY
     const cfg = await this.orgRepoRead.findOne({ where: { organizationId } });
-    if (!cfg || !cfg.apiKeySecretRefId) {
-      if (cfg?.provider === AssistProviderENUM.OLLAMA) {
-        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl: cfg.baseUrl ?? 'http://localhost:11434' };
-      }
-      return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
+    if (!cfg) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
+
+    if (cfg.provider === AssistProviderENUM.OLLAMA) {
+      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl: cfg.baseUrl ?? 'http://localhost:11434' };
     }
+
+    if (!cfg.apiKeySecretRefId) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
     const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId } });
     if (!ref) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
     const apiKey = await this.vault.read(ref.vaultPath, {
@@ -265,6 +266,25 @@ export class AssistConfigService {
   }
 
   async listOllamaModels(baseUrl: string): Promise<{ models: string[] }> {
+    let parsed: URL;
+    try {
+      parsed = new URL(baseUrl);
+    } catch {
+      return { models: [] };
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) return { models: [] };
+    // Block requests to private/metadata IP ranges (SSRF protection)
+    const hostname = parsed.hostname;
+    const blockedPatterns = [
+      /^169\.254\./,                      // link-local (AWS metadata)
+      /^10\./,                            // RFC-1918
+      /^172\.(1[6-9]|2\d|3[01])\./,      // RFC-1918
+      /^192\.168\./,                      // RFC-1918
+      /^::1$/,                            // IPv6 loopback
+      /^0\./,                             // 0.0.0.0/8
+    ];
+    if (blockedPatterns.some((p) => p.test(hostname))) return { models: [] };
+
     try {
       const url = new URL('/api/tags', baseUrl).toString();
       const controller = new AbortController();
