@@ -297,7 +297,7 @@ describe('RunsEnqueueService', () => {
       expect(run.targetVertexId).toBe('vertex-A');
       expect(run.flowSnapshot).toEqual(graphData);
 
-      expect(events.sendMessage).toHaveBeenCalledWith('run.partial.enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
       expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: run.flowRunId }, expect.anything());
     });
 

@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
@@ -58,6 +58,8 @@ const JOB_OPTS = {
 
 @Injectable()
 export class RunsEnqueueService {
+  private readonly log = new Logger(RunsEnqueueService.name);
+
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
@@ -122,6 +124,9 @@ export class RunsEnqueueService {
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {
+    this.log.log(
+      `enqueuePartial start org=${input.organizationId} flow=${input.flowId} target=${input.targetVertexId} reuse=${input.reuseStrategy ?? 'none'} actor=${input.actorUserId ?? '-'}`,
+    );
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
     });
@@ -190,8 +195,11 @@ export class RunsEnqueueService {
 
     const queue = this.queueForTier(tier);
     await queue.add('run', { flowRunId: run.flowRunId }, JOB_OPTS);
+    this.log.log(
+      `enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`,
+    );
 
-    await this.events.sendMessage('run.partial.enqueued', {
+    await this.events.sendMessage('run.partial_enqueued', {
       flowRunId: run.flowRunId,
       organizationId: run.organizationId,
       targetVertexId: input.targetVertexId,

@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, HttpCode, Logger, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CreatePartialRunDTO, FlowRun, PartialRunPreviewRequestDTO, PartialRunPreviewResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
@@ -13,6 +13,8 @@ import { RunsEnqueueService } from '../services/runsEnqueue.service';
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/flows/:flowId/runs')
 export class FlowPartialRunController {
+  private readonly log = new Logger(FlowPartialRunController.name);
+
   constructor(private readonly enqueue: RunsEnqueueService) {}
 
   @ApiOperation({ summary: 'Enqueue a partial run from a specific vertex' })
@@ -24,6 +26,9 @@ export class FlowPartialRunController {
   @Version('1')
   @Post('partial')
   async createPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreatePartialRunDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; kind: string }> {
+    this.log.log(
+      `POST partial-run org=${orgId} flow=${flowId} target=${body.targetVertexId} reuse=${body.reuseStrategy ?? 'none'} user=${user?.sub ?? '-'}`,
+    );
     const run: FlowRun = await this.enqueue.enqueuePartial({
       organizationId: orgId,
       flowId,
