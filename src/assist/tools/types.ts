@@ -1,6 +1,6 @@
 // svc/src/assist/tools/types.ts
 import { ZodType } from 'zod';
-import { AssistStreamEvent, AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistStreamEvent, AssistToolNameENUM, FlowEdge, FlowNode } from '@kineticflux/shared-dto';
 
 export interface AssistToolDeferredResult {
   __deferred: true;
@@ -12,13 +12,19 @@ export function isDeferredResult(x: unknown): x is AssistToolDeferredResult {
   return typeof x === 'object' && x !== null && (x as AssistToolDeferredResult).__deferred === true;
 }
 
+export interface AssistToolWorkingFlowData {
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+  viewport?: { x: number; y: number; zoom: number };
+}
+
 export interface AssistToolContext {
   organizationId: string;
   actorUserId: string;
   flowId: string;
   conversationId: string;
   /** Mutable in-memory copy of Flow.data; mutation tools update; persisted on `done`. */
-  workingFlowData: { vertices: unknown[]; edges: unknown[]; [k: string]: unknown };
+  workingFlowData: AssistToolWorkingFlowData;
   emit(event: AssistStreamEvent): void;
   services: AssistToolServices;
 }

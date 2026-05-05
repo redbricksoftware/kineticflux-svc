@@ -17,11 +17,16 @@ export class RunEventsService {
   ) {}
 
   async assertOwnership(orgId: string, flowRunId: string): Promise<void> {
+    // Scope by org in the WHERE clause itself — both because that's the right
+    // shape (no point fetching cross-org rows just to reject them) and because
+    // the MissingOrgFilter guard requires an organizationId predicate on every
+    // query against tenant-scoped tables. A miss collapses both "wrong org" and
+    // "no such run" into the same 403, which is what the prior code returned.
     const run = await this.runs.findOne({
-      where: { flowRunId },
-      select: { flowRunId: true, organizationId: true },
+      where: { flowRunId, organizationId: orgId },
+      select: { flowRunId: true },
     });
-    if (!run || run.organizationId !== orgId) {
+    if (!run) {
       throw new ForbiddenException('flow run not found in org');
     }
   }

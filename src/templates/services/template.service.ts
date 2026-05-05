@@ -475,18 +475,31 @@ export class TemplateService {
    * existence to non-members.
    */
   private async _loadSourceFlow(sourceFlowId: string, orgId: string | undefined, caller: TemplateCaller): Promise<Flow> {
-    const flow = await this.flowRead.findOne({ where: { flowId: sourceFlowId } });
+    if (orgId !== undefined) {
+      // ORG-scoped template: scope the lookup itself, so the MissingOrgFilter
+      // guard sees an organizationId predicate and a cross-org row never
+      // reaches application code in the first place. A miss collapses both
+      // "wrong org" and "no such flow" into the same 404.
+      const flow = await this.flowRead.findOne({ where: { flowId: sourceFlowId, organizationId: orgId } });
+      if (!flow) {
+        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
+      }
+      return flow;
+    }
+    // PLATFORM-scoped template: the lookup is intentionally cross-org so we
+    // can read the flow's owning org and then verify the caller is a member.
+    // The `@cross-org:` marker opts this query out of the MissingOrgFilter
+    // guard; membership is enforced post-fetch below.
+    const flow = await this.flowRead
+      .createQueryBuilder('flow')
+      .comment('@cross-org: PLATFORM template ingest verifies caller membership post-fetch')
+      .where('flow."flowId" = :flowId', { flowId: sourceFlowId })
+      .getOne();
     if (!flow) {
       throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
-    if (orgId !== undefined) {
-      if (flow.organizationId !== orgId) {
-        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
-      }
-    } else {
-      if (!caller.membershipOrgIds.includes(flow.organizationId)) {
-        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
-      }
+    if (!caller.membershipOrgIds.includes(flow.organizationId)) {
+      throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
     return flow;
   }

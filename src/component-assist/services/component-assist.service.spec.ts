@@ -1,6 +1,7 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { ComponentAssistService } from './component-assist.service';
 import { AssistStreamService } from '../../assist/services/assist-stream.service';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service';
 
 /**
  * Unit-level coverage for the popover dispatch loop. The Anthropic SDK boundary
@@ -55,6 +56,14 @@ describe('ComponentAssistService', () => {
       aiSystemPromptNotes: null,
     }),
   };
+  const okConfig = {
+    resolveForOrg: jest.fn().mockResolvedValue({
+      status: 'OK',
+      provider: 'ANTHROPIC',
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-test',
+    }),
+  } as unknown as AssistConfigService;
 
   function fakeSink() {
     const events: Array<{ type: string; [k: string]: unknown }> = [];
@@ -72,7 +81,7 @@ describe('ComponentAssistService', () => {
 
   it('emits a valid proposal on first attempt when patch fields match manifest', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
 
     const anth = {
       messages: {
@@ -104,9 +113,51 @@ describe('ComponentAssistService', () => {
     expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
   });
 
+  it('accumulates input_json_delta chunks (real SDK streaming shape)', async () => {
+    // Production Anthropic SDK emits content_block_start with input: {} and
+    // streams the actual tool args as input_json_delta chunks on
+    // content_block_delta. The dispatcher must accumulate and parse those
+    // chunks at content_block_stop.
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
+
+    const fullJson = JSON.stringify({ patch: { url: 'https://example.com' }, rationale: 'docs' });
+    const half = Math.floor(fullJson.length / 2);
+    const part1 = fullJson.slice(0, half);
+    const part2 = fullJson.slice(half);
+
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_start',
+              content_block: { type: 'tool_use', id: 'tu-real', name: 'propose_config_update', input: {} },
+            },
+            { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: part1 } },
+            { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: part2 } },
+            { type: 'content_block_stop' },
+            { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+
+    expect(anth.messages.stream).toHaveBeenCalledTimes(1);
+    const toolResult = sink.events.find((e) => e.type === 'tool-result') as { result: { patch: Record<string, unknown>; rationale: string } } | undefined;
+    expect(toolResult).toBeDefined();
+    expect(toolResult!.result.patch).toEqual({ url: 'https://example.com' });
+    expect(toolResult!.result.rationale).toBe('docs');
+    expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
+  });
+
   it('retries once on invalid field name and surfaces error on second failure', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
 
     const anth = {
       messages: {
@@ -166,7 +217,7 @@ describe('ComponentAssistService', () => {
     // MAX_VALIDATION_RETRIES times. After exhausting retries, an error event
     // is emitted (code: 'invalid_proposal').
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
 
     const anth = {
       messages: {
@@ -199,9 +250,31 @@ describe('ComponentAssistService', () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai);
+    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink)).rejects.toThrow(NotFoundException);
+  });
+
+  it('throws ForbiddenException when org has Assist DISABLED', async () => {
+    const disabledConfig = {
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'DISABLED' }),
+    } as unknown as AssistConfigService;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig);
+
+    const sink = fakeSink();
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('throws ServiceUnavailableException when no Assist key is configured', async () => {
+    const unconfigured = {
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }),
+    } as unknown as AssistConfigService;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured);
+
+    const sink = fakeSink();
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ServiceUnavailableException);
   });
 });

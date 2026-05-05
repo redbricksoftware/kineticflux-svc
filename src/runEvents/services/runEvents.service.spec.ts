@@ -53,19 +53,20 @@ describe('RunEventsService', () => {
   // ---------------------------------------------------------------------------
 
   describe('assertOwnership', () => {
-    it('resolves when organizationId matches', async () => {
-      const run = { flowRunId: 'run-1', organizationId: 'org-1' };
-      repo.findOne.mockResolvedValue(run);
+    it('resolves when org-scoped findOne returns the run', async () => {
+      repo.findOne.mockResolvedValue({ flowRunId: 'run-1' });
       await expect(svc.assertOwnership('org-1', 'run-1')).resolves.toBeUndefined();
     });
 
-    it('throws ForbiddenException when run belongs to a different org', async () => {
-      const run = { flowRunId: 'run-1', organizationId: 'org-other' };
-      repo.findOne.mockResolvedValue(run);
-      await expect(svc.assertOwnership('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
+    it('scopes the query by both flowRunId and organizationId', async () => {
+      repo.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      await svc.assertOwnership('org-1', 'run-1');
+      expect(repo.findOne).toHaveBeenCalledWith(expect.objectContaining({
+        where: { flowRunId: 'run-1', organizationId: 'org-1' },
+      }));
     });
 
-    it('throws ForbiddenException when run not found', async () => {
+    it('throws ForbiddenException when no row matches (wrong org or missing run)', async () => {
       repo.findOne.mockResolvedValue(null);
       await expect(svc.assertOwnership('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
     });

@@ -372,7 +372,13 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
   if (sites.length === 0) return [];
 
   const ids = [...new Set(sites.map((s) => s.secretRefId))];
-  const rows = await em.find(SecretRef, { where: { secretRefId: In(ids) } });
+  // Scope by org at the DB layer: cross-org refs simply don't come back, so
+  // they fall through into SECRET_REF_NOT_FOUND below. This both satisfies the
+  // MissingOrgFilter guard and avoids leaking the existence of a SecretRef in
+  // a different org via a WRONG_ORG diagnostic. (The runner's snapshot-replay
+  // path keeps emitting SECRET_REF_WRONG_ORG independently — that one is
+  // detecting drift between a saved snapshot and the current SecretRef table.)
+  const rows = await em.find(SecretRef, { where: { secretRefId: In(ids), organizationId } });
   const rowById = new Map<string, SecretRefRow>(
     rows.map((r) => [
       r.secretRefId,
@@ -391,15 +397,6 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
     if (!row) {
       errors.push({
         code: 'SECRET_REF_NOT_FOUND',
-        nodeId: site.nodeId,
-        inputName: site.inputName,
-        secretRefId: site.secretRefId,
-      });
-      continue;
-    }
-    if (row.organizationId !== organizationId) {
-      errors.push({
-        code: 'SECRET_REF_WRONG_ORG',
         nodeId: site.nodeId,
         inputName: site.inputName,
         secretRefId: site.secretRefId,

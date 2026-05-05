@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool';
 import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template';
 
@@ -53,12 +54,12 @@ interface FlowGraphLike {
   edges?: FlowEdgeLike[];
 }
 
-const COMPONENT_ASSIST_MODEL = 'claude-opus-4-7';
 const MAX_VALIDATION_RETRIES = 2;
 
 @Injectable()
 export class ComponentAssistService {
-  private anthropic?: Anthropic;
+  private readonly logger = new Logger(ComponentAssistService.name);
+  private testClient?: Anthropic;
 
   constructor(
     private readonly stream: AssistStreamService,
@@ -66,15 +67,28 @@ export class ComponentAssistService {
     @Inject('ComponentsService') private readonly componentsService: ComponentsServiceLike,
     @Inject('ComponentAIMetadataService')
     private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
+    private readonly assistConfig: AssistConfigService,
   ) {}
 
   /** Test seam — inject a mocked client. NEVER call from production paths. */
   setAnthropicClientForTest(client: unknown): void {
-    this.anthropic = client as Anthropic;
+    this.testClient = client as Anthropic;
   }
 
-  private getClient(): Anthropic {
-    return this.anthropic ?? (this.anthropic = new Anthropic());
+  private buildClient(apiKey: string): Anthropic {
+    return this.testClient ?? new Anthropic({ apiKey });
+  }
+
+  private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string }> {
+    const r = await this.assistConfig.resolveForOrg(orgId);
+    if (r.status === 'DISABLED') {
+      throw new ForbiddenException({ code: 'assist_disabled', message: 'Assist is disabled for this organization.' });
+    }
+    if (r.status === 'NOT_CONFIGURED') {
+      const code = r.reason === 'platform_key_not_set' ? 'assist_platform_not_configured' : 'assist_org_not_configured';
+      throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
+    }
+    return { modelId: r.modelId, apiKey: r.apiKey };
   }
 
   async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
@@ -117,17 +131,25 @@ export class ComponentAssistService {
       aiSystemPromptNotes: aiMeta.aiSystemPromptNotes ?? '',
     });
 
+    // 7. Resolve org-level Assist config (DISABLED/NOT_CONFIGURED → throws
+     // before headers are flushed so the controller surfaces a proper HTTP
+     // status, matching the panel surface).
+    const resolved = await this.resolveOrThrow(orgId);
+    const anthropic = this.buildClient(resolved.apiKey);
+    this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} prompt="${userPrompt.slice(0, 200)}"`);
+
     const messageId = randomUUID();
     const validFieldNames = manifest.inputs.map((i) => i.name);
 
-    // 7. Validation-retry loop (max 2 attempts).
+    // 8. Validation-retry loop (max 2 attempts).
     let lastError: string | null = null;
     for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
       const userTurnText = userPrompt + (lastError ? `\n\nPrevious attempt failed: ${lastError}` : '');
       const messages = [{ role: 'user', content: userTurnText }];
+      this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
 
-      const llmStream = this.getClient().messages.stream({
-        model: COMPONENT_ASSIST_MODEL,
+      const llmStream = anthropic.messages.stream({
+        model: resolved.modelId,
         max_tokens: 1024,
         system: [{ type: 'text', text: systemPrompt }] as never,
         tools: [
@@ -150,27 +172,67 @@ export class ComponentAssistService {
       let proposedPatch: Record<string, unknown> | null = null;
       let proposedRationale = '';
       let toolUseId = '';
+      // Per the Anthropic SSE protocol, `tool_use` arguments stream as
+      // `input_json_delta` chunks on `content_block_delta` and the `input`
+      // field on `content_block_start` is `{}`. We accumulate the partial
+      // JSON across deltas and parse at `content_block_stop`. The fallback
+      // path that reads `tu.input` directly only fires when the input is
+      // already populated at start (the unit-test mock shape) — production
+      // streams always go through the delta accumulator.
+      let activeToolName = '';
+      let inputJsonAcc = '';
+      let textForLog = '';
+      let stopReason = '';
 
       for await (const ev of llmStream as AsyncIterable<{
         type: string;
         [k: string]: unknown;
       }>) {
-        if (ev.type === 'content_block_start' && (ev.content_block as { type: string }).type === 'tool_use') {
-          const tu = ev.content_block as {
-            id: string;
-            name: string;
-            input: { patch?: Record<string, unknown>; rationale?: string };
+        if (ev.type === 'content_block_start') {
+          const cb = ev.content_block as {
+            type: string;
+            id?: string;
+            name?: string;
+            input?: { patch?: Record<string, unknown>; rationale?: string };
           };
-          if (tu.name === proposeConfigUpdateTool.name) {
-            toolUseId = tu.id;
-            proposedPatch = tu.input.patch ?? null;
-            proposedRationale = tu.input.rationale ?? '';
+          if (cb.type === 'tool_use' && cb.name === proposeConfigUpdateTool.name) {
+            activeToolName = cb.name;
+            toolUseId = cb.id ?? '';
+            inputJsonAcc = '';
+            // Test-mock compatibility: if input is already populated, capture it.
+            if (cb.input && Object.keys(cb.input).length > 0) {
+              proposedPatch = cb.input.patch ?? null;
+              proposedRationale = cb.input.rationale ?? '';
+            }
           }
+        } else if (ev.type === 'content_block_delta') {
+          const delta = ev.delta as { type: string; partial_json?: string; text?: string };
+          if (delta.type === 'input_json_delta' && activeToolName === proposeConfigUpdateTool.name) {
+            inputJsonAcc += delta.partial_json ?? '';
+          } else if (delta.type === 'text_delta') {
+            textForLog += delta.text ?? '';
+          }
+        } else if (ev.type === 'content_block_stop') {
+          if (activeToolName === proposeConfigUpdateTool.name && inputJsonAcc) {
+            try {
+              const parsed = JSON.parse(inputJsonAcc) as { patch?: Record<string, unknown>; rationale?: string };
+              proposedPatch = parsed.patch ?? proposedPatch;
+              proposedRationale = parsed.rationale ?? proposedRationale;
+            } catch (e) {
+              this.logger.warn(`failed to parse tool input JSON: ${(e as Error).message}; raw="${inputJsonAcc.slice(0, 500)}"`);
+            }
+          }
+          activeToolName = '';
+        } else if (ev.type === 'message_delta') {
+          const d = ev.delta as { stop_reason?: string };
+          if (d.stop_reason) stopReason = d.stop_reason;
         }
       }
+      this.logger.debug(`turn complete stop_reason=${stopReason || '(none)'} text="${textForLog.slice(0, 200)}" toolUseId=${toolUseId || '(none)'} patch=${proposedPatch ? JSON.stringify(proposedPatch).slice(0, 300) : '(none)'} rationale="${proposedRationale.slice(0, 200)}"`);
 
       if (!proposedPatch) {
         lastError = 'No proposal returned. Call propose_config_update.';
+        this.logger.debug(`no proposal captured this turn — retrying`);
         continue;
       }
 
@@ -178,10 +240,12 @@ export class ComponentAssistService {
       const invalid = Object.keys(proposedPatch).filter((k) => !validFieldNames.includes(k));
       if (invalid.length > 0) {
         lastError = `Invalid field names: ${invalid.join(', ')}. Only these are valid: ${validFieldNames.join(', ')}.`;
+        this.logger.debug(`invalid field names: ${invalid.join(', ')} — retrying`);
         continue;
       }
 
       // Success — emit tool-call + tool-result + done and return.
+      this.logger.debug(`emitting proposal — keys=${Object.keys(proposedPatch).join(',')}`);
       this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: proposedPatch, rationale: proposedRationale });
       this.stream.emitToolResult(sink, messageId, toolUseId, {
         patch: proposedPatch,
@@ -192,6 +256,7 @@ export class ComponentAssistService {
     }
 
     // Both attempts failed — surface the last validation error and close.
+    this.logger.warn(`exhausted ${MAX_VALIDATION_RETRIES} attempts for vertex=${vertexId} component=${componentId}; lastError="${lastError}"`);
     this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
     this.stream.emitDone(sink, messageId);
   }

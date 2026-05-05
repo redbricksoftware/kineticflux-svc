@@ -5,26 +5,36 @@ describe('CanvasSummaryService', () => {
   const svc = new CanvasSummaryService();
 
   it('renders empty state', () => {
-    const out = svc.summarize({ vertices: [], edges: [] });
+    const out = svc.summarize({ nodes: [], edges: [] });
     expect(out).toMatch(/empty/i);
   });
 
-  it('lists vertices with displayName + key configured fields', () => {
+  it('lists nodes with componentId + flat data fields (excluding componentId)', () => {
     const out = svc.summarize({
-      vertices: [{ id: 'v-1', componentId: 'http.request', data: { config: { url: 'https://example.com', method: 'GET' } } }],
+      nodes: [
+        {
+          id: 'v-1',
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: { componentId: 'http.request', url: 'https://example.com', method: 'GET' },
+        },
+      ],
       edges: [],
     });
     expect(out).toContain('http.request');
     expect(out).toContain('url=https://example.com');
+    expect(out).toContain('method=GET');
+    // componentId itself must not appear as a field row
+    expect(out).not.toMatch(/componentId=/);
   });
 
   it('lists edges as `source.output -> target.input`', () => {
     const out = svc.summarize({
-      vertices: [
-        { id: 'v-1', componentId: 'http.request' },
-        { id: 'v-2', componentId: 'slack.send' },
+      nodes: [
+        { id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } },
+        { id: 'v-2', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.send' } },
       ],
-      edges: [{ source: 'v-1', sourceHandle: 'body', target: 'v-2', targetHandle: 'channel' }],
+      edges: [{ id: 'e-1', source: 'v-1', sourceHandle: 'body', target: 'v-2', targetHandle: 'channel' }],
     });
     expect(out).toContain('v-1.body -> v-2.channel');
   });

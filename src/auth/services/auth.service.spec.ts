@@ -737,4 +737,27 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
 
     expect(out.userPermissions).toEqual([{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]);
   });
+
+  it('loadMembershipsForProfile queries via QueryBuilder carrying the @cross-org: marker', async () => {
+    // Builds a custom membership repo whose createQueryBuilder records .comment() calls.
+    const recordedComments: string[] = [];
+    const rows: RoleMembership[] = [{ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', isActive: true } as any];
+    const qb: any = {
+      comment: jest.fn((c: string) => {
+        recordedComments.push(c);
+        return qb;
+      }),
+      where: jest.fn(() => qb),
+      andWhere: jest.fn(() => qb),
+      getMany: jest.fn(async () => rows),
+    };
+    const membershipRepo = { createQueryBuilder: jest.fn(() => qb) } as unknown as Repository<RoleMembership>;
+    const sut = new AuthService(new FakeUserService() as any, repoStub<User>([u]), repoStub<RefreshTokenSession>([]), { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d', membershipRepo, fakeMailer(), 'http://test.local');
+
+    const out = await (sut as any).loadMembershipsForProfile('u1');
+
+    expect(membershipRepo.createQueryBuilder).toHaveBeenCalled();
+    expect(recordedComments.some((c) => /@cross-org:/i.test(c))).toBe(true);
+    expect(out).toEqual(rows);
+  });
 });

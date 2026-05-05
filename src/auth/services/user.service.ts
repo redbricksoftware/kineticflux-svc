@@ -24,10 +24,19 @@ export class UserService {
   }
 
   async computeUserPermissions(userId: string): Promise<UserPermissionEntryDTO[]> {
-    const memberships = await this.membershipReadRepo.find({
-      where: { userId, isActive: true },
-      relations: { role: { rolePermissions: { permission: true } } },
-    });
+    // Cross-org by design: rolls up every active membership a user has across
+    // every org (plus platform-level memberships with NULL organizationId) so
+    // the JWT can carry one userPermissions entry per org. The `@cross-org:`
+    // marker opts this query out of the MissingOrgFilter guard.
+    const memberships = await this.membershipReadRepo
+      .createQueryBuilder('m')
+      .comment('@cross-org: identity-layer permission roll-up across all orgs')
+      .leftJoinAndSelect('m.role', 'role')
+      .leftJoinAndSelect('role.rolePermissions', 'rp')
+      .leftJoinAndSelect('rp.permission', 'p')
+      .where('m.userId = :userId', { userId })
+      .andWhere('m.isActive = :active', { active: true })
+      .getMany();
 
     // Group by organizationId (treat undefined/null as the same "platform" bucket).
     const byOrg = new Map<string | null, Set<string>>();

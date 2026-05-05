@@ -4,12 +4,36 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessLog, Sec
 import { SecretAccessLogService } from './secretAccessLog.service';
 
 describe('SecretAccessLogService', () => {
-  const repo = { insert: jest.fn(), delete: jest.fn() };
+  const repo: { insert: jest.Mock; delete: jest.Mock; createQueryBuilder: jest.Mock; lastComments: string[] } = {
+    insert: jest.fn(),
+    delete: jest.fn(),
+    createQueryBuilder: jest.fn(),
+    lastComments: [],
+  };
   let svc: SecretAccessLogService;
 
   beforeEach(async () => {
+    repo.lastComments = [];
+    const dqb: any = {
+      comment: jest.fn((c: string) => {
+        repo.lastComments.push(c);
+        return dqb;
+      }),
+      from: jest.fn(() => dqb),
+      where: jest.fn(() => dqb),
+      execute: jest.fn(async () => ({ affected: 5, raw: [] })),
+    };
+    const qb: any = {
+      delete: jest.fn(() => dqb),
+      comment: jest.fn((c: string) => {
+        repo.lastComments.push(c);
+        return qb;
+      }),
+    };
+    qb.delete = jest.fn(() => dqb);
     repo.insert.mockReset().mockResolvedValue({ identifiers: [] });
     repo.delete.mockReset().mockResolvedValue({ affected: 5 });
+    repo.createQueryBuilder.mockReset().mockReturnValue(qb);
     const moduleRef = await Test.createTestingModule({
       providers: [SecretAccessLogService, { provide: getRepositoryToken(SecretAccessLog), useValue: repo }],
     }).compile();
@@ -62,6 +86,11 @@ describe('SecretAccessLogService', () => {
   it('pruneOlderThan returns the affected row count', async () => {
     const removed = await svc.pruneOlderThan(365);
     expect(removed).toBe(5);
-    expect(repo.delete).toHaveBeenCalled();
+    expect(repo.createQueryBuilder).toHaveBeenCalled();
+  });
+
+  it('pruneOlderThan emits the @cross-org: marker so the MissingOrgFilter guard allows the cross-tenant DELETE', async () => {
+    await svc.pruneOlderThan(365);
+    expect(repo.lastComments.some((c) => /@cross-org:/i.test(c))).toBe(true);
   });
 });

@@ -3,7 +3,8 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import type { VaultTokenProvider } from './vaultTokenProvider';
 
 export interface AccessContext {
-  organizationId: string;
+  // null = platform-level operation with no owning organization.
+  organizationId: string | null;
   secretRefId?: string;
   actorType: SecretAccessActorTypeENUM;
   actorId: string;

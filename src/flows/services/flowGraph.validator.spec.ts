@@ -5,11 +5,19 @@ import { FlowGraphValidator } from './flowGraph.validator';
 const ORG = '11111111-1111-1111-1111-111111111111';
 const OTHER_ORG = '22222222-2222-2222-2222-222222222222';
 
+// The fake EntityManager filters by both secretRefId AND organizationId — mirrors
+// the post-fix behavior where the svc-side validator scopes its SecretRef
+// fetch to the requesting org so the MissingOrgFilter guard is satisfied and
+// cross-org refs are filtered out at the DB layer (not the application layer).
 const buildEntityManager = (refs: Partial<SecretRef>[]): EntityManager =>
   ({
-    find: async (_entity: unknown, opts: { where: { secretRefId: FindOperator<string[]> } }) => {
+    find: async (_entity: unknown, opts: { where: { secretRefId: FindOperator<string[]>; organizationId?: string } }) => {
       const ids: string[] = opts.where.secretRefId.value;
-      return refs.filter((r) => r.secretRefId !== undefined && ids.includes(r.secretRefId));
+      return refs.filter((r) => {
+        if (r.secretRefId === undefined || !ids.includes(r.secretRefId)) return false;
+        if (opts.where.organizationId !== undefined && r.organizationId !== opts.where.organizationId) return false;
+        return true;
+      });
     },
   }) as unknown as EntityManager;
 
@@ -390,16 +398,19 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
     });
   });
 
-  it('SECRET_REF_WRONG_ORG when ref belongs to another org', async () => {
+  it('cross-org refs collapse into SECRET_REF_NOT_FOUND (no information disclosure that the ID exists in another org)', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' })];
     const errs = await v.validate(g, ORG, buildEntityManager([{ secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', organizationId: OTHER_ORG, isActive: true, vaultPath: 'p' }]));
     expect(errs).toContainEqual({
-      code: 'SECRET_REF_WRONG_ORG',
+      code: 'SECRET_REF_NOT_FOUND',
       nodeId: 'n',
       inputName: 'sec',
       secretRefId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
     });
+    // And specifically: NEVER emits the WRONG_ORG diagnostic, which would have
+    // leaked the existence of the ref in the other org.
+    expect(errs.find((e) => e.code === 'SECRET_REF_WRONG_ORG')).toBeUndefined();
   });
 
   it('SECRET_REF_INACTIVE when ref is soft-deleted', async () => {

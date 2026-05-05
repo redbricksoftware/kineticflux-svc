@@ -7,11 +7,12 @@ import { ComponentAIMetadataService } from '../component-ai-metadata/services/co
 import { FlowsModule } from '../flows/flows.module';
 import { FlowService } from '../flows/services/flow.service';
 import { AssistModule } from '../assist/assist.module';
+import { AssistConfigModule } from '../assist-config/assist-config.module';
 import { ComponentAssistController } from './controllers/component-assist.controller';
 import { ComponentAssistService } from './services/component-assist.service';
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, AssistModule],
+  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, AssistModule, AssistConfigModule],
   controllers: [ComponentAssistController],
   // String-token bindings re-declared locally so this module is self-sufficient.
   // AssistModule has identical bindings for AssistService, but Nest doesn't

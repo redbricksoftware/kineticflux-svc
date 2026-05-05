@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowNode } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/dist/components/component-node.dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z
@@ -25,12 +26,13 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       throw new Error(`unknown componentId: ${args.componentId}`);
     }
     const id = randomUUID();
-    ctx.workingFlowData.vertices.push({
+    const node: FlowNode = {
       id,
-      componentId: args.componentId,
+      type: COMPONENT_NODE_TYPE,
       position: args.position,
-      data: { config: args.initialConfig ?? {} },
-    });
+      data: { componentId: args.componentId, ...(args.initialConfig ?? {}) },
+    };
+    ctx.workingFlowData.nodes.push(node);
     return { vertexId: id };
   },
 };

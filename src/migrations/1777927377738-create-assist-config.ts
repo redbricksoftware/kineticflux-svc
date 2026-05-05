@@ -16,10 +16,12 @@ export class CreateAssistConfig1777927377738 implements MigrationInterface {
         "modelId" text NOT NULL,
         "apiKeyVaultPath" text,
         "updatedByUserId" uuid,
-        "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-        "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-        "createdBy" uuid,
-        "updatedBy" uuid
+        "modifiedByUserId" uuid,
+        "deletedDate" TIMESTAMP,
+        "createdDate" TIMESTAMP NOT NULL DEFAULT now(),
+        "updatedDate" TIMESTAMP NOT NULL DEFAULT now(),
+        CONSTRAINT "FK_AssistPlatformConfig_modifiedByUser" FOREIGN KEY ("modifiedByUserId")
+          REFERENCES "Users"("userId") ON DELETE NO ACTION ON UPDATE NO ACTION
       )
     `);
 
@@ -31,12 +33,14 @@ export class CreateAssistConfig1777927377738 implements MigrationInterface {
         "modelId" text NOT NULL,
         "apiKeySecretRefId" uuid,
         "updatedByUserId" uuid,
-        "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-        "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-        "createdBy" uuid,
-        "updatedBy" uuid,
+        "modifiedByUserId" uuid,
+        "deletedDate" TIMESTAMP,
+        "createdDate" TIMESTAMP NOT NULL DEFAULT now(),
+        "updatedDate" TIMESTAMP NOT NULL DEFAULT now(),
         CONSTRAINT "FK_AssistOrgConfig_org" FOREIGN KEY ("organizationId")
-          REFERENCES "Organizations"("organizationId") ON DELETE CASCADE
+          REFERENCES "Organizations"("organizationId") ON DELETE CASCADE,
+        CONSTRAINT "FK_AssistOrgConfig_modifiedByUser" FOREIGN KEY ("modifiedByUserId")
+          REFERENCES "Users"("userId") ON DELETE NO ACTION ON UPDATE NO ACTION
       )
     `);
 

@@ -46,7 +46,9 @@ function resolveCorsOrigins(): string[] {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, {
+    logger: process.env.NODE_ENV === 'production' ? ['log', 'warn', 'error'] : ['log', 'warn', 'error', 'debug', 'verbose'],
+  });
   logVaultAuthMethod();
   // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.
   // Wraps both DataSources (default writer + 'read' replica). Early-returns in

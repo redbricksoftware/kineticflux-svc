@@ -165,10 +165,10 @@ describe('AssistConfigService.updatePlatformConfig', () => {
     expect(vault.write).not.toHaveBeenCalled();
   });
 
-  it('emits assistConfig.platform.updated', async () => {
+  it('emits assist.platform_config.updated', async () => {
     const { svc, events } = buildSvc({ existing: null });
     await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' });
-    expect(events.emit).toHaveBeenCalledWith('assistConfig.platform.updated', expect.objectContaining({ updatedByUserId: actorUserId }));
+    expect(events.emit).toHaveBeenCalledWith('assist.platform_config.updated', expect.objectContaining({ updatedByUserId: actorUserId }));
   });
 
   it('rejects when actor lacks ASSIST_PLATFORM_CONFIGURE', async () => {

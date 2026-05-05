@@ -1,29 +1,33 @@
 // svc/src/assist/services/canvas-summary.service.ts
 import { Injectable } from '@nestjs/common';
 
-interface FlowDataLike {
-  vertices: Array<{ id: string; componentId: string; data?: { config?: Record<string, unknown> } }>;
-  edges: Array<{ source: string; sourceHandle: string; target: string; targetHandle: string }>;
+interface FlowGraphLike {
+  nodes?: Array<{ id: string; data?: Record<string, unknown> }>;
+  edges?: Array<{ source: string; sourceHandle?: string | null; target: string; targetHandle?: string | null }>;
 }
 
 @Injectable()
 export class CanvasSummaryService {
   summarize(flowData: unknown): string {
-    const f = flowData as FlowDataLike;
-    if (!f.vertices?.length && !f.edges?.length) return 'Flow is empty.';
+    const f = (flowData ?? {}) as FlowGraphLike;
+    const nodes = f.nodes ?? [];
+    const edges = f.edges ?? [];
+    if (nodes.length === 0 && edges.length === 0) return 'Flow is empty.';
     const lines: string[] = [];
-    lines.push(`Vertices (${f.vertices?.length ?? 0}):`);
-    for (const v of f.vertices ?? []) {
-      const cfg = v.data?.config ?? {};
-      const fields = Object.entries(cfg)
+    lines.push(`Vertices (${nodes.length}):`);
+    for (const n of nodes) {
+      const data = n.data ?? {};
+      const componentId = typeof data.componentId === 'string' ? data.componentId : '(unknown)';
+      const fields = Object.entries(data)
+        .filter(([k]) => k !== 'componentId')
         .slice(0, 4)
         .map(([k, val]) => `${k}=${this.stringifyValue(val)}`)
         .join(', ');
-      lines.push(`  - ${v.id} [${v.componentId}]${fields ? ` (${fields})` : ''}`);
+      lines.push(`  - ${n.id} [${componentId}]${fields ? ` (${fields})` : ''}`);
     }
-    lines.push(`Edges (${f.edges?.length ?? 0}):`);
-    for (const e of f.edges ?? []) {
-      lines.push(`  - ${e.source}.${e.sourceHandle} -> ${e.target}.${e.targetHandle}`);
+    lines.push(`Edges (${edges.length}):`);
+    for (const e of edges) {
+      lines.push(`  - ${e.source}.${e.sourceHandle ?? ''} -> ${e.target}.${e.targetHandle ?? ''}`);
     }
     return lines.join('\n');
   }

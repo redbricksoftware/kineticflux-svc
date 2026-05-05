@@ -80,8 +80,11 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     expect(res.body.errors ?? res.body).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' })]));
   });
 
-  it('rejects cross-org SECRET binding with 422 + SECRET_REF_WRONG_ORG', async () => {
-    // Seed a SecretRef belonging to orgB.
+  it('rejects cross-org SECRET binding with 422 + SECRET_REF_NOT_FOUND', async () => {
+    // Seed a SecretRef belonging to orgB. From orgA's perspective, this ref
+    // is filtered out at the DB layer (org-scoped query) and surfaces as
+    // SECRET_REF_NOT_FOUND — we deliberately do NOT leak that the ID exists
+    // in another org via a WRONG_ORG diagnostic.
     const ref = await ds.getRepository(SecretRef).save({
       organizationId: orgB.org.organizationId,
       name: 'cross-org-secret',
@@ -97,7 +100,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     }
     const secretInput = componentWithSecret.inputs.find((i) => i.type === InputTypeENUM.SECRET)!;
     // Build node data: set all required inputs to 'placeholder' to avoid
-    // MISSING_REQUIRED_INPUT masking the SECRET_REF_WRONG_ORG error.
+    // MISSING_REQUIRED_INPUT masking the SECRET_REF_NOT_FOUND error.
     const nodeData: Record<string, unknown> = {
       componentId: componentWithSecret.componentId,
       [secretInput.name]: ref.secretRefId,
@@ -118,14 +121,17 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     };
     const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(422);
-    expect(res.body.errors ?? res.body).toEqual(
+    const errs = res.body.errors ?? res.body;
+    expect(errs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          code: 'SECRET_REF_WRONG_ORG',
+          code: 'SECRET_REF_NOT_FOUND',
           inputName: secretInput.name,
         }),
       ]),
     );
+    // And specifically: the WRONG_ORG diagnostic must not leak.
+    expect(errs.find((e: { code: string }) => e.code === 'SECRET_REF_WRONG_ORG')).toBeUndefined();
     await ds.getRepository(SecretRef).delete({ secretRefId: ref.secretRefId });
   });
 
@@ -179,10 +185,10 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   });
 
   it('rename-only patch skips validator and bindings rebuild', async () => {
-    const before = await ds.getRepository(FlowSecretBinding).find({ where: { flowId: orgA.flow.flowId } });
+    const before = await ds.getRepository(FlowSecretBinding).find({ where: { organizationId: orgA.org.organizationId, flowId: orgA.flow.flowId } });
     const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ name: 'Renamed Flow' });
     expect(res.status).toBe(200);
-    const after = await ds.getRepository(FlowSecretBinding).find({ where: { flowId: orgA.flow.flowId } });
+    const after = await ds.getRepository(FlowSecretBinding).find({ where: { organizationId: orgA.org.organizationId, flowId: orgA.flow.flowId } });
     expect(after.map((b) => b.flowSecretBindingId).sort()).toEqual(before.map((b) => b.flowSecretBindingId).sort());
   });
 

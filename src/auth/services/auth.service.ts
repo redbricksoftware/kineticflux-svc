@@ -254,7 +254,10 @@ export class AuthService {
   }
 
   protected async loadMembershipsForProfile(userId: string): Promise<RoleMembership[]> {
-    return this.membershipReadRepo.find({ where: { userId } });
+    // Cross-org by design: profile shows every membership the user holds across
+    // every org. The `@cross-org:` marker opts this query out of the
+    // MissingOrgFilter guard.
+    return this.membershipReadRepo.createQueryBuilder('m').comment('@cross-org: profile membership list across all orgs').where('m.userId = :userId', { userId }).getMany();
   }
 
   async getUserAccess(userId: string): Promise<UserAccessResponseDTO> {

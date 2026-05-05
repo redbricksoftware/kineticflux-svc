@@ -107,7 +107,7 @@ const defaultOkResolver = fakeResolver({
 
 function fakeFlowsService() {
   return {
-    getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { vertices: [], edges: [] }, basedOnTemplateId: null }),
+    getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
   };
 }
@@ -398,6 +398,39 @@ describe('AssistService — sendUserMessage', () => {
     expect(sink.events.find((e) => e.type === 'text-delta')).toBeTruthy();
     expect(sink.events.find((e) => e.type === 'usage')).toBeTruthy();
     expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  it('assembles tool_use input from input_json_delta when content_block_start input is empty', async () => {
+    // Real Anthropic streams: content_block_start carries `input: {}` for tool_use;
+    // the actual JSON body arrives via input_json_delta events. Reproducer for the
+    // bug where the dispatcher was reading the empty seed and the model looped
+    // re-calling get_component_schema with `{}` until MAX_DISPATCH_LOOPS hit.
+    const fields = [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }];
+    const fullJson = JSON.stringify({ fields });
+    const half = Math.floor(fullJson.length / 2);
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-streamed',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: {},
+          },
+        },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullJson.slice(0, half) } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullJson.slice(half) } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect' }, sink);
+    const formPrompt = sink.events.find((e) => e.type === 'form-prompt') as { form: { fields: unknown[] } } | undefined;
+    expect(formPrompt).toBeTruthy();
+    expect(formPrompt!.form.fields).toEqual(fields);
   });
 
   it('suspends on request_user_input (deferred result)', async () => {

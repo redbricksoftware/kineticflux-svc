@@ -37,7 +37,7 @@ export class FlowService {
       });
 
       if (dto.data) {
-        await this.rebuildBindings(em, created.flowId, dto.data);
+        await this.rebuildBindings(em, organizationId, created.flowId, dto.data);
       }
 
       return created;
@@ -134,7 +134,7 @@ export class FlowService {
       await em.save(Flow, flow);
 
       if (patch.data !== undefined) {
-        await this.rebuildBindings(em, flow.flowId, patch.data);
+        await this.rebuildBindings(em, organizationId, flow.flowId, patch.data);
       }
 
       await this.events.sendMessage('flow.updated', {
@@ -207,10 +207,14 @@ export class FlowService {
     }
   }
 
-  private async rebuildBindings(em: EntityManager, flowId: string, graph: FlowGraph) {
-    await em.delete(FlowSecretBinding, { flowId });
+  private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph) {
+    // Both predicates are needed: flowId is the natural scope, organizationId
+    // satisfies the MissingOrgFilter guard and matches the project-wide rule
+    // that every tenant query carries an org predicate.
+    await em.delete(FlowSecretBinding, { organizationId, flowId });
     const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
     const rows: {
+      organizationId: string;
       flowId: string;
       nodeId: string;
       secretRefId: string;
@@ -228,6 +232,7 @@ export class FlowService {
         const v = data[input.name];
         if (typeof v === 'string' && v.length > 0) {
           rows.push({
+            organizationId,
             flowId,
             nodeId: node.id,
             secretRefId: v,

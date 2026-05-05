@@ -56,7 +56,7 @@ export class AssistConfigService {
     if (body.apiKey) {
       const path = vaultPath ?? `secret/data/assist/platform/${randomUUID()}`;
       await this.vault.write(path, body.apiKey, {
-        organizationId: 'platform',
+        organizationId: null,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: actorUserId,
         source: SecretAccessSourceENUM.SVC,

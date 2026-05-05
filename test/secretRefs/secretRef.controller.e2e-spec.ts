@@ -248,6 +248,7 @@ describe('SecretRef CRUD (e2e)', () => {
       data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
     });
     await ds.getRepository(FlowSecretBinding).save({
+      organizationId: org.org.organizationId,
       flowId: flow.flowId,
       nodeId: 'n1',
       secretRefId: refUsed.secretRefId,

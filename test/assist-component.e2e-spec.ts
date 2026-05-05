@@ -10,6 +10,7 @@ import { AppModule } from '../src/app.module';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity';
 import { ComponentAssistService } from '../src/component-assist/services/component-assist.service';
+import { AssistConfigService } from '../src/assist-config/services/assist-config.service';
 import { VaultClient } from '../src/secretRefs/services/vault.client';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
@@ -103,7 +104,20 @@ describe('Component Assist (e2e)', () => {
       // we can flip `assistEnabled` on demand. Real ComponentService stays
       // intact for all other modules.
       .overrideProvider('ComponentsService')
-      .useValue(componentsServiceStub);
+      .useValue(componentsServiceStub)
+      // Bypass AssistConfigService for the popover surface — production
+      // resolution requires an AssistPlatformConfig row + Vault key, which is
+      // covered by the assist-config e2e suite. Here we only want to verify
+      // the popover dispatch loop and SSE wiring.
+      .overrideProvider(AssistConfigService)
+      .useValue({
+        resolveForOrg: jest.fn().mockResolvedValue({
+          status: 'OK',
+          provider: 'ANTHROPIC',
+          modelId: 'claude-opus-4-7',
+          apiKey: 'sk-test',
+        }),
+      });
 
     const module = await moduleBuilder.compile();
     app = module.createNestApplication();
