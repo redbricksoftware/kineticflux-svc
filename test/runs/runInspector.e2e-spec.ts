@@ -128,7 +128,7 @@ describe('RunInspector (e2e)', () => {
     it('returns 200 with the seeded error JSON', async () => {
       const { org, flow } = await seedOrgAndFlow(ds);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
-      const errBody = { type: 'ComponentExecutionError', message: 'boom', stack: 'at foo()', details: { vertexId: 'v-1', componentType: 'http_request' } };
+      const errBody = { type: 'ComponentExecutionError', message: 'boom', details: { vertexId: 'v-1', componentType: 'http_request' } };
       const run = await seedRun(org.organizationId, flow.flowId, { status: RunStatusENUM.FAILED, error: errBody });
 
       try {
