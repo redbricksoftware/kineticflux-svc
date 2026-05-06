@@ -36,6 +36,8 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     organization: null,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
+    aiSummary: null,
+    aiUsageNotes: null,
     ...overrides,
   };
 }
@@ -813,6 +815,48 @@ describe('TemplateService', () => {
       expect(emDeleteCalled).toBe(true);
       expect(flowRead.find).not.toHaveBeenCalled();
       expect(templateWrite.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('assist-facing wrappers', () => {
+    it('listForOrg returns aiSummary and aiUsageNotes from the entity', async () => {
+      const fakeRow = makeTemplate({
+        templateId: 'tpl-1',
+        name: 'My Template',
+        scope: TemplateScopeENUM.PLATFORM,
+        organizationId: null,
+        aiSummary: 'Short summary',
+        aiUsageNotes: 'Use when X',
+      });
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([fakeRow]),
+      };
+      templateRead.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<typeof templateRead.createQueryBuilder>);
+
+      const result = await service.listForOrg('org-1');
+
+      expect(result).toEqual([
+        expect.objectContaining({ id: 'tpl-1', name: 'My Template', aiSummary: 'Short summary', aiUsageNotes: 'Use when X' }),
+      ]);
+    });
+
+    it('getById returns aiSummary and aiUsageNotes from the entity', async () => {
+      const fakeRow = makeTemplate({
+        templateId: 'tpl-2',
+        name: 'Other',
+        scope: TemplateScopeENUM.PLATFORM,
+        organizationId: null,
+        aiSummary: null,
+        aiUsageNotes: 'Notes here',
+      });
+      templateRead.findOne.mockResolvedValue(fakeRow);
+
+      const result = await service.getById('org-1', 'tpl-2');
+
+      expect(result).toEqual(expect.objectContaining({ id: 'tpl-2', name: 'Other', aiSummary: null, aiUsageNotes: 'Notes here' }));
     });
   });
 });

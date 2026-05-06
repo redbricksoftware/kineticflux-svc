@@ -122,8 +122,8 @@ export class TemplateService {
     return rows.map((t) => ({
       id: t.templateId,
       name: t.name,
-      aiSummary: null,
-      aiUsageNotes: null,
+      aiSummary: t.aiSummary,
+      aiUsageNotes: t.aiUsageNotes,
     }));
   }
 
@@ -140,8 +140,8 @@ export class TemplateService {
     return {
       id: t.templateId,
       name: t.name,
-      aiSummary: null,
-      aiUsageNotes: null,
+      aiSummary: t.aiSummary,
+      aiUsageNotes: t.aiUsageNotes,
     };
   }
 
