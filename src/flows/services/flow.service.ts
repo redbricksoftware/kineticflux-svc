@@ -19,15 +19,22 @@ export class FlowService {
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
     const flow = await this.dataSource.transaction(async (em) => {
-      if (dto.data) {
-        await this.validateGraph(dto.data, organizationId, em);
+      // When creating from a template, strip SecretRef IDs that belonged to the
+      // source org so they don't fail validation or persist into the new flow.
+      // The user re-configures secrets after the flow is created.
+      const graphData = dto.data && dto.basedOnTemplateId
+        ? this.validator.sanitizeForTemplate(dto.data)
+        : dto.data;
+
+      if (graphData) {
+        await this.validateGraph(graphData, organizationId, em);
       }
 
       const created = await em.save(Flow, {
         organizationId,
         name: dto.name,
         description: dto.description ?? null,
-        data: dto.data ?? {
+        data: graphData ?? {
           nodes: [],
           edges: [],
           viewport: { x: 0, y: 0, zoom: 1 },
@@ -36,8 +43,8 @@ export class FlowService {
         basedOnTemplateId: dto.basedOnTemplateId ?? null,
       });
 
-      if (dto.data) {
-        await this.rebuildBindings(em, organizationId, created.flowId, dto.data);
+      if (graphData) {
+        await this.rebuildBindings(em, organizationId, created.flowId, graphData);
       }
 
       return created;

@@ -26,8 +26,32 @@ interface ComponentManifestLike {
   componentId: string;
   displayName: string;
   assistEnabled?: boolean;
-  inputs: ReadonlyArray<{ name: string; type: string }>;
-  outputs: ReadonlyArray<{ name: string; type: string }>;
+  inputs: ReadonlyArray<{ name: string; displayName?: string; type: string; info?: string; aiHint?: string; options?: readonly string[] }>;
+  outputs: ReadonlyArray<{ name: string; displayName?: string; type: string }>;
+}
+
+/**
+ * Render a manifest's inputs/outputs as a readable table for the AI system
+ * prompt rather than a raw JSON blob. Each input line is:
+ *   <name> | "<displayName>" | <TYPE> [options] | <info> [aiHint]
+ * This lets the model trivially map natural-language references like
+ * "resource id" → `resource_id` without having to parse JSON.
+ */
+function renderSchemaForAI(
+  inputs: ComponentManifestLike['inputs'],
+  outputs: ComponentManifestLike['outputs'],
+): string {
+  const inputLines = inputs.map((i) => {
+    const optionsPart = Array.isArray((i as { options?: string[] }).options) && (i as { options?: string[] }).options!.length
+      ? ` [${(i as { options?: string[] }).options!.join(' | ')}]`
+      : '';
+    const infoPart = i.info ? ` — ${i.info}` : '';
+    const hintPart = i.aiHint ? ` (AI note: ${i.aiHint})` : '';
+    const required = (i as { required?: boolean }).required ? ' *required*' : '';
+    return `  ${i.name} | "${i.displayName ?? i.name}" | ${i.type}${optionsPart}${required}${infoPart}${hintPart}`;
+  });
+  const outputLines = outputs.map((o) => `  ${o.name} | "${o.displayName ?? o.name}" | ${o.type}`);
+  return `Inputs:\n${inputLines.join('\n')}\n\nOutputs:\n${outputLines.join('\n')}`;
 }
 
 interface ComponentsServiceLike {
@@ -75,11 +99,11 @@ export class ComponentAssistService {
     this.testClient = client as Anthropic;
   }
 
-  private buildClient(apiKey: string): Anthropic {
-    return this.testClient ?? new Anthropic({ apiKey });
+  private buildClient(apiKey: string, baseUrl?: string | null): Anthropic {
+    return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 
-  private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string }> {
+  private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string; baseUrl: string | null }> {
     const r = await this.assistConfig.resolveForOrg(orgId);
     if (r.status === 'DISABLED') {
       throw new ForbiddenException({ code: 'assist_disabled', message: 'Assist is disabled for this organization.' });
@@ -88,7 +112,7 @@ export class ComponentAssistService {
       const code = r.reason === 'platform_key_not_set' ? 'assist_platform_not_configured' : 'assist_org_not_configured';
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
-    return { modelId: r.modelId, apiKey: r.apiKey };
+    return { modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null };
   }
 
   async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
@@ -127,7 +151,7 @@ export class ComponentAssistService {
       targetVertex: `${target.id} [${componentId}] config: ${JSON.stringify(targetCfg)}`,
       upstreamNeighbors: upstream.map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`).join('\n'),
       downstreamNeighbors: downstream.map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`).join('\n'),
-      componentSchema: `Inputs: ${JSON.stringify(manifest.inputs)}\nOutputs: ${JSON.stringify(manifest.outputs)}`,
+      componentSchema: renderSchemaForAI(manifest.inputs, manifest.outputs),
       aiSystemPromptNotes: aiMeta.aiSystemPromptNotes ?? '',
     });
 
@@ -135,7 +159,7 @@ export class ComponentAssistService {
      // before headers are flushed so the controller surfaces a proper HTTP
      // status, matching the panel surface).
     const resolved = await this.resolveOrThrow(orgId);
-    const anthropic = this.buildClient(resolved.apiKey);
+    const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl);
     this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} prompt="${userPrompt.slice(0, 200)}"`);
 
     const messageId = randomUUID();

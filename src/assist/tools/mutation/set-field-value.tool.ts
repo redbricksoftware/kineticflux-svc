@@ -145,7 +145,7 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
 
 export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.SET_FIELD_VALUE,
-  description: 'Set one input field on a vertex in the working flow. The value MUST match the input\'s declared type from the component manifest (string for STRING, integer for INTEGER, boolean for BOOLEAN, etc.). For SECRET fields, the value MUST be a { variableName } reference returned by request_user_input. NEVER pass a raw secret string here — it will be rejected.',
+  description: 'Set one input field on a vertex in the working flow. Use the snake_case `name` key from get_component_schema (NOT the displayName) as `fieldName` — call get_component_schema first if you are unsure. The value MUST match the input\'s declared type from the component manifest (string for STRING, integer for INTEGER, boolean for BOOLEAN, etc.). For SECRET fields, the value MUST be a { variableName } reference returned by request_user_input. NEVER pass a raw secret string here — it will be rejected.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
@@ -169,8 +169,11 @@ export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.in
     }
     const inputDef = manifest.inputs.find((i) => i.name === args.fieldName);
     if (!inputDef) {
-      const knownInputNames = manifest.inputs.map((i) => i.name);
-      throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputNames.join(', ')}`);
+      const knownInputs = manifest.inputs.map((i) => {
+        const dn = (i as { displayName?: string }).displayName;
+        return dn ? `${i.name} ("${dn}")` : i.name;
+      });
+      throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
     }
 
     // Reconcile against the manifest's declared input type — coerce primitive

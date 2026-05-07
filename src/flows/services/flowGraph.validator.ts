@@ -18,6 +18,30 @@ export class FlowGraphValidator {
     this.manifestById = new Map((manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]));
   }
 
+  /**
+   * Returns a copy of `graph` with all SECRET / SECRET_FILE values removed.
+   * Called when creating a flow from a template so stale SecretRef IDs from the
+   * source org don't fail validation or persist into the new flow's data.
+   * Users re-configure secrets after the flow is created.
+   */
+  sanitizeForTemplate(graph: FlowGraph): FlowGraph {
+    const nodes = graph.nodes.map((node) => {
+      const componentId = (node.data as ComponentNodeData)?.componentId;
+      const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
+      if (!manifest) return node;
+      const secretInputNames = manifest.inputs
+        .filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE)
+        .map((i) => i.name);
+      if (secretInputNames.length === 0) return node;
+      const data = { ...(node.data as Record<string, unknown>) };
+      for (const name of secretInputNames) {
+        delete data[name];
+      }
+      return { ...node, data };
+    });
+    return { ...graph, nodes };
+  }
+
   async validate(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
     const errors: ValidationError[] = [];
 
@@ -173,7 +197,11 @@ function validateInputValues(node: FlowGraph['nodes'][number], manifest: Compone
     const isRequired = 'required' in input && input.required === true;
 
     if (isMissing) {
-      if (isRequired) {
+      // Secret inputs are only required at run-time (the runner's inputSchema
+      // validates them at execution). Saving a flow without filling in secrets
+      // must be allowed so users can configure them after the flow is created.
+      const isSecretInput = input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE;
+      if (isRequired && !isSecretInput) {
         errors.push({
           code: 'MISSING_REQUIRED_INPUT',
           nodeId: node.id,
