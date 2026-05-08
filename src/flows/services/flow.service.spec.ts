@@ -16,6 +16,8 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
     organizationId: ORG,
     name: 'Test Flow',
     description: null,
+    icon: null,
+    gradient: null,
     data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
     isActive: true,
     basedOnTemplateId: null,
@@ -196,6 +198,38 @@ describe('FlowService.create', () => {
 
     expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ description: null }));
     expect(result.description).toBeNull();
+  });
+
+  it('persists icon and gradient when supplied in DTO', async () => {
+    const flow = buildFlow({ icon: 'Workflow', gradient: '5' } as Partial<Flow>);
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = {
+      name: 'Test Flow',
+      icon: 'Workflow',
+      gradient: '5',
+    };
+
+    await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ icon: 'Workflow', gradient: '5' }),
+    );
+  });
+
+  it('defaults icon and gradient to null when omitted from DTO', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = { name: 'Test Flow' };
+
+    await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ icon: null, gradient: null }),
+    );
   });
 });
 

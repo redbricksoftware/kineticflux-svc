@@ -34,6 +34,8 @@ export class FlowService {
         organizationId,
         name: dto.name,
         description: dto.description ?? null,
+        icon: dto.icon ?? null,
+        gradient: dto.gradient ?? null,
         data: graphData ?? {
           nodes: [],
           edges: [],
