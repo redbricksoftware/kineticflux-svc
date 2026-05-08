@@ -102,6 +102,8 @@ export class FlowService {
         organizationId: true,
         name: true,
         description: true,
+        icon: true,
+        gradient: true,
         isActive: true,
         basedOnTemplateId: true,
         standardFields: {
@@ -116,6 +118,8 @@ export class FlowService {
       organizationId: f.organizationId,
       name: f.name,
       description: f.description,
+      icon: f.icon,
+      gradient: f.gradient,
       isActive: f.isActive,
       basedOnTemplateId: f.basedOnTemplateId,
       createdAt: f.standardFields?.createdDate ?? null,

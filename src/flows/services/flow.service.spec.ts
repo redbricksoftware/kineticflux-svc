@@ -524,4 +524,15 @@ describe('FlowService.listForOrg', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].name).toBe('mine');
   });
+
+  it('exposes icon and gradient on each row', async () => {
+    const flow = buildFlow({ icon: 'Workflow', gradient: '3' } as Partial<Flow>);
+    const { sut, flowReadRepo } = buildListSut([flow]);
+
+    const rows = await sut.listForOrg(ORG);
+
+    expect(rows[0]).toEqual(
+      expect.objectContaining({ icon: 'Workflow', gradient: '3' }),
+    );
+  });
 });
