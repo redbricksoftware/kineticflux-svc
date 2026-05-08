@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
@@ -106,6 +106,7 @@ export class FlowService {
         gradient: true,
         isActive: true,
         basedOnTemplateId: true,
+        data: true,
         standardFields: {
           createdDate: true,
           updatedDate: true,
@@ -124,6 +125,7 @@ export class FlowService {
       basedOnTemplateId: f.basedOnTemplateId,
       createdAt: f.standardFields?.createdDate ?? null,
       updatedAt: f.standardFields?.updatedDate ?? null,
+      componentIds: extractComponentIds(f.data),
     }));
   }
 
@@ -259,4 +261,18 @@ export class FlowService {
     if (rows.length === 0) return;
     await em.insert(FlowSecretBinding, rows);
   }
+}
+
+/** Extract unique componentId strings from a FlowGraph's nodes. */
+function extractComponentIds(data: FlowGraph | null | undefined): string[] {
+  if (!data?.nodes?.length) return [];
+  const seen = new Set<string>();
+  for (const node of data.nodes) {
+    if (node.type !== COMPONENT_NODE_TYPE) continue;
+    const componentId = (node.data as ComponentNodeData)?.componentId;
+    if (typeof componentId === 'string' && componentId) {
+      seen.add(componentId);
+    }
+  }
+  return [...seen];
 }
