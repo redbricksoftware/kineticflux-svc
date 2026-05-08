@@ -248,6 +248,9 @@ export class AdminUserService {
     if (!m) {
       throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
-    await this.membershipRepo.update({ roleMembershipId }, { isActive: false, deactivatedAt: new Date() });
+    await this.membershipRepo.update(
+      { roleMembershipId, userId, organizationId: IsNull() },
+      { isActive: false, deactivatedAt: new Date() },
+    );
   }
 }
