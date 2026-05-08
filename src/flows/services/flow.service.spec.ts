@@ -308,6 +308,44 @@ describe('FlowService.update', () => {
 
     await expect(sut.update(ORG, FLOW_ID, { name: 'x' })).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('mutates icon when provided', async () => {
+    const flow = buildFlow({ icon: 'Mail' } as Partial<Flow>);
+    const { sut, em } = build(flow);
+
+    const dto: UpdateFlowDTO = { icon: 'Workflow' };
+    await sut.update(ORG, FLOW_ID, dto);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ icon: 'Workflow' }),
+    );
+  });
+
+  it('mutates gradient when provided', async () => {
+    const flow = buildFlow({ gradient: '0' } as Partial<Flow>);
+    const { sut, em } = build(flow);
+
+    const dto: UpdateFlowDTO = { gradient: '7' };
+    await sut.update(ORG, FLOW_ID, dto);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ gradient: '7' }),
+    );
+  });
+
+  it('leaves icon untouched when omitted', async () => {
+    const flow = buildFlow({ icon: 'Mail' } as Partial<Flow>);
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'Renamed' });
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ icon: 'Mail' }),
+    );
+  });
 });
 
 describe('FlowService.disable', () => {

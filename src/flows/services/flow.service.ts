@@ -134,6 +134,8 @@ export class FlowService {
       if (patch.isActive !== undefined) flow.isActive = patch.isActive;
       // Three-state: absent = leave alone, null = clear, string = set
       if (patch.description !== undefined) flow.description = patch.description;
+      if (patch.icon !== undefined) flow.icon = patch.icon;
+      if (patch.gradient !== undefined) flow.gradient = patch.gradient;
 
       if (patch.data !== undefined) {
         await this.validateGraph(patch.data, organizationId, em);
