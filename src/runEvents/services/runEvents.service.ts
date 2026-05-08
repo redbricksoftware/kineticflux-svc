@@ -67,8 +67,4 @@ export class RunEventsService {
 
     res.end();
   }
-
-  async publishCancel(flowRunId: string): Promise<void> {
-    await this.redis.publish(`run:${flowRunId}:cancel`, '');
-  }
 }

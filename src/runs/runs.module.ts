@@ -9,6 +9,7 @@ import { FlowPartialRunController } from './controllers/flowPartialRun.controlle
 import { RunInspectorController } from './controllers/runInspector.controller';
 import { RunsController } from './controllers/runs.controller';
 import { RunInspectorService } from './services/runInspector.service';
+import { RunsCancelService } from './services/runsCancel.service';
 import { RunsEnqueueService } from './services/runsEnqueue.service';
 import { RunsQueryService } from './services/runsQuery.service';
 import { RunsRerunService } from './services/runsRerun.service';
@@ -18,8 +19,8 @@ const ENTITIES = [Flow, FlowRun, Organization];
 
 @Module({
   imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
-  providers: [KFEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService, RunInspectorService],
-  exports: [RunsEnqueueService, RunsRerunService, RunsQueryService, VertexRunService, RunInspectorService],
+  providers: [KFEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
+  exports: [RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
   controllers: [FlowExecutionController, FlowPartialRunController, RunsController, RunInspectorController],
 })
 export class RunsModule {}

@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Res, UseFilters, UseGuards, Version } from '@nestjs/common';
+import { Controller, Get, Headers, Param, ParseUUIDPipe, Res, UseFilters, UseGuards, Version } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -31,15 +31,4 @@ export class RunEventsController {
     await this.svc.pipeStream(flowRunId, lastEventId, res);
   }
 
-  @ApiOperation({ summary: 'Cancel an in-flight run' })
-  @ApiResponse({ status: 202, description: 'Cancel request accepted.' })
-  @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_EXECUTE.' })
-  @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
-  @Version('1')
-  @HttpCode(202)
-  @Post('cancel')
-  async cancel(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<void> {
-    await this.svc.assertOwnership(orgId, flowRunId);
-    await this.svc.publishCancel(flowRunId);
-  }
 }

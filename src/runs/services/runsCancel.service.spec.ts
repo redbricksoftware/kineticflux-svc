@@ -1,0 +1,148 @@
+import { getQueueToken } from '@nestjs/bullmq';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { RunsCancelService } from './runsCancel.service';
+
+function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
+  return {
+    flowRunId: 'fr-1',
+    organizationId: 'org-1',
+    flowId: 'flow-1',
+    inputs: {},
+    status: RunStatusENUM.QUEUED,
+    triggeredBy: RunTriggerENUM.API,
+    priorityTier: RunPriorityTierENUM.DEFAULT,
+    attempt: 1,
+    maxRetries: 3,
+    autoRetry: true,
+    actorUserId: null,
+    parentFlowRunId: null,
+    result: null,
+    error: null,
+    timeoutSeconds: null,
+    workerId: null,
+    startedAt: null,
+    finishedAt: null,
+    heartbeatAt: null,
+    ...overrides,
+  } as FlowRun;
+}
+
+describe('RunsCancelService', () => {
+  let service: RunsCancelService;
+  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update'>>;
+  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne'>>;
+  const redisClient = { publish: jest.fn() };
+  const queues = {
+    'runs-default': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-default' },
+    'runs-high':    { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-high' },
+    'runs-low':     { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-low' },
+  };
+  const events = { sendMessage: jest.fn() };
+
+  beforeEach(async () => {
+    redisClient.publish.mockReset();
+    queues['runs-default'].remove.mockReset();
+    queues['runs-high'].remove.mockReset();
+    queues['runs-low'].remove.mockReset();
+    events.sendMessage.mockReset();
+
+    runsRepo = { update: jest.fn(async () => ({ affected: 1 } as never)) };
+    runsReadRepo = { findOne: jest.fn() };
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      providers: [
+        RunsCancelService,
+        { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
+        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
+        { provide: getQueueToken('runs-high'),    useValue: queues['runs-high'] },
+        { provide: getQueueToken('runs-low'),     useValue: queues['runs-low'] },
+        { provide: KFEventEmitterV2, useValue: events },
+      ],
+    }).compile();
+
+    service = moduleRef.get(RunsCancelService);
+  });
+
+  it('throws ForbiddenException when run is not in the org', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(null);
+
+    await expect(service.cancel('org-1', 'fr-missing')).rejects.toThrow(ForbiddenException);
+
+    expect(redisClient.publish).not.toHaveBeenCalled();
+    expect(runsRepo.update).not.toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED])(
+    'throws ConflictException when run is in terminal status %s',
+    async (status) => {
+      runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status }));
+
+      await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ConflictException);
+
+      expect(redisClient.publish).not.toHaveBeenCalled();
+      expect(runsRepo.update).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cancels a QUEUED run: writes CANCELLED + finishedAt, removes job, publishes, emits event', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+
+    const result = await service.cancel('org-1', 'fr-1');
+
+    expect(redisClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
+    expect(queues['runs-default'].remove).toHaveBeenCalledWith('fr-1');
+    expect(queues['runs-high'].remove).toHaveBeenCalledWith('fr-1');
+    expect(queues['runs-low'].remove).toHaveBeenCalledWith('fr-1');
+
+    expect(runsRepo.update).toHaveBeenCalledTimes(1);
+    const [where, patch] = runsRepo.update.mock.calls[0];
+    expect(where).toEqual({ flowRunId: 'fr-1', organizationId: 'org-1' });
+    expect(patch.status).toBe(RunStatusENUM.CANCELLED);
+    expect(patch.finishedAt).toBeInstanceOf(Date);
+
+    expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
+      flowRunId: 'fr-1',
+      organizationId: 'org-1',
+      previousStatus: RunStatusENUM.QUEUED,
+    });
+
+    expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
+  });
+
+  it('cancels a RUNNING run: publishes + removes job, does NOT update DB, emits event', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+
+    const result = await service.cancel('org-1', 'fr-1');
+
+    expect(redisClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
+    expect(queues['runs-default'].remove).toHaveBeenCalledWith('fr-1');
+    expect(runsRepo.update).not.toHaveBeenCalled();
+
+    expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
+      flowRunId: 'fr-1',
+      organizationId: 'org-1',
+      previousStatus: RunStatusENUM.RUNNING,
+    });
+
+    // Status returned reflects current DB state (worker will transition).
+    expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
+  });
+
+  it('survives queue.remove rejecting (job already active, etc.)', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+    queues['runs-default'].remove.mockRejectedValueOnce(new Error('job is active'));
+
+    const result = await service.cancel('org-1', 'fr-1');
+
+    expect(result.status).toBe(RunStatusENUM.CANCELLED);
+    expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
+  });
+});

@@ -113,7 +113,7 @@ export class RunsEnqueueService {
     );
 
     const queue = this.queueForTier(tier);
-    await queue.add('run', { flowRunId: run.flowRunId }, JOB_OPTS);
+    await queue.add('run', { flowRunId: run.flowRunId }, { ...JOB_OPTS, jobId: run.flowRunId });
 
     await this.events.sendMessage('run.enqueued', {
       flowRunId: run.flowRunId,
@@ -194,7 +194,7 @@ export class RunsEnqueueService {
     );
 
     const queue = this.queueForTier(tier);
-    await queue.add('run', { flowRunId: run.flowRunId }, JOB_OPTS);
+    await queue.add('run', { flowRunId: run.flowRunId }, { ...JOB_OPTS, jobId: run.flowRunId });
     this.log.log(
       `enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`,
     );

@@ -143,15 +143,4 @@ describe('RunEventsService', () => {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // publishCancel
-  // ---------------------------------------------------------------------------
-
-  describe('publishCancel', () => {
-    it('publishes to the cancel channel', async () => {
-      redis.publish.mockResolvedValue(0);
-      await svc.publishCancel('run-abc');
-      expect(redis.publish).toHaveBeenCalledWith('run:run-abc:cancel', '');
-    });
-  });
 });
