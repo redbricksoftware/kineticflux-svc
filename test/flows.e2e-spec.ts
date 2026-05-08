@@ -147,6 +147,47 @@ describe('Flows CRUD (e2e)', () => {
 
       expect(res.body.isActive).toBe(true);
     });
+
+    it('POST /flows persists icon and gradient and round-trips through GET', async () => {
+      const created = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'Iconic', icon: 'Workflow', gradient: '4' })
+        .expect(201);
+
+      expect(created.body.icon).toBe('Workflow');
+      expect(created.body.gradient).toBe('4');
+
+      const fetched = await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/flows/${created.body.flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(fetched.body.icon).toBe('Workflow');
+      expect(fetched.body.gradient).toBe('4');
+    });
+
+    it('PATCH /flows updates icon and gradient', async () => {
+      const created = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'Patchable', icon: 'Mail', gradient: '0' })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .patch(`/organizations/${orgAId}/flows/${created.body.flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ icon: 'Bot', gradient: '7' })
+        .expect(200);
+
+      const fetched = await request(app.getHttpServer())
+        .get(`/organizations/${orgAId}/flows/${created.body.flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .expect(200);
+
+      expect(fetched.body.icon).toBe('Bot');
+      expect(fetched.body.gradient).toBe('7');
+    });
   });
 
   // ---------------------------------------------------------------------------
