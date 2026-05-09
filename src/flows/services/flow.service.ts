@@ -65,7 +65,7 @@ export class FlowService {
 
       await this.validateGraph(graphData, organizationId, em);
 
-      const created = await em.save(Flow, {
+      const created: Flow = await em.save(Flow, {
         organizationId,
         name: dto.name,
         description: dto.description ?? null,

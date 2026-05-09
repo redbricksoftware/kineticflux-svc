@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Category, CreateTemplateDTO, Flow, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
@@ -38,6 +38,8 @@ export class TemplateService {
     private readonly templateRead: Repository<Template>,
     @InjectRepository(Flow, 'read')
     private readonly flowRead: Repository<Flow>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly flowVersionRead: Repository<FlowVersion>,
     @InjectRepository(Category, 'read')
     private readonly categoryRead: Repository<Category>,
     private readonly dataSource: DataSource,
@@ -212,10 +214,11 @@ export class TemplateService {
 
     // Load source flow
     const flow = await this._loadSourceFlow(dto.sourceFlowId, dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : undefined, caller);
+    const graph = await this._loadPublishedGraph(flow);
 
     // Apply blanking
-    const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
-    const edges = flow.data.edges ?? [];
+    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
+    const edges = graph.edges ?? [];
 
     // Validate category IDs
     const categories = await this._validateAndLoadCategories(dto.categoryIds ?? []);
@@ -272,9 +275,10 @@ export class TemplateService {
 
     // Load source flow
     const flow = await this._loadSourceFlow(dto.sourceFlowId, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined, caller);
+    const graph = await this._loadPublishedGraph(flow);
 
-    const nodes = applyBlanking(flow.data.nodes ?? [], dto.blankedFields ?? []);
-    const edges = flow.data.edges ?? [];
+    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
+    const edges = graph.edges ?? [];
 
     const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
 
@@ -502,6 +506,24 @@ export class TemplateService {
       throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
     return flow;
+  }
+
+  /**
+   * Templates snapshot the flow's currently-published graph. Post versioning,
+   * the graph payload lives on FlowVersion, not Flow. Resolves via
+   * flow.publishedVersionId; falls back to draft if no version is published
+   * (newly-created flows that haven't been published yet).
+   */
+  private async _loadPublishedGraph(flow: Flow): Promise<{ nodes: FlowNode[]; edges: FlowEdge[] }> {
+    const versionId = flow.publishedVersionId ?? flow.draftVersionId;
+    if (!versionId) {
+      throw new UnprocessableEntityException(`Flow ${flow.flowId} has no version to snapshot`);
+    }
+    const version = await this.flowVersionRead.findOne({ where: { flowVersionId: versionId } });
+    if (!version) {
+      throw new NotFoundException(`FlowVersion ${versionId} not found`);
+    }
+    return { nodes: version.data?.nodes ?? [], edges: version.data?.edges ?? [] };
   }
 
   /**
