@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { PRICING, type ModelPricing } from '../../cost/pricing-table';
+import { PRICING } from '../../cost/pricing-table';
 
 export interface CalculatedCost {
   costUsd: string; // numeric(12,6) string-encoded
