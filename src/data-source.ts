@@ -1,6 +1,6 @@
 import { DataSource } from 'typeorm';
 import { config as loadEnv } from 'dotenv';
-import { AssistOrgConfig, AssistPlatformConfig, Category, Flow, FlowRun, FlowSecretBinding, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, Trigger, User, WebhookDelivery } from '@kineticflux/shared-dto';
+import { AssistOrgConfig, AssistPlatformConfig, Category, Connector, ConnectorInstance, Flow, FlowRun, FlowSecretBinding, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, Trigger, User, WebhookDelivery } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 
 loadEnv();
@@ -12,7 +12,7 @@ export const AppDataSource = new DataSource({
   username: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
   database: process.env.DB_NAME ?? 'kineticflux',
-  entities: [AssistOrgConfig, AssistPlatformConfig, Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBinding, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, Trigger, User, WebhookDelivery],
+  entities: [AssistOrgConfig, AssistPlatformConfig, Category, ComponentAIMetadata, Connector, ConnectorInstance, Flow, FlowRun, FlowSecretBinding, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, Trigger, User, WebhookDelivery],
   migrations: ['src/migrations/*.ts'],
   synchronize: false,
   logging: false,
