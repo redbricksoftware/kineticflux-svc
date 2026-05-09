@@ -12,6 +12,7 @@ import { TemplateService } from '../templates/services/template.service';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { AssistConfigModule } from '../assist-config/assist-config.module';
+import { CostModule } from '../cost/cost.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { AssistController } from './controllers/assist.controller';
 import { SecretsFromFormController } from './controllers/secrets-from-form.controller';
@@ -25,7 +26,7 @@ import { FlowTemplateContextService } from './services/flow-template-context.ser
 import { SecretFromFormService } from './services/secret-from-form.service';
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, TemplatesModule, SecretRefsModule, TypeOrmModule.forFeature([AssistConversation, AssistMessage]), TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'), forwardRef(() => AssistConfigModule)],
+  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, TemplatesModule, SecretRefsModule, TypeOrmModule.forFeature([AssistConversation, AssistMessage]), TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'), forwardRef(() => AssistConfigModule), CostModule],
   controllers: [AssistController, SecretsFromFormController],
   providers: [
     KFEventEmitterV2,

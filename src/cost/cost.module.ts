@@ -6,14 +6,46 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { CostEstimatorService } from './cost-estimator.service';
 import { CostEstimatorController } from './cost-estimator.controller';
+import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.service';
+import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client';
+
+const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
+const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Flow, FlowRun, FlowRunVertexResult], 'read'),
   ],
-  providers: [CostEstimatorService],
+  providers: [
+    {
+      provide: TOKEN_SVC_CLIENT_CONFIG,
+      useFactory: (): TokenSvcClientConfig => ({
+        baseUrl: process.env.TOKEN_SVC_BASE_URL ?? 'http://localhost:3001',
+        orgKey: process.env.TOKEN_SVC_ORG_KEY ?? '',
+        timeoutMs: 5000,
+      }),
+    },
+    {
+      provide: TokenSvcClient,
+      inject: [TOKEN_SVC_CLIENT_CONFIG],
+      useFactory: (cfg: TokenSvcClientConfig) => new TokenSvcClient(cfg),
+    },
+    {
+      provide: PRICING_CACHE_CONFIG,
+      useFactory: (): PricingCacheConfig => ({
+        ttlMs: Number(process.env.PRICING_CACHE_TTL_MS ?? 15 * 60 * 1000),
+      }),
+    },
+    {
+      provide: PricingCacheService,
+      inject: [TokenSvcClient, PRICING_CACHE_CONFIG],
+      useFactory: (client: TokenSvcClient, cfg: PricingCacheConfig) =>
+        new PricingCacheService(client, cfg),
+    },
+    CostEstimatorService,
+  ],
   controllers: [CostEstimatorController],
-  exports: [CostEstimatorService],
+  exports: [CostEstimatorService, PricingCacheService],
 })
 export class CostModule implements OnModuleInit {
   constructor(private readonly svc: CostEstimatorService) {}
