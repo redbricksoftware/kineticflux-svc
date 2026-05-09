@@ -10,13 +10,13 @@ import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun
 
 describe('CostEstimatorController', () => {
   let ctrl: CostEstimatorController;
-  let svc: { estimate: jest.Mock; computeMissingSampleVertexIds: jest.Mock };
+  let svc: { estimate: jest.Mock; computeMissingSampleVertexIds: jest.Mock; propagate: jest.Mock };
   let flowRepo: { findOne: jest.Mock };
   let runRepo: { findOne: jest.Mock };
   let resultRepo: { find: jest.Mock };
 
   beforeEach(async () => {
-    svc = { estimate: jest.fn(), computeMissingSampleVertexIds: jest.fn() };
+    svc = { estimate: jest.fn(), computeMissingSampleVertexIds: jest.fn(), propagate: jest.fn() };
     flowRepo = { findOne: jest.fn() };
     runRepo = { findOne: jest.fn() };
     resultRepo = { find: jest.fn() };
@@ -38,10 +38,17 @@ describe('CostEstimatorController', () => {
 
     it('returns service result on happy path', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
-      svc.computeMissingSampleVertexIds.mockReturnValue([]);
+      svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: [] });
       svc.estimate.mockReturnValue({ perVertex: [], total: { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' }, warnings: [] });
       const r = await ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: {} });
       expect(r.total.expectedUsd).toBe('0.000000');
+      // Dedup: controller should run propagate exactly once and pass it to estimate.
+      expect(svc.propagate).toHaveBeenCalledTimes(1);
+      expect(svc.estimate).toHaveBeenCalledTimes(1);
+      expect(svc.estimate).toHaveBeenCalledWith(
+        { flowData, sampleSizesByVertexId: {} },
+        { outputCharSize: expect.any(Map), missingSampleVertexIds: [] },
+      );
     });
 
     it('throws NotFound for cross-org flow', async () => {
@@ -53,10 +60,12 @@ describe('CostEstimatorController', () => {
 
     it('throws 422-shaped exception when sample sizes are missing', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
-      svc.computeMissingSampleVertexIds.mockReturnValue(['v1']);
+      svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: ['v1'] });
       await expect(
         ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: {} }),
       ).rejects.toThrow(HttpException);
+      // estimate should NOT be called when sample sizes are missing.
+      expect(svc.estimate).not.toHaveBeenCalled();
     });
   });
 

@@ -8,7 +8,7 @@ import type {
   CostEstimateResponseDTO,
   CostEstimateVertexDTO,
 } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
-import { propagateSizes } from './size-propagation';
+import { propagateSizes, type SizePropagationResult } from './size-propagation';
 import {
   estimateAgentCost,
   estimateLlmHandleCost,
@@ -114,13 +114,23 @@ export class CostEstimatorService {
     flowData: FlowGraph,
     sampleSizesByVertexId: Record<string, number>,
   ): string[] {
-    const r = propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
-    return r.missingSampleVertexIds;
+    return this.propagate(flowData, sampleSizesByVertexId).missingSampleVertexIds;
   }
 
-  estimate(input: CostEstimateRequestDTO): CostEstimateResponseDTO {
+  /** Run propagateSizes once. Callers that need both `missingSampleVertexIds`
+   *  AND the per-vertex char sizes (for `estimate`) should call this and pass
+   *  the result into `estimate(..., sizes)` to avoid recomputing the same
+   *  topo walk twice. */
+  propagate(
+    flowData: FlowGraph,
+    sampleSizesByVertexId: Record<string, number>,
+  ): SizePropagationResult {
+    return propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
+  }
+
+  estimate(input: CostEstimateRequestDTO, precomputedSizes?: SizePropagationResult): CostEstimateResponseDTO {
     const { flowData, sampleSizesByVertexId } = input;
-    const sizes = propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
+    const sizes = precomputedSizes ?? this.propagate(flowData, sampleSizesByVertexId);
 
     const perVertex: CostEstimateVertexDTO[] = [];
     const warnings: string[] = [];

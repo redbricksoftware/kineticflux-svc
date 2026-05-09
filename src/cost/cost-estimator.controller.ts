@@ -57,14 +57,17 @@ export class CostEstimatorController {
     @Body() body: CostEstimateRequestDTO,
   ): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
-    const missing = this.svc.computeMissingSampleVertexIds(body.flowData, body.sampleSizesByVertexId);
-    if (missing.length > 0) {
+    // Run propagateSizes once and reuse: missing-sample check feeds 422 here,
+    // and the same SizePropagationResult feeds estimate() to skip a duplicate
+    // topo walk.
+    const sizes = this.svc.propagate(body.flowData, body.sampleSizesByVertexId);
+    if (sizes.missingSampleVertexIds.length > 0) {
       throw new HttpException(
-        { statusCode: 422, message: 'sample data required', missingSampleVertexIds: missing },
+        { statusCode: 422, message: 'sample data required', missingSampleVertexIds: sizes.missingSampleVertexIds },
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
-    return this.svc.estimate(body);
+    return this.svc.estimate(body, sizes);
   }
 
   @ApiOperation({ summary: 'Pre-fill cost-estimator sample sizes from the last successful run.' })
