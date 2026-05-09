@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
@@ -271,10 +271,23 @@ export class TemplateService {
   // ─── update ──────────────────────────────────────────────────────────────────
 
   async update(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+    if (dto.graph && dto.sourceFlowId) {
+      throw new BadRequestException({ code: 'BOTH_GRAPH_AND_SOURCE', message: 'Provide either graph or sourceFlowId, not both' });
+    }
+    if (!dto.graph && !dto.sourceFlowId) {
+      throw new BadRequestException({ code: 'NEITHER_GRAPH_NOR_SOURCE', message: 'Provide either graph or sourceFlowId' });
+    }
+    return dto.graph
+      ? this.updateInline(templateId, dto, caller)
+      : this.updateFromSource(templateId, dto, caller);
+  }
+
+  private async updateFromSource(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
     const template = await this._loadAndCheckEditable(templateId, caller);
+    this._assertLockVersion(template, dto.lockVersion);
 
     // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined, caller);
+    const flow = await this._loadSourceFlow(dto.sourceFlowId!, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined, caller);
     const graph = await this._loadPublishedGraph(flow);
 
     const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
@@ -306,6 +319,7 @@ export class TemplateService {
       organizationId: saved.organizationId,
       name: saved.name,
       actorUserId: caller.userId,
+      mode: 'sourced',
     });
 
     if (saved.scope === TemplateScopeENUM.PLATFORM) {
@@ -319,6 +333,58 @@ export class TemplateService {
     }
 
     return this._reload(saved.templateId);
+  }
+
+  private async updateInline(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+    const template = await this._loadAndCheckEditable(templateId, caller);
+    this._assertLockVersion(template, dto.lockVersion);
+
+    const nodes = applyBlanking(dto.graph!.nodes ?? [], dto.blankedFields ?? []);
+    const edges = dto.graph!.edges ?? [];
+
+    const categories = dto.categoryIds !== undefined
+      ? await this._validateAndLoadCategories(dto.categoryIds)
+      : template.categories;
+
+    template.name = dto.name;
+    template.description = dto.description ?? null;
+    template.icon = dto.icon ?? null;
+    template.gradient = dto.gradient ?? null;
+    template.nodes = nodes;
+    template.edges = edges;
+    template.updatedBy = caller.userId;
+    template.categories = categories;
+
+    let saved: Template;
+    try {
+      saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
+    } catch (err) {
+      this._rethrowIfNameCollision(err);
+      throw err;
+    }
+
+    await this.events.sendMessage(TEMPLATE_UPDATED, {
+      templateId: saved.templateId,
+      scope: saved.scope,
+      organizationId: saved.organizationId,
+      name: saved.name,
+      actorUserId: caller.userId,
+      mode: 'inline',
+    });
+
+    return this._reload(saved.templateId);
+  }
+
+  private _assertLockVersion(template: Template, claimed: number): void {
+    if (template.lockVersion !== claimed) {
+      throw new ConflictException({
+        code: 'TEMPLATE_STALE',
+        currentLockVersion: template.lockVersion,
+        yourLockVersion: claimed,
+        latestUpdatedAt: template.updatedAt?.toISOString() ?? new Date(0).toISOString(),
+        lastUpdatedByUserId: template.updatedBy,
+      });
+    }
   }
 
   // ─── patch ───────────────────────────────────────────────────────────────────

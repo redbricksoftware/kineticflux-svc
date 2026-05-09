@@ -36,6 +36,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     organization: null,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
+    lockVersion: 1,
     aiSummary: null,
     aiUsageNotes: null,
     ...overrides,
@@ -499,6 +500,7 @@ describe('TemplateService', () => {
       return {
         sourceFlowId: FLOW_ID,
         name: 'Updated Name',
+        lockVersion: 1,
         ...overrides,
       };
     }
@@ -853,6 +855,140 @@ describe('TemplateService', () => {
     });
   });
 
+  // ─── update() mutual-exclusion guards ────────────────────────────────────
+
+  describe('update() — graph vs sourceFlowId mutual exclusion', () => {
+    beforeEach(() => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 1 }));
+      templateRead.findOne.mockResolvedValue(makeTemplate({ lockVersion: 1 }));
+    });
+
+    it('throws BadRequestException with code BOTH_GRAPH_AND_SOURCE when both supplied', async () => {
+      await expect(
+        service.update(TPL_ID, {
+          name: 'x',
+          blankedFields: [],
+          sourceFlowId: '00000000-0000-0000-0000-000000000001',
+          graph: { nodes: [], edges: [] },
+          lockVersion: 1,
+        }, makePlatformAdminCaller())
+      ).rejects.toMatchObject({
+        response: { code: 'BOTH_GRAPH_AND_SOURCE' },
+        status: 400,
+      });
+    });
+
+    it('throws BadRequestException with code NEITHER_GRAPH_NOR_SOURCE when neither supplied', async () => {
+      await expect(
+        service.update(TPL_ID, {
+          name: 'x',
+          blankedFields: [],
+          lockVersion: 1,
+        } as UpdateTemplateDTO, makePlatformAdminCaller())
+      ).rejects.toMatchObject({
+        response: { code: 'NEITHER_GRAPH_NOR_SOURCE' },
+        status: 400,
+      });
+    });
+  });
+
+  // ─── updateInline() happy path ────────────────────────────────────────────
+
+  describe('updateInline() happy path', () => {
+    it('persists supplied graph + metadata, applies blanking, increments lockVersion, emits TEMPLATE_UPDATED with mode=inline', async () => {
+      const template = makeTemplate({
+        scope: TemplateScopeENUM.PLATFORM,
+        lockVersion: 1,
+        nodes: [{ id: 'n1', data: { node: { display_name: 'Old', template: {} } } } as never],
+        edges: [],
+      });
+      templateWrite.findOne.mockResolvedValue(template);
+
+      const newGraph = {
+        nodes: [{ id: 'n1', data: { node: { display_name: 'NewName', template: { promptField: { value: 'hello' } } } } }],
+        edges: [],
+      };
+
+      // The transaction em.save needs to return a template with incremented lockVersion
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
+            ...(entity as Template),
+            lockVersion: 2,
+          })),
+        };
+        return cb(fakeEm);
+      });
+
+      // _reload returns template with lockVersion 2 and new nodes
+      templateRead.findOne.mockResolvedValue({
+        ...template,
+        name: 'edited',
+        nodes: newGraph.nodes as never,
+        lockVersion: 2,
+      });
+
+      const result = await service.update(TPL_ID, {
+        name: 'edited',
+        graph: newGraph as never,
+        blankedFields: [],
+        lockVersion: 1,
+      }, makePlatformAdminCaller());
+
+      expect(result.name).toBe('edited');
+      expect((result.nodes[0] as never as { data: { node: { display_name: string } } }).data.node.display_name).toBe('NewName');
+      expect(result.lockVersion).toBe(2);
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({
+        templateId: TPL_ID,
+        mode: 'inline',
+      }));
+    });
+  });
+
+  // ─── updateInline() concurrency guard ────────────────────────────────────
+
+  describe('updateInline() — concurrency', () => {
+    it('throws 409 with code TEMPLATE_STALE when lockVersion is stale', async () => {
+      const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 1 });
+      templateWrite.findOne.mockResolvedValue(template);
+
+      // First update succeeds (lockVersion 1 → 2)
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
+            ...(entity as Template),
+            lockVersion: 2,
+          })),
+        };
+        return cb(fakeEm);
+      });
+      templateRead.findOne.mockResolvedValueOnce({ ...template, lockVersion: 2 });
+
+      await service.update(TPL_ID, {
+        name: 'first edit',
+        graph: { nodes: [], edges: [] } as never,
+        blankedFields: [],
+        lockVersion: 1,
+      }, makePlatformAdminCaller());
+
+      // Second update uses stale lockVersion=1 but current template now has lockVersion=2
+      const staleTemplate = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 2 });
+      templateWrite.findOne.mockResolvedValue(staleTemplate);
+
+      await expect(
+        service.update(TPL_ID, {
+          name: 'stale edit',
+          graph: { nodes: [], edges: [] } as never,
+          blankedFields: [],
+          lockVersion: 1, // stale
+        }, makePlatformAdminCaller())
+      ).rejects.toMatchObject({
+        response: { code: 'TEMPLATE_STALE', currentLockVersion: 2 },
+        status: 409,
+      });
+    });
+  });
+
   describe('assist-facing wrappers', () => {
     it('listForOrg returns aiSummary and aiUsageNotes from the entity', async () => {
       const fakeRow = makeTemplate({
@@ -1043,6 +1179,7 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
       name: 'X',
       categoryIds: [],
       blankedFields: [],
+      lockVersion: 1,
     };
 
     await expect(svc.update(TPL_ID, dto, t.caller)).rejects.toThrow(NotFoundException);
