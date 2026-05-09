@@ -1,6 +1,7 @@
 import { DataSource } from 'typeorm';
 import { config as loadEnv } from 'dotenv';
 import {
+  Alert,
   AssistOrgConfig,
   AssistPlatformConfig,
   Category,
@@ -36,6 +37,7 @@ export const AppDataSource = new DataSource({
   password: process.env.DB_PASSWORD ?? 'postgres',
   database: process.env.DB_NAME ?? 'kineticflux',
   entities: [
+    Alert,
     AssistOrgConfig,
     AssistPlatformConfig,
     Category,
