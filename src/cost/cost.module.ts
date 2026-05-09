@@ -1,12 +1,12 @@
 // svc/src/cost/cost.module.ts
-// Providers wired in Task 9 (CostEstimatorService); controller in Task 10
-// (CostEstimatorController). Empty for now to keep this commit focused.
 import { Module } from '@nestjs/common';
+import { CostEstimatorService } from './cost-estimator.service';
 
+// Controller wired in T10.
 @Module({
   imports: [],
-  providers: [],
+  providers: [CostEstimatorService],
   controllers: [],
-  exports: [],
+  exports: [CostEstimatorService],
 })
 export class CostModule {}
