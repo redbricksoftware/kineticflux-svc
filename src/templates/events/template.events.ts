@@ -10,6 +10,15 @@ export const TEMPLATE_ARCHIVED = 'template.archived';
 export const TEMPLATE_UNARCHIVED = 'template.unarchived';
 export const TEMPLATE_DELETED = 'template.deleted';
 export const TEMPLATE_PLATFORM_INGESTED_FROM_ORG = 'template.platform_ingested_from_org';
+export const TEMPLATE_TEST_RUN_STARTED = 'template.test_run_started';
+
+export interface TemplateTestRunStartedPayload {
+  templateId: string;
+  runId: string;
+  ephemeralFlowId: string;
+  organizationId: string;
+  actorUserId: string;
+}
 
 export interface TemplateMutationPayload {
   templateId: string;
