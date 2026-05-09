@@ -10,6 +10,7 @@ export interface PricingCacheConfig {
 export class PricingCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PricingCacheService.name);
   private snapshot: Record<string, ModelPricing> = {};
+  private timer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly client: TokenSvcClient,
@@ -18,10 +19,17 @@ export class PricingCacheService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await this.refresh();
+    this.timer = setInterval(() => {
+      this.refresh().catch((err) => this.logger.warn(`refresh tick threw: ${(err as Error).message}`));
+    }, this.cfg.ttlMs);
+    this.timer.unref?.();
   }
 
   async onModuleDestroy(): Promise<void> {
-    // Interval cleanup will be added in Task 4.
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
   }
 
   lookup(modelId: string): ModelPricing | null {

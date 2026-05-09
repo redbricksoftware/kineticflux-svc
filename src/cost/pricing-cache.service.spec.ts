@@ -40,4 +40,63 @@ describe('PricingCacheService', () => {
 
     await cache.onModuleDestroy();
   });
+
+  it('refreshes on the configured TTL interval', async () => {
+    jest.useFakeTimers();
+    let payload: Record<string, { inputPerMtok: number; outputPerMtok: number }> = { 'm1': { inputPerMtok: 1, outputPerMtok: 1 } };
+    const client = {
+      fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: payload })),
+    } as unknown as TokenSvcClient;
+
+    const cache = new PricingCacheService(client, { ttlMs: 1000 });
+    await cache.onModuleInit();
+    expect(cache.lookup('m1')).toEqual({ inputPerMtok: 1, outputPerMtok: 1 });
+
+    payload = { 'm1': { inputPerMtok: 2, outputPerMtok: 2 } };
+
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(cache.lookup('m1')).toEqual({ inputPerMtok: 2, outputPerMtok: 2 });
+
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(client.fetchCatalogSnapshot).toHaveBeenCalledTimes(3); // boot + 2 ticks
+
+    await cache.onModuleDestroy();
+    jest.useRealTimers();
+  });
+
+  it('keeps the last good snapshot when a periodic refresh fails (fail-stale)', async () => {
+    jest.useFakeTimers();
+    let mode: 'ok' | 'fail' = 'ok';
+    const client = {
+      fetchCatalogSnapshot: jest.fn(async () => {
+        if (mode === 'fail') throw new Error('network down');
+        return { modelsBySlug: { 'm1': { inputPerMtok: 7, outputPerMtok: 7 } } };
+      }),
+    } as unknown as TokenSvcClient;
+
+    const cache = new PricingCacheService(client, { ttlMs: 1000 });
+    await cache.onModuleInit();
+    expect(cache.lookup('m1')).toEqual({ inputPerMtok: 7, outputPerMtok: 7 });
+
+    mode = 'fail';
+    await jest.advanceTimersByTimeAsync(1000);
+
+    expect(cache.lookup('m1')).toEqual({ inputPerMtok: 7, outputPerMtok: 7 }); // last good preserved
+    await cache.onModuleDestroy();
+    jest.useRealTimers();
+  });
+
+  it('clears the interval on module destroy', async () => {
+    jest.useFakeTimers();
+    const client = {
+      fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: {} })),
+    } as unknown as TokenSvcClient;
+    const cache = new PricingCacheService(client, { ttlMs: 1000 });
+    await cache.onModuleInit();
+
+    await cache.onModuleDestroy();
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(client.fetchCatalogSnapshot).toHaveBeenCalledTimes(1); // only the boot call
+    jest.useRealTimers();
+  });
 });
