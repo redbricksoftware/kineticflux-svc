@@ -1,0 +1,75 @@
+import { CanActivate, ExecutionContext, Injectable, Logger, SetMetadata, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
+import { verifyWebhookSignature } from '../services/token-webhook-verifier';
+
+/** Metadata key set by the controller to tell the guard which secret to use. */
+export const WEBHOOK_KIND_KEY = 'tokenWebhookKind';
+
+/** Decorator that marks a route as an alert webhook receiver. */
+export const WebhookKindAlert = () => SetMetadata(WEBHOOK_KIND_KEY, 'alert');
+
+/** Decorator that marks a route as a billing webhook receiver. */
+export const WebhookKindBilling = () => SetMetadata(WEBHOOK_KIND_KEY, 'billing');
+
+export type WebhookKind = 'alert' | 'billing';
+
+/**
+ * Guards `/webhooks/token-svc/:orgId/alert` and
+ * `/webhooks/token-svc/:orgId/billing`.
+ *
+ * Loads the per-org `TokenWebhookConfig` row from the read replica, picks the
+ * correct HMAC secret based on the `WebhookKind` metadata, and performs a
+ * constant-time HMAC-SHA256 comparison against the `X-Token-Signature` header.
+ *
+ * NO JWT auth is involved. Authentication is purely the HMAC signature.
+ * The raw body must be available as `req.rawBody: Buffer` — main.ts captures
+ * it globally via the express.json verify hook.
+ */
+@Injectable()
+export class TokenWebhookSignatureGuard implements CanActivate {
+  private readonly log = new Logger(TokenWebhookSignatureGuard.name);
+
+  constructor(
+    @InjectRepository(TokenWebhookConfig, 'read')
+    private readonly configReadRepo: Repository<TokenWebhookConfig>,
+    private readonly reflector: Reflector,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<{
+      params: { orgId: string };
+      headers: Record<string, string | string[] | undefined>;
+      rawBody?: Buffer;
+    }>();
+
+    const kind = this.reflector.get<WebhookKind>(WEBHOOK_KIND_KEY, context.getHandler());
+    const orgId = req.params.orgId;
+    const signatureHeader = req.headers['x-token-signature'];
+    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : (signatureHeader ?? '');
+
+    if (!req.rawBody) {
+      this.log.warn(`TokenWebhookSignatureGuard: rawBody absent for org=${orgId}; reject`);
+      throw new UnauthorizedException('Webhook body unavailable');
+    }
+
+    const config = await this.configReadRepo.findOne({ where: { organizationId: orgId } });
+    if (!config) {
+      this.log.warn(`TokenWebhookSignatureGuard: no config for org=${orgId}; reject`);
+      throw new UnauthorizedException('Unknown organization');
+    }
+
+    const secret = kind === 'alert' ? config.alertWebhookSecret : config.billingWebhookSecret;
+    const rawBodyStr = req.rawBody.toString('utf8');
+    const valid = verifyWebhookSignature(secret, rawBodyStr, signature);
+
+    if (!valid) {
+      this.log.warn(`TokenWebhookSignatureGuard: invalid signature for org=${orgId} kind=${kind}`);
+      throw new UnauthorizedException('Invalid webhook signature');
+    }
+
+    return true;
+  }
+}
