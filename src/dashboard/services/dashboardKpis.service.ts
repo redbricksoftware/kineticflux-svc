@@ -23,8 +23,10 @@ interface ActiveConnectorRow {
  * All queries use the read replica. The current and previous windows are run
  * sequentially (cheap aggregates, ~30ms each on the new
  * `idx_flow_runs_org_enqueuedAt`). Active-connector counts are derived from
- * `flow.data.nodes[*].componentId` per spec §11 Q6 option (a) (the v1
- * decision); §5 keeps the JSON path-based extraction in svc.
+ * the published `flow_versions.data.nodes[*].componentId` per spec §11 Q6
+ * option (a) (the v1 decision); §5 keeps the JSON path-based extraction in svc.
+ * (Post the flow-versioning migration, the graph lives on `flow_versions.data`
+ * — `flows.publishedVersionId` points at the runnable version.)
  */
 @Injectable()
 export class DashboardKpisService {
@@ -95,16 +97,22 @@ export class DashboardKpisService {
   }
 
   /**
-   * Count distinct vendors appearing in `flow.data.nodes[*].componentId` for
-   * active flows that had at least one run in the window. We split componentId
-   * at the first '.' to get the vendor — same convention as the rest of the
-   * codebase (see `FlowRunVertexResult.vendor`).
+   * Count distinct vendors appearing in `flow_versions.data.nodes[*].componentId`
+   * (via `flows.publishedVersionId`) for active flows that had at least one run
+   * in the window. We split componentId at the first '.' to get the vendor —
+   * same convention as the rest of the codebase (see `FlowRunVertexResult.vendor`).
+   *
+   * INNER JOIN on `publishedVersionId` is correct: only published flows can
+   * produce runs, so the EXISTS filter already implies a published version.
    */
   private async countActiveConnectors(organizationId: string, start: Date, end: Date): Promise<number> {
     const rows: ActiveConnectorRow[] = await this.flowsReadRepo.query(
       `SELECT DISTINCT split_part(n->'data'->>'componentId', '.', 1) AS vendor
        FROM "flows" f
-       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(f."data"->'nodes', '[]'::jsonb)) AS n
+       INNER JOIN "flow_versions" v
+         ON v."flowVersionId" = f."publishedVersionId"
+        AND v."organizationId" = f."organizationId"
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v."data"->'nodes', '[]'::jsonb)) AS n
        WHERE f."organizationId" = $1
          AND f."isActive" = true
          AND n->'data'->>'componentId' IS NOT NULL

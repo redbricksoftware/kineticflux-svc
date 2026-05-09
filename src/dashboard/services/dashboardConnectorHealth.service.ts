@@ -22,8 +22,10 @@ interface ActiveVendorRow {
  * status, durationMs, createdAt)` already, so we get accurate per-vendor
  * health without the spec's §5 "first vendor in flowSnapshot" workaround.
  *
- * Active-vendor enumeration still uses `flow.data.nodes[*].componentId` for
+ * Active-vendor enumeration uses `flow_versions.data.nodes[*].componentId`
+ * (joined to `flows` via `COALESCE(publishedVersionId, draftVersionId)`) for
  * the PAUSED detection ("vendor configured in some flow but no executions").
+ * The COALESCE captures brand-new draft-only flows alongside published ones.
  */
 @Injectable()
 export class DashboardConnectorHealthService {
@@ -87,7 +89,10 @@ export class DashboardConnectorHealthService {
     return this.flowsReadRepo.query(
       `SELECT DISTINCT split_part(n->'data'->>'componentId', '.', 1) AS vendor
        FROM "flows" f
-       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(f."data"->'nodes', '[]'::jsonb)) AS n
+       INNER JOIN "flow_versions" v
+         ON v."flowVersionId" = COALESCE(f."publishedVersionId", f."draftVersionId")
+        AND v."organizationId" = f."organizationId"
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v."data"->'nodes', '[]'::jsonb)) AS n
        WHERE f."organizationId" = $1
          ${activeOnly ? 'AND f."isActive" = true' : ''}
          AND n->'data'->>'componentId' IS NOT NULL
