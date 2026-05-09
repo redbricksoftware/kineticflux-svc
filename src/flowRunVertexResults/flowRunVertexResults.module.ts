@@ -1,0 +1,33 @@
+import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
+import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
+import { AuthModule } from '../auth/auth.module';
+import { FlowRunVertexResultsController } from './controllers/flowRunVertexResults.controller';
+import { FlowRunVertexResultService } from './services/flowRunVertexResult.service';
+import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule';
+
+const ENTITIES = [FlowRunVertexResult, FlowRun];
+
+@Module({
+  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  controllers: [FlowRunVertexResultsController],
+  providers: [
+    FlowRunVertexResultService,
+    FlowRunVertexResultPruneSchedule,
+    {
+      provide: VERTEX_RESULT_RETENTION_DAYS_TOKEN,
+      useFactory: () => clampRetentionDays(process.env.VERTEX_RESULT_RETENTION_DAYS),
+    },
+    {
+      // Dedicated Redis client for the prune cron's SETNX lock — the
+      // RunEvents redis client is kept independent to avoid lifecycle
+      // coupling.
+      provide: VERTEX_RESULT_PRUNE_REDIS_TOKEN,
+      useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
+    },
+  ],
+  exports: [FlowRunVertexResultService],
+})
+export class FlowRunVertexResultsModule {}

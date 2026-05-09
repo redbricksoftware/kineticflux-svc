@@ -1,0 +1,351 @@
+import { ForbiddenException } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service';
+
+function makeRepoMock() {
+  return {
+    query: jest.fn().mockResolvedValue([]),
+    find: jest.fn().mockResolvedValue([]),
+    findOne: jest.fn().mockResolvedValue(null),
+    createQueryBuilder: jest.fn(() => ({
+      delete: jest.fn().mockReturnThis(),
+      from: jest.fn().mockReturnThis(),
+      comment: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 0 }),
+    })),
+  };
+}
+
+describe('mapEventToUpsert', () => {
+  const ts = '2026-05-08T12:00:00.000Z';
+  const orgId = 'org-uuid';
+  const seq = '1714972800123';
+
+  it('returns null for run-started', () => {
+    const ev: RunEvent = { type: 'run-started', runId: 'r', ts };
+    expect(mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)).toBeNull();
+  });
+
+  it('returns null for run-finished', () => {
+    const ev: RunEvent = { type: 'run-finished', runId: 'r', ts, status: 'SUCCEEDED' };
+    expect(mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)).toBeNull();
+  });
+
+  it('maps vertex-started → BUILDING with startedAt', () => {
+    const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts };
+    const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.BUILDING);
+    expect(out.startedAt?.toISOString()).toBe(ts);
+    expect(out.finishedAt).toBeNull();
+    expect(out.vendor).toBe('slack');
+    expect(out.eventSeq).toBe(seq);
+  });
+
+  it('maps vertex-built → BUILT with finishedAt + outputSummary', () => {
+    const ev: RunEvent = { type: 'vertex-built', runId: 'r', vertexId: 'v1', ts, outputSummary: { keys: ['k1', 'k2'], size: 42 } };
+    const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.BUILT);
+    expect(out.finishedAt?.toISOString()).toBe(ts);
+    expect(out.outputSummary).toEqual({ keys: ['k1', 'k2'], size: 42 });
+  });
+
+  it('maps vertex-failed → FAILED with error', () => {
+    const ev: RunEvent = { type: 'vertex-failed', runId: 'r', vertexId: 'v1', ts, error: { errorType: 'ComponentExecutionError', message: 'oops' } };
+    const out = mapEventToUpsert(ev, 'http.get', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.FAILED);
+    expect(out.error).toMatchObject({ errorType: 'ComponentExecutionError', message: 'oops', retryable: false });
+  });
+
+  it('maps vertex-failed-handled → FAILED_HANDLED with error', () => {
+    const ev: RunEvent = { type: 'vertex-failed-handled', runId: 'r', vertexId: 'v1', ts, error: { errorType: 'TimeoutError', message: 'slow' } };
+    const out = mapEventToUpsert(ev, 'http.get', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.FAILED_HANDLED);
+    expect(out.error?.errorType).toBe('TimeoutError');
+  });
+
+  it('maps vertex-cancelled → CANCELLED', () => {
+    const ev: RunEvent = { type: 'vertex-cancelled', runId: 'r', vertexId: 'v1', ts };
+    const out = mapEventToUpsert(ev, 'http.get', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.CANCELLED);
+  });
+
+  it('maps vertex-skipped(reason=upstream-failed) → SKIPPED with skipReason', () => {
+    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'upstream-failed' };
+    const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.SKIPPED);
+    expect(out.skipReason).toBe('upstream-failed');
+    expect(out.reusedFromRunId).toBeNull();
+  });
+
+  it('maps vertex-skipped(reason=reused-from-prior-run) → CACHED with reusedFromRunId', () => {
+    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'reused-from-prior-run', reusedFromRunId: 'prior-run-id' };
+    const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
+    expect(out.status).toBe(VertexResultStatusENUM.CACHED);
+    expect(out.skipReason).toBe('reused-from-prior-run');
+    expect(out.reusedFromRunId).toBe('prior-run-id');
+  });
+
+  it('extracts vendor from componentId by splitting at first dot', () => {
+    const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts };
+    expect(mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)?.vendor).toBe('slack');
+    expect(mapEventToUpsert(ev, 'github.action.create', orgId, seq)?.vendor).toBe('github');
+    expect(mapEventToUpsert(ev, 'noVendor', orgId, seq)?.vendor).toBeNull();
+  });
+});
+
+describe('FlowRunSnapshotCache', () => {
+  it('hits the DB on first lookup, caches subsequent lookups for same run', async () => {
+    const runs = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'run-1',
+        organizationId: 'org-1',
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
+      }),
+    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
+    const cache = new FlowRunSnapshotCache(runs);
+    expect(await cache.getComponentId('run-1', 'v1')).toBe('slack.postMessage');
+    expect(await cache.getComponentId('run-1', 'v1')).toBe('slack.postMessage');
+    // findOne is called once for the initial load.
+    expect(runs.findOne as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null for unknown vertex within a known run (no DB re-hit)', async () => {
+    const runs = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'run-1',
+        organizationId: 'org-1',
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
+      }),
+    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
+    const cache = new FlowRunSnapshotCache(runs);
+    await cache.getComponentId('run-1', 'v1');
+    expect(await cache.getComponentId('run-1', 'unknown')).toBeNull();
+    expect(runs.findOne as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null for unknown run', async () => {
+    const runs = { findOne: jest.fn().mockResolvedValue(null) } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
+    const cache = new FlowRunSnapshotCache(runs);
+    expect(await cache.getComponentId('missing', 'v1')).toBeNull();
+  });
+
+  it('exposes organizationId for the cached run', async () => {
+    const runs = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'r',
+        organizationId: 'org-x',
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
+      }),
+    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
+    const cache = new FlowRunSnapshotCache(runs);
+    await cache.getComponentId('r', 'v1');
+    expect(await cache.getOrganizationId('r')).toBe('org-x');
+  });
+
+  it('evicts the oldest entry when capacity is exceeded', async () => {
+    const runs = {
+      findOne: jest.fn(async ({ where }: { where: { flowRunId: string } }) => ({
+        flowRunId: where.flowRunId,
+        organizationId: `org-${where.flowRunId}`,
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
+      })),
+    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
+    const cache = new FlowRunSnapshotCache(runs, 2);
+    await cache.getComponentId('r1', 'v1');
+    await cache.getComponentId('r2', 'v1');
+    await cache.getComponentId('r3', 'v1'); // evicts r1
+    // Re-asking for r1 must hit the DB again
+    await cache.getComponentId('r1', 'v1');
+    expect(runs.findOne as jest.Mock).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('FlowRunVertexResultService', () => {
+  let svc: FlowRunVertexResultService;
+  let writeRepo: ReturnType<typeof makeRepoMock>;
+  let readRepo: ReturnType<typeof makeRepoMock>;
+  let writeRuns: { findOne: jest.Mock };
+  let readRuns: { findOne: jest.Mock };
+
+  beforeEach(async () => {
+    writeRepo = makeRepoMock();
+    readRepo = makeRepoMock();
+    writeRuns = { findOne: jest.fn() };
+    readRuns = { findOne: jest.fn() };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        FlowRunVertexResultService,
+        { provide: getRepositoryToken(FlowRunVertexResult), useValue: writeRepo },
+        { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: readRepo },
+        { provide: getRepositoryToken(FlowRun), useValue: writeRuns },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRuns },
+      ],
+    }).compile();
+
+    svc = module.get(FlowRunVertexResultService);
+  });
+
+  describe('upsert', () => {
+    it('runs an INSERT … ON CONFLICT … DO UPDATE … WHERE eventSeq guard SQL', async () => {
+      await svc.upsert({
+        organizationId: 'org-1',
+        flowRunId: 'r',
+        vertexId: 'v',
+        componentId: 'a.b',
+        vendor: 'a',
+        status: VertexResultStatusENUM.BUILDING,
+        startedAt: new Date(),
+        finishedAt: null,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+        eventSeq: '100',
+      });
+      expect(writeRepo.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = writeRepo.query.mock.calls[0];
+      expect(sql).toContain('INSERT INTO "flow_run_vertex_results"');
+      expect(sql).toContain('ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex"');
+      expect(sql).toContain('WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint');
+      expect(params[0]).toBe('org-1');
+      expect(params[14]).toBe('100');
+    });
+  });
+
+  describe('upsertFromEvent', () => {
+    it('runs the upsert when componentId + orgId are resolved', async () => {
+      writeRuns.findOne.mockResolvedValue({
+        flowRunId: 'r1',
+        organizationId: 'org-1',
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
+      });
+      const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '2026-05-08T12:00:00Z' };
+      const wrote = await svc.upsertFromEvent(ev, '500');
+      expect(wrote).toBe(true);
+      expect(writeRepo.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips run-started events (returns false)', async () => {
+      const ev: RunEvent = { type: 'run-started', runId: 'r1', ts: '2026-05-08T12:00:00Z' };
+      const wrote = await svc.upsertFromEvent(ev, '500');
+      expect(wrote).toBe(false);
+      expect(writeRepo.query).not.toHaveBeenCalled();
+    });
+
+    it('skips events whose vertex is not in the snapshot', async () => {
+      writeRuns.findOne.mockResolvedValue({
+        flowRunId: 'r1',
+        organizationId: 'org-1',
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
+      });
+      const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'unknown', ts: '2026-05-08T12:00:00Z' };
+      const wrote = await svc.upsertFromEvent(ev, '500');
+      expect(wrote).toBe(false);
+      expect(writeRepo.query).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findByRunId', () => {
+    it('throws ForbiddenException when run is missing or in another org', async () => {
+      readRuns.findOne.mockResolvedValue(null);
+      await expect(svc.findByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('queries the read replica with org+run scope and returns DTOs ordered by eventSeq ASC', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      const sample: Partial<FlowRunVertexResult> = {
+        flowRunVertexResultId: 'rv-1',
+        organizationId: 'org-1',
+        flowRunId: 'run-1',
+        vertexId: 'v1',
+        componentId: 'slack.postMessage',
+        vendor: 'slack',
+        status: VertexResultStatusENUM.BUILT,
+        startedAt: new Date('2026-05-08T12:00:00.000Z'),
+        finishedAt: new Date('2026-05-08T12:00:01.000Z'),
+        durationMs: 1000,
+        inputSummary: null,
+        outputSummary: { keys: ['ok'], size: 4 },
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+        eventSeq: '12345',
+        createdAt: new Date('2026-05-08T12:00:01.500Z'),
+      };
+      readRepo.find.mockResolvedValue([sample]);
+      const dtos = await svc.findByRunId('org-1', 'run-1');
+      expect(readRepo.find).toHaveBeenCalledWith({
+        where: { flowRunId: 'run-1', organizationId: 'org-1' },
+        order: { eventSeq: 'ASC' },
+      });
+      expect(dtos).toHaveLength(1);
+      expect(dtos[0].flowRunVertexResultId).toBe('rv-1');
+      expect(dtos[0].outputSummary).toEqual({ keys: ['ok'], size: 4 });
+      expect(dtos[0].startedAt).toBe('2026-05-08T12:00:00.000Z');
+    });
+  });
+
+  describe('pruneOlderThanDays', () => {
+    it('iterates batched DELETEs until affected drops to 0', async () => {
+      const exec = jest.fn().mockResolvedValueOnce({ affected: 10000 }).mockResolvedValueOnce({ affected: 5000 }).mockResolvedValueOnce({ affected: 0 });
+      writeRepo.createQueryBuilder = jest.fn(() => ({
+        delete: jest.fn().mockReturnThis(),
+        from: jest.fn().mockReturnThis(),
+        comment: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: exec,
+      }));
+      const deleted = await svc.pruneOlderThanDays(90);
+      expect(deleted).toBe(15000);
+      expect(exec).toHaveBeenCalledTimes(3);
+    });
+
+    it('uses the @cross-org TTL prune comment marker on the DELETE', async () => {
+      const builder = {
+        delete: jest.fn().mockReturnThis(),
+        from: jest.fn().mockReturnThis(),
+        comment: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 0 }),
+      };
+      writeRepo.createQueryBuilder = jest.fn(() => builder);
+      await svc.pruneOlderThanDays(90);
+      expect(builder.comment).toHaveBeenCalledWith('@cross-org: TTL prune across all orgs');
+    });
+  });
+});
+
+describe('toDTO', () => {
+  it('serializes Date → ISO string and bigint → string', () => {
+    const row = {
+      flowRunVertexResultId: 'rv',
+      organizationId: 'org',
+      flowRunId: 'r',
+      vertexId: 'v',
+      componentId: 'a.b',
+      vendor: 'a',
+      status: VertexResultStatusENUM.BUILT,
+      startedAt: new Date('2026-01-01T00:00:00.000Z'),
+      finishedAt: null,
+      durationMs: 250,
+      inputSummary: null,
+      outputSummary: null,
+      error: null,
+      skipReason: null,
+      reusedFromRunId: null,
+      eventSeq: '999',
+      createdAt: new Date('2026-01-01T00:00:00.500Z'),
+    } as unknown as FlowRunVertexResult;
+    const dto = toDTO(row);
+    expect(dto.startedAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(dto.finishedAt).toBeNull();
+    expect(dto.eventSeq).toBe('999');
+    expect(dto.createdAt).toBe('2026-01-01T00:00:00.500Z');
+  });
+});

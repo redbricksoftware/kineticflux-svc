@@ -1,0 +1,395 @@
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
+
+/**
+ * Inputs to the consumer's per-event upsert. The consumer pre-computes these
+ * fields from the wire RunEvent + FlowRun snapshot lookup; the service is
+ * the dumb writer.
+ */
+export interface VertexResultUpsertInput {
+  organizationId: string;
+  flowRunId: string;
+  vertexId: string;
+  componentId: string;
+  vendor: string | null;
+  status: VertexResultStatusENUM;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  durationMs: number | null;
+  inputSummary: VertexIOSummary | null;
+  outputSummary: VertexIOSummary | null;
+  error: VertexErrorPayload | null;
+  skipReason: VertexSkipReason | null;
+  reusedFromRunId: string | null;
+  eventSeq: string;
+}
+
+/**
+ * Lookup hooks the consumer uses to enrich a wire event with derived fields
+ * (componentId from the FlowRun snapshot). Pulled out as an interface so the
+ * consumer can pass an LRU-cached implementation while tests can pass
+ * synchronous fakes.
+ */
+export interface FlowRunSnapshotLookup {
+  /** Returns the componentId for a given (flowRunId, vertexId) or null if the run/vertex is unknown. */
+  getComponentId(flowRunId: string, vertexId: string): Promise<string | null>;
+}
+
+/**
+ * Maps a wire RunEvent to an upsert input. Pure — no I/O. Returns null when
+ * the event type does not warrant a row (e.g. `run-started`, `run-finished`).
+ *
+ * Status mapping per spec §3.4. Only statuses we observe today are returned.
+ */
+export function mapEventToUpsert(event: RunEvent, componentId: string, organizationId: string, eventSeq: string): VertexResultUpsertInput | null {
+  // Only per-vertex events produce a row.
+  if (event.type === 'run-started' || event.type === 'run-finished') return null;
+
+  const ts = new Date(event.ts);
+  const vendor = componentId.includes('.') ? componentId.split('.')[0] : null;
+
+  const base: Omit<VertexResultUpsertInput, 'status' | 'startedAt' | 'finishedAt' | 'durationMs' | 'inputSummary' | 'outputSummary' | 'error' | 'skipReason' | 'reusedFromRunId'> = {
+    organizationId,
+    flowRunId: event.runId,
+    vertexId: event.vertexId,
+    componentId,
+    vendor,
+    eventSeq,
+  };
+
+  switch (event.type) {
+    case 'vertex-started':
+      return {
+        ...base,
+        status: VertexResultStatusENUM.BUILDING,
+        startedAt: ts,
+        finishedAt: null,
+        durationMs: null,
+        inputSummary: null, // runner does not emit inputSummary yet (spec §10.2)
+        outputSummary: null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+      };
+    case 'vertex-built':
+      return {
+        ...base,
+        status: VertexResultStatusENUM.BUILT,
+        startedAt: null,
+        finishedAt: ts,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: event.outputSummary ?? null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+      };
+    case 'vertex-failed':
+      return {
+        ...base,
+        status: VertexResultStatusENUM.FAILED,
+        startedAt: null,
+        finishedAt: ts,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: null,
+        error: { errorType: event.error.errorType, message: event.error.message, retryable: false },
+        skipReason: null,
+        reusedFromRunId: null,
+      };
+    case 'vertex-failed-handled':
+      return {
+        ...base,
+        status: VertexResultStatusENUM.FAILED_HANDLED,
+        startedAt: null,
+        finishedAt: ts,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: null,
+        error: { errorType: event.error.errorType, message: event.error.message, retryable: false },
+        skipReason: null,
+        reusedFromRunId: null,
+      };
+    case 'vertex-cancelled':
+      return {
+        ...base,
+        status: VertexResultStatusENUM.CANCELLED,
+        startedAt: null,
+        finishedAt: ts,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+      };
+    case 'vertex-skipped': {
+      // spec §3.4: 'reused-from-prior-run' → CACHED; everything else → SKIPPED.
+      // 'conditional-branch-not-taken' is wire-only today (no spec impact);
+      // map it to SKIPPED so we still have a row for the canvas to render.
+      const skipReason = event.reason;
+      const isReused = event.reason === 'reused-from-prior-run';
+      const persistedSkipReason: VertexSkipReason | null = skipReason === 'upstream-failed' || skipReason === 'upstream-cancelled' || skipReason === 'reused-from-prior-run' ? skipReason : null;
+      return {
+        ...base,
+        status: isReused ? VertexResultStatusENUM.CACHED : VertexResultStatusENUM.SKIPPED,
+        startedAt: null,
+        finishedAt: ts,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: null,
+        error: null,
+        skipReason: persistedSkipReason,
+        reusedFromRunId: event.reusedFromRunId ?? null,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * LRU-ish cache of (flowRunId → { componentId-by-vertexId, organizationId }).
+ * Bounded to 1000 entries per spec §3.4. The map preserves insertion order in
+ * V8, so we use that for FIFO eviction (good enough — the consumer's hot path
+ * is "many events for the same run", which keeps the run hot at the head).
+ */
+export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
+  private readonly cache = new Map<string, { componentByVertex: Map<string, string>; organizationId: string }>();
+
+  constructor(
+    private readonly runs: Repository<FlowRun>,
+    private readonly capacity = 1000,
+  ) {}
+
+  async getComponentId(flowRunId: string, vertexId: string): Promise<string | null> {
+    const entry = await this.loadRun(flowRunId);
+    if (!entry) return null;
+    return entry.componentByVertex.get(vertexId) ?? null;
+  }
+
+  async getOrganizationId(flowRunId: string): Promise<string | null> {
+    const entry = await this.loadRun(flowRunId);
+    return entry?.organizationId ?? null;
+  }
+
+  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, string>; organizationId: string } | null> {
+    const cached = this.cache.get(flowRunId);
+    if (cached) return cached;
+
+    const run = await this.runs.findOne({
+      where: { flowRunId },
+      select: { flowRunId: true, organizationId: true, flowSnapshot: true as never },
+    });
+    if (!run) return null;
+
+    const componentByVertex = new Map<string, string>();
+    if (run.flowSnapshot && Array.isArray(run.flowSnapshot.nodes)) {
+      for (const node of run.flowSnapshot.nodes) {
+        const data = node.data as { componentId?: unknown } | undefined;
+        if (data && typeof data.componentId === 'string') {
+          componentByVertex.set(node.id, data.componentId);
+        }
+      }
+    }
+    const entry = { componentByVertex, organizationId: run.organizationId };
+
+    if (this.cache.size >= this.capacity) {
+      // Evict the oldest entry (insertion-ordered Map)
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.set(flowRunId, entry);
+    return entry;
+  }
+}
+
+@Injectable()
+export class FlowRunVertexResultService {
+  private readonly logger = new Logger(FlowRunVertexResultService.name);
+  private readonly snapshotCache: FlowRunSnapshotCache;
+
+  constructor(
+    @InjectRepository(FlowRunVertexResult)
+    private readonly repo: Repository<FlowRunVertexResult>,
+    @InjectRepository(FlowRunVertexResult, 'read')
+    private readonly readRepo: Repository<FlowRunVertexResult>,
+    @InjectRepository(FlowRun)
+    private readonly runs: Repository<FlowRun>,
+    @InjectRepository(FlowRun, 'read')
+    private readonly readRuns: Repository<FlowRun>,
+  ) {
+    this.snapshotCache = new FlowRunSnapshotCache(this.runs);
+  }
+
+  /** Exposed so the consumer service shares the same cache instance. */
+  getSnapshotCache(): FlowRunSnapshotCache {
+    return this.snapshotCache;
+  }
+
+  /**
+   * Idempotent upsert keyed on (flowRunId, vertexId). The eventSeq guard
+   * defends against out-of-order delivery — a regression-update is silently
+   * dropped (its eventSeq is older than the row's persisted eventSeq).
+   *
+   * Mirrors spec §3.5.
+   */
+  async upsert(input: VertexResultUpsertInput): Promise<void> {
+    // Use a parameterized native upsert so we can express the eventSeq guard
+    // and the COALESCE-merge of nullable fields in one round trip. TypeORM's
+    // QueryBuilder upsert lacks a WHERE on the UPDATE branch.
+    await this.repo.query(
+      `
+      INSERT INTO "flow_run_vertex_results" (
+        "organizationId", "flowRunId", "vertexId", "componentId", "vendor",
+        "status", "startedAt", "finishedAt", "durationMs",
+        "inputSummary", "outputSummary", "error",
+        "skipReason", "reusedFromRunId", "eventSeq"
+      ) VALUES (
+        $1, $2, $3, $4, $5,
+        $6, $7, $8, $9,
+        $10, $11, $12,
+        $13, $14, $15
+      )
+      ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex" DO UPDATE SET
+        "status"          = EXCLUDED."status",
+        "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
+        "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
+        "durationMs"      = COALESCE(EXCLUDED."durationMs", "flow_run_vertex_results"."durationMs"),
+        "inputSummary"    = COALESCE(EXCLUDED."inputSummary", "flow_run_vertex_results"."inputSummary"),
+        "outputSummary"   = COALESCE(EXCLUDED."outputSummary", "flow_run_vertex_results"."outputSummary"),
+        "error"           = COALESCE(EXCLUDED."error", "flow_run_vertex_results"."error"),
+        "skipReason"      = COALESCE(EXCLUDED."skipReason", "flow_run_vertex_results"."skipReason"),
+        "reusedFromRunId" = COALESCE(EXCLUDED."reusedFromRunId", "flow_run_vertex_results"."reusedFromRunId"),
+        "eventSeq"        = GREATEST("flow_run_vertex_results"."eventSeq", EXCLUDED."eventSeq"::bigint),
+        "vendor"          = COALESCE(EXCLUDED."vendor", "flow_run_vertex_results"."vendor"),
+        "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
+        "updatedAt"       = NOW()
+      WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
+      `,
+      [
+        input.organizationId,
+        input.flowRunId,
+        input.vertexId,
+        input.componentId,
+        input.vendor,
+        input.status,
+        input.startedAt,
+        input.finishedAt,
+        input.durationMs,
+        input.inputSummary ? JSON.stringify(input.inputSummary) : null,
+        input.outputSummary ? JSON.stringify(input.outputSummary) : null,
+        input.error ? JSON.stringify(input.error) : null,
+        input.skipReason,
+        input.reusedFromRunId,
+        input.eventSeq,
+      ],
+    );
+  }
+
+  /**
+   * High-level: take a wire RunEvent, derive the componentId, build the
+   * upsert input, and commit. Returns whether a row was written (false for
+   * non-vertex events like `run-started`).
+   */
+  async upsertFromEvent(event: RunEvent, eventSeq: string): Promise<boolean> {
+    if (event.type === 'run-started' || event.type === 'run-finished') return false;
+    const componentId = await this.snapshotCache.getComponentId(event.runId, event.vertexId);
+    if (componentId == null) {
+      // Unknown run/vertex — defensive, log and skip rather than persist a row
+      // with an empty componentId that violates the dashboard's groupBy.
+      this.logger.warn(`No componentId for runId=${event.runId} vertexId=${event.vertexId}; skipping upsert`);
+      return false;
+    }
+    const orgId = await this.snapshotCache.getOrganizationId(event.runId);
+    if (orgId == null) {
+      this.logger.warn(`No organizationId for runId=${event.runId}; skipping upsert`);
+      return false;
+    }
+    const input = mapEventToUpsert(event, componentId, orgId, eventSeq);
+    if (!input) return false;
+    await this.upsert(input);
+    return true;
+  }
+
+  /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
+  async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
+    // Assert ownership — a miss collapses both "wrong org" and "no such run"
+    // into 403, the same shape as RunEventsService.assertOwnership.
+    const owns = await this.readRuns.findOne({
+      where: { flowRunId, organizationId: orgId },
+      select: { flowRunId: true },
+    });
+    if (!owns) {
+      throw new ForbiddenException('flow run not found in org');
+    }
+
+    const rows = await this.readRepo.find({
+      where: { flowRunId, organizationId: orgId },
+      order: { eventSeq: 'ASC' },
+    });
+    return rows.map(toDTO);
+  }
+
+  /**
+   * Batched DELETE of rows older than the configured retention. 10k per
+   * batch, 100ms pause between batches — long-running transactions are bad
+   * for replication lag and for concurrent writers. Mirrors SecretAccessLog
+   * prune.
+   *
+   * Cross-org by design: TTL prune sweeps every org's rows. The
+   * `@cross-org:` SQL comment opts the DELETE out of the MissingOrgFilter
+   * guard.
+   */
+  async pruneOlderThanDays(days: number): Promise<number> {
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    let totalDeleted = 0;
+    // Bound the loop to ~10M rows per invocation — defense against runaway
+    // when the DELETE somehow doesn't reduce the candidate set.
+    for (let i = 0; i < 1_000; i += 1) {
+      const result = await this.repo
+        .createQueryBuilder()
+        .delete()
+        .from('flow_run_vertex_results')
+        .comment('@cross-org: TTL prune across all orgs')
+        .where(
+          `"flowRunVertexResultId" IN (
+             SELECT "flowRunVertexResultId" FROM "flow_run_vertex_results"
+             WHERE "createdAt" < :cutoff
+             LIMIT 10000
+           )`,
+          { cutoff },
+        )
+        .execute();
+      const affected = result.affected ?? 0;
+      totalDeleted += affected;
+      if (affected === 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return totalDeleted;
+  }
+}
+
+export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
+  return {
+    flowRunVertexResultId: row.flowRunVertexResultId,
+    organizationId: row.organizationId,
+    flowRunId: row.flowRunId,
+    vertexId: row.vertexId,
+    componentId: row.componentId,
+    vendor: row.vendor,
+    status: row.status,
+    startedAt: row.startedAt ? row.startedAt.toISOString() : null,
+    finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,
+    durationMs: row.durationMs,
+    inputSummary: row.inputSummary,
+    outputSummary: row.outputSummary,
+    error: row.error,
+    skipReason: row.skipReason,
+    reusedFromRunId: row.reusedFromRunId,
+    eventSeq: String(row.eventSeq),
+    createdAt: row.createdAt.toISOString(),
+  };
+}

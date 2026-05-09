@@ -1,0 +1,40 @@
+import { Controller, Get, Header, Param, ParseUUIDPipe, UseFilters, UseGuards, Version } from '@nestjs/common';
+import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { FlowRunVertexResultDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { GlobalExceptionFilter } from '../../exception.filter';
+import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service';
+
+/**
+ * GET /organizations/:orgId/runs/:flowRunId/vertex-results
+ *
+ * Lists durable per-vertex execution metadata for a single FlowRun. Read by
+ * the run snapshot viewer to populate canvas border colors + the inspector
+ * panel. Order is `eventSeq ASC` (insertion order). Not paginated in v1
+ * (single run has at most ~hundreds of vertices in practice).
+ *
+ * Permission: FLOW_READ — matches the existing run inspector controller's
+ * read endpoints (the spec said "RUN_VIEW or FLOW_READ if that's existing
+ * parity"; FLOW_READ is the existing parity).
+ */
+@ApiTags('Runs')
+@ApiResponse({ status: 401, description: 'Not Authorized.' })
+@UseFilters(GlobalExceptionFilter)
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@Controller('organizations/:orgId/runs/:flowRunId')
+export class FlowRunVertexResultsController {
+  constructor(private readonly svc: FlowRunVertexResultService) {}
+
+  @ApiOperation({ summary: 'List durable per-vertex execution metadata for a run' })
+  @ApiResponse({ status: 200, description: 'Array of FlowRunVertexResultDTO ordered by eventSeq ASC.' })
+  @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @Header('Cache-Control', 'private, max-age=15')
+  @Version('1')
+  @Get('vertex-results')
+  list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
+    return this.svc.findByRunId(orgId, flowRunId);
+  }
+}
