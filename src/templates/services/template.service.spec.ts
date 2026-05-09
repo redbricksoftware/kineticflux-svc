@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
 import { Category, CreateTemplateDTO, Flow, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -525,7 +525,7 @@ describe('TemplateService', () => {
 
       // PLATFORM-scoped templates re-source the flow via the cross-org QB path.
       expect(flowRead.createQueryBuilder).toHaveBeenCalled();
-      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({ templateId: TPL_ID, actorUserId: USER_ID }));
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({ templateId: TPL_ID, actorUserId: USER_ID, mode: 'sourced' }));
     });
 
     it('calls canEditTemplate — non-admin on PLATFORM template → ForbiddenException', async () => {
@@ -984,6 +984,34 @@ describe('TemplateService', () => {
         }, makePlatformAdminCaller())
       ).rejects.toMatchObject({
         response: { code: 'TEMPLATE_STALE', currentLockVersion: 2 },
+        status: 409,
+      });
+    });
+  });
+
+  describe('updateInline() — OptimisticLockVersionMismatchError defense-in-depth', () => {
+    it('updateInline rethrows OptimisticLockVersionMismatchError as TEMPLATE_STALE 409', async () => {
+      const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 3 });
+      templateWrite.findOne.mockResolvedValue(template);
+
+      // _assertLockVersion passes (lockVersions match), but the DB save races and throws
+      dataSource.transaction.mockImplementationOnce(async () => {
+        throw new OptimisticLockVersionMismatchError('Template', 3, 4);
+      });
+
+      // _reload via templateRead.findOne returns fresh template for currentLockVersion
+      const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
+      templateRead.findOne.mockResolvedValueOnce(freshTemplate);
+
+      await expect(
+        service.update(TPL_ID, {
+          name: 'race',
+          graph: { nodes: [], edges: [] } as never,
+          blankedFields: [],
+          lockVersion: 3,
+        }, makePlatformAdminCaller())
+      ).rejects.toMatchObject({
+        response: { code: 'TEMPLATE_STALE', currentLockVersion: 4, yourLockVersion: 3 },
         status: 409,
       });
     });

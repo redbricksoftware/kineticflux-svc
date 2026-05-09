@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
-import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { applyBlanking } from './templateBlanking';
@@ -359,6 +359,16 @@ export class TemplateService {
     try {
       saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
     } catch (err) {
+      if (err instanceof OptimisticLockVersionMismatchError) {
+        const fresh = await this.templateRead.findOne({ where: { templateId } });
+        throw new ConflictException({
+          code: 'TEMPLATE_STALE',
+          currentLockVersion: fresh!.lockVersion,
+          yourLockVersion: dto.lockVersion,
+          latestUpdatedAt: fresh!.updatedAt?.toISOString() ?? new Date(0).toISOString(),
+          lastUpdatedByUserId: fresh!.updatedBy,
+        });
+      }
       this._rethrowIfNameCollision(err);
       throw err;
     }
