@@ -1,0 +1,104 @@
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { ConnectorHealthDTO, ConnectorHealthStatusENUM, Flow, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { resolveDashboardWindow } from './dashboardWindow.util';
+
+interface VendorAggregateRow {
+  vendor: string;
+  succeeded: string;
+  failed: string;
+  total: string;
+}
+
+interface ActiveVendorRow {
+  vendor: string;
+}
+
+/**
+ * Connector-health donut counts.
+ *
+ * Sources from `flow_run_vertex_results` (FRVR) — every row has `(vendor,
+ * status, durationMs, createdAt)` already, so we get accurate per-vendor
+ * health without the spec's §5 "first vendor in flowSnapshot" workaround.
+ *
+ * Active-vendor enumeration still uses `flow.data.nodes[*].componentId` for
+ * the PAUSED detection ("vendor configured in some flow but no executions").
+ */
+@Injectable()
+export class DashboardConnectorHealthService {
+  constructor(
+    @InjectRepository(FlowRunVertexResult, 'read') private readonly frvrReadRepo: Repository<FlowRunVertexResult>,
+    @InjectRepository(Flow, 'read') private readonly flowsReadRepo: Repository<Flow>,
+  ) {}
+
+  async get(organizationId: string, range: TimeRangeENUM, now: Date = new Date()): Promise<ConnectorHealthDTO> {
+    const w = resolveDashboardWindow(range, now);
+
+    const [vendorRows, configuredVendorRows] = await Promise.all([this.aggregateByVendor(organizationId, w.windowStart, w.windowEnd), this.configuredVendors(organizationId, /* activeOnly */ false)]);
+
+    const seenVendors = new Set<string>();
+    let healthy = 0;
+    let degraded = 0;
+    let errored = 0;
+
+    for (const row of vendorRows) {
+      seenVendors.add(row.vendor);
+      const total = Number(row.total);
+      const failed = Number(row.failed);
+      if (total === 0) continue;
+      const errorRate = (failed * 100) / total;
+      const band = bandFor(errorRate);
+      if (band === ConnectorHealthStatusENUM.HEALTHY) healthy += 1;
+      else if (band === ConnectorHealthStatusENUM.DEGRADED) degraded += 1;
+      else errored += 1;
+    }
+
+    // PAUSED = configured in any flow but no executions in window.
+    let paused = 0;
+    for (const row of configuredVendorRows) {
+      if (!seenVendors.has(row.vendor)) paused += 1;
+    }
+
+    const total = healthy + degraded + errored + paused;
+    return { healthy, degraded, error: errored, paused, total };
+  }
+
+  /** Exposed so the connector-status table can reuse the aggregate. */
+  async aggregateByVendor(organizationId: string, start: Date, end: Date): Promise<VendorAggregateRow[]> {
+    return this.frvrReadRepo.query(
+      `SELECT
+         v."vendor"                                                 AS vendor,
+         COUNT(*) FILTER (WHERE v."status" = 'BUILT')               AS succeeded,
+         COUNT(*) FILTER (WHERE v."status" IN ('FAILED','TIMED_OUT')) AS failed,
+         COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT')) AS total
+       FROM "flow_run_vertex_results" v
+       WHERE v."organizationId" = $1
+         AND v."vendor" IS NOT NULL
+         AND v."createdAt" >= $2
+         AND v."createdAt" < $3
+       GROUP BY v."vendor"
+       HAVING COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT')) > 0`,
+      [organizationId, start, end],
+    );
+  }
+
+  private async configuredVendors(organizationId: string, activeOnly: boolean): Promise<ActiveVendorRow[]> {
+    return this.flowsReadRepo.query(
+      `SELECT DISTINCT split_part(n->'data'->>'componentId', '.', 1) AS vendor
+       FROM "flows" f
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(f."data"->'nodes', '[]'::jsonb)) AS n
+       WHERE f."organizationId" = $1
+         ${activeOnly ? 'AND f."isActive" = true' : ''}
+         AND n->'data'->>'componentId' IS NOT NULL
+         AND length(split_part(n->'data'->>'componentId', '.', 1)) > 0`,
+      [organizationId],
+    );
+  }
+}
+
+export function bandFor(errorRatePct: number): ConnectorHealthStatusENUM {
+  if (errorRatePct < 1) return ConnectorHealthStatusENUM.HEALTHY;
+  if (errorRatePct < 10) return ConnectorHealthStatusENUM.DEGRADED;
+  return ConnectorHealthStatusENUM.ERROR;
+}

@@ -17,7 +17,8 @@ const ENTITIES = [Alert];
   imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [AlertsController],
   providers: [KFEventEmitterV2, AlertService, AlertsQueryService, AlertsAckService, AlertsRetentionService, RunStatusAlertConsumer],
-  // Exported so future producers (connectors, rate-limit, ops) can inject AlertService.
-  exports: [AlertService],
+  // Exported so future producers (connectors, rate-limit, ops) can inject AlertService;
+  // AlertsQueryService is exported for read-side reuse (e.g. dashboard "Recent alerts").
+  exports: [AlertService, AlertsQueryService],
 })
 export class AlertsModule {}
