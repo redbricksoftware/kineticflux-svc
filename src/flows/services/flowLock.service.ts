@@ -1,0 +1,151 @@
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Flow, PermissionENUM, RoleMembership } from '@kineticflux/shared-dto';
+import { DataSource, Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+
+export interface LockResult {
+  flowId: string;
+  isLocked: boolean;
+  lockedByUserId: string | null;
+  lockedAt: Date | null;
+}
+
+@Injectable()
+export class FlowLockService {
+  constructor(
+    @InjectRepository(Flow, 'read')
+    private readonly flowRead: Repository<Flow>,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly membershipRead: Repository<RoleMembership>,
+    private readonly dataSource: DataSource,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  async lock(organizationId: string, flowId: string, actorUserId: string): Promise<LockResult> {
+    return this.dataSource.transaction(async (em) => {
+      const flow = await em.findOne(Flow, {
+        where: { flowId, organizationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+
+      if (flow.isLocked && flow.lockedByUserId !== actorUserId) {
+        throw new ConflictException({
+          code: 'FLOW_ALREADY_LOCKED',
+          lockedByUserId: flow.lockedByUserId,
+          lockedAt: flow.lockedAt,
+        });
+      }
+
+      // Idempotent: already locked by this user — no-op.
+      if (flow.isLocked && flow.lockedByUserId === actorUserId) {
+        return toResult(flow);
+      }
+
+      flow.isLocked = true;
+      flow.lockedByUserId = actorUserId;
+      flow.lockedAt = new Date();
+      await em.save(Flow, flow);
+
+      await this.events.sendMessage('flow.locked', {
+        flowId: flow.flowId,
+        organizationId,
+        actorUserId,
+        lockedAt: flow.lockedAt,
+      });
+
+      return toResult(flow);
+    });
+  }
+
+  async unlock(
+    organizationId: string,
+    flowId: string,
+    actorUserId: string,
+    force: boolean,
+  ): Promise<LockResult> {
+    return this.dataSource.transaction(async (em) => {
+      const flow = await em.findOne(Flow, {
+        where: { flowId, organizationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+
+      // Idempotent: already unlocked.
+      if (!flow.isLocked) {
+        return toResult(flow);
+      }
+
+      if (flow.lockedByUserId !== actorUserId) {
+        if (!force) {
+          throw new ConflictException({
+            code: 'FLOW_LOCKED_BY_OTHER',
+            lockedByUserId: flow.lockedByUserId,
+            lockedAt: flow.lockedAt,
+          });
+        }
+
+        // Force-unlock requires MEMBERSHIP_MANAGE (proxy for org admin).
+        const hasMembershipManage = await this.actorHasPermission(
+          organizationId,
+          actorUserId,
+          PermissionENUM.MEMBERSHIP_MANAGE,
+        );
+        if (!hasMembershipManage) {
+          throw new ForbiddenException({
+            code: 'FORCE_UNLOCK_REQUIRES_ADMIN',
+            message: 'Force-unlock requires MEMBERSHIP_MANAGE permission (org admin or owner).',
+          });
+        }
+      }
+
+      const prevLockedBy = flow.lockedByUserId;
+      flow.isLocked = false;
+      flow.lockedByUserId = null;
+      flow.lockedAt = null;
+      await em.save(Flow, flow);
+
+      await this.events.sendMessage('flow.unlocked', {
+        flowId: flow.flowId,
+        organizationId,
+        actorUserId,
+        previousLockedByUserId: prevLockedBy,
+        force,
+      });
+
+      return toResult(flow);
+    });
+  }
+
+  /**
+   * Checks if the actor has a specific permission by examining their
+   * RoleMembership rows and the permissions granted to those roles.
+   * Uses a direct DB join rather than importing auth infrastructure.
+   */
+  private async actorHasPermission(
+    organizationId: string,
+    userId: string,
+    permission: PermissionENUM,
+  ): Promise<boolean> {
+    const rows = await this.membershipRead.createQueryBuilder('rm')
+      .innerJoin('rm.role', 'r')
+      .innerJoin('r.rolePermissions', 'rp')
+      .innerJoin('rp.permission', 'p')
+      .where('rm."userId" = :userId', { userId })
+      .andWhere('(rm."organizationId" = :orgId OR rm."organizationId" IS NULL)', { orgId: organizationId })
+      .andWhere('p."permissionENUM" = :perm', { perm: permission })
+      .getCount();
+
+    return rows > 0;
+  }
+}
+
+function toResult(flow: Flow): LockResult {
+  return {
+    flowId: flow.flowId,
+    isLocked: flow.isLocked,
+    lockedByUserId: flow.lockedByUserId ?? null,
+    lockedAt: flow.lockedAt ?? null,
+  };
+}

@@ -1,17 +1,27 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Flow, FlowSecretBinding, SecretRef } from '@kineticflux/shared-dto';
+import { Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { ComponentsModule } from '../components/components.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowController } from './controllers/flow.controller';
+import { FlowVersionController } from './controllers/flowVersion.controller';
 import { FlowGraphValidator } from './services/flowGraph.validator';
+import { FlowLockService } from './services/flowLock.service';
 import { FlowService } from './services/flow.service';
+import { FlowVersionService } from './services/flowVersion.service';
+
+const ENTITIES = [Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef];
 
 @Module({
-  imports: [AuthModule, ComponentsModule, TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef]), TypeOrmModule.forFeature([Flow, FlowSecretBinding, SecretRef], 'read')],
-  controllers: [FlowController],
-  providers: [FlowService, FlowGraphValidator, KFEventEmitterV2],
-  exports: [FlowService],
+  imports: [
+    AuthModule,
+    ComponentsModule,
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+  ],
+  controllers: [FlowController, FlowVersionController],
+  providers: [FlowService, FlowVersionService, FlowLockService, FlowGraphValidator, KFEventEmitterV2],
+  exports: [FlowService, FlowVersionService],
 })
 export class FlowsModule {}

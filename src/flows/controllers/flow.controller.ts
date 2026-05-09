@@ -34,8 +34,13 @@ export class FlowController {
 
   @Patch(':flowId')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO) {
-    return this.flowService.update(organizationId, flowId, body);
+  async patch(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Body() body: UpdateFlowDTO,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.flowService.update(organizationId, flowId, body, user.sub);
   }
 
   @Post(':flowId/disable')

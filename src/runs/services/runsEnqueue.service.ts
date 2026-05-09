@@ -1,7 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 
@@ -48,6 +48,8 @@ export interface EnqueueRunInput {
   timeoutSeconds?: number;
   maxRetries?: number;
   parentFlowRunId?: string;
+  /** Which version to run. Defaults to 'prod'. */
+  mode?: 'test' | 'prod';
 }
 
 const JOB_OPTS = {
@@ -67,6 +69,8 @@ export class RunsEnqueueService {
     private readonly orgReadRepo: Repository<Organization>,
     @InjectRepository(Flow, 'read')
     private readonly flowReadRepo: Repository<Flow>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly flowVersionReadRepo: Repository<FlowVersion>,
     @InjectQueue('runs-default') private readonly defaultQueue: Queue,
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
@@ -91,6 +95,26 @@ export class RunsEnqueueService {
       });
     }
 
+    // Resolve which version to execute based on mode.
+    const mode = input.mode ?? 'prod';
+    const targetVersionId = mode === 'test' ? flow.draftVersionId : flow.publishedVersionId;
+
+    if (!targetVersionId) {
+      throw new ConflictException({
+        code: mode === 'test' ? 'FLOW_HAS_NO_DRAFT' : 'FLOW_NOT_PUBLISHED',
+        message: mode === 'test'
+          ? 'Flow has no draft version to test-run.'
+          : 'Flow has no published version. Publish before running.',
+      });
+    }
+
+    const version = await this.flowVersionReadRepo.findOne({
+      where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
+    });
+    if (!version) {
+      throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+    }
+
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
 
@@ -104,7 +128,7 @@ export class RunsEnqueueService {
         triggeredBy: input.triggeredBy,
         priorityTier: tier,
         inputs: input.inputs ?? {},
-        flowSnapshot: flow.data, // spec § 9.1 — frozen at enqueue time
+        flowSnapshot: version.data, // frozen at enqueue time from resolved version
         attempt: 1,
         maxRetries,
         autoRetry: true,
@@ -118,6 +142,8 @@ export class RunsEnqueueService {
     await this.events.sendMessage('run.enqueued', {
       flowRunId: run.flowRunId,
       organizationId: run.organizationId,
+      flowVersionId: targetVersionId,
+      mode,
     });
 
     return run;
@@ -144,10 +170,26 @@ export class RunsEnqueueService {
       });
     }
 
-    // Both "vertex doesn't exist" and "vertex is not a component" return 400
-    // with the same code. Splitting them (404 vs 400) would leak vertex
-    // existence to a user without FLOW_READ via status code differences.
-    const node = flow.data.nodes.find((n) => n.id === input.targetVertexId);
+    // Partial runs are an editing-loop concern — use the draft version.
+    const targetVersionId = flow.draftVersionId ?? flow.publishedVersionId;
+    if (!targetVersionId) {
+      throw new ConflictException({
+        code: 'FLOW_HAS_NO_VERSION',
+        message: `Flow ${input.flowId} has no version to run against.`,
+      });
+    }
+
+    const version = await this.flowVersionReadRepo.findOne({
+      where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
+    });
+    if (!version) {
+      throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+    }
+
+    const graphData = version.data;
+
+    // Both "vertex doesn't exist" and "vertex is not a component" return 400.
+    const node = graphData.nodes.find((n) => n.id === input.targetVertexId);
     if (!node || node.type !== COMPONENT_NODE_TYPE) {
       throw new BadRequestException({
         code: 'INVALID_PARTIAL_TARGET',
@@ -182,7 +224,7 @@ export class RunsEnqueueService {
         triggeredBy: RunTriggerENUM.MANUAL_UI,
         priorityTier: tier,
         inputs: {},
-        flowSnapshot: flow.data,
+        flowSnapshot: graphData,
         kind: FlowRunKindENUM.PARTIAL,
         targetVertexId: input.targetVertexId,
         seedOutputs,
@@ -214,15 +256,30 @@ export class RunsEnqueueService {
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 
-    const node = flow.data.nodes.find((n) => n.id === input.targetVertexId);
+    // Use draft version for partial run preview (editing-loop concern).
+    const targetVersionId = flow.draftVersionId ?? flow.publishedVersionId;
+    if (!targetVersionId) {
+      return { reusable: [], mustReExecute: [], lastRunAt: null };
+    }
+
+    const version = await this.flowVersionReadRepo.findOne({
+      where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
+    });
+    if (!version) {
+      return { reusable: [], mustReExecute: [], lastRunAt: null };
+    }
+
+    const graphData = version.data;
+
+    const node = graphData.nodes.find((n) => n.id === input.targetVertexId);
     if (!node || node.type !== COMPONENT_NODE_TYPE) {
       throw new BadRequestException({ code: 'INVALID_PARTIAL_TARGET', message: `Vertex is not a component` });
     }
 
     // 1. Compute upstream subgraph (BFS over edges)
     const upstream = new Map<string, string[]>();
-    for (const n of flow.data.nodes) upstream.set(n.id, []);
-    for (const e of flow.data.edges) {
+    for (const n of graphData.nodes) upstream.set(n.id, []);
+    for (const e of graphData.edges) {
       upstream.get(e.target)?.push(e.source);
     }
     const subgraphIds = new Set<string>();
@@ -237,7 +294,7 @@ export class RunsEnqueueService {
     // 2. Compute current hashes for component nodes in the subgraph
     const currentHashes: Record<string, string> = {};
     for (const id of subgraphIds) {
-      const n = flow.data.nodes.find((node) => node.id === id);
+      const n = graphData.nodes.find((node) => node.id === id);
       if (!n || n.type !== COMPONENT_NODE_TYPE) continue;
       const data = (n.data ?? {}) as Record<string, unknown>;
       const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
@@ -245,7 +302,7 @@ export class RunsEnqueueService {
       const manifest = MANIFEST_BY_ID.get(componentId);
       if (!manifest) continue;
       const manifestVersion = String(manifest.version);
-      const incoming = flow.data.edges
+      const incoming = graphData.edges
         .filter((e) => e.target === id)
         .map((e) => ({
           fromVertexId: e.source,
@@ -281,11 +338,11 @@ export class RunsEnqueueService {
       }
     }
 
-    // 5. Transitive invalidation: a vertex is reusable iff every ancestor in the subgraph is reusable
+    // 5. Transitive invalidation
     const order = topoOrderSubgraph(subgraphIds, upstream);
     const reusableSet = new Set<string>();
     for (const id of order) {
-      if (id === input.targetVertexId) continue; // never reuse the target itself
+      if (id === input.targetVertexId) continue;
       const ancestorsInSubgraph = (upstream.get(id) ?? []).filter((a) => subgraphIds.has(a));
       const ancestorsReusable = ancestorsInSubgraph.every((a) => reusableSet.has(a));
       if (ancestorsReusable && candidateByVertex.has(id)) reusableSet.add(id);
@@ -334,7 +391,6 @@ export class RunsEnqueueService {
  * Returns nodes in processing order (ancestors before descendants).
  */
 function topoOrderSubgraph(ids: ReadonlySet<string>, upstream: ReadonlyMap<string, string[]>): string[] {
-  // Build downstream adjacency restricted to subgraph
   const downstream = new Map<string, string[]>();
   for (const id of ids) downstream.set(id, []);
   for (const id of ids) {

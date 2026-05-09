@@ -3,7 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { AssistOrgConfig, AssistPlatformConfig, Category, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User } from '@kineticflux/shared-dto';
+import { AssistOrgConfig, AssistPlatformConfig, Category, Flow, FlowRun, FlowSecretBinding, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, Trigger, User, WebhookDelivery } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
@@ -22,9 +22,10 @@ import { RunEventsModule } from './runEvents/runEvents.module';
 import { RunsModule } from './runs/runs.module';
 import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { TemplatesModule } from './templates/templates.module';
+import { TriggersModule } from './triggers/triggers.module';
 import { runLevel } from './shared/config/runLevel';
 
-const ENTITIES = [AssistConversation, AssistMessage, AssistOrgConfig, AssistPlatformConfig, Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBinding, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, User];
+const ENTITIES = [AssistConversation, AssistMessage, AssistOrgConfig, AssistPlatformConfig, Category, ComponentAIMetadata, Flow, FlowRun, FlowSecretBinding, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, SecretAccessLog, SecretRef, Template, Trigger, User, WebhookDelivery];
 
 @Module({
   imports: [
@@ -79,6 +80,7 @@ const ENTITIES = [AssistConversation, AssistMessage, AssistOrgConfig, AssistPlat
     RunsModule,
     SecretRefsModule,
     TemplatesModule,
+    TriggersModule,
   ],
   controllers: [AppController],
   providers: [AppService],

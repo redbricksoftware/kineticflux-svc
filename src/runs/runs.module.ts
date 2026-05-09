@@ -1,7 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowExecutionController } from './controllers/flowExecution.controller';
@@ -15,7 +15,7 @@ import { RunsQueryService } from './services/runsQuery.service';
 import { RunsRerunService } from './services/runsRerun.service';
 import { VertexRunService } from './services/vertexRun.service';
 
-const ENTITIES = [Flow, FlowRun, Organization];
+const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
 
 @Module({
   imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],

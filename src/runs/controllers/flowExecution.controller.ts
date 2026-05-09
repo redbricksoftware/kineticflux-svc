@@ -32,6 +32,7 @@ export class FlowExecutionController {
       inputs: body.inputs,
       timeoutSeconds: body.timeoutSeconds,
       maxRetries: body.maxRetries,
+      mode: body.mode,
     });
     return { flowRunId: run.flowRunId };
   }

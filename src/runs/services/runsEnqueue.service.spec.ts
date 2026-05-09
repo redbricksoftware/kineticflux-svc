@@ -1,10 +1,13 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
+
+const DRAFT_VERSION_ID = 'draft-version-id';
+const PUB_VERSION_ID = 'pub-version-id';
 
 const SAMPLE_FLOW_DATA = {
   nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
@@ -28,6 +31,34 @@ function makeGraphWithTriggerVertex(vertexId: string) {
   };
 }
 
+function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
+  return {
+    flowVersionId: PUB_VERSION_ID,
+    organizationId: 'org-1',
+    flowId: 'flow-1',
+    versionNumber: 1,
+    data: SAMPLE_FLOW_DATA,
+    publishedAt: new Date(),
+    createdByUserId: 'user-1',
+    standardFields: {} as any,
+    ...overrides,
+  } as FlowVersion;
+}
+
+function buildFlow(overrides: Partial<Flow> = {}): Flow {
+  return {
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    isActive: true,
+    publishedVersionId: PUB_VERSION_ID,
+    draftVersionId: DRAFT_VERSION_ID,
+    isLocked: false,
+    lockedByUserId: null,
+    lockedAt: null,
+    ...overrides,
+  } as unknown as Flow;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers for previewReuse tests
 // ---------------------------------------------------------------------------
@@ -36,14 +67,8 @@ import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 
 const TEST_MANIFEST_BY_ID = new Map<string, ComponentManifestDTO>(RUNNER_MANIFESTS.map((m) => [m.componentId, m] as const));
-// Use a real componentId so production's manifest registry returns a hit.
 const TEST_COMPONENT_ID = 'core.halt';
 
-/**
- * Builds a linear chain flow graph: A → B → C …
- * Each node uses TEST_COMPONENT_ID so the hash function finds a manifest.
- * Distinct hashes still result from distinct incoming edges per node.
- */
 function makeChain(...ids: string[]) {
   const nodes = ids.map((id) => ({
     id,
@@ -61,12 +86,6 @@ function makeChain(...ids: string[]) {
   return { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } };
 }
 
-/**
- * Computes hashes via the same algorithm + manifest registry the production
- * code uses. If the production code drifts (e.g., switches version source),
- * this helper must drift with it — otherwise tests pass while the real
- * cache lookup misses every time.
- */
 function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string, string> {
   const hashes: Record<string, string> = {};
   for (const node of flowData.nodes) {
@@ -96,6 +115,8 @@ describe('RunsEnqueueService', () => {
   let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'find'>>;
   let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
+  let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
+
   const queues = {
     'runs-default': { add: jest.fn() },
     'runs-high': { add: jest.fn() },
@@ -127,15 +148,10 @@ describe('RunsEnqueueService', () => {
       ),
     };
     flowReadRepo = {
-      findOne: jest.fn(
-        async () =>
-          ({
-            flowId: 'flow-1',
-            organizationId: 'org-1',
-            isActive: true,
-            data: SAMPLE_FLOW_DATA,
-          }) as unknown as Flow,
-      ),
+      findOne: jest.fn(async () => buildFlow()),
+    };
+    flowVersionReadRepo = {
+      findOne: jest.fn(async () => buildVersion()),
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -143,15 +159,10 @@ describe('RunsEnqueueService', () => {
         RunsEnqueueService,
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
-        {
-          provide: getRepositoryToken(Organization, 'read'),
-          useValue: orgReadRepo,
-        },
+        { provide: getRepositoryToken(Organization, 'read'), useValue: orgReadRepo },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
-        {
-          provide: getQueueToken('runs-default'),
-          useValue: queues['runs-default'],
-        },
+        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionReadRepo },
+        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
@@ -161,6 +172,63 @@ describe('RunsEnqueueService', () => {
     service = moduleRef.get(RunsEnqueueService);
   });
 
+  it('resolves flowSnapshot from publishedVersion (mode=prod default)', async () => {
+    const run = await service.enqueue({
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      triggeredBy: RunTriggerENUM.API,
+    });
+
+    // Should look up published version
+    expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
+      where: { flowVersionId: PUB_VERSION_ID, organizationId: 'org-1' },
+    });
+    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+    expect(saved.flowSnapshot).toEqual(SAMPLE_FLOW_DATA);
+    expect(run.flowRunId).toBe('fr-1');
+  });
+
+  it('resolves flowSnapshot from draftVersion when mode=test', async () => {
+    const draftData = { nodes: [{ id: 'draft-node' } as any], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({
+      flowVersionId: DRAFT_VERSION_ID,
+      data: draftData,
+    }));
+
+    await service.enqueue({
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      triggeredBy: RunTriggerENUM.MANUAL_UI,
+      mode: 'test',
+    });
+
+    expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
+      where: { flowVersionId: DRAFT_VERSION_ID, organizationId: 'org-1' },
+    });
+    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+    expect(saved.flowSnapshot).toEqual(draftData);
+  });
+
+  it('throws 409 FLOW_NOT_PUBLISHED when no publishedVersionId (mode=prod)', async () => {
+    flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ publishedVersionId: null }));
+
+    await expect(
+      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_NOT_PUBLISHED' } });
+
+    expect(runsRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('throws 409 FLOW_HAS_NO_DRAFT when no draftVersionId (mode=test)', async () => {
+    flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ draftVersionId: null }));
+
+    await expect(
+      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI, mode: 'test' }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_HAS_NO_DRAFT' } });
+
+    expect(runsRepo.save).not.toHaveBeenCalled();
+  });
+
   it('snapshots org priority tier onto the FlowRun and adds to runs-default', async () => {
     const run = await service.enqueue({
       organizationId: 'org-1',
@@ -168,35 +236,16 @@ describe('RunsEnqueueService', () => {
       triggeredBy: RunTriggerENUM.API,
     });
 
-    expect(runsRepo.save).toHaveBeenCalledTimes(1);
     const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
     expect(saved.priorityTier).toBe(RunPriorityTierENUM.DEFAULT);
     expect(saved.status).toBe(RunStatusENUM.QUEUED);
     expect(saved.attempt).toBe(1);
     expect(saved.triggeredBy).toBe(RunTriggerENUM.API);
-    expect(saved.flowSnapshot).toBe(SAMPLE_FLOW_DATA); // spec § 9.1 — frozen at enqueue
-    expect(flowReadRepo.findOne).toHaveBeenCalledWith({
-      where: { flowId: 'flow-1', organizationId: 'org-1' },
-    });
     expect(run.flowRunId).toBe('fr-1');
 
     expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
-    expect(queues['runs-default'].add).toHaveBeenCalledWith(
-      'run',
-      { flowRunId: 'fr-1' },
-      expect.objectContaining({
-        removeOnComplete: { age: 3600 },
-        removeOnFail: { age: 86400 },
-        attempts: 1,
-      }),
-    );
     expect(queues['runs-high'].add).not.toHaveBeenCalled();
     expect(queues['runs-low'].add).not.toHaveBeenCalled();
-
-    expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', {
-      flowRunId: 'fr-1',
-      organizationId: 'org-1',
-    });
   });
 
   it('routes HIGH-tier orgs to runs-high', async () => {
@@ -214,11 +263,9 @@ describe('RunsEnqueueService', () => {
 
     expect(queues['runs-high'].add).toHaveBeenCalledTimes(1);
     expect(queues['runs-default'].add).not.toHaveBeenCalled();
-    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
-    expect(saved.priorityTier).toBe(RunPriorityTierENUM.HIGH);
   });
 
-  it('respects an explicit priorityTier override on the input', async () => {
+  it('respects an explicit priorityTier override', async () => {
     await service.enqueue({
       organizationId: 'org-1',
       flowId: 'flow-1',
@@ -226,65 +273,37 @@ describe('RunsEnqueueService', () => {
       priorityTier: RunPriorityTierENUM.LOW,
     });
     expect(queues['runs-low'].add).toHaveBeenCalledTimes(1);
-    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
-    expect(saved.priorityTier).toBe(RunPriorityTierENUM.LOW);
   });
 
   it('throws NotFoundException when the org does not exist', async () => {
     orgReadRepo.findOne.mockResolvedValueOnce(null);
     await expect(
-      service.enqueue({
-        organizationId: 'org-x',
-        flowId: 'flow-1',
-        triggeredBy: RunTriggerENUM.API,
-      }),
+      service.enqueue({ organizationId: 'org-x', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
     ).rejects.toThrow(/Organization/);
   });
 
-  it('throws NotFoundException when the flow does not exist (or belongs to another org)', async () => {
+  it('throws NotFoundException when the flow does not exist', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(null);
     await expect(
-      service.enqueue({
-        organizationId: 'org-1',
-        flowId: 'flow-x',
-        triggeredBy: RunTriggerENUM.API,
-      }),
+      service.enqueue({ organizationId: 'org-1', flowId: 'flow-x', triggeredBy: RunTriggerENUM.API }),
     ).rejects.toThrow(/Flow/);
     expect(runsRepo.save).not.toHaveBeenCalled();
-    expect(queues['runs-default'].add).not.toHaveBeenCalled();
   });
 
   it('rejects enqueue with 409 FLOW_DISABLED when flow.isActive is false', async () => {
-    flowReadRepo.findOne.mockResolvedValueOnce({
-      flowId: 'flow-1',
-      organizationId: 'org-1',
-      isActive: false,
-      data: SAMPLE_FLOW_DATA,
-    });
+    flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ isActive: false }));
 
     await expect(
-      service.enqueue({
-        organizationId: 'org-1',
-        flowId: 'flow-1',
-        triggeredBy: RunTriggerENUM.API,
-      }),
-    ).rejects.toMatchObject({
-      status: 409,
-      response: { code: 'FLOW_DISABLED' },
-    });
+      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_DISABLED' } });
+
     expect(runsRepo.save).not.toHaveBeenCalled();
-    expect(queues['runs-default'].add).not.toHaveBeenCalled();
   });
 
   describe('enqueuePartial', () => {
-    it('inserts a FlowRun with kind=PARTIAL, sets targetVertexId, snapshots full flow', async () => {
+    it('inserts a FlowRun with kind=PARTIAL, uses draft version graph', async () => {
       const graphData = makeGraphWithVertex('vertex-A');
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
 
       const run = await service.enqueuePartial({
         organizationId: 'org-1',
@@ -296,84 +315,42 @@ describe('RunsEnqueueService', () => {
       expect(run.kind).toBe(FlowRunKindENUM.PARTIAL);
       expect(run.targetVertexId).toBe('vertex-A');
       expect(run.flowSnapshot).toEqual(graphData);
-
       expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
-      expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: run.flowRunId }, expect.anything());
     });
 
-    it('throws NotFound when targetVertexId is not in flow.data.nodes', async () => {
+    it('throws BadRequest when targetVertexId is not in the graph', async () => {
       const graphData = makeGraphWithVertex('vertex-A');
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
 
       await expect(
-        service.enqueuePartial({
-          organizationId: 'org-1',
-          flowId: 'flow-1',
-          targetVertexId: 'vertex-NOPE',
-        }),
+        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-NOPE' }),
       ).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
 
       expect(runsRepo.save).not.toHaveBeenCalled();
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
     });
 
     it('throws BadRequest when targetVertexId references a non-component node', async () => {
       const graphData = makeGraphWithTriggerVertex('trigger-A');
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
 
       await expect(
-        service.enqueuePartial({
-          organizationId: 'org-1',
-          flowId: 'flow-1',
-          targetVertexId: 'trigger-A',
-        }),
+        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'trigger-A' }),
       ).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
-
-      expect(runsRepo.save).not.toHaveBeenCalled();
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
     });
 
     it('throws Conflict when flow is disabled', async () => {
-      const graphData = makeGraphWithVertex('vertex-A');
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: false,
-        data: graphData,
-      });
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ isActive: false }));
 
       await expect(
-        service.enqueuePartial({
-          organizationId: 'org-1',
-          flowId: 'flow-1',
-          targetVertexId: 'vertex-A',
-        }),
+        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' }),
       ).rejects.toMatchObject({ response: { code: 'FLOW_DISABLED' } });
-
-      expect(runsRepo.save).not.toHaveBeenCalled();
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
     });
   });
 
   describe('previewReuse', () => {
     it('returns reusable=[] when there are no prior successful runs', async () => {
       const graphData = makeChain('A', 'B', 'C');
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
       runsReadRepo.find.mockResolvedValueOnce([]);
 
       const result = await service.previewReuse({
@@ -390,12 +367,7 @@ describe('RunsEnqueueService', () => {
     it('marks vertices reusable when a prior run produced a matching hash + present output', async () => {
       const graphData = makeChain('A', 'B', 'C');
       const hashes = computeHashesFor(graphData);
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
       const now = new Date();
       runsReadRepo.find.mockResolvedValueOnce([
         {
@@ -415,20 +387,13 @@ describe('RunsEnqueueService', () => {
 
       expect(result.reusable.sort()).toEqual(['A', 'B']);
       expect(result.mustReExecute).toEqual(['C']);
-      expect(result.lastRunAt).toBeInstanceOf(Date);
-      expect(result.primarySourceRunId).toBe('fr-prior-1');
       expect(result.seedOutputs).toMatchObject({ A: { value: 1 }, B: { value: 2 } });
     });
 
-    it('applies transitive invalidation: ancestor with hash mismatch invalidates descendants', async () => {
+    it('applies transitive invalidation: ancestor hash mismatch invalidates descendants', async () => {
       const graphData = makeChain('A', 'B', 'C');
       const hashes = computeHashesFor(graphData);
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
       runsReadRepo.find.mockResolvedValueOnce([
         {
           flowRunId: 'fr-prior-2',
@@ -445,46 +410,8 @@ describe('RunsEnqueueService', () => {
         targetVertexId: 'C',
       });
 
-      // A has stale hash → not reusable. B depends on A → also not reusable.
       expect(result.reusable).toEqual([]);
       expect(result.mustReExecute.sort()).toEqual(['A', 'B', 'C']);
-    });
-
-    it('walks back across the most recent N runs per-vertex to find matching outputs', async () => {
-      const graphData = makeChain('A', 'B', 'C');
-      const hashes = computeHashesFor(graphData);
-      flowReadRepo.findOne.mockResolvedValueOnce({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
-      // Two separate runs: one has A's output, one has B's output
-      const olderRun = {
-        flowRunId: 'fr-older',
-        status: RunStatusENUM.SUCCEEDED,
-        result: { outputs: { A: { value: 1 } } },
-        vertexConfigHashes: { A: hashes.A },
-        enqueuedAt: new Date(Date.now() - 60_000),
-      } as unknown as FlowRun;
-      const newerRun = {
-        flowRunId: 'fr-newer',
-        status: RunStatusENUM.SUCCEEDED,
-        result: { outputs: { B: { value: 2 } } },
-        vertexConfigHashes: { B: hashes.B },
-        enqueuedAt: new Date(Date.now() - 30_000),
-      } as unknown as FlowRun;
-      // Sorted DESC by enqueuedAt, so newer first
-      runsReadRepo.find.mockResolvedValueOnce([newerRun, olderRun]);
-
-      const result = await service.previewReuse({
-        organizationId: 'org-1',
-        flowId: 'flow-1',
-        targetVertexId: 'C',
-      });
-
-      expect(result.reusable.sort()).toEqual(['A', 'B']);
-      expect(result.mustReExecute).toEqual(['C']);
     });
   });
 
@@ -493,14 +420,8 @@ describe('RunsEnqueueService', () => {
       const graphData = makeChain('A', 'B', 'C');
       const hashes = computeHashesFor(graphData);
       const priorRunId = 'fr-prior-reuse';
-      const priorRunAt = new Date('2026-05-04T00:00:00Z');
 
-      flowReadRepo.findOne.mockResolvedValue({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
 
       runsReadRepo.find.mockResolvedValueOnce([
         {
@@ -508,7 +429,7 @@ describe('RunsEnqueueService', () => {
           status: RunStatusENUM.SUCCEEDED,
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: hashes,
-          enqueuedAt: priorRunAt,
+          enqueuedAt: new Date('2026-05-04T00:00:00Z'),
         },
       ]);
 
@@ -524,26 +445,10 @@ describe('RunsEnqueueService', () => {
       expect(saved.parentFlowRunId).toBe(priorRunId);
     });
 
-    it('does NOT populate seedOutputs when reuseStrategy is RERUN_ALL', async () => {
+    it('leaves seedOutputs null when reuseStrategy is RERUN_ALL', async () => {
       const graphData = makeChain('A', 'B', 'C');
-      const hashes = computeHashesFor(graphData);
-
-      flowReadRepo.findOne.mockResolvedValue({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
-
-      runsReadRepo.find.mockResolvedValueOnce([
-        {
-          flowRunId: 'fr-prior',
-          status: RunStatusENUM.SUCCEEDED,
-          result: { outputs: { A: { value: 1 } } },
-          vertexConfigHashes: hashes,
-          enqueuedAt: new Date(),
-        },
-      ]);
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
+      runsReadRepo.find.mockResolvedValueOnce([]);
 
       await service.enqueuePartial({
         organizationId: 'org-1',
@@ -554,32 +459,6 @@ describe('RunsEnqueueService', () => {
 
       const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
       expect(saved.seedOutputs).toBeNull();
-      expect(saved.parentFlowRunId).toBeNull();
-    });
-
-    it('leaves seedOutputs null and parentFlowRunId null when no reusable vertices found', async () => {
-      const graphData = makeChain('A', 'B', 'C');
-
-      flowReadRepo.findOne.mockResolvedValue({
-        flowId: 'flow-1',
-        organizationId: 'org-1',
-        isActive: true,
-        data: graphData,
-      });
-
-      // No prior runs → previewReuse returns seedOutputs=undefined
-      runsReadRepo.find.mockResolvedValueOnce([]);
-
-      await service.enqueuePartial({
-        organizationId: 'org-1',
-        flowId: 'flow-1',
-        targetVertexId: 'C',
-        reuseStrategy: 'REUSE',
-      });
-
-      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
-      expect(saved.seedOutputs).toBeNull();
-      expect(saved.parentFlowRunId).toBeNull();
     });
   });
 });

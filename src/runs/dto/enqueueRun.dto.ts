@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsInt, IsObject, IsOptional, Min } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsObject, IsOptional, Min } from 'class-validator';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 
 export class EnqueueRunRequestDTO {
@@ -35,4 +35,12 @@ export class EnqueueRunRequestDTO {
   @Min(1)
   @IsOptional()
   maxRetries?: number;
+
+  @ApiPropertyOptional({
+    enum: ['test', 'prod'],
+    description: "Which version to run. 'prod' uses publishedVersionId (default); 'test' uses draftVersionId.",
+  })
+  @IsOptional()
+  @IsIn(['test', 'prod'])
+  mode?: 'test' | 'prod';
 }

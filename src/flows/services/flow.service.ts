@@ -1,34 +1,69 @@
-import { Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  PayloadTooLargeException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import {
+  type ComponentManifestDTO,
+  type ComponentNodeData,
+  COMPONENT_NODE_TYPE,
+  CreateFlowDTO,
+  Flow,
+  FlowVersion,
+  type FlowGraph,
+  FlowRowDTO,
+  FlowSecretBinding,
+  InputTypeENUM,
+  PermissionENUM,
+  UpdateFlowDTO,
+} from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { FlowGraphValidator } from './flowGraph.validator';
+import { FlowVersionService } from './flowVersion.service';
+
+export interface PublishResult {
+  flowId: string;
+  publishedVersionId: string;
+  publishedVersionNumber: number;
+  publishedAt: Date;
+}
+
+export interface RevertResult {
+  flowId: string;
+  publishedVersionId: string;
+  publishedVersionNumber: number;
+  publishedAt: Date;
+}
 
 @Injectable()
 export class FlowService {
   constructor(
     @InjectRepository(Flow, 'read')
     private readonly flowReadRepo: Repository<Flow>,
+    @InjectRepository(FlowVersion)
+    private readonly versionWrite: Repository<FlowVersion>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly versionRead: Repository<FlowVersion>,
     private readonly dataSource: DataSource,
     private readonly validator: FlowGraphValidator,
     private readonly events: KFEventEmitterV2,
+    private readonly flowVersionService: FlowVersionService,
   ) {}
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
     const flow = await this.dataSource.transaction(async (em) => {
-      // When creating from a template, strip SecretRef IDs that belonged to the
-      // source org so they don't fail validation or persist into the new flow.
-      // The user re-configures secrets after the flow is created.
-      const graphData = dto.data && dto.basedOnTemplateId
+      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId
         ? this.validator.sanitizeForTemplate(dto.data)
-        : dto.data;
+        : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
-      if (graphData) {
-        await this.validateGraph(graphData, organizationId, em);
-      }
+      await this.validateGraph(graphData, organizationId, em);
 
       const created = await em.save(Flow, {
         organizationId,
@@ -36,18 +71,33 @@ export class FlowService {
         description: dto.description ?? null,
         icon: dto.icon ?? null,
         gradient: dto.gradient ?? null,
-        data: graphData ?? {
-          nodes: [],
-          edges: [],
-          viewport: { x: 0, y: 0, zoom: 1 },
-        },
         isActive: true,
         basedOnTemplateId: dto.basedOnTemplateId ?? null,
+        isLocked: false,
+        lockedByUserId: null,
+        lockedAt: null,
+        publishedVersionId: null,
+        draftVersionId: null,
       });
 
-      if (graphData) {
-        await this.rebuildBindings(em, organizationId, created.flowId, graphData);
-      }
+      // Bootstrap v1 version row — both pointers start on v1.
+      const v1 = await this.flowVersionService.createNewVersion(em, {
+        organizationId,
+        flowId: created.flowId,
+        createdByUserId: actorUserId,
+        data: graphData,
+        overrideVersionNumber: 1,
+      });
+
+      await em.update(Flow, { flowId: created.flowId }, {
+        publishedVersionId: v1.flowVersionId,
+        draftVersionId: v1.flowVersionId,
+      });
+
+      created.publishedVersionId = v1.flowVersionId;
+      created.draftVersionId = v1.flowVersionId;
+
+      await this.rebuildBindings(em, organizationId, created.flowId, graphData);
 
       return created;
     });
@@ -65,6 +115,7 @@ export class FlowService {
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId, organizationId },
+      relations: ['draftVersion', 'publishedVersion'],
     });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
     return flow;
@@ -73,14 +124,16 @@ export class FlowService {
   /**
    * Thin wrapper used by feature areas (e.g. AssistService) that consume
    * FlowService through a string-token injection contract. Returns a
-   * minimal projection — `id` (== flowId), `data`, and the
+   * minimal projection — `id` (== flowId), `data` (from draftVersion), and the
    * `basedOnTemplateId` linkage — without surfacing the full Flow row.
    */
   async getById(organizationId: string, flowId: string): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
     const flow = await this.findOne(organizationId, flowId);
+    const draftData = (flow.draftVersion as unknown as FlowVersion | null)?.data;
+    const publishedData = (flow.publishedVersion as unknown as FlowVersion | null)?.data;
     return {
       id: flow.flowId,
-      data: flow.data,
+      data: draftData ?? publishedData ?? null,
       basedOnTemplateId: flow.basedOnTemplateId ?? null,
     };
   }
@@ -91,7 +144,7 @@ export class FlowService {
    * consistent.
    */
   async updateData(organizationId: string, flowId: string, data: FlowGraph): Promise<void> {
-    await this.update(organizationId, flowId, { data });
+    await this.update(organizationId, flowId, { data }, 'system');
   }
 
   async listForOrg(organizationId: string): Promise<FlowRowDTO[]> {
@@ -106,7 +159,6 @@ export class FlowService {
         gradient: true,
         isActive: true,
         basedOnTemplateId: true,
-        data: true,
         standardFields: {
           createdDate: true,
           updatedDate: true,
@@ -114,51 +166,202 @@ export class FlowService {
       },
       order: { standardFields: { updatedDate: 'DESC' } },
     });
-    return rows.map((f) => ({
-      flowId: f.flowId,
-      organizationId: f.organizationId,
-      name: f.name,
-      description: f.description,
-      icon: f.icon,
-      gradient: f.gradient,
-      isActive: f.isActive,
-      basedOnTemplateId: f.basedOnTemplateId,
-      createdAt: f.standardFields?.createdDate ?? null,
-      updatedAt: f.standardFields?.updatedDate ?? null,
-      componentIds: extractComponentIds(f.data),
-    }));
+
+    // Gather draft version IDs to fetch component data
+    const draftVersionIds = rows
+      .map((f) => f.draftVersionId)
+      .filter((id): id is string => id != null);
+
+    const versionMap = new Map<string, FlowVersion>();
+    if (draftVersionIds.length > 0) {
+      const versions = await this.versionRead.findByIds(draftVersionIds);
+      for (const v of versions) {
+        versionMap.set(v.flowVersionId, v);
+      }
+    }
+
+    return rows.map((f) => {
+      const draftVersion = f.draftVersionId ? versionMap.get(f.draftVersionId) : undefined;
+      return {
+        flowId: f.flowId,
+        organizationId: f.organizationId,
+        name: f.name,
+        description: f.description,
+        icon: f.icon,
+        gradient: f.gradient,
+        isActive: f.isActive,
+        basedOnTemplateId: f.basedOnTemplateId,
+        createdAt: f.standardFields?.createdDate ?? null,
+        updatedAt: f.standardFields?.updatedDate ?? null,
+        componentIds: extractComponentIds(draftVersion?.data),
+      };
+    });
   }
 
-  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO): Promise<Flow> {
+  /**
+   * @param actorUserId - The userId performing the update. Pass 'system' for
+   * programmatic updates (e.g. AssistService). The lock check is skipped for
+   * 'system' caller.
+   */
+  async update(
+    organizationId: string,
+    flowId: string,
+    patch: UpdateFlowDTO,
+    actorUserId?: string,
+  ): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
+        lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
 
+      // Apply scalar field updates.
       if (patch.name !== undefined) flow.name = patch.name;
       if (patch.isActive !== undefined) flow.isActive = patch.isActive;
-      // Three-state: absent = leave alone, null = clear, string = set
       if (patch.description !== undefined) flow.description = patch.description;
       if (patch.icon !== undefined) flow.icon = patch.icon;
       if (patch.gradient !== undefined) flow.gradient = patch.gradient;
 
       if (patch.data !== undefined) {
+        // Lock check: reject if locked by someone else.
+        if (actorUserId && actorUserId !== 'system' && flow.isLocked && flow.lockedByUserId !== actorUserId) {
+          throw new ConflictException({
+            code: 'FLOW_LOCKED',
+            lockedByUserId: flow.lockedByUserId,
+            lockedAt: flow.lockedAt,
+          });
+        }
+
         await this.validateGraph(patch.data, organizationId, em);
-        flow.data = patch.data;
+
+        const newVersion = await this.flowVersionService.createNewVersion(em, {
+          organizationId,
+          flowId: flow.flowId,
+          createdByUserId: actorUserId && actorUserId !== 'system' ? actorUserId : (flow.lockedByUserId ?? 'system'),
+          data: patch.data,
+        });
+
+        flow.draftVersionId = newVersion.flowVersionId;
+        await em.save(Flow, flow);
+
+        await this.rebuildBindings(em, organizationId, flow.flowId, patch.data);
+
+        await this.events.sendMessage('flow.draft.updated', {
+          flowId: flow.flowId,
+          organizationId,
+          flowVersionId: newVersion.flowVersionId,
+          versionNumber: newVersion.versionNumber,
+          actorUserId: actorUserId ?? null,
+        });
+
+        return flow;
       }
 
       await em.save(Flow, flow);
 
-      if (patch.data !== undefined) {
-        await this.rebuildBindings(em, organizationId, flow.flowId, patch.data);
-      }
-
       await this.events.sendMessage('flow.updated', {
         flowId: flow.flowId,
         organizationId,
+        actorUserId: actorUserId ?? null,
       });
       return flow;
+    });
+  }
+
+  async publish(
+    organizationId: string,
+    flowId: string,
+    actorUserId: string,
+  ): Promise<PublishResult> {
+    return this.dataSource.transaction(async (em) => {
+      const flow = await em.findOne(Flow, {
+        where: { flowId, organizationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+
+      if (!flow.draftVersionId) {
+        throw new BadRequestException({ code: 'NO_DRAFT_TO_PUBLISH' });
+      }
+
+      // Idempotent: draft is already published.
+      if (flow.publishedVersionId === flow.draftVersionId) {
+        const version = await em.findOne(FlowVersion, {
+          where: { flowVersionId: flow.publishedVersionId },
+        });
+        return {
+          flowId: flow.flowId,
+          publishedVersionId: flow.publishedVersionId,
+          publishedVersionNumber: version?.versionNumber ?? 0,
+          publishedAt: version?.publishedAt ?? new Date(),
+        };
+      }
+
+      await em.update(Flow, { flowId }, { publishedVersionId: flow.draftVersionId });
+      const now = new Date();
+      await em.update(FlowVersion, { flowVersionId: flow.draftVersionId }, { publishedAt: now });
+
+      const version = await em.findOne(FlowVersion, {
+        where: { flowVersionId: flow.draftVersionId },
+      });
+
+      await this.events.sendMessage('flow.published', {
+        flowId: flow.flowId,
+        organizationId,
+        flowVersionId: flow.draftVersionId,
+        versionNumber: version?.versionNumber,
+        actorUserId,
+      });
+
+      return {
+        flowId: flow.flowId,
+        publishedVersionId: flow.draftVersionId,
+        publishedVersionNumber: version?.versionNumber ?? 0,
+        publishedAt: now,
+      };
+    });
+  }
+
+  async revert(
+    organizationId: string,
+    flowId: string,
+    flowVersionId: string,
+    actorUserId: string,
+  ): Promise<RevertResult> {
+    return this.dataSource.transaction(async (em) => {
+      const flow = await em.findOne(Flow, {
+        where: { flowId, organizationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+
+      const version = await em.findOne(FlowVersion, {
+        where: { flowVersionId, flowId, organizationId },
+      });
+      if (!version) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
+
+      const fromVersionId = flow.publishedVersionId;
+
+      await em.update(Flow, { flowId }, { publishedVersionId: flowVersionId });
+      const now = new Date();
+      await em.update(FlowVersion, { flowVersionId }, { publishedAt: now });
+
+      await this.events.sendMessage('flow.reverted', {
+        flowId: flow.flowId,
+        organizationId,
+        fromVersionId,
+        toVersionId: flowVersionId,
+        versionNumber: version.versionNumber,
+        actorUserId,
+      });
+
+      return {
+        flowId: flow.flowId,
+        publishedVersionId: flowVersionId,
+        publishedVersionNumber: version.versionNumber,
+        publishedAt: now,
+      };
     });
   }
 
@@ -168,10 +371,6 @@ export class FlowService {
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
       if (!flow.isActive) return flow; // idempotent: already disabled, no event
       flow.isActive = false;
-      // Note: do NOT manually set standardFields modifier — there's no
-      // userId column on StandardFields, only a modifiedByUser FK relation
-      // that no existing service writes to. TypeORM auto-updates updatedDate.
-      // Actor identity is captured in the emitted event below.
       const saved = await em.save(Flow, flow);
       await this.events.sendMessage('flow.disabled', {
         flowId: saved.flowId,
@@ -188,7 +387,6 @@ export class FlowService {
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
       if (flow.isActive) return flow; // idempotent: already enabled, no event
       flow.isActive = true;
-      // No manual modifier write — see disable() comment above.
       const saved = await em.save(Flow, flow);
       await this.events.sendMessage('flow.enabled', {
         flowId: saved.flowId,
@@ -225,9 +423,6 @@ export class FlowService {
   }
 
   private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph) {
-    // Both predicates are needed: flowId is the natural scope, organizationId
-    // satisfies the MissingOrgFilter guard and matches the project-wide rule
-    // that every tenant query carries an org predicate.
     await em.delete(FlowSecretBinding, { organizationId, flowId });
     const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
     const rows: {

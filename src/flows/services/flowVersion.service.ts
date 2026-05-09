@@ -1,0 +1,152 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { EntityManager, Repository } from 'typeorm';
+
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 200;
+
+export interface CreateVersionInput {
+  organizationId: string;
+  flowId: string;
+  createdByUserId: string;
+  data: FlowGraph;
+  /** Used during migration backfill — override the version number instead of computing MAX+1. */
+  overrideVersionNumber?: number;
+}
+
+@Injectable()
+export class FlowVersionService {
+  constructor(
+    @InjectRepository(FlowVersion)
+    private readonly versionWrite: Repository<FlowVersion>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly versionRead: Repository<FlowVersion>,
+  ) {}
+
+  /**
+   * Creates a new version row inside an already-open transaction.
+   * Computes versionNumber = MAX(versionNumber)+1 under transaction isolation.
+   * If `overrideVersionNumber` is provided it is used directly (for backfill).
+   */
+  async createNewVersion(em: EntityManager, input: CreateVersionInput): Promise<FlowVersion> {
+    let versionNumber: number;
+
+    if (input.overrideVersionNumber !== undefined) {
+      versionNumber = input.overrideVersionNumber;
+    } else {
+      // Compute next number inside the transaction to leverage row-level locking
+      // that the caller has already acquired (SELECT ... FOR UPDATE on the flow row).
+      const result = await em.query(
+        `SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`,
+        [input.flowId],
+      );
+      versionNumber = Number(result[0]?.next ?? 1);
+    }
+
+    const version = em.create(FlowVersion, {
+      organizationId: input.organizationId,
+      flowId: input.flowId,
+      versionNumber,
+      data: input.data,
+      publishedAt: null,
+      createdByUserId: input.createdByUserId,
+    });
+
+    return em.save(FlowVersion, version);
+  }
+
+  /**
+   * Returns a single version, scoped to org+flow. Returns null if not found.
+   * Use this for any read that must verify org membership.
+   */
+  async findOneScoped(
+    organizationId: string,
+    flowId: string,
+    flowVersionId: string,
+  ): Promise<FlowVersion | null> {
+    return this.versionRead.findOne({
+      where: { flowVersionId, flowId, organizationId },
+    });
+  }
+
+  /**
+   * Lists versions for a flow in descending versionNumber order.
+   * Uses keyset pagination via `before` (a flowVersionId cursor).
+   */
+  async listForFlow(
+    organizationId: string,
+    flowId: string,
+    limit: number = DEFAULT_LIMIT,
+    before?: string,
+  ): Promise<{ items: FlowVersionRowDTO[]; hasMore: boolean }> {
+    const clampedLimit = Math.min(limit, MAX_LIMIT);
+
+    let beforeVersionNumber: number | undefined;
+    if (before) {
+      const cursor = await this.versionRead.findOne({
+        where: { flowVersionId: before, flowId, organizationId },
+        select: { versionNumber: true },
+      });
+      if (!cursor) {
+        // Invalid cursor — just ignore it and return from the top.
+        beforeVersionNumber = undefined;
+      } else {
+        beforeVersionNumber = cursor.versionNumber;
+      }
+    }
+
+    const qb = this.versionRead.createQueryBuilder('v')
+      .where('v."flowId" = :flowId', { flowId })
+      .andWhere('v."organizationId" = :organizationId', { organizationId })
+      .orderBy('v."versionNumber"', 'DESC')
+      .take(clampedLimit + 1); // fetch one extra to determine hasMore
+
+    if (beforeVersionNumber !== undefined) {
+      qb.andWhere('v."versionNumber" < :before', { before: beforeVersionNumber });
+    }
+
+    const rows = await qb.getMany();
+    const hasMore = rows.length > clampedLimit;
+    const items = rows.slice(0, clampedLimit).map((v) => toRowDTO(v));
+
+    return { items, hasMore };
+  }
+
+  /**
+   * Returns a version with its full graph payload, scoped to org+flow.
+   * Throws NotFoundException if not found (org-scoped; never differentiate "wrong org" from "not found").
+   */
+  async findDetailScoped(
+    organizationId: string,
+    flowId: string,
+    flowVersionId: string,
+  ): Promise<FlowVersionDetailDTO> {
+    const v = await this.versionRead.findOne({
+      where: { flowVersionId, flowId, organizationId },
+    });
+    if (!v) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
+    return toDetailDTO(v);
+  }
+}
+
+// ─── Mapping helpers ──────────────────────────────────────────────────────────
+
+export function toRowDTO(v: FlowVersion): FlowVersionRowDTO {
+  return {
+    flowVersionId: v.flowVersionId,
+    flowId: v.flowId,
+    organizationId: v.organizationId,
+    versionNumber: v.versionNumber,
+    publishedAt: v.publishedAt ?? null,
+    createdByUserId: v.createdByUserId,
+    createdAt: v.standardFields?.createdDate ?? null,
+  };
+}
+
+export function toDetailDTO(v: FlowVersion): FlowVersionDetailDTO {
+  return {
+    ...toRowDTO(v),
+    data: v.data,
+  };
+}

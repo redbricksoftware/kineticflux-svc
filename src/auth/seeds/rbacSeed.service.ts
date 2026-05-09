@@ -92,6 +92,11 @@ const PERMISSION_DEFS: Array<{
     description: 'Run flows.',
   },
   {
+    permissionENUM: PermissionENUM.FLOW_PUBLISH,
+    name: 'Publish Flow',
+    description: 'Publish and revert flow versions.',
+  },
+  {
     permissionENUM: PermissionENUM.MEMBERSHIP_MANAGE,
     name: 'Manage Memberships',
     description: 'Invite, remove, change roles.',
@@ -145,9 +150,9 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
+  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
-  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE],
+  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -155,6 +160,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_READ,
     PermissionENUM.FLOW_EDIT,
     PermissionENUM.FLOW_EXECUTE,
+    PermissionENUM.FLOW_PUBLISH,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
@@ -167,6 +173,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_READ,
     PermissionENUM.FLOW_EDIT,
     PermissionENUM.FLOW_EXECUTE,
+    PermissionENUM.FLOW_PUBLISH,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.TEMPLATE_CREATE_PLATFORM,

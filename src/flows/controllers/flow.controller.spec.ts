@@ -115,15 +115,13 @@ describe('FlowController', () => {
   });
 
   describe('PATCH /:flowId (patch)', () => {
-    it('delegates to FlowService.update', async () => {
+    it('delegates to FlowService.update with actorUserId', async () => {
       const flow = buildFlow({ name: 'Updated' });
       service.update.mockResolvedValueOnce(flow);
 
-      const result = await controller.patch(ORG, FLOW_ID, { name: 'Updated' });
+      const result = await controller.patch(ORG, FLOW_ID, { name: 'Updated' }, USER);
 
-      expect(service.update).toHaveBeenCalledWith(ORG, FLOW_ID, {
-        name: 'Updated',
-      });
+      expect(service.update).toHaveBeenCalledWith(ORG, FLOW_ID, { name: 'Updated' }, ACTOR);
       expect(result).toBe(flow);
     });
   });
