@@ -1,0 +1,284 @@
+import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { AlertService, ALERT_DEFAULT_DEBOUNCE_MS } from './alerts.service';
+
+const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+function makeAlert(overrides: Partial<Alert> = {}): Alert {
+  return {
+    alertId: 'alert-1',
+    organizationId: ORG_A,
+    kind: AlertKindENUM.RUN_FAILED,
+    severity: AlertSeverityENUM.ERROR,
+    title: 'Flow failed',
+    body: null,
+    source: AlertSourceENUM.FLOW,
+    sourceId: FLOW_ID,
+    impact: { count: 1, runsAffected: 1, firstSeenAt: '2026-05-09T11:00:00.000Z', lastSeenAt: '2026-05-09T11:00:00.000Z' },
+    ackBy: null,
+    ackAt: null,
+    resolvedAt: null,
+    relatedAlertId: null,
+    createdAt: new Date('2026-05-09T11:00:00.000Z'),
+    standardFields: {} as never,
+    ...overrides,
+  } as Alert;
+}
+
+function build() {
+  const writeRepo = {
+    save: jest.fn().mockImplementation(async (e: Partial<Alert>) => ({ ...makeAlert(), ...e, alertId: e.alertId ?? 'new-alert-id', createdAt: new Date() })),
+    create: jest.fn().mockImplementation((e: Partial<Alert>) => ({ ...e })),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+  } as unknown as jest.Mocked<Pick<Repository<Alert>, 'save' | 'create' | 'update'>>;
+  const readRepo = {
+    findOne: jest.fn().mockResolvedValue(null),
+  } as unknown as jest.Mocked<Pick<Repository<Alert>, 'findOne'>>;
+  const events: jest.Mocked<KFEventEmitterV2> = {
+    sendMessage: jest.fn().mockResolvedValue(undefined),
+    emit: jest.fn().mockReturnValue(true),
+  };
+  const svc = new AlertService(writeRepo as never, readRepo as never, events);
+  return { svc, writeRepo, readRepo, events };
+}
+
+describe('AlertService.create', () => {
+  describe('fresh insert (no merge candidate)', () => {
+    it('inserts a new row with count=1, firstSeenAt set, emits alert.created', async () => {
+      const { svc, writeRepo, readRepo, events } = build();
+      readRepo.findOne.mockResolvedValueOnce(null);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        impact: { runsAffected: 1, errorType: 'TIMEOUT' },
+      });
+
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const saveArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
+      expect(saveArg.organizationId).toBe(ORG_A);
+      expect(saveArg.kind).toBe(AlertKindENUM.RUN_FAILED);
+      expect((saveArg.impact as Record<string, unknown>).count).toBe(1);
+      expect((saveArg.impact as Record<string, unknown>).firstSeenAt).toBeDefined();
+
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'alert.created',
+        expect.objectContaining({
+          organizationId: ORG_A,
+          kind: AlertKindENUM.RUN_FAILED,
+        }),
+      );
+    });
+  });
+
+  describe('merge within debounce window', () => {
+    it('updates existing row, increments count, emits alert.merged (NOT alert.created)', async () => {
+      const { svc, writeRepo, readRepo, events } = build();
+      const existing = makeAlert({ alertId: 'alert-existing', impact: { count: 1, runsAffected: 1, firstSeenAt: '2026-05-09T11:00:00.000Z', lastSeenAt: '2026-05-09T11:00:00.000Z' } });
+      readRepo.findOne.mockResolvedValueOnce(existing);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed (2 runs)',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        impact: { runsAffected: 1 },
+      });
+
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const saveArg = writeRepo.save.mock.calls[0][0] as Alert;
+      expect(saveArg.alertId).toBe('alert-existing');
+      expect(saveArg.impact.count).toBe(2);
+      expect(saveArg.impact.runsAffected).toBe(2);
+      expect(saveArg.title).toBe('Flow X failed (2 runs)');
+
+      expect(events.sendMessage).toHaveBeenCalledWith('alert.merged', expect.any(Object));
+      expect(events.sendMessage).not.toHaveBeenCalledWith('alert.created', expect.any(Object));
+    });
+
+    it('preserves ackAt on merge (spec §11 Q5)', async () => {
+      const { svc, writeRepo, readRepo } = build();
+      const ackedAt = new Date('2026-05-09T11:30:00.000Z');
+      const existing = makeAlert({ alertId: 'alert-acked', ackAt: ackedAt, ackBy: 'user-1' });
+      readRepo.findOne.mockResolvedValueOnce(existing);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed (10 runs)',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+      });
+
+      const saveArg = writeRepo.save.mock.calls[0][0] as Alert;
+      expect(saveArg.ackAt).toEqual(ackedAt);
+      expect(saveArg.ackBy).toBe('user-1');
+    });
+  });
+
+  describe('forceNew / debounceMs:0 bypass merge', () => {
+    it('forceNew=true inserts a fresh row even when a merge candidate exists', async () => {
+      const { svc, readRepo, events } = build();
+      const existing = makeAlert({ alertId: 'alert-existing' });
+      // findOne is only called when not forceNew && debounceMs > 0
+      readRepo.findOne.mockResolvedValueOnce(existing);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        forceNew: true,
+      });
+
+      // forceNew skips findOne entirely, so it should NOT have been called.
+      expect(readRepo.findOne).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.any(Object));
+    });
+
+    it('debounceMs=0 inserts a fresh row even when a merge candidate exists', async () => {
+      const { svc, readRepo, events } = build();
+      readRepo.findOne.mockResolvedValueOnce(makeAlert());
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        debounceMs: 0,
+      });
+
+      expect(readRepo.findOne).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.any(Object));
+    });
+  });
+
+  describe('recovery linking', () => {
+    it('with matching unresolved incident: inserts recovery with relatedAlertId, sets incident.resolvedAt, emits both events', async () => {
+      const { svc, writeRepo, readRepo, events } = build();
+      const incident = makeAlert({ alertId: 'incident-1', kind: AlertKindENUM.RUN_FAILED });
+      readRepo.findOne.mockResolvedValueOnce(incident);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_RECOVERED,
+        severity: AlertSeverityENUM.SUCCESS,
+        title: 'Flow X recovered',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        recoversKind: AlertKindENUM.RUN_FAILED,
+        forceNew: true,
+        debounceMs: 0,
+      });
+
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const recoveryArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
+      expect(recoveryArg.relatedAlertId).toBe('incident-1');
+
+      expect(writeRepo.update).toHaveBeenCalledWith({ alertId: 'incident-1' }, expect.objectContaining({ resolvedAt: expect.any(Date) }));
+
+      expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.objectContaining({ relatedAlertId: 'incident-1' }));
+      expect(events.sendMessage).toHaveBeenCalledWith('alert.resolved', expect.objectContaining({ alertId: 'incident-1', via: 'RECOVERY' }));
+    });
+
+    it('with NO matching incident: skips insert, returns null, no events emitted (spec §11 Q4)', async () => {
+      const { svc, writeRepo, readRepo, events } = build();
+      readRepo.findOne.mockResolvedValueOnce(null);
+
+      const result = await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_RECOVERED,
+        severity: AlertSeverityENUM.SUCCESS,
+        title: 'Flow X recovered',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        recoversKind: AlertKindENUM.RUN_FAILED,
+      });
+
+      expect(result).toBeNull();
+      expect(writeRepo.save).not.toHaveBeenCalled();
+      expect(writeRepo.update).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('with multiple matching incidents: links to the most recent (DESC order)', async () => {
+      const { svc, writeRepo, readRepo } = build();
+      const newer = makeAlert({ alertId: 'incident-newer', createdAt: new Date('2026-05-09T11:30:00.000Z') });
+      readRepo.findOne.mockResolvedValueOnce(newer);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_RECOVERED,
+        severity: AlertSeverityENUM.SUCCESS,
+        title: 'Flow X recovered',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        recoversKind: AlertKindENUM.RUN_FAILED,
+      });
+
+      // The repo's findOne uses ORDER BY createdAt DESC — verified by inspection of
+      // findIncidentForRecovery; here we verify the link uses the returned incident.
+      const recoveryArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
+      expect(recoveryArg.relatedAlertId).toBe('incident-newer');
+      const findCall = readRepo.findOne.mock.calls[0][0] as { order: { createdAt: 'ASC' | 'DESC' } };
+      expect(findCall.order.createdAt).toBe('DESC');
+    });
+
+    it('org-scoping: recovery in org A never resolves an incident in org B', async () => {
+      const { svc, readRepo } = build();
+      readRepo.findOne.mockResolvedValueOnce(null);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_RECOVERED,
+        severity: AlertSeverityENUM.SUCCESS,
+        title: 'Flow X recovered',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        recoversKind: AlertKindENUM.RUN_FAILED,
+      });
+
+      const findCall = readRepo.findOne.mock.calls[0][0] as { where: { organizationId: string } };
+      expect(findCall.where.organizationId).toBe(ORG_A);
+      expect(findCall.where.organizationId).not.toBe(ORG_B);
+    });
+  });
+
+  describe('debounce window', () => {
+    it('uses ALERT_DEFAULT_DEBOUNCE_MS by default', async () => {
+      const { svc, readRepo } = build();
+      readRepo.findOne.mockResolvedValueOnce(null);
+
+      const now = Date.now();
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+      });
+
+      const findCall = readRepo.findOne.mock.calls[0][0] as { where: { createdAt: { _value: Date } } };
+      // The MoreThan operator wraps the Date; check it's roughly 5min ago.
+      const arg = findCall.where.createdAt;
+      const sinceMs = arg._value.getTime();
+      expect(now - sinceMs).toBeGreaterThanOrEqual(ALERT_DEFAULT_DEBOUNCE_MS - 100);
+      expect(now - sinceMs).toBeLessThanOrEqual(ALERT_DEFAULT_DEBOUNCE_MS + 100);
+    });
+  });
+});
