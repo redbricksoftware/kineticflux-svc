@@ -44,8 +44,17 @@ export interface FlowRunSnapshotLookup {
  * Status mapping per spec §3.4. Only statuses we observe today are returned.
  */
 export function mapEventToUpsert(event: RunEvent, componentId: string, organizationId: string, eventSeq: string): VertexResultUpsertInput | null {
-  // Only per-vertex events produce a row.
-  if (event.type === 'run-started' || event.type === 'run-finished') return null;
+  // Only per-vertex events produce a row. Loop-iteration markers carry a
+  // loopVertexId rather than a vertexId and are surfaced via the run viewer
+  // directly — they don't have their own per-vertex result row.
+  if (
+    event.type === 'run-started' ||
+    event.type === 'run-finished' ||
+    event.type === 'loop-iteration-started' ||
+    event.type === 'loop-iteration-finished'
+  ) {
+    return null;
+  }
 
   const ts = new Date(event.ts);
   const vendor = componentId.includes('.') ? componentId.split('.')[0] : null;
@@ -295,7 +304,14 @@ export class FlowRunVertexResultService {
    * non-vertex events like `run-started`).
    */
   async upsertFromEvent(event: RunEvent, eventSeq: string): Promise<boolean> {
-    if (event.type === 'run-started' || event.type === 'run-finished') return false;
+    if (
+      event.type === 'run-started' ||
+      event.type === 'run-finished' ||
+      event.type === 'loop-iteration-started' ||
+      event.type === 'loop-iteration-finished'
+    ) {
+      return false;
+    }
     const componentId = await this.snapshotCache.getComponentId(event.runId, event.vertexId);
     if (componentId == null) {
       // Unknown run/vertex — defensive, log and skip rather than persist a row
