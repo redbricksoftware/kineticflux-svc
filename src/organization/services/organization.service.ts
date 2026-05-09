@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
+import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;
@@ -36,6 +37,7 @@ export class OrganizationService {
     private readonly orgReadRepo: Repository<Organization>,
     @InjectRepository(RoleMembership, 'read')
     private readonly membershipReadRepo: Repository<RoleMembership>,
+    private readonly tokenSvcProvisioning: TokenSvcProvisioningService,
   ) {}
 
   async list(user: RequestUser, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
@@ -108,7 +110,10 @@ export class OrganizationService {
     const slug = dto.slug ?? deriveSlug(dto.name);
     const collision = await this.orgReadRepo.findOne({ where: { slug } });
     if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
-    return this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true }));
+    const org = await this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true }));
+    // Fire-and-forget — provisioning failure is logged but must not fail org creation.
+    void this.tokenSvcProvisioning.provisionOrg(org);
+    return org;
   }
 
   async update(organizationId: string, dto: UpdateOrganizationDTO): Promise<Organization> {
