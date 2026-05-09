@@ -13,3 +13,10 @@ process.env.JWT_REFRESH_SECRET ??= 'e2e-refresh-secret-with-enough-entropy-for-p
 process.env.REDIS_URL ??= 'redis://localhost:6379';
 // DB_HOST/DB_PORT/etc. all default to localhost/5432/postgres in app.module.ts —
 // matches the local dev DB the pre-flight requires running.
+// token-svc proxy module (svc/src/token-svc/) — see spec §5.1.
+// Tests mock outbound calls with `nock` against TOKEN_SVC_BASE_URL, so the
+// host string only needs to be a valid URL — it never hits a real service.
+process.env.TOKEN_SVC_BASE_URL ??= 'http://token-svc.test';
+process.env.TOKEN_SVC_ADMIN_KEY ??= 'admin-test-key-with-enough-entropy-for-prod-check';
+process.env.TOKEN_SVC_USE_PER_ORG_KEYS ??= 'false';
+process.env.TOKEN_SVC_TIMEOUT_MS ??= '10000';
