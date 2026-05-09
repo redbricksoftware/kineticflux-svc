@@ -1,35 +1,15 @@
 // svc/src/cost/handlers/agent.handler.ts
-import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
-import { BOOTSTRAP_PRICING, type ModelPricing } from '../pricing-table';
+import type { AgentHandlerInput, CostRangeStringified } from './types';
 
-const lookupPricing = (id: string): ModelPricing | null => BOOTSTRAP_PRICING[id] ?? null;
-import type { CostRangeStringified } from './types';
-
-export type { CostRangeStringified } from './types';
+export type { AgentHandlerInput, CostRangeStringified } from './types';
 
 // 1.25× safety multiplier on the high estimate covers tokenization variance
 // plus growth-factor variance — defensible for budgeting. See:
 //   meta/docs/superpowers/specs/2026-05-09-cost-estimator-design.md §6.4 / §2.2
 const SAFETY_MULTIPLIER_HIGH = 1.25;
 
-export interface AgentHandlerInput {
-  /** The Agent's costContract (already narrowed by the dispatcher). */
-  contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>;
-  /** Resolved model id from the upstream LlmComponent; null when unresolved. */
-  modelId: string | null;
-  /** maxTokens from the upstream LlmClient (or default 4096). */
-  maxOutTokens: number;
-  /** Resolved maxIterations from the Agent vertex inputs. */
-  maxIterations: number;
-  /**
-   * Sum of upstream non-handle input sizes whose names ∈ promptInputs, plus
-   * literal-input lengths, plus tools × growth.
-   */
-  baseChars: number;
-}
-
 export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringified {
-  const pricing = input.modelId ? lookupPricing(input.modelId) : null;
+  const pricing = input.modelId ? input.lookupPricing(input.modelId) : null;
   if (!pricing) {
     return {
       lowUsd: '0.000000',

@@ -17,6 +17,7 @@ import {
   estimateApiCallCost,
 } from './handlers';
 import type { CostRangeStringified } from './handlers/types';
+import { PricingCacheService } from './pricing-cache.service';
 
 const DEFAULT_MAX_OUT_TOKENS = 4096;
 
@@ -98,7 +99,10 @@ function add6(a: string, b: string): string {
 export class CostEstimatorService {
   private manifestById: Record<string, ComponentManifestDTO>;
 
-  constructor(manifestById?: Record<string, ComponentManifestDTO>) {
+  constructor(
+    private readonly pricingCache: PricingCacheService,
+    manifestById?: Record<string, ComponentManifestDTO>,
+  ) {
     this.manifestById = manifestById ?? {};
   }
 
@@ -165,6 +169,7 @@ export class CostEstimatorService {
             maxOutTokens,
             maxIterations,
             baseChars,
+            lookupPricing: (id) => this.pricingCache.lookup(id),
           });
           if (cost.warning) {
             warnings.push(`Agent vertex ${node.id}: ${cost.warning}`);

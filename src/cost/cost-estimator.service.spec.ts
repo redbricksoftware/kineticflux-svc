@@ -1,6 +1,15 @@
 import { CostEstimatorService } from './cost-estimator.service';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
 import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
+import { BOOTSTRAP_PRICING } from './pricing-table';
+import type { PricingCacheService } from './pricing-cache.service';
+
+function makeCache(): PricingCacheService {
+  return {
+    lookup: (id: string) =>
+      (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null,
+  } as unknown as PricingCacheService;
+}
 
 function manifest(componentId: string, costContract: any, extra: Partial<ComponentManifestDTO> = {}): ComponentManifestDTO {
   const [vendor, name] = componentId.split('.');
@@ -49,7 +58,7 @@ function flowAgentLlm(maxIterations: number, inputText: string, modelId: string 
 
 describe('CostEstimatorService', () => {
   let svc: CostEstimatorService;
-  beforeEach(() => { svc = new CostEstimatorService(baseManifests); });
+  beforeEach(() => { svc = new CostEstimatorService(makeCache(), baseManifests); });
 
   it('returns total of zero for an empty flow', () => {
     const r = svc.estimate({
@@ -106,7 +115,7 @@ describe('CostEstimatorService', () => {
       nodes: [{ id: 'trigger', position: { x: 0, y: 0 }, data: { componentId: 'webhook.trigger' } as any } as any],
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     } as FlowGraph;
-    const svc2 = new CostEstimatorService({
+    const svc2 = new CostEstimatorService(makeCache(), {
       'webhook.trigger': manifest('webhook.trigger', { kind: 'apiCall', pricePerCallUsd: 0, outputSize: { kind: 'unknown' } }),
     });
     expect(svc2.computeMissingSampleVertexIds(flowData, {})).toEqual(['trigger']);
@@ -119,7 +128,7 @@ describe('CostEstimatorService', () => {
       ],
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     } as FlowGraph;
-    const svc2 = new CostEstimatorService({
+    const svc2 = new CostEstimatorService(makeCache(), {
       'core.loop': manifest('core.loop', undefined as any),
     });
     const r = svc2.estimate({ flowData, sampleSizesByVertexId: {} });

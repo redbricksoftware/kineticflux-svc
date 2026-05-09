@@ -4,6 +4,9 @@ import { BOOTSTRAP_PRICING } from '../pricing-table';
 describe('estimateAgentCost', () => {
   const haikuRate = BOOTSTRAP_PRICING['claude-haiku-4-5'];
 
+  const lookupPricing = (id: string) =>
+    (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null;
+
   function call(overrides: Partial<Parameters<typeof estimateAgentCost>[0]> = {}) {
     return estimateAgentCost({
       contract: {
@@ -18,6 +21,7 @@ describe('estimateAgentCost', () => {
       maxOutTokens: 1024,
       maxIterations: 5,
       baseChars: 4000,
+      lookupPricing,
       ...overrides,
     });
   }
