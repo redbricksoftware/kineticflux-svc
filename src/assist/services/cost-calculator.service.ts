@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { BOOTSTRAP_PRICING } from '../../cost/pricing-table';
+import { PricingCacheService } from '../../cost/pricing-cache.service';
 
 export interface CalculatedCost {
   costUsd: string; // numeric(12,6) string-encoded
@@ -7,8 +7,10 @@ export interface CalculatedCost {
 
 @Injectable()
 export class CostCalculatorService {
+  constructor(private readonly cache: PricingCacheService) {}
+
   calculate(modelId: string, inputTokens: number, outputTokens: number): CalculatedCost {
-    const p = BOOTSTRAP_PRICING[modelId];
+    const p = this.cache.lookup(modelId);
     if (!p) throw new Error(`unknown model: ${modelId}`);
     const cost = (inputTokens / 1_000_000) * p.inputPerMtok + (outputTokens / 1_000_000) * p.outputPerMtok;
     if (cost >= 1_000_000) {
@@ -18,10 +20,10 @@ export class CostCalculatorService {
   }
 
   isKnownModel(modelId: string): boolean {
-    return Boolean(BOOTSTRAP_PRICING[modelId]);
+    return this.cache.isKnown(modelId);
   }
 
   listModels(): Array<{ id: string; inputPerMtok: number; outputPerMtok: number }> {
-    return Object.entries(BOOTSTRAP_PRICING).map(([id, p]) => ({ id, inputPerMtok: p.inputPerMtok, outputPerMtok: p.outputPerMtok }));
+    return this.cache.list();
   }
 }

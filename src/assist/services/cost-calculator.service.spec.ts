@@ -1,14 +1,26 @@
 import { CostCalculatorService } from './cost-calculator.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service';
+
+function makeCache(): PricingCacheService {
+  const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
+    'claude-opus-4-7':   { inputPerMtok: 5.0,  outputPerMtok: 25.0 },
+    'claude-sonnet-4-6': { inputPerMtok: 3.0,  outputPerMtok: 15.0 },
+    'claude-haiku-4-5':  { inputPerMtok: 1.0,  outputPerMtok:  5.0 },
+  };
+  return {
+    lookup: jest.fn((id: string) => table[id] ?? null),
+    isKnown: jest.fn((id: string) => id in table),
+    list: jest.fn(() => Object.entries(table).map(([id, p]) => ({ id, ...p }))),
+  } as unknown as PricingCacheService;
+}
 
 describe('CostCalculatorService', () => {
   let svc: CostCalculatorService;
   beforeEach(() => {
-    svc = new CostCalculatorService();
+    svc = new CostCalculatorService(makeCache());
   });
 
   it('returns numeric(12,6) string-encoded cost for known model', () => {
-    // Opus 4.7: $5 / Mtok input, $25 / Mtok output (verified 2026-05-04).
-    // 1000 input × $5e-6 + 500 output × $25e-6 = 0.005 + 0.0125 = 0.0175.
     const r = svc.calculate('claude-opus-4-7', 1000, 500);
     expect(r.costUsd).toBe('0.017500');
   });
@@ -23,7 +35,6 @@ describe('CostCalculatorService', () => {
   });
 
   it('throws on cost >= 1_000_000 (numeric(12,6) overflow)', () => {
-    // $25/Mtok output × 40_000_000_000 tokens → $1_000_000 exactly → overflow.
     expect(() => svc.calculate('claude-opus-4-7', 0, 40_000_000_000)).toThrow(/cost overflow for numeric\(12,6\)/);
   });
 

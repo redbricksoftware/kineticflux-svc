@@ -6,6 +6,20 @@ import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-con
 import { AssistStreamService } from './assist-stream.service';
 import { CostCalculatorService } from './cost-calculator.service';
 import { CanvasSummaryService } from './canvas-summary.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service';
+
+function makeCache(): PricingCacheService {
+  const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
+    'claude-opus-4-7':   { inputPerMtok: 5.0,  outputPerMtok: 25.0 },
+    'claude-sonnet-4-6': { inputPerMtok: 3.0,  outputPerMtok: 15.0 },
+    'claude-haiku-4-5':  { inputPerMtok: 1.0,  outputPerMtok:  5.0 },
+  };
+  return {
+    lookup: jest.fn((id: string) => table[id] ?? null),
+    isKnown: jest.fn((id: string) => id in table),
+    list: jest.fn(() => Object.entries(table).map(([id, p]) => ({ id, ...p }))),
+  } as unknown as PricingCacheService;
+}
 
 // ─── In-memory fakes ──────────────────────────────────────────────────────────
 
@@ -374,7 +388,7 @@ describe('AssistService — sendUserMessage', () => {
       repos.msg as never,
       repos.msg as never,
       eventEmitter as never,
-      new CostCalculatorService(),
+      new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
@@ -737,7 +751,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       repos.msg as never,
       repos.msg as never,
       eventEmitter as never,
-      new CostCalculatorService(),
+      new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
@@ -826,7 +840,7 @@ describe('AssistService — config resolver gates', () => {
       repos.msg as never,
       repos.msg as never,
       eventEmitter2 as never,
-      new CostCalculatorService(),
+      new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
