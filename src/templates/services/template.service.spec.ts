@@ -3,7 +3,7 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
-import { Category, CreateTemplateDTO, Flow, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { TemplateService, type TemplateCaller } from './template.service';
@@ -48,6 +48,8 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
     organizationId: ORG_A,
     name: 'Source Flow',
     data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    publishedVersionId: 'fv-1',
+    draftVersionId: 'fv-1',
     isActive: true,
     basedOnTemplateId: null,
     basedOnTemplate: null,
@@ -55,6 +57,22 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
     organization: null as never,
     ...overrides,
   } as Flow;
+}
+
+function makeFlowVersion(data: (Flow & { data?: { nodes: unknown[]; edges: unknown[]; viewport: unknown } })['data'] = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }): FlowVersion {
+  return {
+    flowVersionId: 'fv-1',
+    flowId: FLOW_ID,
+    organizationId: ORG_A,
+    versionNumber: 1,
+    data: data as FlowVersion['data'],
+    publishedAt: null,
+    createdByUserId: USER_ID,
+    flow: null as never,
+    organization: null as never,
+    createdByUser: null as never,
+    standardFields: {} as never,
+  };
 }
 
 function makeCategory(id = CAT_ID): Category {
@@ -135,6 +153,7 @@ describe('TemplateService', () => {
   let templateWrite: jest.Mocked<Repository<Template>>;
   let templateRead: jest.Mocked<Repository<Template>>;
   let flowRead: jest.Mocked<Repository<Flow>>;
+  let flowVersionRead: jest.Mocked<Repository<FlowVersion>>;
   let categoryRead: jest.Mocked<Repository<Category>>;
   let events: jest.Mocked<KFEventEmitterV2>;
   let dataSource: { transaction: jest.Mock };
@@ -156,6 +175,10 @@ describe('TemplateService', () => {
       findOne: jest.fn(),
       find: jest.fn(),
       createQueryBuilder: jest.fn(),
+    };
+
+    flowVersionRead = {
+      findOne: jest.fn(),
     };
 
     categoryRead = {
@@ -186,6 +209,7 @@ describe('TemplateService', () => {
         { provide: getRepositoryToken(Template), useValue: templateWrite },
         { provide: getRepositoryToken(Template, 'read'), useValue: templateRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRead },
+        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionRead },
         { provide: getRepositoryToken(Category, 'read'), useValue: categoryRead },
         { provide: DataSource, useValue: dataSource },
         { provide: KFEventEmitterV2, useValue: events },
@@ -343,12 +367,18 @@ describe('TemplateService', () => {
       };
     }
 
+    function seedFlowVersion(data: FlowVersion['data'] = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }) {
+      flowVersionRead.findOne.mockResolvedValue(makeFlowVersion(data));
+    }
+
     beforeEach(() => {
       // PLATFORM-scope tests (default) hit the cross-org QB path; ORG-scope
       // tests hit findOne with the org predicate. Wire both — each test only
       // exercises one.
       flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
       flowRead.findOne.mockResolvedValue(makeFlow());
+      // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
+      seedFlowVersion();
       categoryRead.findByIds.mockResolvedValue([]);
       // _reload
       templateRead.findOne.mockResolvedValue(makeTemplate({ templateId: TPL_ID }));
@@ -392,8 +422,11 @@ describe('TemplateService', () => {
       });
 
       const nodes = [{ id: 'n1', type: 'default', position: { x: 0, y: 0 }, data: {} }];
+      const customGraph = { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
       // PLATFORM-scope create → cross-org QB path
-      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow({ data: { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } } })) as never);
+      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow({ data: customGraph })) as never);
+      // Seed the version with the same graph so _loadPublishedGraph returns the right nodes.
+      seedFlowVersion(customGraph);
 
       await service.create(makeCreateDTO(), caller);
       // blanking was called — even with empty blankedFields, nodes should pass through
@@ -476,6 +509,8 @@ describe('TemplateService', () => {
       // ORG-scoped update tests still work via findOne.
       flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
       flowRead.findOne.mockResolvedValue(makeFlow());
+      // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
+      flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
       categoryRead.findByIds.mockResolvedValue([]);
       templateRead.findOne.mockResolvedValue(makeTemplate());
       // update() goes through dataSource.transaction — default mock suffices
@@ -889,14 +924,22 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     return { caller, flow, flowReadFind, flowReadCreateQueryBuilder, templateWriteSave, events, dataSource };
   }
 
-  function makeService(args: { flowReadFind: jest.Mock; flowReadCreateQueryBuilder: jest.Mock; events: { sendMessage: jest.Mock }; dataSource: { transaction: (...a: unknown[]) => unknown } }): TemplateService {
+  function makeFlowVersionRepo(flow: Flow): Repository<FlowVersion> {
+    return {
+      findOne: jest.fn().mockResolvedValue(makeFlowVersion(flow.data as FlowVersion['data'])),
+    } as unknown as Repository<FlowVersion>;
+  }
+
+  function makeService(args: { flowReadFind: jest.Mock; flowReadCreateQueryBuilder: jest.Mock; events: { sendMessage: jest.Mock }; dataSource: { transaction: (...a: unknown[]) => unknown }; flow: Flow }): TemplateService {
     const templateRepo = { findOne: jest.fn().mockResolvedValue(makeTemplate()) } as unknown as Repository<Template>;
     const flowRepo = { findOne: args.flowReadFind, createQueryBuilder: args.flowReadCreateQueryBuilder } as unknown as Repository<Flow>;
+    const flowVersionRepo = makeFlowVersionRepo(args.flow);
     const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
     return new TemplateService(
       templateRepo, // write
       templateRepo, // read
       flowRepo, // flow read
+      flowVersionRepo, // flow version read
       categoryRepo,
       args.dataSource as unknown as DataSource,
       args.events as unknown as KFEventEmitterV2,
@@ -937,8 +980,9 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
       findOne: jest.fn().mockResolvedValue({ ...makeTemplate(), scope: TemplateScopeENUM.PLATFORM }),
     } as unknown as Repository<Template>;
     const flowRepo = { findOne: t.flowReadFind, createQueryBuilder: t.flowReadCreateQueryBuilder } as unknown as Repository<Flow>;
+    const flowVersionRepo = makeFlowVersionRepo(t.flow);
     const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
-    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
+    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, flowVersionRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
 
     const dto: CreateTemplateDTO = {
       scope: TemplateScopeENUM.PLATFORM,
@@ -990,8 +1034,9 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
       findOne: jest.fn().mockResolvedValue(existingTemplate),
     } as unknown as Repository<Template>;
     const flowRepo = { findOne: t.flowReadFind, createQueryBuilder: t.flowReadCreateQueryBuilder } as unknown as Repository<Flow>;
+    const flowVersionRepo = makeFlowVersionRepo(t.flow);
     const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
-    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
+    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, flowVersionRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
 
     const dto: UpdateTemplateDTO = {
       sourceFlowId: FLOW_ID,
