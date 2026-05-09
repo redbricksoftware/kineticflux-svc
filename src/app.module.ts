@@ -55,6 +55,7 @@ import { RunEventsModule } from './runEvents/runEvents.module';
 import { RunsModule } from './runs/runs.module';
 import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { TemplatesModule } from './templates/templates.module';
+import { TokenSvcModule } from './token-svc/token-svc.module';
 import { TriggersModule } from './triggers/triggers.module';
 import { ArtifactsModule } from './artifacts/artifacts.module';
 import { runLevel } from './shared/config/runLevel';
@@ -150,6 +151,7 @@ const ENTITIES = [
     RunsModule,
     SecretRefsModule,
     TemplatesModule,
+    TokenSvcModule,
     TriggersModule,
     ArtifactsModule,
   ],
