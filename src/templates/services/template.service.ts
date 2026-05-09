@@ -304,14 +304,13 @@ export class TemplateService {
     template.updatedBy = caller.userId;
     template.categories = categories;
 
-    const saved = await this.dataSource.transaction(async (em) => {
-      try {
-        return await em.save(Template, template);
-      } catch (err) {
-        this._rethrowIfNameCollision(err);
-        throw err;
-      }
-    });
+    let saved: Template;
+    try {
+      saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
+    } catch (err) {
+      await this._handleSaveError(err, templateId, dto.lockVersion);
+      throw new Error('unreachable');
+    }
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
       templateId: saved.templateId,
@@ -359,18 +358,8 @@ export class TemplateService {
     try {
       saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
     } catch (err) {
-      if (err instanceof OptimisticLockVersionMismatchError) {
-        const fresh = await this.templateRead.findOne({ where: { templateId } });
-        throw new ConflictException({
-          code: 'TEMPLATE_STALE',
-          currentLockVersion: fresh!.lockVersion,
-          yourLockVersion: dto.lockVersion,
-          latestUpdatedAt: fresh!.updatedAt?.toISOString() ?? new Date(0).toISOString(),
-          lastUpdatedByUserId: fresh!.updatedBy,
-        });
-      }
-      this._rethrowIfNameCollision(err);
-      throw err;
+      await this._handleSaveError(err, templateId, dto.lockVersion);
+      throw new Error('unreachable');
     }
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
@@ -631,6 +620,27 @@ export class TemplateService {
     });
     if (!t) throw new NotFoundException(`Template ${templateId} not found`);
     return t;
+  }
+
+  /**
+   * Convert the raw error from a template `em.save(...)` into the documented
+   * outward-facing exception shapes. Both `updateInline` and `updateFromSource`
+   * route through this so concurrent-edit and name-collision races produce the
+   * same 409 surfaces regardless of which entry path was used.
+   */
+  private async _handleSaveError(err: unknown, templateId: string, claimedLockVersion: number): Promise<never> {
+    if (err instanceof OptimisticLockVersionMismatchError) {
+      const fresh = await this.templateRead.findOne({ where: { templateId } });
+      throw new ConflictException({
+        code: 'TEMPLATE_STALE',
+        currentLockVersion: fresh!.lockVersion,
+        yourLockVersion: claimedLockVersion,
+        latestUpdatedAt: fresh!.updatedAt?.toISOString() ?? new Date(0).toISOString(),
+        lastUpdatedByUserId: fresh!.updatedBy,
+      });
+    }
+    this._rethrowIfNameCollision(err);
+    throw err;
   }
 
   private _rethrowIfNameCollision(err: unknown): void {

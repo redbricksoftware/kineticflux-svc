@@ -1017,6 +1017,39 @@ describe('TemplateService', () => {
     });
   });
 
+  describe('updateFromSource() — OptimisticLockVersionMismatchError defense-in-depth', () => {
+    it('updateFromSource rethrows OptimisticLockVersionMismatchError as TEMPLATE_STALE 409', async () => {
+      const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 3 });
+      templateWrite.findOne.mockResolvedValue(template);
+
+      // PLATFORM-scoped template: cross-org QB path for _loadSourceFlow
+      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
+      flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
+      categoryRead.findByIds.mockResolvedValue([]);
+
+      // _assertLockVersion passes (lockVersions match), but the DB save races and throws
+      dataSource.transaction.mockImplementationOnce(async () => {
+        throw new OptimisticLockVersionMismatchError('Template', 3, 4);
+      });
+
+      // _handleSaveError fetches fresh template for currentLockVersion
+      const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
+      templateRead.findOne.mockResolvedValueOnce(freshTemplate);
+
+      await expect(
+        service.update(TPL_ID, {
+          name: 'race',
+          sourceFlowId: FLOW_ID,
+          blankedFields: [],
+          lockVersion: 3,
+        }, makePlatformAdminCaller())
+      ).rejects.toMatchObject({
+        response: { code: 'TEMPLATE_STALE' },
+        status: 409,
+      });
+    });
+  });
+
   describe('assist-facing wrappers', () => {
     it('listForOrg returns aiSummary and aiUsageNotes from the entity', async () => {
       const fakeRow = makeTemplate({
