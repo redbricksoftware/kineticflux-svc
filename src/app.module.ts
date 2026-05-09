@@ -4,6 +4,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import {
+  Alert,
   AssistOrgConfig,
   AssistPlatformConfig,
   Category,
@@ -30,6 +31,7 @@ import {
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
+import { AlertsModule } from './alerts/alerts.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AssistConfigModule } from './assist-config/assist-config.module';
@@ -51,6 +53,7 @@ import { TriggersModule } from './triggers/triggers.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
+  Alert,
   AssistConversation,
   AssistMessage,
   AssistOrgConfig,
@@ -118,6 +121,7 @@ const ENTITIES = [
       }),
     }),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+    AlertsModule,
     AssistConfigModule,
     AssistModule,
     AuthModule,
