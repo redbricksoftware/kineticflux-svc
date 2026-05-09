@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { AdminUserService } from './adminUser.service';
 
 jest.mock('bcrypt', () => ({
@@ -353,7 +353,7 @@ describe('AdminUserService', () => {
     await sut.revokePlatformRole('u1', 'rm1');
 
     expect(membershipRepo.update).toHaveBeenCalledWith(
-      { roleMembershipId: 'rm1' },
+      { roleMembershipId: 'rm1', userId: 'u1', organizationId: IsNull() },
       expect.objectContaining({
         isActive: false,
         deactivatedAt: expect.any(Date),
