@@ -10,13 +10,14 @@ import { AlertService } from './services/alerts.service';
 import { AlertsAckService } from './services/alertsAck.service';
 import { AlertsQueryService } from './services/alertsQuery.service';
 import { AlertsRetentionService } from './services/alertsRetention.service';
+import { RateLimitAlertSubscriberService } from './services/rateLimitAlert.subscriber.service';
 
 const ENTITIES = [Alert];
 
 @Module({
   imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [AlertsController],
-  providers: [KFEventEmitterV2, AlertService, AlertsQueryService, AlertsAckService, AlertsRetentionService, RunStatusAlertConsumer],
+  providers: [KFEventEmitterV2, AlertService, AlertsQueryService, AlertsAckService, AlertsRetentionService, RunStatusAlertConsumer, RateLimitAlertSubscriberService],
   // Exported so future producers (connectors, rate-limit, ops) can inject AlertService;
   // AlertsQueryService is exported for read-side reuse (e.g. dashboard "Recent alerts").
   exports: [AlertService, AlertsQueryService],
