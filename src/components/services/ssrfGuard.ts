@@ -285,12 +285,10 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
     }
 
     // Reassemble the body so callers get a normal Response.
-    const buf = chunks.reduce<Uint8Array>((acc, chunk) => {
-      const out = new Uint8Array(acc.length + chunk.length);
-      out.set(acc, 0);
-      out.set(chunk, acc.length);
-      return out;
-    }, new Uint8Array(0));
+    // Buffer.concat is O(n) (single allocation + copies) vs the previous
+    // reduce-based concat which was O(n²) (reallocates on every chunk).
+    // Buffer is a Uint8Array subclass, so the Response constructor accepts it directly.
+    const buf = Buffer.concat(chunks);
 
     return new Response(buf, {
       status: res.status,

@@ -94,6 +94,29 @@ describe('ssrfGuard', () => {
       });
       await expect(promise).rejects.toThrow(/abort/i);
     });
+
+    it('aborts and throws when response body exceeds maxBytes', async () => {
+      const big1 = new Uint8Array(80);
+      const big2 = new Uint8Array(80);
+      const fakeFetch = jest.fn().mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(big1);
+              controller.enqueue(big2);
+              controller.close();
+            },
+          }),
+        ),
+      );
+      await expect(
+        ssrfFetch('http://localhost/', {
+          allowedHosts: ['localhost'],
+          fetchImpl: fakeFetch,
+          maxBytes: 100,
+        }),
+      ).rejects.toThrow(/exceeded.*100/i);
+    });
   });
 
   // -------------------------------------------------------------------------
