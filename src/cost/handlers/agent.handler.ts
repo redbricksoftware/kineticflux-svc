@@ -1,6 +1,8 @@
 // svc/src/cost/handlers/agent.handler.ts
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
-import { lookupPricing } from '../pricing-table';
+import { BOOTSTRAP_PRICING, type ModelPricing } from '../pricing-table';
+
+const lookupPricing = (id: string): ModelPricing | null => BOOTSTRAP_PRICING[id] ?? null;
 import type { CostRangeStringified } from './types';
 
 export type { CostRangeStringified } from './types';

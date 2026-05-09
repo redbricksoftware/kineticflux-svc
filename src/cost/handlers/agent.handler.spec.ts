@@ -1,8 +1,8 @@
 import { estimateAgentCost } from './agent.handler';
-import { PRICING } from '../pricing-table';
+import { BOOTSTRAP_PRICING } from '../pricing-table';
 
 describe('estimateAgentCost', () => {
-  const haikuRate = PRICING['claude-haiku-4-5'];
+  const haikuRate = BOOTSTRAP_PRICING['claude-haiku-4-5'];
 
   function call(overrides: Partial<Parameters<typeof estimateAgentCost>[0]> = {}) {
     return estimateAgentCost({
