@@ -1,5 +1,5 @@
 // svc/src/cost/cost-estimator.service.ts
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/dist/runs/flow.entity';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
@@ -101,7 +101,7 @@ export class CostEstimatorService {
 
   constructor(
     private readonly pricingCache: PricingCacheService,
-    manifestById?: Record<string, ComponentManifestDTO>,
+    @Optional() manifestById?: Record<string, ComponentManifestDTO>,
   ) {
     this.manifestById = manifestById ?? {};
   }
