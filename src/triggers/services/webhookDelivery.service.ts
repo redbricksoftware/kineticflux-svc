@@ -40,13 +40,9 @@ export class WebhookDeliveryService {
       const errorMessage = args.errorMessage
         ? args.errorMessage.slice(0, ERROR_MESSAGE_MAX)
         : null;
-      // organizationId is non-nullable on the row; for NOT_FOUND on an unknown
-      // trigger we log under the placeholder org "00000000-..." and rely on
-      // the daily prune to keep these tidy. Better than dropping the audit.
-      const organizationId = args.organizationId ?? '00000000-0000-0000-0000-000000000000';
       await this.repo.save(
         this.repo.create({
-          organizationId,
+          organizationId: args.organizationId,
           triggerId: args.triggerId,
           flowId: args.flowId,
           flowRunId: args.flowRunId,
