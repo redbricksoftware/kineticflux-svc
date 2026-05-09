@@ -2,6 +2,9 @@
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
 import { lookupPricing } from '../pricing-table';
 
+// 1.25× safety multiplier on the high estimate covers tokenization variance
+// plus growth-factor variance — defensible for budgeting. See:
+//   meta/docs/superpowers/specs/2026-05-09-cost-estimator-design.md §6.4 / §2.2
 const SAFETY_MULTIPLIER_HIGH = 1.25;
 
 export interface AgentHandlerInput {
@@ -40,11 +43,17 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
     };
   }
 
-  const baseTokens = input.baseChars / 4;
-  const maxOut = input.maxOutTokens;
-  const itersMax = Math.max(0, Math.floor(input.maxIterations));
-  const itersExp = Math.min(input.contract.expectedIterations, itersMax);
-  const growth = input.contract.toolGrowthFactor;
+  const safeBaseChars     = Number.isFinite(input.baseChars)     && input.baseChars     >= 0 ? input.baseChars     : 0;
+  const safeMaxOutTokens  = Number.isFinite(input.maxOutTokens)  && input.maxOutTokens  >= 0 ? input.maxOutTokens  : 0;
+  const safeMaxIterations = Number.isFinite(input.maxIterations) && input.maxIterations >= 0 ? input.maxIterations : 0;
+  const safeExpectedIters = Number.isFinite(input.contract.expectedIterations) && input.contract.expectedIterations >= 0 ? input.contract.expectedIterations : 0;
+  const safeGrowth        = Number.isFinite(input.contract.toolGrowthFactor) && input.contract.toolGrowthFactor >= 0 ? input.contract.toolGrowthFactor : 0;
+
+  const baseTokens = safeBaseChars / 4;
+  const maxOut = safeMaxOutTokens;
+  const itersMax = Math.floor(safeMaxIterations);
+  const itersExp = Math.min(safeExpectedIters, itersMax);
+  const growth = safeGrowth;
 
   const lowTokens = baseTokens;
   const low = (lowTokens * pricing.inputPerMtok) / 1e6 + (maxOut * pricing.outputPerMtok) / 1e6;

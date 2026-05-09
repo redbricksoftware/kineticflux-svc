@@ -69,4 +69,12 @@ describe('estimateAgentCost', () => {
     expect(r.lowUsd).toBe('0.000000');
     expect(r.warning).toMatch(/unknown model/);
   });
+
+  it('treats NaN / negative numeric inputs as zero (no NaN leakage to toFixed)', () => {
+    const r = call({ baseChars: NaN, maxOutTokens: -100 });
+    expect(r.lowUsd).toMatch(/^\d+\.\d{6}$/);
+    expect(r.expectedUsd).toMatch(/^\d+\.\d{6}$/);
+    expect(r.highUsd).toMatch(/^\d+\.\d{6}$/);
+    expect(parseFloat(r.lowUsd)).toBe(0);
+  });
 });
