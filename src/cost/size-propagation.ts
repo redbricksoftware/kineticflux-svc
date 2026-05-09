@@ -12,7 +12,7 @@ export interface SizePropagationResult {
 }
 
 function getComponentId(node: FlowNode): string | null {
-  const id = (node.data as any)?.componentId;
+  const id = node.data?.['componentId'];
   return typeof id === 'string' ? id : null;
 }
 
@@ -39,8 +39,8 @@ export function propagateSizes(
     if (list) {
       list.push({
         source: e.source,
-        sourceHandle: (e as any).sourceHandle ?? null,
-        targetHandle: (e as any).targetHandle ?? null,
+        sourceHandle: e.sourceHandle ?? null,
+        targetHandle: e.targetHandle ?? null,
       });
     }
   }
@@ -72,37 +72,39 @@ export function propagateSizes(
 
     const outputSize = contract.outputSize;
 
-    if (outputSize.kind === 'fixed') {
-      outputCharSize.set(id, outputSize.chars);
-      continue;
-    }
-
-    if (outputSize.kind === 'unknown') {
-      const sample = sampleSizesByVertexId[id];
-      if (typeof sample === 'number' && sample >= 0) {
-        outputCharSize.set(id, sample);
-      } else {
+    switch (outputSize.kind) {
+      case 'fixed':
+        outputCharSize.set(id, outputSize.chars);
+        break;
+      case 'unknown': {
+        const sample = sampleSizesByVertexId[id];
+        if (typeof sample === 'number' && sample >= 0) {
+          outputCharSize.set(id, sample);
+        } else {
+          outputCharSize.set(id, 0);
+          missing.push(id);
+        }
+        break;
+      }
+      case 'echoInput': {
+        let sum = 0;
+        for (const edge of inbound.get(id) ?? []) {
+          const upstreamNode = nodeById.get(edge.source);
+          const upstreamComponentId = upstreamNode ? getComponentId(upstreamNode) : null;
+          const upstreamManifest = upstreamComponentId ? manifestById[upstreamComponentId] : undefined;
+          // Handle-typed source edges carry typed wiring, not data bytes — skip them.
+          if (upstreamManifest && isHandleOutput(upstreamManifest, edge.sourceHandle)) continue;
+          sum += outputCharSize.get(edge.source) ?? 0;
+        }
+        outputCharSize.set(id, sum);
+        break;
+      }
+      default: {
+        const _exhaustive: never = outputSize;
+        void _exhaustive;
         outputCharSize.set(id, 0);
-        missing.push(id);
       }
-      continue;
     }
-
-    if (outputSize.kind === 'echoInput') {
-      let sum = 0;
-      for (const edge of inbound.get(id) ?? []) {
-        const upstreamNode = nodeById.get(edge.source);
-        const upstreamComponentId = upstreamNode ? getComponentId(upstreamNode) : null;
-        const upstreamManifest = upstreamComponentId ? manifestById[upstreamComponentId] : undefined;
-        // Handle-typed source edges carry typed wiring, not data bytes — skip them.
-        if (upstreamManifest && isHandleOutput(upstreamManifest, edge.sourceHandle)) continue;
-        sum += outputCharSize.get(edge.source) ?? 0;
-      }
-      outputCharSize.set(id, sum);
-      continue;
-    }
-
-    outputCharSize.set(id, 0);
   }
 
   return { outputCharSize, missingSampleVertexIds: missing };
