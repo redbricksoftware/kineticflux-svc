@@ -46,3 +46,6 @@ lerna-debug.log*
 
 # e2e fixture compiled output
 test/helpers/*.js
+
+# git worktrees
+.worktrees/
