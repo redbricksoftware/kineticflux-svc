@@ -1,7 +1,21 @@
 import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiConflictResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiProduces,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import type { Request, Response } from 'express';
-import { PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
+import { AssistConversationDTO, AssistMessageDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -10,6 +24,10 @@ import { AssistService } from '../services/assist.service';
 import { createSseSink } from '../services/assist-stream.service';
 
 @ApiTags('Assist')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Authenticated but lacks FLOW_EDIT in this org.' })
+@ApiNotFoundResponse({ description: 'Organization or flow not found, or not visible to this user.' })
 @Controller('organizations/:orgId/flows/:flowId/assist')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class AssistController {
@@ -20,8 +38,14 @@ export class AssistController {
   @Post('greet')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary: 'Idempotent proactive greeting. 409 if active conversation already has any assistant message.',
+    summary: 'Idempotent proactive greeting from Assist.',
+    description:
+      'Emits the proactive greeting on the active conversation if no assistant message has been written yet. Returns 409 if the conversation already has any assistant message (preventing accidental re-greeting). Requires FLOW_EDIT in the route org. Org-scoped by `orgId`.',
   })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id whose Assist conversation receives the greeting.' })
+  @ApiCreatedResponse({ type: AssistMessageDTO, description: 'The freshly created assistant greeting message.' })
+  @ApiConflictResponse({ description: 'Active conversation already contains an assistant message.' })
   async greet(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.greet(orgId, flowId, user.sub);
   }
@@ -29,8 +53,13 @@ export class AssistController {
   @Get('conversation')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary: 'Load active (non-archived) conversation with all messages. Auto-creates on first call.',
+    summary: 'Load the active Assist conversation.',
+    description:
+      'Returns the active (non-archived) conversation with all messages in createdAt-ascending order. Auto-creates an empty conversation on first call so the client can render an empty state. Requires FLOW_EDIT in the route org. Org-scoped by `orgId`.',
   })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id.' })
+  @ApiOkResponse({ type: AssistConversationDTO, description: 'Active conversation with all messages.' })
   async conversation(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.loadConversation(orgId, flowId, user.sub);
   }
@@ -38,8 +67,13 @@ export class AssistController {
   @Post('reset')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary: 'Archive active conversation; create a fresh empty one. Re-enables greet.',
+    summary: 'Reset (archive + recreate) the Assist conversation.',
+    description:
+      'Archives the current active conversation and creates a fresh empty one. Re-enables the proactive greeting. Old messages are retained for audit but no longer surface in GET conversation. Requires FLOW_EDIT in the route org.',
   })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id.' })
+  @ApiCreatedResponse({ type: AssistConversationDTO, description: 'Newly created empty conversation.' })
   async reset(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.reset(orgId, flowId, user.sub);
   }
@@ -47,8 +81,39 @@ export class AssistController {
   @Post('messages')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary: 'Send a user turn. Streams text-delta / tool-call / tool-result / form-prompt / usage / done events via SSE.',
+    summary: 'Send a user turn (SSE stream).',
+    description:
+      [
+        'Append a user turn to the active conversation and stream the assistant response over Server-Sent Events.',
+        '',
+        'Each SSE frame is an `AssistStreamEvent` JSON object emitted as `data: <json>\\n\\n`. The `type` field discriminates the variant; clients dispatch on it. Variants:',
+        '- `text-delta` — incremental assistant text chunks (token-stream).',
+        '- `tool-call` — tool invocation (toolName + args).',
+        '- `tool-result` — tool result for a prior callId.',
+        '- `flow-snapshot` — full in-memory FlowGraph after a successful mutation tool (add_node / add_edge / set_field_value / apply_template).',
+        '- `form-prompt` — Assist requests inline form input from the user; client renders the form and posts back via formSubmission.',
+        '- `form-submission` — echo of the submitted form values for transcript continuity.',
+        '- `usage` — token + cost accounting at end of an assistant turn.',
+        '- `error` — terminal error (`messageId` may be `\'\'` for catch-all errors fired before any assistant row was allocated).',
+        '- `done` — terminal success marker; stream closes after.',
+        '',
+        'Body INVARIANT: exactly one of `text` or `formSubmission` must be provided. Both-empty / both-set returns 400.',
+        'Requires FLOW_EDIT in the route org. Org-scoped by `orgId`.',
+      ].join('\n'),
   })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id.' })
+  @ApiBody({ type: StartAssistMessageDTO })
+  @ApiProduces('text/event-stream')
+  @ApiOkResponse({
+    description: 'SSE stream of AssistStreamEvent frames. Connection stays open until a `done` or `error` event is sent.',
+    content: {
+      'text/event-stream': {
+        schema: { type: 'string', example: 'data: {"type":"text-delta","messageId":"...","delta":"Hello"}\n\n' },
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied).' })
   async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
     const turnId = Math.random().toString(36).slice(2, 8);
     this.logger.log(`[${turnId}] messages: start orgId=${orgId} flowId=${flowId} user=${user.sub} kind=${body.text ? 'text' : body.formSubmission ? 'formSubmission' : 'unknown'}`);

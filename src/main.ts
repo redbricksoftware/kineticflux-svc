@@ -1,5 +1,6 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
 import { DataSource } from 'typeorm';
@@ -87,6 +88,29 @@ async function bootstrap() {
     }),
   );
   app.useGlobalFilters(new GlobalExceptionFilter());
+
+  // Mount Swagger / OpenAPI 3 docs. Disabled in production unless
+  // ENABLE_SWAGGER=true so staging deployments can opt in. Sits AFTER global
+  // pipes/filters so the document reflects the actual validation in effect.
+  const swaggerEnabled =
+    process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
+  if (swaggerEnabled) {
+    const config = new DocumentBuilder()
+      .setTitle('kineticflux svc')
+      .setDescription(
+        "REST API for the kineticflux iPaaS backend.\n\nNote: Swagger UI's Authorize button cannot set HttpOnly cookies; sign in via POST /auth/login first, then refresh this page.",
+      )
+      .setVersion(process.env.npm_package_version ?? '0.0.1')
+      .addCookieAuth('jwt', { type: 'apiKey', in: 'cookie', name: 'jwt' })
+      .addServer('/', 'this server')
+      .build();
+    const document = SwaggerModule.createDocument(app, config, { deepScanRoutes: true });
+    SwaggerModule.setup('api/docs', app, document, {
+      swaggerOptions: { withCredentials: true, persistAuthorization: true },
+      jsonDocumentUrl: 'api/docs/openapi.json',
+    });
+  }
+
   await app.listen(process.env.PORT ?? 3000);
 }
 bootstrap();

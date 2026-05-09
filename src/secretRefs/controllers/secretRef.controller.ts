@@ -1,5 +1,18 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { CreateSecretRefDTO, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -8,6 +21,9 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator'
 import { SecretRefService } from '../services/secretRef.service';
 
 @ApiTags('SecretRefs')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
+@ApiForbiddenResponse({ description: 'Authenticated user lacks the required permission for this organization.' })
 @Controller('organizations/:orgId/secret-refs')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class SecretRefController {
@@ -15,6 +31,36 @@ export class SecretRefController {
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'List secret refs for an organization',
+    description:
+      'Returns active SecretRefs scoped to :orgId, optionally filtered by kind. The plaintext value is never returned — only the metadata (id, name, kind, vault path, isActive). Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiQuery({
+    name: 'kind',
+    required: false,
+    enum: SecretKindENUM,
+    enumName: 'SecretKindENUM',
+    description: 'Filter to a single secret kind.',
+  })
+  @ApiOkResponse({
+    description: 'Active secret refs for the organization (metadata only — no plaintext values).',
+    schema: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          secretRefId: { type: 'string', format: 'uuid' },
+          name: { type: 'string' },
+          kind: { type: 'string', enum: Object.values(SecretKindENUM) },
+          vaultPath: { type: 'string' },
+          isActive: { type: 'boolean' },
+        },
+        required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
+      },
+    },
+  })
   async list(@Param('orgId', ParseUUIDPipe) organizationId: string, @Query('kind') kind?: SecretKindENUM) {
     const rows = await this.service.list(organizationId, kind);
     return rows.map((r) => ({
@@ -28,6 +74,28 @@ export class SecretRefController {
 
   @Post()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Create a secret ref',
+    description:
+      'Writes the plaintext value to Vault and stores a metadata row pointing at the resulting path. The plaintext is NEVER returned — the response includes only id/name/kind/vaultPath/isActive. organizationId in the body is overridden by :orgId. Audit-logged via SecretAccessLog. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiCreatedResponse({
+    description: 'Newly created secret ref (metadata only — plaintext is not returned).',
+    schema: {
+      type: 'object',
+      properties: {
+        secretRefId: { type: 'string', format: 'uuid' },
+        name: { type: 'string' },
+        kind: { type: 'string', enum: Object.values(SecretKindENUM) },
+        vaultPath: { type: 'string' },
+        isActive: { type: 'boolean' },
+      },
+      required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
+    },
+  })
+  @ApiBadRequestResponse({ description: 'Validation failure (missing field, value too long, etc.).' })
+  @ApiConflictResponse({ description: 'A secret ref with the same name already exists in this organization.' })
   async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: Omit<CreateSecretRefDTO, 'organizationId'>, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     const created = await this.service.create({ ...body, organizationId }, userId, req.ip);
@@ -42,6 +110,24 @@ export class SecretRefController {
 
   @Delete(':secretRefId')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Soft-delete a secret ref',
+    description:
+      'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. Audit-logged via SecretAccessLog. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id to delete.' })
+  @ApiOkResponse({
+    description: 'Soft-delete result. hardDeleted = true when the row + Vault path were also removed.',
+    schema: {
+      type: 'object',
+      properties: {
+        hardDeleted: { type: 'boolean' },
+      },
+      required: ['hardDeleted'],
+    },
+  })
+  @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
   async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.service.softDelete(organizationId, secretRefId, userId, req.ip);

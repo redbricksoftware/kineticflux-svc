@@ -1,5 +1,15 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
-import { ApiQuery, ApiTags } from '@nestjs/swagger';
+import {
+  ApiCookieAuth,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import { Connector } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { ConnectorCatalogService } from '../services/connectorCatalog.service';
 
@@ -12,19 +22,41 @@ import { ConnectorCatalogService } from '../services/connectorCatalog.service';
  * PermissionsRESTGuard (which would block routes with no @RequirePermissions).
  */
 @ApiTags('Connectors — Catalog')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @Controller('connectors')
 @UseGuards(AccessTokenGuard)
 export class ConnectorCatalogController {
   constructor(private readonly catalogService: ConnectorCatalogService) {}
 
   @Get()
-  @ApiQuery({ name: 'includeDeprecated', required: false, type: Boolean })
+  @ApiOperation({
+    summary: 'List catalog connectors',
+    description:
+      'Returns all connectors in the global catalog. By default, DEPRECATED entries are filtered out; pass includeDeprecated=true to include them. Auth required but no per-org permission — any authenticated user may browse the catalog.',
+  })
+  @ApiQuery({
+    name: 'includeDeprecated',
+    required: false,
+    type: Boolean,
+    description: 'When true (or "1"), include connectors with status = DEPRECATED.',
+    example: false,
+  })
+  @ApiOkResponse({ type: [Connector], description: 'Catalog connectors visible to the caller.' })
   async list(@Query('includeDeprecated') includeDeprecated?: string) {
     const withDeprecated = includeDeprecated === 'true' || includeDeprecated === '1';
     return this.catalogService.list(withDeprecated);
   }
 
   @Get(':connectorId')
+  @ApiOperation({
+    summary: 'Fetch a single catalog connector',
+    description:
+      'Returns one catalog Connector by id. 404 when no row matches. Auth required but no per-org permission.',
+  })
+  @ApiParam({ name: 'connectorId', type: String, format: 'uuid', description: 'Catalog connector id.' })
+  @ApiOkResponse({ type: Connector, description: 'The requested catalog connector.' })
+  @ApiNotFoundResponse({ description: 'No catalog connector with that id.' })
   async findOne(@Param('connectorId', ParseUUIDPipe) connectorId: string) {
     return this.catalogService.findOne(connectorId);
   }

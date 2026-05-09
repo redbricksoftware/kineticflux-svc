@@ -7,7 +7,20 @@ import {
   Post,
   Req,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  ApiAcceptedResponse,
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiForbiddenResponse,
+  ApiGoneResponse,
+  ApiHeader,
+  ApiNotFoundResponse,
+  ApiOperation,
+  ApiParam,
+  ApiPayloadTooLargeResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import type { Request } from 'express';
 import { WebhookIngressService } from '../services/webhookIngress.service';
 
@@ -37,6 +50,62 @@ export class WebhooksController {
 
   @Post(':flowId/:triggerId')
   @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Webhook ingress (public, signature-authed)',
+    description: [
+      '**Public route — no JWT auth.** The HMAC/shared-secret signature on the request body is the only auth.',
+      '',
+      'The signature header name is configured per-Trigger (default `X-Kf-Signature`); the service reads the configured header and computes its expected value over the raw request body.',
+      '',
+      'For HMAC_SHA256 strategy, a timestamp header (default `X-Kf-Timestamp`) is required and must fall within the configured replay window (default 300s); the canonical signing string is `<timestamp>.<rawBody>`.',
+      '',
+      'The handler reads the raw body bytes (populated by the `express.json verify` callback in `main.ts`), computes the digest, and compares in constant time. Header keys are normalized to lowercase before lookup.',
+      '',
+      'Always returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 410 (trigger disabled), 413 (body exceeds the per-trigger size cap).',
+      '',
+      'Every hit is recorded in `webhook_deliveries` (accept or reject); only `bodyHash` is captured by default — the raw body is not persisted unless the trigger config sets `captureBody: true` (Phase 3 feature flag).',
+    ].join('\n'),
+  })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiHeader({
+    name: 'X-Kf-Signature',
+    required: true,
+    description:
+      'Signature value over the raw request body. Default header for HMAC_SHA256; vendor-specific configurations may use a different header name (e.g. `X-Adp-Signature` for ADP_SHARED_SECRET).',
+    schema: { type: 'string', example: 'sha256=4f1a3b2c1d0e9f8a7b6c5d4e3f2a1b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6' },
+  })
+  @ApiHeader({
+    name: 'X-Kf-Timestamp',
+    required: false,
+    description:
+      'Request timestamp in seconds since epoch; required for HMAC_SHA256 strategy and used for replay-window enforcement. May be omitted when the trigger config disables timestamp validation.',
+    schema: { type: 'string', example: '1717689600' },
+  })
+  @ApiBody({
+    description:
+      'Raw request body. Treated as opaque bytes for signature verification; parsed as JSON only after the signature passes. Maximum size is configured per-trigger (default 1 MB).',
+    schema: { type: 'object', additionalProperties: true },
+  })
+  @ApiAcceptedResponse({
+    description: 'Signature verified; FlowRun enqueued for asynchronous execution.',
+    schema: {
+      type: 'object',
+      properties: {
+        flowRunId: { type: 'string', format: 'uuid' },
+        flowId: { type: 'string', format: 'uuid' },
+        triggerId: { type: 'string', format: 'uuid' },
+        organizationId: { type: 'string', format: 'uuid' },
+      },
+      required: ['flowRunId', 'flowId', 'triggerId', 'organizationId'],
+    },
+  })
+  @ApiBadRequestResponse({ description: 'Body missing/malformed, or required signature/timestamp headers absent.' })
+  @ApiUnauthorizedResponse({ description: 'Signature did not verify, or timestamp outside the configured replay window.' })
+  @ApiForbiddenResponse({ description: 'Reserved for vendor-specific authorization failures.' })
+  @ApiNotFoundResponse({ description: 'No matching Trigger row for the URL params.' })
+  @ApiGoneResponse({ description: 'Trigger row exists but is disabled (`enabled = false`).' })
+  @ApiPayloadTooLargeResponse({ description: 'Body exceeded the per-trigger `maxBodyBytes` cap.' })
   async handle(
     @Param('flowId', ParseUUIDPipe) flowId: string,
     @Param('triggerId', ParseUUIDPipe) triggerId: string,

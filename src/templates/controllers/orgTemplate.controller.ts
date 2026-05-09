@@ -1,5 +1,15 @@
 import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards, Version } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { CreateTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -9,16 +19,23 @@ import { buildTemplateCaller } from './buildTemplateCaller';
 import type { AuthedRequest } from './buildTemplateCaller';
 
 @ApiTags('Templates')
-@ApiResponse({ status: 401, description: 'Not Authorized.' })
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/templates')
 export class OrgTemplateController {
   constructor(private readonly service: TemplateService) {}
 
-  @ApiOperation({ summary: 'Create a new ORG-scoped template' })
-  @ApiResponse({ status: 201, description: 'Template created.' })
-  @ApiResponse({ status: 400, description: 'Bad request.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
+  @ApiOperation({
+    summary: 'Create a new ORG-scoped template',
+    description:
+      'Snapshots the source flow into a new ORG-scoped Template row owned by `:orgId`. Requires TEMPLATE_CREATE_ORG. The body `scope` MUST be `ORG`; if `body.organizationId` is supplied it must equal the path `:orgId`.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiBody({ type: CreateTemplateDTO })
+  @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })
+  @ApiBadRequestResponse({ description: 'Validation failure, body scope mismatch, or org id mismatch.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_ORG)
   @Version('1')
   @Post()

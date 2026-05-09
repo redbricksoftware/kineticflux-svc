@@ -1,6 +1,20 @@
 import { BadRequestException, Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards, Version } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { CreateTemplateDTO, PatchTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiConflictResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import { CreateTemplateDTO, HardDeleteConflictDTO, PatchTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -9,16 +23,22 @@ import { buildTemplateCaller } from './buildTemplateCaller';
 import type { AuthedRequest } from './buildTemplateCaller';
 
 @ApiTags('Templates')
-@ApiResponse({ status: 401, description: 'Not Authorized.' })
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks the required permission.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('templates')
 export class PlatformTemplateController {
   constructor(private readonly service: TemplateService) {}
 
-  @ApiOperation({ summary: 'Create a new PLATFORM-scoped template' })
-  @ApiResponse({ status: 201, description: 'Template created.' })
-  @ApiResponse({ status: 400, description: 'Bad request.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
+  @ApiOperation({
+    summary: 'Create a new PLATFORM-scoped template',
+    description:
+      'Snapshots the source flow into a new PLATFORM-scoped Template visible to every org. Requires TEMPLATE_CREATE_PLATFORM. Body `scope` MUST be `PLATFORM`; `organizationId` must NOT be supplied.',
+  })
+  @ApiBody({ type: CreateTemplateDTO })
+  @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })
+  @ApiBadRequestResponse({ description: 'Validation failure, scope mismatch, or organizationId provided for a PLATFORM template.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_PLATFORM)
   @Version('1')
   @Post()
@@ -33,11 +53,15 @@ export class PlatformTemplateController {
     return (await this.service.create({ ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }, caller)) as unknown as TemplateDetailDTO;
   }
 
-  @ApiOperation({ summary: 'Full-overwrite update of a template' })
-  @ApiResponse({ status: 200, description: 'Template updated.' })
-  @ApiResponse({ status: 400, description: 'Bad request.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
-  @ApiResponse({ status: 404, description: 'Not found.' })
+  @ApiOperation({
+    summary: 'Full-overwrite update of a template',
+    description: 'Replaces the template body (re-snapshots from `sourceFlowId`) plus name/description/icon/gradient/AI fields and the categories assignment. Requires TEMPLATE_EDIT.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
+  @ApiBody({ type: UpdateTemplateDTO })
+  @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template updated.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Put(':templateId')
@@ -46,11 +70,15 @@ export class PlatformTemplateController {
     return (await this.service.update(templateId, body, caller)) as unknown as TemplateDetailDTO;
   }
 
-  @ApiOperation({ summary: 'Partial metadata update of a template' })
-  @ApiResponse({ status: 200, description: 'Template patched.' })
-  @ApiResponse({ status: 400, description: 'Bad request.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
-  @ApiResponse({ status: 404, description: 'Not found.' })
+  @ApiOperation({
+    summary: 'Partial metadata update of a template',
+    description: 'Patches name/description/icon/gradient/AI fields and (optionally) categories. Field-clear semantics — pass `null` to clear a column; omit a field to leave it alone. Requires TEMPLATE_EDIT.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
+  @ApiBody({ type: PatchTemplateDTO })
+  @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template patched.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Patch(':templateId')
@@ -59,10 +87,13 @@ export class PlatformTemplateController {
     return (await this.service.patch(templateId, body, caller)) as unknown as TemplateDetailDTO;
   }
 
-  @ApiOperation({ summary: 'Archive a template' })
-  @ApiResponse({ status: 200, description: 'Template archived.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
-  @ApiResponse({ status: 404, description: 'Not found.' })
+  @ApiOperation({
+    summary: 'Archive a template',
+    description: 'Sets `archivedAt = now`; archived templates are hidden from default catalog queries. Requires TEMPLATE_EDIT.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
+  @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template archived.' })
+  @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Post(':templateId/archive')
@@ -71,10 +102,13 @@ export class PlatformTemplateController {
     return (await this.service.archive(templateId, caller)) as unknown as TemplateDetailDTO;
   }
 
-  @ApiOperation({ summary: 'Unarchive a template' })
-  @ApiResponse({ status: 200, description: 'Template unarchived.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
-  @ApiResponse({ status: 404, description: 'Not found.' })
+  @ApiOperation({
+    summary: 'Unarchive a template',
+    description: 'Clears `archivedAt`. Requires TEMPLATE_EDIT.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
+  @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template unarchived.' })
+  @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Version('1')
   @Post(':templateId/unarchive')
@@ -83,11 +117,14 @@ export class PlatformTemplateController {
     return (await this.service.unarchive(templateId, caller)) as unknown as TemplateDetailDTO;
   }
 
-  @ApiOperation({ summary: 'Hard-delete a template (409 if referenced by flows)' })
-  @ApiResponse({ status: 204, description: 'Template deleted.' })
-  @ApiResponse({ status: 403, description: 'Forbidden.' })
-  @ApiResponse({ status: 404, description: 'Not found.' })
-  @ApiResponse({ status: 409, description: 'Template referenced by one or more flows.' })
+  @ApiOperation({
+    summary: 'Hard-delete a template',
+    description: 'Removes the row entirely. Returns 409 (with the list of referencing flow ids) if any flow still references the template. Requires TEMPLATE_DELETE.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
+  @ApiNoContentResponse({ description: 'Template deleted.' })
+  @ApiNotFoundResponse({ description: 'Template not found.' })
+  @ApiConflictResponse({ type: HardDeleteConflictDTO, description: 'Template referenced by one or more flows.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_DELETE)
   @Version('1')
   @HttpCode(204)

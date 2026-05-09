@@ -1,5 +1,17 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Put, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiCookieAuth,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { ComponentAIMetadataRowDTO, PermissionENUM, UpsertComponentAIMetadataDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -8,6 +20,9 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ComponentAIMetadataService } from '../services/component-ai-metadata.service';
 
 @ApiTags('Component AI Metadata')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks PLATFORM_ADMIN.' })
 @Controller('admin/component-ai-metadata')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class ComponentAIMetadataController {
@@ -15,18 +30,40 @@ export class ComponentAIMetadataController {
 
   @Get()
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({
+    summary: 'List effective AI metadata for every registered component',
+    description:
+      'Joins the runner manifest with the DB-stored AI metadata table; returns one row per known componentId plus orphan rows for DB entries whose componentId is no longer registered. Requires PLATFORM_ADMIN.',
+  })
+  @ApiOkResponse({ type: [ComponentAIMetadataRowDTO], description: 'Array of effective metadata rows.' })
   list(): Promise<ComponentAIMetadataRowDTO[]> {
     return this.service.list();
   }
 
   @Get(':componentId')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({
+    summary: 'Get effective AI metadata for one component',
+    description: 'Returns the effective AI summary/notes for the given componentId (DB value when set, otherwise manifest, otherwise null). Requires PLATFORM_ADMIN.',
+  })
+  @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
+  @ApiOkResponse({ type: ComponentAIMetadataRowDTO, description: 'Effective metadata row.' })
+  @ApiNotFoundResponse({ description: 'No manifest entry and no DB row for this componentId.' })
   get(@Param('componentId') componentId: string): Promise<ComponentAIMetadataRowDTO> {
     return this.service.get(componentId);
   }
 
   @Put(':componentId')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({
+    summary: 'Upsert AI metadata override for a component',
+    description:
+      'Writes (or updates) the DB row that overrides the manifest defaults for `aiSummary` and `aiSystemPromptNotes`. Pass a field as `null` to clear it; omit a field to leave the existing override unchanged. Requires PLATFORM_ADMIN. Emits `componentAIMetadata.upserted`.',
+  })
+  @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
+  @ApiBody({ type: UpsertComponentAIMetadataDTO })
+  @ApiOkResponse({ type: ComponentAIMetadataRowDTO, description: 'Effective metadata after the upsert.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   upsert(@Param('componentId') componentId: string, @Body() body: UpsertComponentAIMetadataDTO, @CurrentUser() user: RequestUser): Promise<ComponentAIMetadataRowDTO> {
     return this.service.upsert(componentId, body, user.sub);
   }
@@ -34,6 +71,13 @@ export class ComponentAIMetadataController {
   @Delete(':componentId')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @HttpCode(204)
+  @ApiOperation({
+    summary: 'Remove the AI metadata override for a component',
+    description:
+      'Deletes the DB row, falling back to manifest values for both fields. Requires PLATFORM_ADMIN. Emits `componentAIMetadata.removed`.',
+  })
+  @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
+  @ApiNoContentResponse({ description: 'Override row removed (or never existed).' })
   async remove(@Param('componentId') componentId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.service.remove(componentId, user.sub);
   }

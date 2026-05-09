@@ -1,6 +1,17 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
-import { CreateFlowDTO, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import {
+  ApiBadRequestResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import { CreateFlowDTO, Flow, FlowRowDTO, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -8,12 +19,21 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { FlowService } from '../services/flow.service';
 
 @ApiTags('Flows')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks the required permission for this organization.' })
 @Controller('organizations/:orgId/flows')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class FlowController {
   constructor(private readonly flowService: FlowService) {}
 
   @Get()
+  @ApiOperation({
+    summary: 'List flows for an organization',
+    description: 'Returns every flow visible to the caller within the org. Org-scoped via the orgId path param. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiOkResponse({ type: [FlowRowDTO], description: 'List of flow rows.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   async list(@Param('orgId', ParseUUIDPipe) organizationId: string) {
     return this.flowService.listForOrg(organizationId);
@@ -21,18 +41,42 @@ export class FlowController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Create a flow',
+    description: 'Creates a new flow inside the organization with an empty graph by default. Emits flow.created. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiCreatedResponse({ type: Flow, description: 'The newly-created flow.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateFlowDTO, @CurrentUser() user: RequestUser) {
     return this.flowService.create(organizationId, body, user.sub);
   }
 
   @Get(':flowId')
+  @ApiOperation({
+    summary: 'Get a flow by id',
+    description: 'Fetches a single flow scoped to the organization. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiOkResponse({ type: Flow, description: 'The requested flow.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   async getOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string) {
     return this.flowService.findOne(organizationId, flowId);
   }
 
   @Patch(':flowId')
+  @ApiOperation({
+    summary: 'Update a flow',
+    description: 'Patches the flow header (name/description/icon/gradient/isActive) and/or the working graph. Emits flow.updated. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiOkResponse({ type: Flow, description: 'The updated flow.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async patch(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
@@ -45,6 +89,14 @@ export class FlowController {
 
   @Post(':flowId/disable')
   @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Disable a flow',
+    description: 'Marks the flow inactive so triggers do not fire. Emits flow.disabled. Idempotent. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiOkResponse({ type: Flow, description: 'The flow with isActive=false.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async disable(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.flowService.disable(organizationId, flowId, user.sub);
@@ -52,6 +104,14 @@ export class FlowController {
 
   @Post(':flowId/enable')
   @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Enable a flow',
+    description: 'Marks the flow active so triggers may fire. Emits flow.enabled. Idempotent. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiOkResponse({ type: Flow, description: 'The flow with isActive=true.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async enable(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.flowService.enable(organizationId, flowId, user.sub);

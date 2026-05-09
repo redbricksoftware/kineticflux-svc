@@ -1,5 +1,15 @@
 import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiCookieAuth,
+  ApiForbiddenResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -13,7 +23,9 @@ interface InvokeLoadOptionsBody {
 }
 
 @ApiTags('Components')
-@ApiResponse({ status: 401, description: 'Not Authorized.' })
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @Controller('organizations/:orgId/components')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class ComponentController {
@@ -22,8 +34,19 @@ export class ComponentController {
     private readonly loadOptionsService: LoadOptionsService,
   ) {}
 
-  @ApiOperation({ summary: 'List all available components' })
-  @ApiResponse({ status: 200, description: 'Array of component manifests.' })
+  @ApiOperation({
+    summary: 'List all available components',
+    description:
+      'Returns the manifest of every registered component visible to this org (filtered by org-scoped allow/deny lists when configured). Cached for 5 minutes via Cache-Control. Requires FLOW_READ on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({
+    description: 'Array of component manifests.',
+    schema: {
+      type: 'array',
+      items: { type: 'object', additionalProperties: true },
+    },
+  })
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=300')
@@ -32,9 +55,45 @@ export class ComponentController {
     return this.componentService.list(organizationId);
   }
 
-  @ApiOperation({ summary: 'Fetch dynamic options for a loadable dropdown input' })
-  @ApiResponse({ status: 200, description: 'Options array for the named input.' })
-  @ApiResponse({ status: 400, description: 'Unknown component / input, or activeWhen mismatch.' })
+  @ApiOperation({
+    summary: 'Fetch dynamic options for a loadable dropdown input',
+    description:
+      "Invokes the named component's `loadOptions` resolver for a specific input, using the partially-filled inputs in the body to compute filtered options (e.g. dependent dropdowns where the second list depends on the first selection). Requires FLOW_EDIT on the org.",
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'componentName', type: String, description: 'Manifest component id.' })
+  @ApiParam({ name: 'inputName', type: String, description: 'Input name on that component.' })
+  @ApiBody({
+    description: 'Current partially-filled input values used to scope the option lookup.',
+    schema: {
+      type: 'object',
+      properties: {
+        inputs: { type: 'object', additionalProperties: true },
+      },
+      required: ['inputs'],
+    },
+  })
+  @ApiOkResponse({
+    description: 'Options array for the named input.',
+    schema: {
+      type: 'object',
+      properties: {
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              value: { type: 'string' },
+            },
+            required: ['label', 'value'],
+          },
+        },
+      },
+      required: ['options'],
+    },
+  })
+  @ApiBadRequestResponse({ description: 'Unknown component / input, or activeWhen mismatch.' })
   @Post(':componentName/inputs/:inputName/options')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @Version('1')

@@ -6,11 +6,21 @@ import { IsUUID } from 'class-validator';
  * type-mismatched paths short-circuit at the validator layer with a 400.
  */
 export class WebhookIngressParams {
-  @ApiProperty({ format: 'uuid' })
+  @ApiProperty({
+    description: 'Owning flow id.',
+    example: '22222222-2222-2222-2222-222222222222',
+    type: String,
+    format: 'uuid',
+  })
   @IsUUID()
   flowId: string;
 
-  @ApiProperty({ format: 'uuid' })
+  @ApiProperty({
+    description: 'Trigger id.',
+    example: '7e2c4a30-7b9c-4f8a-9c1e-1234567890ab',
+    type: String,
+    format: 'uuid',
+  })
   @IsUUID()
   triggerId: string;
 }

@@ -6,6 +6,8 @@ export class EnqueueRunRequestDTO {
   @ApiPropertyOptional({
     description: 'Input payload for the run',
     example: {},
+    type: 'object',
+    additionalProperties: true,
   })
   @IsObject()
   @IsOptional()
@@ -13,7 +15,9 @@ export class EnqueueRunRequestDTO {
 
   @ApiPropertyOptional({
     enum: RunTriggerENUM,
+    enumName: 'RunTriggerENUM',
     description: "How this run was initiated. Defaults to 'API'.",
+    example: RunTriggerENUM.API,
   })
   @IsEnum(RunTriggerENUM)
   @IsOptional()
@@ -21,6 +25,8 @@ export class EnqueueRunRequestDTO {
 
   @ApiPropertyOptional({
     description: 'Per-run timeout in seconds; clamped to global ceiling',
+    example: 600,
+    type: Number,
   })
   @IsInt()
   @Min(1)
@@ -30,6 +36,7 @@ export class EnqueueRunRequestDTO {
   @ApiPropertyOptional({
     description: 'Maximum retry attempts including the first',
     example: 3,
+    type: Number,
   })
   @IsInt()
   @Min(1)
@@ -39,6 +46,8 @@ export class EnqueueRunRequestDTO {
   @ApiPropertyOptional({
     enum: ['test', 'prod'],
     description: "Which version to run. 'prod' uses publishedVersionId (default); 'test' uses draftVersionId.",
+    example: 'prod',
+    type: String,
   })
   @IsOptional()
   @IsIn(['test', 'prod'])

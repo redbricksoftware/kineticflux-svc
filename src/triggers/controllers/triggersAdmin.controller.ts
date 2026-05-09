@@ -11,7 +11,20 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import {
   CreateTriggerDTO,
   PermissionENUM,
@@ -33,6 +46,9 @@ import { TriggerCrudService } from '../services/triggerCrud.service';
  * unauthenticated at the framework layer.
  */
 @ApiTags('Triggers')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @Controller('organizations/:orgId/flows/:flowId/triggers')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class TriggersAdminController {
@@ -41,6 +57,17 @@ export class TriggersAdminController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Create a Trigger',
+    description:
+      'Creates a Trigger row for the given flow vertex. For WEBHOOK kind, generates a 32-byte signing secret server-side, persists it to a SecretRef, and returns the plaintext **once** in the response. Requires FLOW_EDIT on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiBody({ type: CreateTriggerDTO })
+  @ApiCreatedResponse({ type: TriggerWithSecretDTO, description: 'Trigger created. `signingSecret` is plaintext and is returned ONCE.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this org, or vertex id missing.' })
   async create(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
@@ -52,6 +79,14 @@ export class TriggersAdminController {
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({
+    summary: 'List Triggers for a flow',
+    description: 'Returns all Trigger rows attached to the given flow. Requires FLOW_READ on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiOkResponse({ type: [Trigger], description: 'Array of Trigger rows. `signingSecret` is never returned on read.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this org.' })
   async list(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
@@ -61,6 +96,15 @@ export class TriggersAdminController {
 
   @Get(':triggerId')
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({
+    summary: 'Get a Trigger by id',
+    description: 'Returns a single Trigger row. Requires FLOW_READ on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiOkResponse({ type: Trigger, description: 'Trigger row.' })
+  @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
   async findOne(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
@@ -71,6 +115,18 @@ export class TriggersAdminController {
 
   @Patch(':triggerId')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Update a Trigger',
+    description:
+      'Patches name/enabled/config and optionally rotates the signing secret. When `rotateSecret` is true, a new SecretRef is written and the new plaintext is returned in the response (the only time after create that this happens). Requires FLOW_EDIT on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiBody({ type: UpdateTriggerDTO })
+  @ApiOkResponse({ type: TriggerWithSecretDTO, description: 'Updated Trigger; `signingSecret` is non-null only when `rotateSecret: true` was passed.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
   async update(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
@@ -84,6 +140,15 @@ export class TriggersAdminController {
   @Delete(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Soft-delete a Trigger',
+    description: 'Marks the Trigger row deleted. Webhook ingress for this trigger will respond 404 thereafter. Requires FLOW_EDIT on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiNoContentResponse({ description: 'Trigger soft-deleted.' })
+  @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
   async softDelete(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,

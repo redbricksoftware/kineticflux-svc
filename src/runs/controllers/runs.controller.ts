@@ -1,5 +1,17 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiCookieAuth,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiProperty,
+  ApiResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { FlowRun, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
@@ -13,7 +25,23 @@ import { RunsQueryService } from '../services/runsQuery.service';
 import { RunsRerunService } from '../services/runsRerun.service';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 
-@ApiTags('runs')
+class RerunResponseDTO {
+  @ApiProperty({ description: 'Id of the newly-enqueued rerun', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })
+  flowRunId: string;
+}
+
+class CancelResponseDTO {
+  @ApiProperty({ description: 'Id of the cancelled run', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })
+  flowRunId: string;
+
+  @ApiProperty({ enum: RunStatusENUM, enumName: 'RunStatusENUM', description: 'New run status after the cancel call', example: RunStatusENUM.CANCELLED })
+  status: RunStatusENUM;
+}
+
+@ApiTags('Runs')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks the required permission for this organization.' })
 @Controller('organizations/:orgId/runs')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class RunsController {
@@ -24,6 +52,15 @@ export class RunsController {
   ) {}
 
   @Post(':flowRunId/rerun')
+  @ApiOperation({
+    summary: 'Rerun a finished flow run',
+    description: 'Enqueues a new flow run reusing the parent run inputs (or overrides via body.inputs). Emits run.enqueued. Requires FLOW_EXECUTE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Source flow-run id to rerun' })
+  @ApiOkResponse({ type: RerunResponseDTO, description: 'The newly-enqueued rerun.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Source flow run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   async rerunRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: RerunRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run = await this.rerun.rerun(orgId, flowRunId, body, user?.sub);
@@ -32,18 +69,40 @@ export class RunsController {
 
   @Post(':flowRunId/cancel')
   @HttpCode(202)
+  @ApiOperation({
+    summary: 'Cancel a queued or running flow run',
+    description: 'Signals the worker to abort this run. The transition to CANCELLED is asynchronous; the response reflects the run status at request time. Emits run.cancelRequested. Requires FLOW_EXECUTE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id to cancel' })
+  @ApiResponse({ status: 202, type: CancelResponseDTO, description: 'Cancel request accepted.' })
+  @ApiNotFoundResponse({ description: 'Flow run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   cancelRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
     return this.cancel.cancel(orgId, flowRunId);
   }
 
   @Get(':flowRunId')
+  @ApiOperation({
+    summary: 'Get a flow run by id',
+    description: 'Returns the run row including status, attempt counters, and (when terminal) the result/error JSON. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id' })
+  @ApiOkResponse({ type: FlowRun, description: 'The requested flow run.' })
+  @ApiNotFoundResponse({ description: 'Flow run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   get(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRun> {
     return this.query.get(orgId, flowRunId);
   }
 
   @Get()
+  @ApiOperation({
+    summary: 'List flow runs for an organization',
+    description: 'Returns flow runs scoped to the org, optionally filtered by flowId, status, and exhausted (DLQ view). Org-scoped via the orgId path param. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiOkResponse({ type: [FlowRun], description: 'List of flow runs matching the filters.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   list(@Param('orgId', ParseUUIDPipe) orgId: string, @Query() q: ListRunsQueryDTO): Promise<FlowRun[]> {
     return this.query.list(orgId, q);

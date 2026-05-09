@@ -1,6 +1,24 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
-import { CreateConnectorInstanceDTO, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import {
+  ConnectorInstance,
+  CreateConnectorInstanceDTO,
+  PermissionENUM,
+  UpdateConnectorInstanceDTO,
+} from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -8,6 +26,9 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
 
 @ApiTags('Connectors — Instances')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
+@ApiForbiddenResponse({ description: 'Authenticated user lacks the required permission for this organization.' })
 @Controller('organizations/:orgId/connectors')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class ConnectorInstanceController {
@@ -15,12 +36,28 @@ export class ConnectorInstanceController {
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({
+    summary: 'List connector instances for an organization',
+    description:
+      'Returns every ConnectorInstance owned by the org (including soft-disabled ones). Org-scoped: requires FLOW_READ on :orgId.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ type: [ConnectorInstance], description: 'Connector instances for the organization.' })
   async list(@Param('orgId', ParseUUIDPipe) organizationId: string) {
     return this.instanceService.listForOrg(organizationId);
   }
 
   @Get(':id')
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({
+    summary: 'Fetch a single connector instance',
+    description:
+      'Returns one ConnectorInstance scoped to :orgId. 404 when the instance does not exist within the org. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiOkResponse({ type: ConnectorInstance, description: 'The requested connector instance.' })
+  @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   async findOne(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('id', ParseUUIDPipe) connectorInstanceId: string,
@@ -31,6 +68,16 @@ export class ConnectorInstanceController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @ApiOperation({
+    summary: 'Create a connector instance',
+    description:
+      'Creates a ConnectorInstance under :orgId pointing at a catalog Connector and (when authType !== NONE) a SecretRef. Emits connectorInstance.created. Requires CONNECTOR_MANAGE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiCreatedResponse({ type: ConnectorInstance, description: 'The newly created connector instance.' })
+  @ApiBadRequestResponse({ description: 'Validation failure (missing required field, bad UUID, etc.).' })
+  @ApiNotFoundResponse({ description: 'Referenced connectorId or secretRefId does not exist in this organization.' })
+  @ApiConflictResponse({ description: 'An instance with the same name already exists in this organization.' })
   async create(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Body() body: CreateConnectorInstanceDTO,
@@ -41,6 +88,17 @@ export class ConnectorInstanceController {
 
   @Patch(':id')
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @ApiOperation({
+    summary: 'Update a connector instance',
+    description:
+      'Partial update of a ConnectorInstance scoped to :orgId. Emits connectorInstance.updated. Requires CONNECTOR_MANAGE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiOkResponse({ type: ConnectorInstance, description: 'The updated connector instance.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the update payload.' })
+  @ApiNotFoundResponse({ description: 'Connector instance or referenced secretRefId not found in this organization.' })
+  @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
   async update(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('id', ParseUUIDPipe) connectorInstanceId: string,
@@ -53,6 +111,16 @@ export class ConnectorInstanceController {
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @ApiOperation({
+    summary: 'Delete a connector instance',
+    description:
+      'Hard-deletes the ConnectorInstance after verifying it is not referenced by any active flow. Emits connectorInstance.deleted. Requires CONNECTOR_MANAGE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiNoContentResponse({ description: 'Connector instance deleted.' })
+  @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
+  @ApiConflictResponse({ description: 'Instance is still referenced by one or more flows and cannot be deleted.' })
   async delete(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('id', ParseUUIDPipe) connectorInstanceId: string,

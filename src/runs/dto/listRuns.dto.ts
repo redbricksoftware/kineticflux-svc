@@ -11,18 +11,30 @@ const toBool = ({ value }: { value: unknown }): boolean | undefined => {
 };
 
 export class ListRunsQueryDTO {
-  @ApiPropertyOptional({ description: 'Filter by flow ID', format: 'uuid' })
+  @ApiPropertyOptional({
+    description: 'Filter by flow id',
+    example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10',
+    type: String,
+    format: 'uuid',
+  })
   @IsUUID()
   @IsOptional()
   flowId?: string;
 
-  @ApiPropertyOptional({ enum: RunStatusENUM, description: 'Filter by status' })
+  @ApiPropertyOptional({
+    enum: RunStatusENUM,
+    enumName: 'RunStatusENUM',
+    description: 'Filter by lifecycle status',
+    example: RunStatusENUM.RUNNING,
+  })
   @IsEnum(RunStatusENUM)
   @IsOptional()
   status?: RunStatusENUM;
 
   @ApiPropertyOptional({
     description: "When true and status='FAILED', return only retry-exhausted rows (attempt >= maxRetries). Useful as the DLQ view.",
+    example: false,
+    type: Boolean,
   })
   @Transform(toBool)
   @IsBoolean()
@@ -32,6 +44,7 @@ export class ListRunsQueryDTO {
   @ApiPropertyOptional({
     description: 'Max rows to return (1..200)',
     example: 50,
+    type: Number,
   })
   @Transform(({ value }) => (value === undefined || value === null ? undefined : Number(value)))
   @IsInt()
@@ -40,7 +53,11 @@ export class ListRunsQueryDTO {
   @IsOptional()
   limit?: number;
 
-  @ApiPropertyOptional({ description: 'Offset for pagination', example: 0 })
+  @ApiPropertyOptional({
+    description: 'Offset for pagination',
+    example: 0,
+    type: Number,
+  })
   @Transform(({ value }) => (value === undefined || value === null ? undefined : Number(value)))
   @IsInt()
   @Min(0)

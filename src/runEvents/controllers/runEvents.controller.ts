@@ -1,5 +1,15 @@
 import { Controller, Get, Headers, Param, ParseUUIDPipe, Res, UseFilters, UseGuards, Version } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiCookieAuth,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiProduces,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -9,16 +19,29 @@ import { GlobalExceptionFilter } from '../../exception.filter';
 import { RunEventsService } from '../services/runEvents.service';
 
 @ApiTags('Runs')
-@ApiResponse({ status: 401, description: 'Not Authorized.' })
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Run not in this organization or caller lacks FLOW_READ.' })
 @UseFilters(GlobalExceptionFilter)
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/runs/:flowRunId')
 export class RunEventsController {
   constructor(private readonly svc: RunEventsService) {}
 
-  @ApiOperation({ summary: 'Stream run events as SSE for a given run' })
-  @ApiResponse({ status: 200, description: 'SSE event stream.' })
-  @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
+  @ApiOperation({
+    summary: 'Stream run events as Server-Sent Events',
+    description: [
+      'Opens an EventSource-compatible SSE stream of `RunEvent` items for the given run.',
+      'Each event is a single `data: <json>` line where the JSON object is one of the `RunEvent` discriminants (run-started, vertex-started, vertex-built, vertex-failed, vertex-failed-handled, vertex-cancelled, vertex-skipped, run-finished).',
+      'Honors the `Last-Event-ID` request header for resume; the server replays missed events from the per-run buffer.',
+      'Connection is kept alive with periodic comment heartbeats. Requires FLOW_READ.',
+    ].join(' '),
+  })
+  @ApiProduces('text/event-stream')
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id to stream events for' })
+  @ApiOkResponse({ description: 'SSE stream of `RunEvent` items.' })
+  @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Version('1')
   @Get('events')

@@ -1,5 +1,5 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiCookieAuth, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CategoryRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { CategoryService } from '../services/category.service';
@@ -11,12 +11,19 @@ import { CategoryService } from '../services/category.service';
  * in its own controller scoped solely by AccessTokenGuard.
  */
 @ApiTags('Categories')
+@ApiCookieAuth('jwt')
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @Controller('categories')
 @UseGuards(AccessTokenGuard)
 export class CategoryReadController {
   constructor(private readonly service: CategoryService) {}
 
   @Get()
+  @ApiOperation({
+    summary: 'List Categories',
+    description: 'Returns every Category row. Available to any authenticated user (no permission check).',
+  })
+  @ApiOkResponse({ type: [CategoryRowDTO], description: 'Array of Categories.' })
   async list(): Promise<CategoryRowDTO[]> {
     return (await this.service.list()) as unknown as CategoryRowDTO[];
   }

@@ -1,5 +1,18 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
@@ -8,13 +21,22 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { OrganizationService } from '../services/organization.service';
 
-@ApiTags('organizations')
+@ApiTags('Organizations')
+@ApiCookieAuth('jwt')
 @Controller('organizations')
 @UseGuards(AccessTokenGuard)
 export class OrganizationController {
   constructor(private readonly service: OrganizationService) {}
 
   @Get()
+  @ApiOperation({
+    summary: 'List organizations the user can see',
+    description:
+      'Returns a paged list of organizations. Platform admins see all orgs; regular users see only the orgs they belong to. Supports search, isActive, and paging.',
+  })
+  @ApiOkResponse({ type: ListOrgsResponseDTO, description: 'Page of organizations matching the filters.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on a query parameter.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   list(@CurrentUser() user: RequestUser, @Query() query: ListOrgsQueryDTO): Promise<ListOrgsResponseDTO> {
     return this.service.list(user, query);
   }
@@ -22,6 +44,15 @@ export class OrganizationController {
   @Post()
   @UseGuards(PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Create an organization',
+    description: 'Creates a new tenant organization. Slug auto-derived from name when omitted. Requires SUPER_ADMIN_SUPER_ADMIN.',
+  })
+  @ApiCreatedResponse({ type: Organization, description: 'The newly created organization.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
+  @ApiConflictResponse({ description: 'Slug already in use.' })
   create(@Body() dto: CreateOrganizationDTO): Promise<Organization> {
     return this.service.create(dto);
   }
@@ -29,6 +60,15 @@ export class OrganizationController {
   @Get(':orgId')
   @UseGuards(PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.ORGANIZATION_READ)
+  @ApiOperation({
+    summary: 'Get an organization by ID',
+    description: 'Returns one organization. Requires ORGANIZATION_READ scoped to the orgId.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
+  @ApiOkResponse({ type: Organization, description: 'The requested organization.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_READ in this org.' })
+  @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
   get(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<Organization> {
     return this.service.get(orgId);
   }
@@ -36,6 +76,17 @@ export class OrganizationController {
   @Patch(':orgId')
   @UseGuards(PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.ORGANIZATION_UPDATE)
+  @ApiOperation({
+    summary: 'Update an organization',
+    description: 'Updates display name, slug, or active state. Requires ORGANIZATION_UPDATE scoped to the orgId.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
+  @ApiOkResponse({ type: Organization, description: 'The updated organization.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_UPDATE in this org.' })
+  @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
+  @ApiConflictResponse({ description: 'New slug already in use.' })
   update(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: UpdateOrganizationDTO): Promise<Organization> {
     return this.service.update(orgId, dto);
   }
@@ -44,6 +95,15 @@ export class OrganizationController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.ORGANIZATION_DELETE)
+  @ApiOperation({
+    summary: 'Soft-delete an organization',
+    description: 'Soft-deletes an organization. Requires ORGANIZATION_DELETE scoped to the orgId.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization to delete.' })
+  @ApiNoContentResponse({ description: 'Organization deleted.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_DELETE in this org.' })
+  @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
   async delete(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<void> {
     await this.service.softDelete(orgId);
   }

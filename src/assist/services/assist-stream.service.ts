@@ -33,8 +33,17 @@ export class AssistStreamService {
     sink.emit({ type: 'form-submission', messageId, callId, values });
   }
 
-  emitUsage(sink: SseSink, messageId: string, inputTokens: number, outputTokens: number, costUsd: string, modelId: string): void {
-    sink.emit({ type: 'usage', messageId, inputTokens, outputTokens, costUsd, modelId });
+  emitUsage(
+    sink: SseSink,
+    messageId: string,
+    inputTokens: number,
+    outputTokens: number,
+    costUsd: string,
+    modelId: string,
+    cacheCreationTokens = 0,
+    cacheReadTokens = 0,
+  ): void {
+    sink.emit({ type: 'usage', messageId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, costUsd, modelId });
   }
 
   emitError(sink: SseSink, messageId: string, code: string, message: string): void {
