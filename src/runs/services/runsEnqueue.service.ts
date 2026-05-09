@@ -1,13 +1,13 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 import { Queue } from 'bullmq';
-import { Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 
@@ -59,6 +59,33 @@ const JOB_OPTS = {
   attempts: 1,
 } as const;
 
+/**
+ * Minimal descriptor returned by kickoffWithinTransaction so callers can
+ * enqueue the Bull job post-commit (after the outer transaction has committed)
+ * without risking a queued job that points at a non-existent FlowRun row.
+ */
+export interface QueueDescriptor {
+  flowRunId: string;
+  tier: RunPriorityTierENUM;
+}
+
+/**
+ * The persisted fields that kickoffWithinTransaction needs from the caller.
+ * Validation and version resolution happen before the transaction opens.
+ */
+export interface KickoffTransactionInput {
+  organizationId: string;
+  flowId: string;
+  triggeredBy: RunTriggerENUM;
+  actorUserId?: string;
+  parentFlowRunId?: string;
+  inputs?: object;
+  priorityTier: RunPriorityTierENUM;
+  maxRetries: number;
+  timeoutSeconds?: number | null;
+  flowSnapshot: object;
+}
+
 @Injectable()
 export class RunsEnqueueService {
   private readonly log = new Logger(RunsEnqueueService.name);
@@ -77,6 +104,7 @@ export class RunsEnqueueService {
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     private readonly artifactValidation: ArtifactValidationService,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
@@ -132,26 +160,24 @@ export class RunsEnqueueService {
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
 
-    const run = await this.runsRepo.save(
-      this.runsRepo.create({
+    // Persist inside a transaction, then enqueue + emit post-commit so a
+    // rollback never leaks a queued job pointing at a non-existent run row.
+    const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
+      this.kickoffWithinTransaction(em, {
         organizationId: input.organizationId,
         flowId: input.flowId,
-        actorUserId: input.actorUserId ?? null,
-        parentFlowRunId: input.parentFlowRunId ?? null,
-        status: RunStatusENUM.QUEUED,
         triggeredBy: input.triggeredBy,
+        actorUserId: input.actorUserId,
+        parentFlowRunId: input.parentFlowRunId,
+        inputs: input.inputs,
         priorityTier: tier,
-        inputs: input.inputs ?? {},
-        flowSnapshot: version.data, // frozen at enqueue time from resolved version
-        attempt: 1,
         maxRetries,
-        autoRetry: true,
-        timeoutSeconds: input.timeoutSeconds ?? null,
+        timeoutSeconds: input.timeoutSeconds,
+        flowSnapshot: version.data, // frozen at enqueue time from resolved version
       }),
     );
 
-    const queue = this.queueForTier(tier);
-    await queue.add('run', { flowRunId: run.flowRunId }, { ...JOB_OPTS, jobId: run.flowRunId });
+    await this.enqueueRun(queueDescriptor);
 
     await this.events.sendMessage('run.enqueued', {
       flowRunId: run.flowRunId,
@@ -161,6 +187,55 @@ export class RunsEnqueueService {
     });
 
     return run;
+  }
+
+  /**
+   * Persists a FlowRun row within the given EntityManager (caller's transaction).
+   * Does NOT touch any queue or emit any event — those are post-commit concerns.
+   * Returns a QueueDescriptor so the caller can call enqueueRun() after commit.
+   *
+   * This is the primary integration point for TemplateTestRunService, which
+   * opens its own transaction to atomically create ephemeral Flow + FlowVersion
+   * + FlowRun, then calls enqueueRun() post-commit.
+   */
+  async kickoffWithinTransaction(
+    em: EntityManager,
+    input: KickoffTransactionInput,
+  ): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
+    const run = await em.save(
+      FlowRun,
+      em.create(FlowRun, {
+        organizationId: input.organizationId,
+        flowId: input.flowId,
+        actorUserId: input.actorUserId ?? null,
+        parentFlowRunId: input.parentFlowRunId ?? null,
+        status: RunStatusENUM.QUEUED,
+        triggeredBy: input.triggeredBy,
+        priorityTier: input.priorityTier,
+        inputs: input.inputs ?? {},
+        flowSnapshot: input.flowSnapshot,
+        attempt: 1,
+        maxRetries: input.maxRetries,
+        autoRetry: true,
+        timeoutSeconds: input.timeoutSeconds ?? null,
+      }),
+    );
+
+    const queueDescriptor: QueueDescriptor = {
+      flowRunId: run.flowRunId,
+      tier: input.priorityTier,
+    };
+
+    return { run, queueDescriptor };
+  }
+
+  /**
+   * Adds the run job to the appropriate BullMQ queue.
+   * Must be called AFTER the transaction that created the FlowRun has committed.
+   */
+  async enqueueRun(descriptor: QueueDescriptor): Promise<void> {
+    const queue = this.queueForTier(descriptor.tier);
+    await queue.add('run', { flowRunId: descriptor.flowRunId }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {

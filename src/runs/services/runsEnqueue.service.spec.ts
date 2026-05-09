@@ -1,8 +1,8 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
@@ -125,11 +125,27 @@ describe('RunsEnqueueService', () => {
   };
   const events = { sendMessage: jest.fn() };
 
+  // DataSource mock: transaction() just calls the callback with a minimal em.
+  // Individual tests can override `mockTransactionEm` before calling enqueue().
+  let mockTransactionEm: Partial<DataSource['manager']> = {};
+  const mockDataSource = {
+    transaction: jest.fn(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm)),
+  };
+
   beforeEach(async () => {
     queues['runs-default'].add.mockReset();
     queues['runs-high'].add.mockReset();
     queues['runs-low'].add.mockReset();
     events.sendMessage.mockReset();
+    mockDataSource.transaction.mockReset();
+
+    // Default transaction em — proxies save/create with flowRunId='fr-1'.
+    // The kickoffWithinTransaction tests override this with their own em.
+    mockTransactionEm = {
+      save: jest.fn(async (_entity: unknown, data: unknown) => ({ ...(data as object), flowRunId: 'fr-1' })) as unknown as DataSource['manager']['save'],
+      create: jest.fn((_entity: unknown, data: unknown) => data) as unknown as DataSource['manager']['create'],
+    };
+    mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
     runsRepo = {
       create: jest.fn((x) => x as FlowRun),
@@ -174,6 +190,7 @@ describe('RunsEnqueueService', () => {
             validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
           },
         },
+        { provide: getDataSourceToken(), useValue: mockDataSource },
       ],
     }).compile();
 
@@ -191,7 +208,8 @@ describe('RunsEnqueueService', () => {
     expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowVersionId: PUB_VERSION_ID, organizationId: 'org-1' },
     });
-    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+    // enqueue() now persists via em.save(FlowRun, data) inside a transaction
+    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
     expect(saved.flowSnapshot).toEqual(SAMPLE_FLOW_DATA);
     expect(run.flowRunId).toBe('fr-1');
   });
@@ -213,7 +231,7 @@ describe('RunsEnqueueService', () => {
     expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowVersionId: DRAFT_VERSION_ID, organizationId: 'org-1' },
     });
-    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
     expect(saved.flowSnapshot).toEqual(draftData);
   });
 
@@ -244,7 +262,7 @@ describe('RunsEnqueueService', () => {
       triggeredBy: RunTriggerENUM.API,
     });
 
-    const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
     expect(saved.priorityTier).toBe(RunPriorityTierENUM.DEFAULT);
     expect(saved.status).toBe(RunStatusENUM.QUEUED);
     expect(saved.attempt).toBe(1);
@@ -420,6 +438,80 @@ describe('RunsEnqueueService', () => {
 
       expect(result.reusable).toEqual([]);
       expect(result.mustReExecute.sort()).toEqual(['A', 'B', 'C']);
+    });
+  });
+
+  describe('kickoffWithinTransaction', () => {
+    it('returns a run + queueDescriptor without touching any queue', async () => {
+      // Arrange: em that proxies save() to our mock runsRepo
+      const mockEm = {
+        save: jest.fn(async (_entity: unknown, data: unknown) => ({ ...(data as object), flowRunId: 'fr-tx-1' })),
+        create: jest.fn((_entity: unknown, data: unknown) => data),
+      } as unknown as import('typeorm').EntityManager;
+
+      // Act
+      const result = await service.kickoffWithinTransaction(mockEm, {
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+        flowSnapshot: SAMPLE_FLOW_DATA as any,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        maxRetries: 3,
+      });
+
+      // Assert: run was persisted via em, not via runsRepo directly
+      expect(mockEm.save).toHaveBeenCalledTimes(1);
+      expect(runsRepo.save).not.toHaveBeenCalled();
+      expect(result.run.flowRunId).toBe('fr-tx-1');
+
+      // Assert: queueDescriptor carries enough info to enqueue post-commit
+      expect(result.queueDescriptor).toMatchObject({
+        flowRunId: 'fr-tx-1',
+        tier: RunPriorityTierENUM.DEFAULT,
+      });
+
+      // Assert: no queue.add was called (that's post-commit concern)
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+      expect(queues['runs-high'].add).not.toHaveBeenCalled();
+      expect(queues['runs-low'].add).not.toHaveBeenCalled();
+
+      // Assert: no event was emitted yet (also post-commit)
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('enqueueRun calls queue.add with correct jobId', async () => {
+      await service.enqueueRun({
+        flowRunId: 'fr-enqueue-1',
+        tier: RunPriorityTierENUM.DEFAULT,
+      });
+
+      expect(queues['runs-default'].add).toHaveBeenCalledWith(
+        'run',
+        { flowRunId: 'fr-enqueue-1' },
+        expect.objectContaining({ jobId: 'fr-enqueue-1' }),
+      );
+    });
+
+    it('enqueueRun routes HIGH tier to runs-high queue', async () => {
+      await service.enqueueRun({
+        flowRunId: 'fr-high-1',
+        tier: RunPriorityTierENUM.HIGH,
+      });
+
+      expect(queues['runs-high'].add).toHaveBeenCalledTimes(1);
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    });
+
+    it('existing enqueue() still saves run and enqueues (regression)', async () => {
+      const run = await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      });
+
+      expect(run.flowRunId).toBe('fr-1');
+      expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
+      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1' }));
     });
   });
 
