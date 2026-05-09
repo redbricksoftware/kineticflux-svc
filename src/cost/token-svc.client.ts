@@ -33,7 +33,12 @@ export class TokenSvcClient {
   private readonly logger = new Logger(TokenSvcClient.name);
   constructor(private readonly cfg: TokenSvcClientConfig) {}
 
+  isConfigured(): boolean {
+    return this.cfg.orgKey.length > 0;
+  }
+
   async fetchCatalogSnapshot(): Promise<CatalogSnapshot> {
+    this.logger.debug(`fetching catalog snapshot from ${this.cfg.baseUrl}`);
     const llms = await this.get<TokenSvcLlm[]>('/v1/catalog/llms');
     const modelsBySlug: Record<string, ModelPricing> = {};
     for (const llm of llms) {
@@ -46,6 +51,7 @@ export class TokenSvcClient {
         };
       }
     }
+    this.logger.debug(`fetched ${llms.length} llms; ${Object.keys(modelsBySlug).length} priced models`);
     return { modelsBySlug };
   }
 

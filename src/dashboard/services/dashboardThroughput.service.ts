@@ -26,17 +26,29 @@ export class DashboardThroughputService {
     const w = resolveDashboardWindow(range, now);
 
     const epoch = new Date(0); // Unix epoch — the date_bin alignment anchor.
+    // Zero-fill via generate_series so every bucket in [windowStart, windowEnd) is
+    // present even when no runs occurred. Without this, sparse data collapses the
+    // chart's X-axis to the data extent and a "Last 30d" view can look like 5 days.
     const rows: ThroughputRow[] = await this.runsReadRepo.query(
-      `SELECT
-         date_bin($4::interval, r."enqueuedAt", $5)                  AS bucket_start,
-         COUNT(*) FILTER (WHERE r."status" = 'SUCCEEDED')            AS success_count,
-         COUNT(*) FILTER (WHERE r."status" IN ('FAILED','TIMED_OUT')) AS error_count
-       FROM "flow_runs" r
-       WHERE r."organizationId" = $1
-         AND r."enqueuedAt" >= $2
-         AND r."enqueuedAt" < $3
-       GROUP BY 1
-       ORDER BY 1`,
+      `WITH series AS (
+         SELECT generate_series(
+           date_bin($4::interval, $2::timestamptz, $5),
+           date_bin($4::interval, $3::timestamptz - interval '1 microsecond', $5),
+           $4::interval
+         ) AS bucket_start
+       )
+       SELECT s.bucket_start                                                    AS bucket_start,
+              COUNT(r.*) FILTER (WHERE r."status" = 'SUCCEEDED')                AS success_count,
+              COUNT(r.*) FILTER (WHERE r."status" IN ('FAILED','TIMED_OUT'))    AS error_count
+       FROM series s
+       LEFT JOIN "flow_runs" r
+         ON r."organizationId" = $1
+        AND r."enqueuedAt" >= s.bucket_start
+        AND r."enqueuedAt" <  s.bucket_start + $4::interval
+        AND r."enqueuedAt" >= $2
+        AND r."enqueuedAt" <  $3
+       GROUP BY s.bucket_start
+       ORDER BY s.bucket_start`,
       [organizationId, w.windowStart, w.windowEnd, w.bucketInterval, epoch],
     );
 

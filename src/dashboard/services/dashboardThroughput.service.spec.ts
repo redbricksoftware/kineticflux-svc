@@ -17,6 +17,17 @@ describe('DashboardThroughputService', () => {
     expect(params[3]).toBe('1 hour');
   });
 
+  it('zero-fills every bucket in the window via generate_series', async () => {
+    const repo = { query: jest.fn().mockResolvedValue([]) };
+    const svc = new DashboardThroughputService(repo as never);
+    await svc.get(ORG, TimeRangeENUM.LAST_30D, NOW);
+
+    const [sql] = repo.query.mock.calls[0];
+    expect(sql).toContain('generate_series');
+    expect(sql).toContain('LEFT JOIN');
+    expect(sql).toContain('"flow_runs"');
+  });
+
   it('maps rows to ThroughputBucketDTO with ISO timestamps and numeric counts', async () => {
     const repo = {
       query: jest.fn().mockResolvedValue([

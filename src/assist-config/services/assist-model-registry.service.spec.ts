@@ -1,4 +1,3 @@
-import { CostCalculatorService } from '../../assist/services/cost-calculator.service';
 import { PricingCacheService } from '../../cost/pricing-cache.service';
 import { AssistModelRegistryService } from './assist-model-registry.service';
 
@@ -17,7 +16,7 @@ function makeCache(): PricingCacheService {
 
 describe('AssistModelRegistryService', () => {
   it('returns curated list with display labels and prices', () => {
-    const reg = new AssistModelRegistryService(new CostCalculatorService(makeCache()));
+    const reg = new AssistModelRegistryService(makeCache());
     const models = reg.list();
     expect(models.length).toBeGreaterThanOrEqual(3);
     const opus = models.find((m) => m.id === 'claude-opus-4-7');

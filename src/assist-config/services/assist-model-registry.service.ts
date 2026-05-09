@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { CostCalculatorService } from '../../assist/services/cost-calculator.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service';
 
 const LABELS: Record<string, string> = {
   'claude-opus-4-7': 'Claude Opus 4.7',
@@ -16,10 +16,10 @@ export interface AssistModelEntry {
 
 @Injectable()
 export class AssistModelRegistryService {
-  constructor(private readonly cost: CostCalculatorService) {}
+  constructor(private readonly cache: PricingCacheService) {}
 
   list(): AssistModelEntry[] {
-    return this.cost.listModels().map((m) => ({
+    return this.cache.list().map((m) => ({
       id: m.id,
       label: LABELS[m.id] ?? m.id,
       inputPricePerMTok: m.inputPerMtok.toFixed(6),
@@ -28,6 +28,6 @@ export class AssistModelRegistryService {
   }
 
   isKnown(modelId: string): boolean {
-    return this.cost.isKnownModel(modelId);
+    return this.cache.isKnown(modelId);
   }
 }

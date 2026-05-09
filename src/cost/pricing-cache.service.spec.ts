@@ -5,6 +5,7 @@ import { BOOTSTRAP_PRICING } from './pricing-table';
 
 function makeClient(snapshot: Record<string, { inputPerMtok: number; outputPerMtok: number }> | Error): TokenSvcClient {
   return {
+    isConfigured: () => true,
     fetchCatalogSnapshot: jest.fn(async () => {
       if (snapshot instanceof Error) throw snapshot;
       return { modelsBySlug: snapshot };
@@ -45,6 +46,7 @@ describe('PricingCacheService', () => {
     jest.useFakeTimers();
     let payload: Record<string, { inputPerMtok: number; outputPerMtok: number }> = { 'm1': { inputPerMtok: 1, outputPerMtok: 1 } };
     const client = {
+      isConfigured: () => true,
       fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: payload })),
     } as unknown as TokenSvcClient;
 
@@ -68,6 +70,7 @@ describe('PricingCacheService', () => {
     jest.useFakeTimers();
     let mode: 'ok' | 'fail' = 'ok';
     const client = {
+      isConfigured: () => true,
       fetchCatalogSnapshot: jest.fn(async () => {
         if (mode === 'fail') throw new Error('network down');
         return { modelsBySlug: { 'm1': { inputPerMtok: 7, outputPerMtok: 7 } } };
@@ -89,6 +92,7 @@ describe('PricingCacheService', () => {
   it('clears the interval on module destroy', async () => {
     jest.useFakeTimers();
     const client = {
+      isConfigured: () => true,
       fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: {} })),
     } as unknown as TokenSvcClient;
     const cache = new PricingCacheService(client, { ttlMs: 1000 });
@@ -97,6 +101,27 @@ describe('PricingCacheService', () => {
     await cache.onModuleDestroy();
     await jest.advanceTimersByTimeAsync(5000);
     expect(client.fetchCatalogSnapshot).toHaveBeenCalledTimes(1); // only the boot call
+    jest.useRealTimers();
+  });
+
+  it('short-circuits to BOOTSTRAP and skips the timer when client is unconfigured (empty TOKEN_SVC_ORG_KEY)', async () => {
+    jest.useFakeTimers();
+    const fetch = jest.fn();
+    const client = {
+      isConfigured: () => false,
+      fetchCatalogSnapshot: fetch,
+    } as unknown as TokenSvcClient;
+
+    const cache = new PricingCacheService(client, { ttlMs: 1000 });
+    await cache.onModuleInit();
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cache.lookup('claude-opus-4-7')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-7']);
+
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(fetch).not.toHaveBeenCalled(); // no periodic ticks
+
+    await cache.onModuleDestroy();
     jest.useRealTimers();
   });
 });

@@ -6,6 +6,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { CostEstimatorService } from './cost-estimator.service';
 import { CostEstimatorController } from './cost-estimator.controller';
+import { PricingCacheAdminController } from './pricing-cache-admin.controller';
 import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.service';
 import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client';
 
@@ -44,7 +45,7 @@ const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
     },
     CostEstimatorService,
   ],
-  controllers: [CostEstimatorController],
+  controllers: [CostEstimatorController, PricingCacheAdminController],
   exports: [CostEstimatorService, PricingCacheService],
 })
 export class CostModule implements OnModuleInit {
