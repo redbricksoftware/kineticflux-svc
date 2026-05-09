@@ -26,15 +26,6 @@ export interface LoadOptionsServiceOptions {
 
 const SECRET_KEY_REGEX = /secret|key|token|password/i;
 
-function sanitizeInputs(inputs: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(inputs)) {
-    if (SECRET_KEY_REGEX.test(k)) out[k] = '<redacted>';
-    else out[k] = v;
-  }
-  return out;
-}
-
 @Injectable()
 export class LoadOptionsService {
   private readonly manifestsByName: Map<string, ComponentManifestDTO>;
@@ -88,7 +79,6 @@ export class LoadOptionsService {
           cleaned = cleaned.split(v).join('<redacted>');
         }
       }
-      void sanitizeInputs(inputs);
       throw new Error(cleaned);
     }
   }

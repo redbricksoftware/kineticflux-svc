@@ -103,6 +103,8 @@ describe('LoadOptionsService', () => {
       throw new Error('should have thrown');
     } catch (e) {
       expect((e as Error).message).not.toContain('sk-shouldnotleak');
+      expect((e as Error).message).toContain('<redacted>');
+      expect((e as Error).message).toContain('apiKey');
     }
   });
 });
