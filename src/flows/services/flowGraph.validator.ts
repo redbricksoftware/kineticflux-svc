@@ -344,33 +344,56 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       });
       continue;
     }
-    if (inp.type !== InputTypeENUM.HANDLE) {
+    // Per-input handle compatibility (spec 2026-05-08).
+    const inputIsHandle = inp.type === InputTypeENUM.HANDLE;
+    const inputIsSecret = inp.type === InputTypeENUM.SECRET || inp.type === InputTypeENUM.SECRET_FILE;
+    const inputIsNoHandle = 'noHandle' in inp && inp.noHandle === true;
+
+    if (inputIsSecret || inputIsNoHandle) {
       errors.push({
-        code: 'INPUT_NOT_HANDLE',
+        code: 'INPUT_TYPE_INCOMPATIBLE',
         edgeId: edge.id,
         targetNodeId: edge.target,
         targetHandle: String(edge.targetHandle),
       });
       continue;
     }
-    if (out.type !== 'HANDLE') {
+
+    if (inputIsHandle) {
+      // Strict typed-handle rule (unchanged from prior behavior).
+      if (out.type !== 'HANDLE') {
+        errors.push({
+          code: 'INPUT_TYPE_INCOMPATIBLE',
+          edgeId: edge.id,
+          targetNodeId: edge.target,
+          targetHandle: String(edge.targetHandle),
+        });
+        continue;
+      }
+      const accepts: string[] = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
+      if (!accepts.includes(out.handleType)) {
+        errors.push({
+          code: 'HANDLE_TYPE_MISMATCH',
+          edgeId: edge.id,
+          sourceHandleType: out.handleType,
+          targetAccepts: accepts,
+        });
+      }
+      continue;
+    }
+
+    // Data input (string / json / int / number / boolean / dropdown / multiselect / data / tab):
+    // require source to be a DATA output. Typed handle outputs may not be coerced into data inputs.
+    if (out.type !== 'DATA') {
       errors.push({
-        code: 'INPUT_NOT_HANDLE',
+        code: 'INPUT_TYPE_INCOMPATIBLE',
         edgeId: edge.id,
         targetNodeId: edge.target,
         targetHandle: String(edge.targetHandle),
       });
       continue;
     }
-    const accepts: string[] = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
-    if (!accepts.includes(out.handleType)) {
-      errors.push({
-        code: 'HANDLE_TYPE_MISMATCH',
-        edgeId: edge.id,
-        sourceHandleType: out.handleType,
-        targetAccepts: accepts,
-      });
-    }
+    // No further check at edit time — runtime Zod will coerce/fail per-vertex.
   }
   return errors;
 }

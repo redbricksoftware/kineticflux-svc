@@ -362,13 +362,17 @@ describe('FlowGraphValidator — edges (component-only)', () => {
     });
   });
 
-  it('rejects edge into non-HANDLE input -> INPUT_NOT_HANDLE', async () => {
+  it('rejects edge from HANDLE output into a STRING input -> INPUT_TYPE_INCOMPATIBLE', async () => {
+    // PRODUCER's `out` is a HANDLE-typed output. test.full's `sReq` is a STRING
+    // (data) input. After the per-input-handle spec (2026-05-08), HANDLE→data
+    // is rejected as type-incompatible because typed handle values must not be
+    // coerced into raw data inputs. (DATA→data is allowed; tested elsewhere.)
     const g = emptyGraph();
     g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 'ok' })];
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'INPUT_NOT_HANDLE',
+      code: 'INPUT_TYPE_INCOMPATIBLE',
       edgeId: 'e',
       targetNodeId: 'c',
       targetHandle: 'sReq',
@@ -563,5 +567,102 @@ describe('FlowGraphValidator — per-component config validation', () => {
     g.nodes = [dataMapperNode('n1', validConfig)];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs.filter((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'config')).toEqual([]);
+  });
+});
+
+// ─── Per-input handle compatibility (spec 2026-05-08, plan §3.4) ──────────
+
+describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', () => {
+  const baseManifest = (componentId: string, opts: Pick<ComponentManifestDTO, 'inputs' | 'outputs'>): ComponentManifestDTO => ({
+    componentId,
+    vendor: componentId,
+    name: componentId,
+    displayName: componentId,
+    description: '',
+    icon: 'Plug',
+    category: ComponentCategoryENUM.UTILITY,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: opts.inputs,
+    outputs: opts.outputs,
+  });
+
+  const buildGraph = (sourceHandle: string, targetHandle: string): FlowGraph => ({
+    nodes: [
+      { id: 'a', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'producer' } },
+      { id: 'b', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'consumer' } },
+    ],
+    edges: [{ id: 'e', source: 'a', target: 'b', sourceHandle, targetHandle }],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+
+  it('accepts an edge from DATA output into a STRING input', async () => {
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'DATA', name: 'out', displayName: 'Out' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.STRING, name: 'in', displayName: 'In' }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('out', 'in'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
+  });
+
+  it('rejects an edge from HANDLE output into a STRING input', async () => {
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.STRING, name: 'in', displayName: 'In' }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('llm', 'in'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' })]);
+  });
+
+  it('rejects an edge into a noHandle: true input', async () => {
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'DATA', name: 'out', displayName: 'Out' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.STRING, name: 'in', displayName: 'In', noHandle: true }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('out', 'in'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' })]);
+  });
+
+  it('rejects an edge into a SECRET input', async () => {
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'DATA', name: 'out', displayName: 'Out' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.SECRET, name: 'apiKey', displayName: 'API Key' }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('out', 'apiKey'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' })]);
+  });
+
+  it('preserves typed-handle compatibility (existing rule)', async () => {
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.HANDLE, name: 'llm', displayName: 'LLM', accepts: 'LlmClient' }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('llm', 'llm'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
   });
 });
