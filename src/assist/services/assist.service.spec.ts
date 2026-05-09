@@ -29,6 +29,8 @@ interface MsgRow {
   createdAt: Date;
   inputTokens: number | null;
   outputTokens: number | null;
+  cacheCreationTokens?: number | null;
+  cacheReadTokens?: number | null;
   costUsd: string | null;
   modelId: string | null;
 }
@@ -391,13 +393,17 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hi there!' } },
-        { type: 'message_stop', usage: { input_tokens: 100, output_tokens: 5 } },
+        { type: 'message_stop', usage: { input_tokens: 100, output_tokens: 5, cache_creation_input_tokens: 12, cache_read_input_tokens: 80 } },
       ]),
     );
     const sink = fakeSink();
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
     expect(sink.events.find((e) => e.type === 'text-delta')).toBeTruthy();
-    expect(sink.events.find((e) => e.type === 'usage')).toBeTruthy();
+    const usageEvent = sink.events.find((e) => e.type === 'usage');
+    expect(usageEvent).toBeTruthy();
+    expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
+    const assistantMsg = repos.messages.find((m) => m.role === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg).toMatchObject({ inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
     expect(sink.events.at(-1)?.type).toBe('done');
   });
 
@@ -424,7 +430,7 @@ describe('AssistService — sendUserMessage', () => {
         { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullJson.slice(0, half) } },
         { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullJson.slice(half) } },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 40 } },
       ]),
     );
     const sink = fakeSink();
@@ -446,7 +452,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 200, output_tokens: 50 } },
+        { type: 'message_stop', usage: { input_tokens: 200, output_tokens: 50, cache_creation_input_tokens: 25, cache_read_input_tokens: 0 } },
       ]),
     );
     const sink = fakeSink();
@@ -459,6 +465,7 @@ describe('AssistService — sendUserMessage', () => {
     expect(assistantMsg).toBeTruthy();
     const persistedBlocks = assistantMsg?.blocks as Array<{ kind: string }>;
     expect(persistedBlocks.find((b) => b.kind === 'form-prompt')).toBeTruthy();
+    expect(assistantMsg).toMatchObject({ inputTokens: 200, outputTokens: 50, cacheCreationTokens: 25, cacheReadTokens: 0 });
   });
 
   describe('redactSecretValues threshold', () => {
@@ -656,6 +663,21 @@ describe('AssistService — sendUserMessage', () => {
     expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining('dispatch loop cap hit'), expect.any(Object));
     expect(sink.events.at(-1)?.type).toBe('done');
     loggerWarnSpy.mockRestore();
+  });
+
+  it('defaults cache token totals to 0 when Anthropic omits them', async () => {
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'No cache here.' } },
+        { type: 'message_stop', usage: { input_tokens: 50, output_tokens: 10 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi no cache' }, sink);
+    const assistantMsg = repos.messages.find((m) => m.role === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg).toMatchObject({ inputTokens: 50, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0 });
+    const usageEvent = sink.events.find((e) => e.type === 'usage');
+    expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 50, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0 });
   });
 });
 

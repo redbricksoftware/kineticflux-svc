@@ -17,6 +17,8 @@ export class AssistMessage {
 
   @Column({ type: 'integer', nullable: true }) inputTokens!: number | null;
   @Column({ type: 'integer', nullable: true }) outputTokens!: number | null;
+  @Column({ type: 'integer', nullable: true }) cacheCreationTokens!: number | null;
+  @Column({ type: 'integer', nullable: true }) cacheReadTokens!: number | null;
   @Column({ type: 'numeric', precision: 12, scale: 6, nullable: true }) costUsd!: string | null;
   @Column({ type: 'text', nullable: true }) modelId!: string | null;
 

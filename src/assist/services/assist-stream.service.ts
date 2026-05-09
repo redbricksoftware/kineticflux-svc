@@ -38,10 +38,10 @@ export class AssistStreamService {
     messageId: string,
     inputTokens: number,
     outputTokens: number,
+    cacheCreationTokens: number,
+    cacheReadTokens: number,
     costUsd: string,
     modelId: string,
-    cacheCreationTokens = 0,
-    cacheReadTokens = 0,
   ): void {
     sink.emit({ type: 'usage', messageId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, costUsd, modelId });
   }

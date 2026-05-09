@@ -127,6 +127,8 @@ export class AssistService {
       blocks,
       inputTokens: null,
       outputTokens: null,
+      cacheCreationTokens: null,
+      cacheReadTokens: null,
       costUsd: null,
       modelId: null,
     } as Partial<AssistMessage>);
@@ -241,6 +243,8 @@ export class AssistService {
     const blocks: AssistMessageBlock[] = [];
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
+    let totalCacheCreationTokens = 0;
+    let totalCacheReadTokens = 0;
 
     // Tool dispatch loop
     let pendingMessages = this.toAnthropicMessages(allMsgs);
@@ -297,10 +301,17 @@ export class AssistService {
               this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, input);
             }
           } else if (ev.type === 'message_stop') {
-            const usage = ev.usage as { input_tokens: number; output_tokens: number } | undefined;
+            const usage = ev.usage as {
+              input_tokens: number;
+              output_tokens: number;
+              cache_creation_input_tokens?: number;
+              cache_read_input_tokens?: number;
+            } | undefined;
             if (usage) {
               totalInputTokens += usage.input_tokens;
               totalOutputTokens += usage.output_tokens;
+              totalCacheCreationTokens += usage.cache_creation_input_tokens ?? 0;
+              totalCacheReadTokens += usage.cache_read_input_tokens ?? 0;
             }
           }
         }
@@ -385,7 +396,7 @@ export class AssistService {
                 fields: form.fields,
               },
             });
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, resolved.modelId, sink);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
             return;
           }
           blocks.push({ kind: 'tool-result', callId: tu.id, result });
@@ -466,7 +477,7 @@ export class AssistService {
       edgeCount: workingFlowData.edges.length,
     });
 
-    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, resolved.modelId, sink);
+    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
   }
 
   // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -528,6 +539,8 @@ export class AssistService {
       blocks: m.blocks,
       inputTokens: m.inputTokens,
       outputTokens: m.outputTokens,
+      cacheCreationTokens: m.cacheCreationTokens,
+      cacheReadTokens: m.cacheReadTokens,
       costUsd: m.costUsd,
       modelId: m.modelId,
       createdAt: m.createdAt instanceof Date ? m.createdAt.toISOString() : String(m.createdAt),
@@ -536,7 +549,17 @@ export class AssistService {
 
   // ─── sendUserMessage helpers ─────────────────────────────────────────────────
 
-  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, modelId: string, sink: SseSink): Promise<void> {
+  private async finalizeAssistantMessage(
+    messageId: string,
+    orgId: string,
+    blocks: AssistMessageBlock[],
+    inputTokens: number,
+    outputTokens: number,
+    cacheCreationTokens: number,
+    cacheReadTokens: number,
+    modelId: string,
+    sink: SseSink,
+  ): Promise<void> {
     const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate(modelId, inputTokens, outputTokens) : { costUsd: '0.000000' };
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts
     // the UPDATE. Direct UpdateQueryBuilder calls (unlike `save()`) bypass
@@ -547,11 +570,13 @@ export class AssistService {
         blocks: blocks as never,
         inputTokens,
         outputTokens,
+        cacheCreationTokens,
+        cacheReadTokens,
         costUsd: cost.costUsd,
         modelId,
       },
     );
-    this.stream.emitUsage(sink, messageId, inputTokens, outputTokens, cost.costUsd, modelId);
+    this.stream.emitUsage(sink, messageId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, cost.costUsd, modelId);
     this.events.emit(ASSIST_EVENTS.MESSAGE_COMPLETED, {
       messageId,
       organizationId: orgId,
@@ -572,6 +597,8 @@ export class AssistService {
       blocks,
       inputTokens: null,
       outputTokens: null,
+      cacheCreationTokens: null,
+      cacheReadTokens: null,
       costUsd: null,
       modelId: null,
     } as Partial<AssistMessage>);
