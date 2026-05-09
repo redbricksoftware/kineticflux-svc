@@ -42,6 +42,7 @@ import { CategoriesModule } from './categories/categories.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-metadata.module';
 import { ComponentAssistModule } from './component-assist/component-assist.module';
+import { CostModule } from './cost/cost.module';
 import { ComponentsModule } from './components/components.module';
 import { FlowRunVertexResultsModule } from './flowRunVertexResults/flowRunVertexResults.module';
 import { FlowsModule } from './flows/flows.module';
@@ -129,6 +130,7 @@ const ENTITIES = [
     ConnectorsModule,
     CategoriesModule,
     ComponentAIMetadataModule,
+    CostModule,
     ComponentAssistModule,
     ComponentsModule,
     DashboardModule,
