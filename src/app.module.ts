@@ -39,6 +39,7 @@ import { AssistModule } from './assist/assist.module';
 import { AuthModule } from './auth/auth.module';
 import { ConnectorsModule } from './connectors/connectors.module';
 import { CategoriesModule } from './categories/categories.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-metadata.module';
 import { ComponentAssistModule } from './component-assist/component-assist.module';
 import { ComponentsModule } from './components/components.module';
@@ -130,6 +131,7 @@ const ENTITIES = [
     ComponentAIMetadataModule,
     ComponentAssistModule,
     ComponentsModule,
+    DashboardModule,
     FlowRunVertexResultsModule,
     FlowsModule,
     OrganizationModule,

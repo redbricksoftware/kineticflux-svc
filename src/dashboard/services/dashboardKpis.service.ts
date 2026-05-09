@@ -1,0 +1,142 @@
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DashboardKpisDTO, Flow, FlowRun, KpiValueDTO, TimeRangeENUM } from '@kineticflux/shared-dto';
+import type { KpiDeltaDirection } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { resolveDashboardWindow } from './dashboardWindow.util';
+
+interface RunAggregateRow {
+  succeeded: string;
+  failed: string;
+  total: string;
+  avg_latency_ms: string | null;
+}
+
+interface ActiveConnectorRow {
+  vendor: string;
+}
+
+/**
+ * Computes the KPI strip (active connectors / events-per-min / error-rate /
+ * avg-latency / SLA-compliance) for the dashboard.
+ *
+ * All queries use the read replica. The current and previous windows are run
+ * sequentially (cheap aggregates, ~30ms each on the new
+ * `idx_flow_runs_org_enqueuedAt`). Active-connector counts are derived from
+ * `flow.data.nodes[*].componentId` per spec §11 Q6 option (a) (the v1
+ * decision); §5 keeps the JSON path-based extraction in svc.
+ */
+@Injectable()
+export class DashboardKpisService {
+  constructor(
+    @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
+    @InjectRepository(Flow, 'read') private readonly flowsReadRepo: Repository<Flow>,
+  ) {}
+
+  async get(organizationId: string, range: TimeRangeENUM, now: Date = new Date()): Promise<DashboardKpisDTO> {
+    const w = resolveDashboardWindow(range, now);
+
+    const [curr, prev, currConnectors, prevConnectors] = await Promise.all([
+      this.aggregateRuns(organizationId, w.windowStart, w.windowEnd),
+      this.aggregateRuns(organizationId, w.prevWindowStart, w.prevWindowEnd),
+      this.countActiveConnectors(organizationId, w.windowStart, w.windowEnd),
+      this.countActiveConnectors(organizationId, w.prevWindowStart, w.prevWindowEnd),
+    ]);
+
+    const windowMs = w.windowEnd.getTime() - w.windowStart.getTime();
+    const windowMinutes = windowMs / 60000;
+
+    const currEvents = curr.total / windowMinutes;
+    const prevEvents = prev.total / windowMinutes;
+
+    const currErrorRate = curr.total > 0 ? (curr.failed * 100) / curr.total : 0;
+    const prevErrorRate = prev.total > 0 ? (prev.failed * 100) / prev.total : 0;
+
+    const currLatency = curr.avgLatencyMs ?? 0;
+    const prevLatency = prev.avgLatencyMs ?? 0;
+
+    // SLA compliance v1 = 100 - errorRatePct (no per-flow SLA targets yet).
+    const currSla = 100 - currErrorRate;
+    const prevSla = 100 - prevErrorRate;
+
+    return {
+      activeConnectors: this.delta(currConnectors, prevConnectors),
+      eventsPerMin: this.delta(round2(currEvents), round2(prevEvents)),
+      errorRatePct: this.delta(round2(currErrorRate), round2(prevErrorRate)),
+      avgLatencyMs: this.delta(Math.round(currLatency), Math.round(prevLatency)),
+      slaCompliancePct: this.delta(round2(currSla), round2(prevSla)),
+      generatedAt: now.toISOString(),
+      windowStart: w.windowStart.toISOString(),
+      windowEnd: w.windowEnd.toISOString(),
+    };
+  }
+
+  private async aggregateRuns(organizationId: string, start: Date, end: Date): Promise<{ succeeded: number; failed: number; total: number; avgLatencyMs: number | null }> {
+    const rows = await this.runsReadRepo.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE r."status" = 'SUCCEEDED')                 AS succeeded,
+         COUNT(*) FILTER (WHERE r."status" IN ('FAILED','TIMED_OUT'))     AS failed,
+         COUNT(*)                                                         AS total,
+         AVG(EXTRACT(EPOCH FROM (r."finishedAt" - r."startedAt")) * 1000)
+           FILTER (WHERE r."finishedAt" IS NOT NULL AND r."startedAt" IS NOT NULL) AS avg_latency_ms
+       FROM "flow_runs" r
+       WHERE r."organizationId" = $1
+         AND r."enqueuedAt" >= $2
+         AND r."enqueuedAt" < $3`,
+      [organizationId, start, end],
+    );
+    const row: RunAggregateRow = rows[0] ?? { succeeded: '0', failed: '0', total: '0', avg_latency_ms: null };
+    return {
+      succeeded: Number(row.succeeded),
+      failed: Number(row.failed),
+      total: Number(row.total),
+      avgLatencyMs: row.avg_latency_ms == null ? null : Number(row.avg_latency_ms),
+    };
+  }
+
+  /**
+   * Count distinct vendors appearing in `flow.data.nodes[*].componentId` for
+   * active flows that had at least one run in the window. We split componentId
+   * at the first '.' to get the vendor — same convention as the rest of the
+   * codebase (see `FlowRunVertexResult.vendor`).
+   */
+  private async countActiveConnectors(organizationId: string, start: Date, end: Date): Promise<number> {
+    const rows: ActiveConnectorRow[] = await this.flowsReadRepo.query(
+      `SELECT DISTINCT split_part(n->'data'->>'componentId', '.', 1) AS vendor
+       FROM "flows" f
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(f."data"->'nodes', '[]'::jsonb)) AS n
+       WHERE f."organizationId" = $1
+         AND f."isActive" = true
+         AND n->'data'->>'componentId' IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM "flow_runs" r
+           WHERE r."flowId" = f."flowId"
+             AND r."organizationId" = $1
+             AND r."enqueuedAt" >= $2
+             AND r."enqueuedAt" < $3
+         )`,
+      [organizationId, start, end],
+    );
+    // Filter out empty/null vendors that survive the split.
+    return rows.filter((r) => r.vendor && r.vendor.length > 0).length;
+  }
+
+  private delta(current: number, previous: number): KpiValueDTO {
+    if (previous === 0) {
+      return { current, previous: previous === 0 ? 0 : previous, deltaPct: null, deltaDirection: directionFor(current - previous) };
+    }
+    const pct = ((current - previous) / previous) * 100;
+    return { current, previous, deltaPct: round2(pct), deltaDirection: directionFor(current - previous) };
+  }
+}
+
+function round2(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) / 100;
+}
+
+function directionFor(diff: number): KpiDeltaDirection {
+  if (diff > 0) return 'UP';
+  if (diff < 0) return 'DOWN';
+  return 'FLAT';
+}

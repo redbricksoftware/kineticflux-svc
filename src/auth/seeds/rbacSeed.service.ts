@@ -146,18 +146,26 @@ const PERMISSION_DEFS: Array<{
     name: 'Manage Connectors',
     description: 'Create, update, delete connector instances. Equivalent trust level to SECRET_MANAGE.',
   },
+  {
+    permissionENUM: PermissionENUM.DASHBOARD_VIEW,
+    name: 'View Dashboard',
+    description: 'View the integration dashboard (KPI strip, throughput, connector health, recent alerts, top flows).',
+  },
 ];
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
-  [RoleENUM.VIEWER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ],
+  // DASHBOARD_VIEW is granted everywhere FLOW_READ is granted — the dashboard
+  // shows aggregate health derived from runs, which is a strict superset of
+  // what FLOW_READ already exposes via the runs list endpoint.
+  [RoleENUM.VIEWER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.DASHBOARD_VIEW],
   // v1: PLATFORM_ADMIN-only template authorship.
   // TEMPLATE_CREATE_ORG / TEMPLATE_EDIT / TEMPLATE_DELETE are intentionally absent
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH],
-  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
-  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE],
+  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW],
+  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW],
+  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.DASHBOARD_VIEW],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -170,6 +178,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.CONNECTOR_MANAGE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
+    PermissionENUM.DASHBOARD_VIEW,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -190,6 +199,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.CATEGORY_MANAGE,
     PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
+    PermissionENUM.DASHBOARD_VIEW,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM),
 };

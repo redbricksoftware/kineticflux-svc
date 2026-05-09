@@ -1,0 +1,39 @@
+import { TimeRangeENUM } from '@kineticflux/shared-dto';
+import { DashboardTopFlowsService } from './dashboardTopFlows.service';
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const NOW = new Date('2026-05-09T12:00:00.000Z');
+
+describe('DashboardTopFlowsService', () => {
+  function build(rows: unknown[]) {
+    const repo = { query: jest.fn().mockResolvedValue(rows) };
+    const svc = new DashboardTopFlowsService(repo as never);
+    return { svc, repo };
+  }
+
+  it('scopes by org and respects limit', async () => {
+    const { svc, repo } = build([]);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, 5, NOW);
+    const [, params] = repo.query.mock.calls[0];
+    expect(params[0]).toBe(ORG);
+    expect(params[3]).toBe(5);
+  });
+
+  it('maps rows to TopFlowsRowDTO with rounded successPct', async () => {
+    const { svc } = build([
+      { flowId: 'f1', flow_name: 'Slack Welcome', total_runs: '100', success_pct: '99.234' },
+      { flowId: 'f2', flow_name: 'Stripe Sync', total_runs: '50', success_pct: '0' },
+    ]);
+    const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, 10, NOW);
+    expect(out).toEqual([
+      { flowId: 'f1', flowName: 'Slack Welcome', totalRuns: 100, successPct: 99.23 },
+      { flowId: 'f2', flowName: 'Stripe Sync', totalRuns: 50, successPct: 0 },
+    ]);
+  });
+
+  it('handles null success_pct (zero-run edge)', async () => {
+    const { svc } = build([{ flowId: 'f1', flow_name: 'F1', total_runs: '0', success_pct: null }]);
+    const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, 10, NOW);
+    expect(out[0].successPct).toBe(0);
+  });
+});

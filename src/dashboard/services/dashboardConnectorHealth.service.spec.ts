@@ -1,0 +1,52 @@
+import { ConnectorHealthStatusENUM, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { DashboardConnectorHealthService, bandFor } from './dashboardConnectorHealth.service';
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const NOW = new Date('2026-05-09T12:00:00.000Z');
+
+describe('bandFor', () => {
+  it('maps error rates to the correct band', () => {
+    expect(bandFor(0)).toBe(ConnectorHealthStatusENUM.HEALTHY);
+    expect(bandFor(0.5)).toBe(ConnectorHealthStatusENUM.HEALTHY);
+    expect(bandFor(1)).toBe(ConnectorHealthStatusENUM.DEGRADED);
+    expect(bandFor(9.99)).toBe(ConnectorHealthStatusENUM.DEGRADED);
+    expect(bandFor(10)).toBe(ConnectorHealthStatusENUM.ERROR);
+    expect(bandFor(100)).toBe(ConnectorHealthStatusENUM.ERROR);
+  });
+});
+
+describe('DashboardConnectorHealthService', () => {
+  function build(vendorRows: unknown[], configuredRows: unknown[]) {
+    const frvr = { query: jest.fn().mockResolvedValue(vendorRows) };
+    const flows = { query: jest.fn().mockResolvedValue(configuredRows) };
+    const svc = new DashboardConnectorHealthService(frvr as never, flows as never);
+    return { svc, frvr, flows };
+  }
+
+  it('counts vendors per band and PAUSED for configured-but-unused', async () => {
+    const { svc } = build(
+      [
+        { vendor: 'slack', succeeded: '99', failed: '1', total: '100' }, // 1% -> DEGRADED
+        { vendor: 'stripe', succeeded: '100', failed: '0', total: '100' }, // 0% -> HEALTHY
+        { vendor: 'salesforce', succeeded: '70', failed: '30', total: '100' }, // 30% -> ERROR
+      ],
+      [{ vendor: 'slack' }, { vendor: 'stripe' }, { vendor: 'salesforce' }, { vendor: 'github' }],
+    );
+
+    const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    expect(out).toEqual({ healthy: 1, degraded: 1, error: 1, paused: 1, total: 4 });
+  });
+
+  it('scopes by org', async () => {
+    const { svc, frvr, flows } = build([], []);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    expect(frvr.query.mock.calls[0][1][0]).toBe(ORG);
+    expect(flows.query.mock.calls[0][1][0]).toBe(ORG);
+  });
+
+  it('returns zero counts for empty data', async () => {
+    const { svc } = build([], []);
+    const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    expect(out).toEqual({ healthy: 0, degraded: 0, error: 0, paused: 0, total: 0 });
+  });
+});
