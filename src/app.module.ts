@@ -29,6 +29,8 @@ import {
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
 import { ConnectorRateLimit } from '@kineticflux/shared-dto/dist/rateLimits/ConnectorRateLimit.entity';
+import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
+import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
@@ -54,6 +56,7 @@ import { RunsModule } from './runs/runs.module';
 import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { TemplatesModule } from './templates/templates.module';
 import { TriggersModule } from './triggers/triggers.module';
+import { ArtifactsModule } from './artifacts/artifacts.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
@@ -84,6 +87,8 @@ const ENTITIES = [
   Trigger,
   User,
   WebhookDelivery,
+  RunArtifact,
+  Runner,
 ];
 
 @Module({
@@ -146,6 +151,7 @@ const ENTITIES = [
     SecretRefsModule,
     TemplatesModule,
     TriggersModule,
+    ArtifactsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

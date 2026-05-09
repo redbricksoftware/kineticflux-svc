@@ -5,6 +5,12 @@ import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowVersionService } from './flowVersion.service';
 import { FlowService } from './flow.service';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+
+const mockArtifactValidation = {
+  validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
+  validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
+} as unknown as ArtifactValidationService;
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ACTOR = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -106,6 +112,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     validator,
     events,
     flowVersionService,
+    mockArtifactValidation,
   );
 
   return { sut, dataSource, em, flowReadRepo, events, validator, flowVersionService };
@@ -371,7 +378,7 @@ describe('FlowService.disable', () => {
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
     const sut = new FlowService(
       flowReadRepo as never, {} as never, {} as never,
-      dataSource, validator, events, flowVersionService,
+      dataSource, validator, events, flowVersionService, mockArtifactValidation,
     );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -390,7 +397,7 @@ describe('FlowService.disable', () => {
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
     const sut = new FlowService(
       flowReadRepo as never, {} as never, {} as never,
-      dataSource, validator, events, flowVersionService,
+      dataSource, validator, events, flowVersionService, mockArtifactValidation,
     );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -413,7 +420,7 @@ describe('FlowService.enable', () => {
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
     const sut = new FlowService(
       flowReadRepo as never, {} as never, {} as never,
-      dataSource, validator, events, flowVersionService,
+      dataSource, validator, events, flowVersionService, mockArtifactValidation,
     );
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
@@ -444,7 +451,7 @@ describe('FlowService.listForOrg', () => {
 
     const sut = new FlowService(
       flowReadRepo as never, {} as never, versionRead as never,
-      dataSource, validator, events, flowVersionService,
+      dataSource, validator, events, flowVersionService, mockArtifactValidation,
     );
 
     const rows = await sut.listForOrg(ORG);

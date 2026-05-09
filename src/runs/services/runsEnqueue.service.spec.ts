@@ -5,6 +5,7 @@ import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organ
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 
 const DRAFT_VERSION_ID = 'draft-version-id';
 const PUB_VERSION_ID = 'pub-version-id';
@@ -166,6 +167,13 @@ describe('RunsEnqueueService', () => {
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
+        {
+          provide: ArtifactValidationService,
+          useValue: {
+            validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
+            validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
+          },
+        },
       ],
     }).compile();
 

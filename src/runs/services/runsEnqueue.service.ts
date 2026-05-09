@@ -9,6 +9,7 @@ const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MA
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 
 const RECENT_RUN_LIMIT = 10;
 
@@ -75,6 +76,7 @@ export class RunsEnqueueService {
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
+    private readonly artifactValidation: ArtifactValidationService,
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
@@ -113,6 +115,18 @@ export class RunsEnqueueService {
     });
     if (!version) {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+    }
+
+    // Artifact destination validation at enqueue time (§13.1 rule 2).
+    // Phase 1: no-op because IsDestination rejects LOCAL_FS at the DTO layer.
+    // Errors here mean destination_capability_missing (e.g. LOCAL_FS on cloud runner).
+    const artifactValidation = await this.artifactValidation.validateForEnqueue(version.data, null);
+    if (artifactValidation.errors.length > 0) {
+      throw new ConflictException({
+        code: 'destination_capability_missing',
+        errors: artifactValidation.errors,
+        message: 'Flow contains artifact destinations incompatible with the target runner.',
+      });
     }
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
