@@ -64,6 +64,31 @@ describe('RunInspector (e2e)', () => {
       }
     });
 
+    it('returns 200 with { output: { response: "..." } } for an Agent vertex (regression: per-input-handles plan Task 3)', async () => {
+      // Mirrors the executor → worker persistence path for AgentComponent.
+      // The runner's Executor writes serializableOutputs[vertexId] =
+      // { response: '<text>' } into FlowRun.result.outputs, and this endpoint
+      // surfaces that exact shape. If a future change ever collapses the agent
+      // payload to null (the symptom that triggered the regression test in
+      // runner/tests/components/agent/agent.persistence.test.ts), this assertion
+      // will catch it at the API boundary.
+      const { org, flow } = await seedOrgAndFlow(ds);
+      const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
+      const run = await seedRun(org.organizationId, flow.flowId, {
+        status: RunStatusENUM.SUCCEEDED,
+        result: { outputs: { 'agent-v1': { response: 'hello world' } } },
+      });
+
+      try {
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertices/agent-v1/output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ output: { response: 'hello world' } });
+      } finally {
+        await deleteSeededOrg(ds, org.organizationId);
+        await deleteBootstrappedUser(ds, bootstrapped);
+      }
+    });
+
     it('returns 200 with { output: null } when the vertex has no output', async () => {
       const { org, flow } = await seedOrgAndFlow(ds);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
