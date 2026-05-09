@@ -34,4 +34,38 @@ describe('topoSortVertices', () => {
       topoSortVertices(graph(['a', 'b'], [['a', 'b'], ['b', 'a']])),
     ).toThrow(GraphCycleError);
   });
+
+  it('returns empty array for empty graph', () => {
+    expect(topoSortVertices(graph([], []))).toEqual([]);
+  });
+
+  it('returns single vertex with no edges', () => {
+    expect(topoSortVertices(graph(['a'], []))).toEqual(['a']);
+  });
+
+  it('throws GraphCycleError on self-loop', () => {
+    expect(() => topoSortVertices(graph(['a'], [['a', 'a']]))).toThrow(GraphCycleError);
+  });
+
+  it('skips dangling edges (source or target not in nodes)', () => {
+    const out = topoSortVertices({
+      nodes: [{ id: 'a', position: { x: 0, y: 0 }, data: {} as any }],
+      edges: [
+        { id: 'e1', source: 'a', target: 'b' } as any,  // target b not in nodes
+        { id: 'e2', source: 'c', target: 'a' } as any,  // source c not in nodes
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as any);
+    expect(out).toEqual(['a']);
+  });
+
+  it('GraphCycleError carries the unprocessed vertex ids', () => {
+    try {
+      topoSortVertices(graph(['a', 'b', 'c'], [['a', 'b'], ['b', 'c'], ['c', 'a']]));
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect(e).toBeInstanceOf(GraphCycleError);
+      expect((e as GraphCycleError).cycleVertexIds.sort()).toEqual(['a', 'b', 'c']);
+    }
+  });
 });

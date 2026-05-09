@@ -2,8 +2,8 @@
 import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
 
 export class GraphCycleError extends Error {
-  constructor() {
-    super('cost-estimator: cycle detected in flow graph');
+  constructor(public readonly cycleVertexIds: string[]) {
+    super(`cost-estimator: cycle detected in flow graph (vertices: ${cycleVertexIds.join(', ')})`);
     this.name = 'GraphCycleError';
   }
 }
@@ -22,6 +22,7 @@ export function topoSortVertices(flowData: FlowGraph): string[] {
     outbound.get(e.source)!.push(e.target);
   }
 
+  // O(n²) due to Array.shift; flows are <100 vertices, so fine.
   const ready: string[] = [];
   for (const [id, n] of inbound) if (n === 0) ready.push(id);
 
@@ -36,6 +37,10 @@ export function topoSortVertices(flowData: FlowGraph): string[] {
     }
   }
 
-  if (ordered.length !== inbound.size) throw new GraphCycleError();
+  if (ordered.length !== inbound.size) {
+    const orderedSet = new Set(ordered);
+    const unprocessed = [...inbound.keys()].filter((id) => !orderedSet.has(id));
+    throw new GraphCycleError(unprocessed);
+  }
   return ordered;
 }
