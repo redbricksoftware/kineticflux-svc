@@ -1,0 +1,338 @@
+import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { Test } from '@nestjs/testing';
+import { LessThan, Repository } from 'typeorm';
+import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { SignedUrlService } from './signed-url.service';
+import { RunArtifactService } from './run-artifact.service';
+
+const ORG_A = 'aaaa0000-0000-0000-0000-000000000001';
+const ORG_B = 'bbbb0000-0000-0000-0000-000000000002';
+const RUN_ID = 'cccc0000-0000-0000-0000-000000000003';
+const ARTIFACT_ID = 'dddd0000-0000-0000-0000-000000000004';
+
+function makeArtifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
+  return {
+    runArtifactId: ARTIFACT_ID,
+    organizationId: ORG_A,
+    flowRunId: RUN_ID,
+    vertexId: 'vertex-1',
+    destinationKind: DestinationKindENUM.S3,
+    destinationRef: {
+      bucketKey: 'exports/run-1/output.csv',
+      bucket: 'test-bucket',
+      region: 'us-east-1',
+      connectorInstanceId: 'ci-001',
+    },
+    filename: 'output.csv',
+    mimeType: 'text/csv',
+    sizeBytes: '1024',
+    checksum: 'abc123',
+    createdAt: new Date('2026-05-09T00:00:00Z'),
+    expiresAt: new Date(Date.now() + 86_400_000), // 24h from now
+    metadataJson: null,
+    standardFields: {
+      createdDate: new Date(),
+      updatedDate: new Date(),
+      modifiedByUser: null,
+    },
+    organization: null as never,
+    flowRun: null as never,
+    ...overrides,
+  };
+}
+
+describe('RunArtifactService', () => {
+  let service: RunArtifactService;
+  let writeRepo: jest.Mocked<Repository<RunArtifact>>;
+  let readRepo: jest.Mocked<Repository<RunArtifact>>;
+  let events: jest.Mocked<KFEventEmitterV2>;
+  let signedUrlService: jest.Mocked<SignedUrlService>;
+
+  beforeEach(async () => {
+    const mockWrite = {
+      save: jest.fn(),
+      delete: jest.fn(),
+      find: jest.fn(),
+      findOne: jest.fn(),
+    };
+    const mockRead = {
+      find: jest.fn(),
+      findOne: jest.fn(),
+    };
+    const mockEvents: Partial<jest.Mocked<KFEventEmitterV2>> = {
+      emit: jest.fn().mockReturnValue(true),
+      sendMessage: jest.fn().mockResolvedValue(undefined),
+    };
+    const mockSignedUrl: Partial<jest.Mocked<SignedUrlService>> = {
+      mint: jest.fn().mockResolvedValue('https://signed-url.example.com/test'),
+      deleteObject: jest.fn().mockResolvedValue('deleted'),
+    };
+
+    const module = await Test.createTestingModule({
+      providers: [
+        RunArtifactService,
+        { provide: getRepositoryToken(RunArtifact), useValue: mockWrite },
+        { provide: getRepositoryToken(RunArtifact, 'read'), useValue: mockRead },
+        { provide: KFEventEmitterV2, useValue: mockEvents },
+        { provide: SignedUrlService, useValue: mockSignedUrl },
+      ],
+    }).compile();
+
+    service = module.get(RunArtifactService);
+    writeRepo = module.get(getRepositoryToken(RunArtifact));
+    readRepo = module.get(getRepositoryToken(RunArtifact, 'read'));
+    events = module.get(KFEventEmitterV2);
+    signedUrlService = module.get(SignedUrlService);
+  });
+
+  // -------------------------------------------------------------------------
+  // createBatch
+  // -------------------------------------------------------------------------
+  describe('createBatch', () => {
+    it('saves rows and emits artifact.created per row', async () => {
+      const dto = {
+        flowRunId: RUN_ID,
+        vertexId: 'v1',
+        destinationKind: DestinationKindENUM.S3,
+        destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
+        destination: {
+          kind: 'S3' as const,
+          connectorInstanceId: 'ci-1',
+          bucketKey: 'k',
+        },
+        filename: 'out.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 500,
+        checksum: 'abc',
+      };
+
+      const saved = [makeArtifact()];
+      (writeRepo.save as jest.Mock).mockResolvedValue(saved);
+
+      const result = await service.createBatch(ORG_A, RUN_ID, [dto as never]);
+
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const savedRow = (writeRepo.save as jest.Mock).mock.calls[0][0][0] as Partial<RunArtifact>;
+      expect(savedRow.organizationId).toBe(ORG_A);
+      expect(savedRow.flowRunId).toBe(RUN_ID);
+
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({
+        runArtifactId: ARTIFACT_ID,
+        organizationId: ORG_A,
+      }));
+
+      expect(result).toBe(saved);
+    });
+
+    it('emits artifact.created once per row in batch', async () => {
+      const dto = {
+        flowRunId: RUN_ID,
+        vertexId: 'v1',
+        destinationKind: DestinationKindENUM.S3,
+        destinationRef: {},
+        destination: { kind: 'S3', connectorInstanceId: 'ci-1', bucketKey: 'k' },
+        filename: 'a.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 100,
+        checksum: 'x',
+      };
+
+      const saved = [makeArtifact({ runArtifactId: 'id1' }), makeArtifact({ runArtifactId: 'id2' })];
+      (writeRepo.save as jest.Mock).mockResolvedValue(saved);
+
+      await service.createBatch(ORG_A, RUN_ID, [dto as never, { ...dto } as never]);
+      expect(events.emit).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // listForRun
+  // -------------------------------------------------------------------------
+  describe('listForRun', () => {
+    it('uses read replica and scopes by organizationId', async () => {
+      (readRepo.find as jest.Mock).mockResolvedValue([makeArtifact()]);
+      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+
+      await service.listForRun(ORG_A, RUN_ID);
+
+      expect(readRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { organizationId: ORG_A, flowRunId: RUN_ID },
+        }),
+      );
+      // Org B query would use a different where — we verify the actual org is passed
+    });
+
+    it('does NOT return rows from a different org (query scoping)', async () => {
+      (readRepo.find as jest.Mock).mockResolvedValue([]);
+      await service.listForRun(ORG_B, RUN_ID);
+      expect(readRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { organizationId: ORG_B, flowRunId: RUN_ID },
+        }),
+      );
+    });
+
+    it('includes signed URLs for S3 rows', async () => {
+      (readRepo.find as jest.Mock).mockResolvedValue([makeArtifact()]);
+      (signedUrlService.mint as jest.Mock).mockResolvedValue('https://signed.url');
+
+      const result = await service.listForRun(ORG_A, RUN_ID);
+
+      expect(signedUrlService.mint).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ runArtifactId: ARTIFACT_ID }));
+      expect(result[0].signedUrl).toBe('https://signed.url');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // mintSignedUrl
+  // -------------------------------------------------------------------------
+  describe('mintSignedUrl', () => {
+    it('returns null for SFTP artifact', async () => {
+      const sftp = makeArtifact({ destinationKind: DestinationKindENUM.SFTP });
+      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+      const url = await service.mintSignedUrl(ORG_A, sftp);
+      expect(url).toBeNull();
+    });
+
+    it('returns null for LOCAL_FS artifact', async () => {
+      const local = makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS });
+      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+      const url = await service.mintSignedUrl(ORG_A, local);
+      expect(url).toBeNull();
+    });
+
+    it('returns string for fresh S3 artifact', async () => {
+      const s3 = makeArtifact();
+      (signedUrlService.mint as jest.Mock).mockResolvedValue('https://presigned.url');
+      const url = await service.mintSignedUrl(ORG_A, s3);
+      expect(url).toBe('https://presigned.url');
+    });
+
+    it('returns null for expired S3 artifact', async () => {
+      const expired = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
+      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+      const url = await service.mintSignedUrl(ORG_A, expired);
+      expect(url).toBeNull();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // deleteOne
+  // -------------------------------------------------------------------------
+  describe('deleteOne', () => {
+    it('S3 path: deletes S3 object and row, emits artifact.deleted', async () => {
+      const artifact = makeArtifact({ destinationKind: DestinationKindENUM.S3 });
+      (readRepo.findOne as jest.Mock).mockResolvedValue(artifact);
+      (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('deleted');
+      (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
+
+      await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
+
+      expect(signedUrlService.deleteObject).toHaveBeenCalledWith(ORG_A, artifact);
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
+      expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.objectContaining({
+        runArtifactId: ARTIFACT_ID,
+        actorUserId: 'user-1',
+      }));
+    });
+
+    it('SFTP path: throws 405 MethodNotAllowedException', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue(
+        makeArtifact({ destinationKind: DestinationKindENUM.SFTP }),
+      );
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(
+        MethodNotAllowedException,
+      );
+      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('LOCAL_FS path: throws 405 MethodNotAllowedException', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue(
+        makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS }),
+      );
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(
+        MethodNotAllowedException,
+      );
+    });
+
+    it('throws 404 when artifact not found', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue(null);
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // sweepExpired
+  // -------------------------------------------------------------------------
+  describe('sweepExpired', () => {
+    it('deletes expired S3 rows after S3 object deletion', async () => {
+      const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
+      (readRepo.find as jest.Mock)
+        .mockResolvedValueOnce([s3Artifact]) // S3 sweep
+        .mockResolvedValueOnce([])           // SFTP sweep
+        .mockResolvedValueOnce([]);          // LOCAL_FS sweep
+
+      (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('deleted');
+      (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
+
+      const result = await service.sweepExpired();
+
+      expect(signedUrlService.deleteObject).toHaveBeenCalledWith(ORG_A, s3Artifact);
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID });
+      expect(events.emit).toHaveBeenCalledWith('artifact.expired', expect.any(Object));
+      expect(result.deletedCount).toBe(1);
+    });
+
+    it('leaves S3 row in place when creds fail, emits sweep_failed', async () => {
+      const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
+      (readRepo.find as jest.Mock)
+        .mockResolvedValueOnce([s3Artifact])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('creds_failed');
+
+      const result = await service.sweepExpired();
+
+      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_failed', expect.objectContaining({
+        runArtifactId: ARTIFACT_ID,
+        reason: 'creds_failed',
+      }));
+      expect(result.deletedCount).toBe(0);
+    });
+
+    it('deletes SFTP rows older than retention window (row only, no destination call)', async () => {
+      const old = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000);
+      const sftpArtifact = makeArtifact({ destinationKind: DestinationKindENUM.SFTP, createdAt: old, expiresAt: null });
+      (readRepo.find as jest.Mock)
+        .mockResolvedValueOnce([]) // S3
+        .mockResolvedValueOnce([sftpArtifact]) // SFTP
+        .mockResolvedValueOnce([]); // LOCAL_FS
+
+      (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
+
+      const result = await service.sweepExpired();
+
+      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID });
+      expect(result.deletedCount).toBe(1);
+    });
+
+    it('uses LessThan predicate for S3 sweep', async () => {
+      (readRepo.find as jest.Mock).mockResolvedValue([]);
+      await service.sweepExpired();
+      const s3Call = (readRepo.find as jest.Mock).mock.calls[0][0] as { where: { expiresAt: unknown } };
+      // TypeORM's LessThan helper serializes with _type='lessThan' in the object
+      const serialized = JSON.stringify(s3Call.where);
+      expect(serialized).toContain('lessThan');
+    });
+  });
+});

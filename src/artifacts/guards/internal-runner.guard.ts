@@ -1,0 +1,45 @@
+import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { StringUtil } from '../../utils/string.util';
+
+/**
+ * Guards the `/internal/...` runner-only endpoints.
+ *
+ * Validates `Authorization: Bearer <SVC_INTERNAL_TOKEN>` header. The token is
+ * a shared secret configured via the `SVC_INTERNAL_TOKEN` env var.
+ *
+ * Only cloud workers use this guard — on-prem agents authenticate via their
+ * session bearer (Phase 3). For now any valid bearer token that matches
+ * SVC_INTERNAL_TOKEN is accepted.
+ *
+ * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
+ */
+@Injectable()
+export class InternalRunnerGuard implements CanActivate {
+  private readonly logger = new Logger(InternalRunnerGuard.name);
+
+  canActivate(context: ExecutionContext): boolean {
+    const request = context.switchToHttp().getRequest<{
+      headers: Record<string, string | string[] | undefined>;
+    }>();
+
+    const expectedToken = process.env['SVC_INTERNAL_TOKEN'];
+    if (StringUtil.isUndefinedOrBlank(expectedToken)) {
+      this.logger.warn('SVC_INTERNAL_TOKEN is not configured — internal endpoint rejects all requests');
+      throw new UnauthorizedException('Internal endpoint not configured');
+    }
+
+    const authHeader = request.headers['authorization'];
+    const rawHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    if (!rawHeader || !rawHeader.startsWith('Bearer ')) {
+      throw new UnauthorizedException('Missing or malformed Authorization header');
+    }
+
+    const token = rawHeader.slice('Bearer '.length).trim();
+    if (token !== expectedToken) {
+      this.logger.warn(`InternalRunnerGuard: invalid token from runner`);
+      throw new UnauthorizedException('Invalid internal token');
+    }
+
+    return true;
+  }
+}

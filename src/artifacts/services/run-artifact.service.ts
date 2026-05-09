@@ -1,0 +1,316 @@
+import {
+  Injectable,
+  Logger,
+  MethodNotAllowedException,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { LessThan, Repository } from 'typeorm';
+import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
+import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/dist/run-artifact/dto/create-run-artifact.dto';
+import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/dist/run-artifact/dto/run-artifact.response.dto';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { SignedUrlService } from './signed-url.service';
+
+const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
+const MAX_METADATA_BYTES = 8 * 1024; // 8 KB
+const DEFAULT_PASSIVE_RETENTION_DAYS = 365;
+
+/**
+ * Core service for RunArtifact CRUD + sweep.
+ *
+ * Read paths use the read replica. Write paths use the default repo.
+ * Every mutation emits a KFEventEmitterV2 event.
+ *
+ * Events:
+ *   artifact.created  — batch-create (once per row)
+ *   artifact.deleted  — manual DELETE endpoint
+ *   artifact.expired  — retention sweep per swept row
+ *   artifact.sweep_failed — when creds resolution fails during sweep
+ *
+ * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.4, §9
+ */
+@Injectable()
+export class RunArtifactService {
+  private readonly logger = new Logger(RunArtifactService.name);
+
+  constructor(
+    @InjectRepository(RunArtifact)
+    private readonly artifactWrite: Repository<RunArtifact>,
+    @InjectRepository(RunArtifact, 'read')
+    private readonly artifactRead: Repository<RunArtifact>,
+    private readonly events: KFEventEmitterV2,
+    private readonly signedUrl: SignedUrlService,
+  ) {}
+
+  /**
+   * Batch-insert artifact rows from the runner's POST /internal/runs/:id/artifacts.
+   * Computes expiresAt from Destination.expirySeconds if present.
+   */
+  async createBatch(
+    orgId: string,
+    flowRunId: string,
+    records: CreateRunArtifactDTO[],
+    actorUserId = 'runner',
+  ): Promise<RunArtifact[]> {
+    const now = new Date();
+    const rows: Partial<RunArtifact>[] = records.map((dto) => {
+      // Enforce metadata 8 KB cap
+      let metadataJson: Record<string, unknown> | null = null;
+      if (dto.metadata) {
+        const raw = JSON.stringify(dto.metadata);
+        if (raw.length > MAX_METADATA_BYTES) {
+          this.logger.warn(
+            `Artifact metadata for vertex ${dto.vertexId} exceeds 8 KB cap — truncating`,
+          );
+        } else {
+          metadataJson = dto.metadata;
+        }
+      }
+
+      // Compute expiresAt for S3 rows
+      let expiresAt: Date | null = null;
+      if (dto.expiresAt) {
+        expiresAt = new Date(dto.expiresAt);
+      } else if (dto.destinationKind === DestinationKindENUM.S3) {
+        const ref = dto.destinationRef as { expirySeconds?: number } | undefined;
+        const dest = dto.destination as { expirySeconds?: number } | undefined;
+        const expirySecs =
+          ref?.expirySeconds ?? dest?.expirySeconds ?? DEFAULT_EXPIRY_SECONDS;
+        expiresAt = new Date(now.getTime() + expirySecs * 1000);
+      }
+
+      // Deviation from spec §4.1: store connectorInstanceId in destinationRef
+      // so we can resolve creds for signed URL minting without vault lookup complexity.
+      const dest = dto.destination as { connectorInstanceId?: string } | undefined;
+      const enrichedDestRef: Record<string, unknown> = {
+        ...dto.destinationRef,
+        ...(dest?.connectorInstanceId
+          ? { connectorInstanceId: dest.connectorInstanceId }
+          : {}),
+      };
+
+      return {
+        organizationId: orgId,
+        flowRunId,
+        vertexId: dto.vertexId,
+        destinationKind: dto.destinationKind,
+        destinationRef: enrichedDestRef,
+        filename: dto.filename,
+        mimeType: dto.mimeType,
+        sizeBytes: String(dto.sizeBytes),
+        checksum: dto.checksum,
+        expiresAt,
+        metadataJson,
+        standardFields: { createdDate: now, updatedDate: now, modifiedByUser: actorUserId },
+      };
+    });
+
+    const saved = await this.artifactWrite.save(rows as RunArtifact[]);
+
+    for (const artifact of saved) {
+      this.events.emit('artifact.created', {
+        runArtifactId: artifact.runArtifactId,
+        organizationId: artifact.organizationId,
+        flowRunId: artifact.flowRunId,
+        vertexId: artifact.vertexId,
+        destinationKind: artifact.destinationKind,
+        filename: artifact.filename,
+        sizeBytes: artifact.sizeBytes,
+      });
+    }
+
+    return saved;
+  }
+
+  /**
+   * List all artifacts for a run (scoped by org).
+   * Includes fresh signed URLs for S3 rows.
+   */
+  async listForRun(orgId: string, flowRunId: string): Promise<RunArtifactResponseDTO[]> {
+    const rows = await this.artifactRead.find({
+      where: { organizationId: orgId, flowRunId },
+      order: { createdAt: 'ASC' },
+    });
+
+    return Promise.all(rows.map((r) => this.toResponse(orgId, r)));
+  }
+
+  /**
+   * Get a single artifact (scoped by org). Throws 404 if not found or wrong org.
+   * Re-mints the signed URL on every call.
+   */
+  async getOne(orgId: string, runArtifactId: string): Promise<RunArtifactResponseDTO> {
+    const row = await this.artifactRead.findOne({
+      where: { runArtifactId, organizationId: orgId },
+    });
+    if (!row) {
+      throw new NotFoundException(`Artifact ${runArtifactId} not found`);
+    }
+    return this.toResponse(orgId, row);
+  }
+
+  /**
+   * Delete an artifact. For S3: issues DeleteObject against the destination,
+   * then removes the row. For SFTP/LOCAL_FS: returns 405 — we don't own the
+   * destination.
+   */
+  async deleteOne(orgId: string, runArtifactId: string, actorUserId: string): Promise<void> {
+    const row = await this.artifactRead.findOne({
+      where: { runArtifactId, organizationId: orgId },
+    });
+    if (!row) {
+      throw new NotFoundException(`Artifact ${runArtifactId} not found`);
+    }
+
+    if (row.destinationKind !== DestinationKindENUM.S3) {
+      throw new MethodNotAllowedException(
+        `Cannot delete ${row.destinationKind} artifacts via the platform — ` +
+          `this destination is customer-owned. Delete the file at source and ` +
+          `this metadata row will be cleaned up by the retention sweep.`,
+      );
+    }
+
+    // Delete S3 object (404 is fine — object may already be gone)
+    try {
+      const result = await this.signedUrl.deleteObject(orgId, row);
+      if (result === 'creds_failed') {
+        this.logger.warn(
+          `Could not resolve S3 creds to delete artifact ${runArtifactId} — deleting row only`,
+        );
+      }
+    } catch (err) {
+      this.logger.error(
+        `S3 DeleteObject failed for artifact ${runArtifactId}: ${(err as Error).message} — proceeding with row delete`,
+      );
+    }
+
+    await this.artifactWrite.delete({ runArtifactId, organizationId: orgId });
+
+    this.events.emit('artifact.deleted', {
+      runArtifactId,
+      organizationId: orgId,
+      actorUserId,
+      destinationKind: row.destinationKind,
+    });
+  }
+
+  /**
+   * Mint (or re-mint) a signed URL for an artifact. Returns null for non-S3.
+   */
+  async mintSignedUrl(orgId: string, artifact: RunArtifact): Promise<string | null> {
+    return this.signedUrl.mint(orgId, artifact);
+  }
+
+  /**
+   * Daily retention sweep (§9):
+   *   - S3 rows with expiresAt < now(): DeleteObject + delete row.
+   *     On 404: delete row. On creds failure: log warn + emit sweep_failed.
+   *   - SFTP/LOCAL_FS rows older than retention window: delete row (metadata only).
+   */
+  async sweepExpired(): Promise<{ deletedCount: number }> {
+    const now = new Date();
+    let deletedCount = 0;
+
+    // Sweep S3 rows
+    const s3Expired = await this.artifactRead.find({
+      where: {
+        destinationKind: DestinationKindENUM.S3,
+        expiresAt: LessThan(now),
+      },
+      take: 1000,
+    });
+
+    for (const artifact of s3Expired) {
+      try {
+        const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact);
+        if (result === 'creds_failed') {
+          this.logger.warn(
+            `sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`,
+          );
+          this.events.emit('artifact.sweep_failed', {
+            runArtifactId: artifact.runArtifactId,
+            organizationId: artifact.organizationId,
+            reason: 'creds_failed',
+          });
+          continue;
+        }
+        // deleted or not_found — both mean the bytes are gone (or never were)
+      } catch (err) {
+        this.logger.warn(
+          `sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`,
+        );
+        this.events.emit('artifact.sweep_failed', {
+          runArtifactId: artifact.runArtifactId,
+          organizationId: artifact.organizationId,
+          reason: 'delete_error',
+          error: (err as Error).message,
+        });
+        continue;
+      }
+
+      await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
+      this.events.emit('artifact.expired', {
+        runArtifactId: artifact.runArtifactId,
+        organizationId: artifact.organizationId,
+        destinationKind: DestinationKindENUM.S3,
+      });
+      deletedCount++;
+    }
+
+    // Sweep SFTP + LOCAL_FS rows past the passive metadata retention window
+    const passiveDays = this.passiveRetentionDays();
+    const passiveCutoff = new Date(now.getTime() - passiveDays * 24 * 60 * 60 * 1000);
+
+    for (const kind of [DestinationKindENUM.SFTP, DestinationKindENUM.LOCAL_FS]) {
+      const staleRows = await this.artifactRead.find({
+        where: {
+          destinationKind: kind,
+          createdAt: LessThan(passiveCutoff),
+        },
+        take: 1000,
+      });
+
+      for (const artifact of staleRows) {
+        await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
+        this.events.emit('artifact.expired', {
+          runArtifactId: artifact.runArtifactId,
+          organizationId: artifact.organizationId,
+          destinationKind: kind,
+        });
+        deletedCount++;
+      }
+    }
+
+    return { deletedCount };
+  }
+
+  private async toResponse(orgId: string, row: RunArtifact): Promise<RunArtifactResponseDTO> {
+    const signedUrl = await this.signedUrl.mint(orgId, row);
+    return {
+      runArtifactId: row.runArtifactId,
+      organizationId: row.organizationId,
+      flowRunId: row.flowRunId,
+      vertexId: row.vertexId,
+      destinationKind: row.destinationKind,
+      destinationRef: row.destinationRef,
+      filename: row.filename,
+      mimeType: row.mimeType,
+      sizeBytes: Number(row.sizeBytes),
+      checksum: row.checksum,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+      metadataJson: row.metadataJson,
+      signedUrl,
+    };
+  }
+
+  private passiveRetentionDays(): number {
+    const raw = process.env['ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS'];
+    if (!raw) return DEFAULT_PASSIVE_RETENTION_DAYS;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return DEFAULT_PASSIVE_RETENTION_DAYS;
+    return Math.trunc(n);
+  }
+}

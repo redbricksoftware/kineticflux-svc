@@ -1,0 +1,233 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { VaultClient } from '../../secretRefs/services/vault.client';
+
+/**
+ * Mints short-lived pre-signed S3 download URLs for RunArtifact rows.
+ *
+ * Phase 1 deviation (authorized by spec owner): The `destinationRef` for S3
+ * artifacts stores a `connectorInstanceId` field despite §4.1 saying not to.
+ * Rationale: we need to resolve credentials at read time to sign URLs, and
+ * there is no connector deletion UX yet. This is noted and will be re-evaluated
+ * in Phase 2 once connector deletion UX ships.
+ *
+ * TTL policy (§7.2):
+ *   - If expiresAt is in the past → return null (object likely swept)
+ *   - Otherwise → min(15 min, time-until-expiresAt)
+ *
+ * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §7
+ */
+const MAX_SIGNED_URL_TTL_SECONDS = 15 * 60; // 15 minutes
+
+export interface S3ClientContext {
+  s3: S3Client;
+  bucket: string;
+  bucketKey: string;
+}
+
+@Injectable()
+export class SignedUrlService {
+  private readonly logger = new Logger(SignedUrlService.name);
+
+  constructor(
+    @InjectRepository(ConnectorInstance, 'read')
+    private readonly connectorInstanceRead: Repository<ConnectorInstance>,
+    @InjectRepository(SecretRef, 'read')
+    private readonly secretRefRead: Repository<SecretRef>,
+    private readonly vault: VaultClient,
+  ) {}
+
+  /**
+   * Mint a signed GET URL for an S3 artifact. Returns null if:
+   *   - destinationKind is not S3
+   *   - the artifact has expired (expiresAt in the past)
+   *   - connector instance or credentials cannot be resolved
+   */
+  async mint(orgId: string, artifact: RunArtifact): Promise<string | null> {
+    if (artifact.destinationKind !== DestinationKindENUM.S3) {
+      return null;
+    }
+
+    // If expired, the S3 object has likely been swept
+    if (artifact.expiresAt && artifact.expiresAt < new Date()) {
+      return null;
+    }
+
+    const ctx = await this.resolveS3Context(orgId, artifact);
+    if (!ctx) {
+      return null;
+    }
+
+    // TTL = min(15 min, time-until-expiresAt) per §7.2
+    let ttlSeconds = MAX_SIGNED_URL_TTL_SECONDS;
+    if (artifact.expiresAt) {
+      const secondsUntilExpiry = Math.floor(
+        (artifact.expiresAt.getTime() - Date.now()) / 1000,
+      );
+      ttlSeconds = Math.min(ttlSeconds, Math.max(1, secondsUntilExpiry));
+    }
+
+    try {
+      const command = new GetObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey });
+      return await getSignedUrl(ctx.s3, command, { expiresIn: ttlSeconds });
+    } catch (err) {
+      this.logger.error(
+        `Failed to mint signed URL for artifact ${artifact.runArtifactId}: ${(err as Error).message}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Resolve S3Client + bucket + key for a DeleteObject call (used by the
+   * retention sweep and the DELETE endpoint). Returns null if creds can't be
+   * resolved.
+   */
+  async resolveForDelete(orgId: string, artifact: RunArtifact): Promise<S3ClientContext | null> {
+    if (artifact.destinationKind !== DestinationKindENUM.S3) {
+      return null;
+    }
+    return this.resolveS3Context(orgId, artifact);
+  }
+
+  /**
+   * Issue a DeleteObject against S3 for the given artifact. Resolves creds
+   * internally. Throws on unrecoverable errors; returns 'not_found' when the
+   * object is already gone (404 is safe to ignore in sweeps).
+   */
+  async deleteObject(orgId: string, artifact: RunArtifact): Promise<'deleted' | 'not_found' | 'creds_failed'> {
+    const ctx = await this.resolveS3Context(orgId, artifact);
+    if (!ctx) {
+      return 'creds_failed';
+    }
+
+    try {
+      await ctx.s3.send(new DeleteObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey }));
+      return 'deleted';
+    } catch (err) {
+      const code = (err as { name?: string }).name;
+      // S3 DeleteObject returns 204 even if the key doesn't exist; 404 is
+      // unusual but guard against it for completeness.
+      if (code === 'NoSuchKey' || code === 'NotFound') {
+        return 'not_found';
+      }
+      this.logger.warn(
+        `DeleteObject failed for artifact ${artifact.runArtifactId}: ${(err as Error).message}`,
+      );
+      throw err;
+    }
+  }
+
+  private async resolveS3Context(
+    orgId: string,
+    artifact: RunArtifact,
+  ): Promise<S3ClientContext | null> {
+    const ref = artifact.destinationRef as {
+      bucketKey?: string;
+      bucket?: string;
+      region?: string;
+      endpoint?: string;
+      connectorInstanceId?: string;
+    };
+
+    const { bucketKey, bucket, region } = ref;
+    if (!bucketKey || !bucket || !region) {
+      this.logger.warn(
+        `run_artifact ${artifact.runArtifactId} missing bucket/region/bucketKey in destinationRef`,
+      );
+      return null;
+    }
+
+    const creds = await this.resolveS3Creds(orgId, ref);
+    if (!creds) {
+      return null;
+    }
+
+    const s3 = new S3Client({
+      region,
+      credentials: creds,
+      ...(ref.endpoint ? { endpoint: ref.endpoint, forcePathStyle: true } : {}),
+    });
+
+    return { s3, bucket, bucketKey };
+  }
+
+  private async resolveS3Creds(
+    orgId: string,
+    ref: { connectorInstanceId?: string },
+  ): Promise<{ accessKeyId: string; secretAccessKey: string } | null> {
+    const { connectorInstanceId } = ref;
+
+    if (!connectorInstanceId) {
+      this.logger.warn(`No connectorInstanceId in destinationRef — cannot resolve S3 creds`);
+      return null;
+    }
+
+    // Platform-S3 sentinel — deferred; reserved for managed-cloud tier
+    if (connectorInstanceId === '__platform_s3__') {
+      this.logger.warn(`Platform S3 mode not yet implemented`);
+      return null;
+    }
+
+    const instance = await this.connectorInstanceRead.findOne({
+      where: { connectorInstanceId, organizationId: orgId },
+    });
+    if (!instance) {
+      this.logger.warn(
+        `ConnectorInstance ${connectorInstanceId} not found for org ${orgId}`,
+      );
+      return null;
+    }
+
+    if (!instance.secretRefId) {
+      this.logger.warn(
+        `ConnectorInstance ${connectorInstanceId} has no secretRefId`,
+      );
+      return null;
+    }
+
+    const secretRef = await this.secretRefRead.findOne({
+      where: { secretRefId: instance.secretRefId, organizationId: orgId },
+    });
+    if (!secretRef) {
+      this.logger.warn(`SecretRef ${instance.secretRefId} not found`);
+      return null;
+    }
+
+    try {
+      const rawValue = await this.vault.read(secretRef.vaultPath, {
+        organizationId: orgId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'artifact-signed-url',
+        source: SecretAccessSourceENUM.SVC,
+      });
+
+      // Expect JSON string: { "accessKeyId": "...", "secretAccessKey": "..." }
+      const parsed = JSON.parse(rawValue) as Record<string, unknown>;
+      if (typeof parsed['accessKeyId'] === 'string' && typeof parsed['secretAccessKey'] === 'string') {
+        return {
+          accessKeyId: parsed['accessKeyId'] as string,
+          secretAccessKey: parsed['secretAccessKey'] as string,
+        };
+      }
+
+      this.logger.warn(
+        `Secret at ${secretRef.vaultPath} does not contain expected accessKeyId/secretAccessKey fields`,
+      );
+      return null;
+    } catch (err) {
+      this.logger.error(
+        `Failed to read S3 credentials from vault for artifact org=${orgId}: ${(err as Error).message}`,
+      );
+      return null;
+    }
+  }
+}
