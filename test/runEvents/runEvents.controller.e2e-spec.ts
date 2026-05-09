@@ -7,7 +7,7 @@ import request from 'supertest';
 import { Redis } from 'ioredis';
 import { AppModule } from '../../src/app.module';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
+import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
 
 /**
@@ -67,7 +67,7 @@ describe('RunEvents endpoints (e2e)', () => {
 
     it('returns 403 with auth but no FLOW_READ permission', async () => {
       const { org, flow } = await seedOrgAndFlow(ds);
-      const run = await seedFlowRun(ds, org.organizationId, flow.flowId, flow.data);
+      const run = await seedFlowRun(ds, org.organizationId, flow.flowId, EMPTY_FLOW_GRAPH);
       // Bootstrap with empty permissions (no FLOW_READ)
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []);
 
@@ -82,7 +82,7 @@ describe('RunEvents endpoints (e2e)', () => {
     it('returns 403 for cross-org access even with FLOW_READ in own org', async () => {
       const { org: orgA } = await seedOrgAndFlow(ds);
       const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
-      const runB = await seedFlowRun(ds, orgB.organizationId, flowB.flowId, flowB.data);
+      const runB = await seedFlowRun(ds, orgB.organizationId, flowB.flowId, EMPTY_FLOW_GRAPH);
       // Bootstrap with FLOW_READ only in orgA
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
@@ -98,12 +98,13 @@ describe('RunEvents endpoints (e2e)', () => {
 
     it('returns 200 with correct SSE headers and streams pre-seeded events', async () => {
       const { org, flow } = await seedOrgAndFlow(ds);
-      const run = await seedFlowRun(ds, org.organizationId, flow.flowId, flow.data);
+      const run = await seedFlowRun(ds, org.organizationId, flow.flowId, EMPTY_FLOW_GRAPH);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
-      // Pre-seed a Redis stream with a run-finished event so the SSE endpoint
-      // terminates quickly without hanging.
-      const streamKey = `run:${run.flowRunId}:events`;
+      // Pre-seed the SHARED Redis stream with a run-finished event so the SSE
+      // endpoint terminates quickly without hanging. Per spec §4 (Option A),
+      // every run shares the same stream key now and SSE filters by runId.
+      const streamKey = 'kf:run-events';
       const runFinishedPayload = JSON.stringify({
         type: 'run-finished',
         runId: run.flowRunId,
@@ -111,8 +112,6 @@ describe('RunEvents endpoints (e2e)', () => {
         status: 'SUCCEEDED',
       });
       await redis.xadd(streamKey, '*', 'event', runFinishedPayload);
-      // Short TTL so we don't leak state between runs
-      await redis.expire(streamKey, 60);
 
       try {
         const res = await request(app.getHttpServer())
@@ -143,5 +142,4 @@ describe('RunEvents endpoints (e2e)', () => {
       }
     });
   });
-
 });

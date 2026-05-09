@@ -32,7 +32,16 @@ export class RunEventsService {
   }
 
   async pipeStream(flowRunId: string, lastEventId: string | undefined, res: Response): Promise<void> {
-    const streamKey = `run:${flowRunId}:events`;
+    // Per spec §4 (Option A migration step 2): all runs share one stream
+    // key. SSE filters per-connection by `parsed.runId === flowRunId`.
+    // Tradeoff: more entries scanned per connection vs simpler consumer
+    // model + no pattern subscribe. Worst-case scan is bounded by the
+    // shared stream's MAXLEN (default 100k entries).
+    const streamKey = SHARED_RUN_EVENTS_STREAM_KEY;
+    // Default cursor is '0' — start from the beginning of the shared stream
+    // and let the runId filter drop other runs' entries. The MAXLEN bound on
+    // the shared stream caps the worst-case scan; in steady state the
+    // filter is cheap. With a Last-Event-ID, we resume from that cursor.
     let cursor = lastEventId ?? '0';
     const startedAt = Date.now();
     const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
@@ -57,6 +66,8 @@ export class RunEventsService {
         } catch {
           continue;
         }
+        // Shared-stream filter: drop events for other runs.
+        if (parsed.runId !== flowRunId) continue;
         res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${payload}\n\n`);
         if (parsed.type === 'run-finished') {
           res.end();
@@ -68,3 +79,10 @@ export class RunEventsService {
     res.end();
   }
 }
+
+/**
+ * Single shared Redis Stream key for run events. Mirrors the runner's
+ * `RUN_EVENTS_STREAM_KEY` (Option A migration, spec §4). Exported so the
+ * persistence consumer + e2e tests can reference the same constant.
+ */
+export const SHARED_RUN_EVENTS_STREAM_KEY = 'kf:run-events';

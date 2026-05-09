@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
-import { RunEventsService } from './runEvents.service';
+import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service';
 
 const REDIS_TOKEN = 'IB_REDIS_CLIENT';
 
@@ -61,9 +61,11 @@ describe('RunEventsService', () => {
     it('scopes the query by both flowRunId and organizationId', async () => {
       repo.findOne.mockResolvedValue({ flowRunId: 'run-1' });
       await svc.assertOwnership('org-1', 'run-1');
-      expect(repo.findOne).toHaveBeenCalledWith(expect.objectContaining({
-        where: { flowRunId: 'run-1', organizationId: 'org-1' },
-      }));
+      expect(repo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { flowRunId: 'run-1', organizationId: 'org-1' },
+        }),
+      );
     });
 
     it('throws ForbiddenException when no row matches (wrong org or missing run)', async () => {
@@ -77,7 +79,7 @@ describe('RunEventsService', () => {
   // ---------------------------------------------------------------------------
 
   describe('pipeStream', () => {
-    it('reads from Redis stream and writes SSE-framed entries to res', async () => {
+    it('reads from the shared kf:run-events stream and writes SSE-framed entries', async () => {
       const flowRunId = 'run-pipe-1';
       const res = makeRes();
 
@@ -89,10 +91,13 @@ describe('RunEventsService', () => {
       });
 
       // XREAD returns: [[streamKey, [[entryId, [field, value, ...]]]]]
-      redis.xread.mockResolvedValueOnce([[`run:${flowRunId}:events`, [['1-1', ['event', runFinishedPayload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-1', ['event', runFinishedPayload]]]]]);
 
       await svc.pipeStream(flowRunId, undefined, res as never);
 
+      // The shared stream key, not a per-run key. Default cursor is '0'
+      // (start of stream) — see service comments for rationale.
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
       expect(res.write).toHaveBeenCalledWith(`id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`);
       expect(res.end).toHaveBeenCalled();
     });
@@ -108,12 +113,12 @@ describe('RunEventsService', () => {
         ts: new Date().toISOString(),
         status: 'SUCCEEDED',
       });
-      redis.xread.mockResolvedValueOnce([[`run:${flowRunId}:events`, [['6-0', ['event', payload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['6-0', ['event', payload]]]]]);
 
       await svc.pipeStream(flowRunId, lastEventId, res as never);
 
-      // Verify the cursor passed to XREAD was lastEventId
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', `run:${flowRunId}:events`, lastEventId);
+      // Verify the cursor passed to XREAD was lastEventId, on the shared key
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, lastEventId);
       expect(res.end).toHaveBeenCalled();
     });
 
@@ -124,7 +129,7 @@ describe('RunEventsService', () => {
       const events = [JSON.stringify({ type: 'vertex-started', runId: flowRunId, vertexId: 'v1', ts: '' }), JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })];
       redis.xread.mockResolvedValueOnce([
         [
-          `run:${flowRunId}:events`,
+          SHARED_RUN_EVENTS_STREAM_KEY,
           [
             ['1-0', ['event', events[0]]],
             ['2-0', ['event', events[1]]],
@@ -141,6 +146,30 @@ describe('RunEventsService', () => {
       // Should NOT have called xread a second time
       expect(redis.xread).toHaveBeenCalledTimes(1);
     });
-  });
 
+    it('filters out events whose runId does not match the requested flowRunId (shared-stream filter)', async () => {
+      const flowRunId = 'run-pipe-4';
+      const otherRunId = 'run-other-99';
+      const res = makeRes();
+
+      const otherRunEvent = JSON.stringify({ type: 'vertex-started', runId: otherRunId, vertexId: 'v1', ts: '' });
+      const myRunFinish = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+
+      redis.xread.mockResolvedValueOnce([
+        [
+          SHARED_RUN_EVENTS_STREAM_KEY,
+          [
+            ['1-0', ['event', otherRunEvent]],
+            ['2-0', ['event', myRunFinish]],
+          ],
+        ],
+      ]);
+
+      await svc.pipeStream(flowRunId, undefined, res as never);
+
+      // Only the run-finished for our run should have been written
+      expect(res.write).toHaveBeenCalledTimes(1);
+      expect(res.write).toHaveBeenCalledWith(expect.stringContaining(`runId":"${flowRunId}"`));
+    });
+  });
 });

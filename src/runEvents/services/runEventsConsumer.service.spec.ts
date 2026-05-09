@@ -1,0 +1,161 @@
+import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, RUN_EVENTS_STREAM_KEY, RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service';
+
+function makeRedis(
+  overrides: Partial<{
+    xgroup: jest.Mock;
+    xreadgroup: jest.Mock;
+    xack: jest.Mock;
+    xpending: jest.Mock;
+    xrange: jest.Mock;
+    xadd: jest.Mock;
+  }> = {},
+) {
+  return {
+    xgroup: overrides.xgroup ?? jest.fn().mockResolvedValue('OK'),
+    xreadgroup: overrides.xreadgroup ?? jest.fn().mockResolvedValue(null),
+    xack: overrides.xack ?? jest.fn().mockResolvedValue(1),
+    xpending: overrides.xpending ?? jest.fn().mockResolvedValue([]),
+    xrange: overrides.xrange ?? jest.fn().mockResolvedValue([]),
+    xadd: overrides.xadd ?? jest.fn().mockResolvedValue('1-0'),
+  };
+}
+
+function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock }) {
+  return new RunEventsConsumerService(redis as never, results as never);
+}
+
+describe('parseEventSeqFromStreamId', () => {
+  it('extracts the ms portion of a Redis stream id', () => {
+    expect(parseEventSeqFromStreamId('1714972800123-0')).toBe('1714972800123');
+    expect(parseEventSeqFromStreamId('1714972800123-99')).toBe('1714972800123');
+  });
+
+  it('returns the input when no dash is present (defensive)', () => {
+    expect(parseEventSeqFromStreamId('123')).toBe('123');
+  });
+});
+
+describe('RunEventsConsumerService.ensureGroupExists', () => {
+  it('creates the persistence group on the shared stream with $ cursor + MKSTREAM', async () => {
+    const redis = makeRedis();
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+    await svc.ensureGroupExists();
+    expect(redis.xgroup).toHaveBeenCalledWith('CREATE', RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '$', 'MKSTREAM');
+  });
+
+  it('swallows BUSYGROUP errors (idempotent)', async () => {
+    const redis = makeRedis({
+      xgroup: jest.fn().mockRejectedValue(new Error('BUSYGROUP Consumer Group name already exists')),
+    });
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+    await expect(svc.ensureGroupExists()).resolves.toBeUndefined();
+  });
+
+  it('rethrows unexpected errors', async () => {
+    const redis = makeRedis({
+      xgroup: jest.fn().mockRejectedValue(new Error('connection refused')),
+    });
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+    await expect(svc.ensureGroupExists()).rejects.toThrow('connection refused');
+  });
+});
+
+describe('RunEventsConsumerService.processEntry', () => {
+  it('parses event JSON, calls upsertFromEvent with eventSeq, and ACKs on success', async () => {
+    const redis = makeRedis();
+    const upsert = jest.fn().mockResolvedValue(true);
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+    const eventJson = JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '2026-05-08T12:00:00Z' });
+
+    await svc.processEntry('1714972800123-0', ['event', eventJson]);
+
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-started' }), '1714972800123');
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1714972800123-0');
+  });
+
+  it('does NOT ACK when upsertFromEvent throws (entry stays on pending list for the reaper)', async () => {
+    const redis = makeRedis();
+    const upsert = jest.fn().mockRejectedValue(new Error('db down'));
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+    const eventJson = JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' });
+
+    await svc.processEntry('1-0', ['event', eventJson]);
+
+    expect(upsert).toHaveBeenCalled();
+    expect(redis.xack).not.toHaveBeenCalled();
+  });
+
+  it('ACKs and drops malformed entries (no event field)', async () => {
+    const redis = makeRedis();
+    const upsert = jest.fn();
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+    await svc.processEntry('1-0', ['someOtherField', 'value']);
+    expect(upsert).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalled();
+  });
+
+  it('ACKs and drops entries whose event payload fails JSON.parse', async () => {
+    const redis = makeRedis();
+    const upsert = jest.fn();
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+    await svc.processEntry('1-0', ['event', '{not json']);
+    expect(upsert).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalled();
+  });
+});
+
+describe('RunEventsConsumerService.reaperSweep', () => {
+  it('no-ops when there are no pending entries', async () => {
+    const redis = makeRedis();
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+    await svc.reaperSweep();
+    expect(redis.xrange).not.toHaveBeenCalled();
+  });
+
+  it('re-fetches pending entries via XRANGE and retries the upsert', async () => {
+    const redis = makeRedis({
+      xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
+      xrange: jest.fn().mockResolvedValue([['1-0', ['event', JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' })]]]),
+    });
+    const upsert = jest.fn().mockResolvedValue(true);
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+
+    await svc.reaperSweep();
+
+    expect(redis.xrange).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '1-0', '1-0');
+    expect(upsert).toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
+  });
+
+  it('dead-letters an entry after MAX_REAPER_RETRIES (3) failed sweeps', async () => {
+    const redis = makeRedis({
+      xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
+      xrange: jest.fn().mockResolvedValue([['1-0', ['event', JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' })]]]),
+    });
+    const upsert = jest.fn().mockRejectedValue(new Error('still down'));
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+
+    // 3 sweeps with the upsert failing; 4th should dead-letter.
+    await svc.reaperSweep();
+    await svc.reaperSweep();
+    await svc.reaperSweep();
+    redis.xack.mockClear();
+    await svc.reaperSweep();
+
+    // Dead-letter writes to the DLQ stream and ACKs the original.
+    expect(redis.xadd).toHaveBeenCalledWith(RUN_EVENTS_DLQ_STREAM_KEY, '*', 'event', expect.any(String), 'origStreamId', '1-0');
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
+  });
+
+  it('ACKs entries that have been pruned away (XRANGE returns empty)', async () => {
+    const redis = makeRedis({
+      xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
+      xrange: jest.fn().mockResolvedValue([]),
+    });
+    const upsert = jest.fn();
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+    await svc.reaperSweep();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
+  });
+});

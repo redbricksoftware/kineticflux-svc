@@ -1,0 +1,226 @@
+import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
+import { hostname } from 'node:os';
+import type Redis from 'ioredis';
+import type { RunEvent } from '@kineticflux/shared-dto';
+import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
+import { IB_REDIS_CLIENT } from './runEvents.service';
+
+/**
+ * Shared Redis Stream key — must match the runner's
+ * `RUN_EVENTS_STREAM_KEY` (Option A migration step 1, spec §4).
+ */
+export const RUN_EVENTS_STREAM_KEY = 'kf:run-events';
+
+/** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
+export const RUN_EVENTS_CONSUMER_GROUP = 'vertex-results-persistence';
+
+/**
+ * Dead-letter stream for entries that fail upsert 3 times in a row. The
+ * reaper writes the original entry payload here and ACKs the original to
+ * release it from the pending list.
+ */
+export const RUN_EVENTS_DLQ_STREAM_KEY = 'kf:run-events:dlq';
+
+const READ_BLOCK_MS = 5_000;
+const READ_BATCH_SIZE = 100;
+const REAPER_INTERVAL_MS = 60_000;
+const PENDING_IDLE_THRESHOLD_MS = 5 * 60 * 1_000; // 5 minutes
+const MAX_REAPER_RETRIES = 3;
+
+/**
+ * `XREADGROUP`-driven persistence consumer. Reads the shared
+ * `kf:run-events` stream, derives upsert inputs from each event, and
+ * commits via `FlowRunVertexResultService.upsertFromEvent`. ACK only after
+ * successful upsert; failures stay on the pending list and are retried by
+ * the reaper.
+ *
+ * Multi-replica safe: each pod gets a unique consumer name, Redis
+ * round-robins entries. The eventSeq guard in the upsert handles cross-pod
+ * out-of-order delivery for the same (flowRunId, vertexId).
+ */
+@Injectable()
+export class RunEventsConsumerService implements OnModuleInit, OnApplicationShutdown {
+  private readonly logger = new Logger(RunEventsConsumerService.name);
+  private readonly consumerName: string;
+  private running = false;
+  private readLoop: Promise<void> | null = null;
+  private reaperTimer: NodeJS.Timeout | null = null;
+  /** Per-entry retry counter for the reaper sweep (in-memory; reset across pod restarts). */
+  private readonly reaperRetries = new Map<string, number>();
+
+  constructor(
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly results: FlowRunVertexResultService,
+  ) {
+    this.consumerName = process.env.POD_NAME ?? hostname();
+  }
+
+  async onModuleInit(): Promise<void> {
+    await this.ensureGroupExists();
+    this.running = true;
+    this.readLoop = this.runReadLoop().catch((err) => {
+      this.logger.error(`read loop crashed: ${(err as Error).message}`);
+    });
+    this.reaperTimer = setInterval(() => {
+      void this.reaperSweep().catch((err) => this.logger.warn(`reaper sweep failed: ${(err as Error).message}`));
+    }, REAPER_INTERVAL_MS);
+    // Don't keep the event loop alive for the cron — process should exit
+    // cleanly on SIGTERM regardless of timer state.
+    this.reaperTimer.unref?.();
+    this.logger.log(`runEventsConsumer started — consumer=${this.consumerName}`);
+  }
+
+  async onApplicationShutdown(): Promise<void> {
+    this.running = false;
+    if (this.reaperTimer) {
+      clearInterval(this.reaperTimer);
+      this.reaperTimer = null;
+    }
+    if (this.readLoop) {
+      await this.readLoop.catch(() => {});
+      this.readLoop = null;
+    }
+  }
+
+  /** Idempotent — XGROUP CREATE swallows BUSYGROUP. */
+  async ensureGroupExists(): Promise<void> {
+    try {
+      // `$` cursor = "from now on" — we don't replay history at startup.
+      // MKSTREAM creates the stream if it doesn't exist (fresh deploys).
+      await this.redis.xgroup('CREATE', RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '$', 'MKSTREAM');
+      this.logger.log(`created consumer group ${RUN_EVENTS_CONSUMER_GROUP} on ${RUN_EVENTS_STREAM_KEY}`);
+    } catch (err) {
+      const msg = String(err);
+      if (!msg.includes('BUSYGROUP')) throw err;
+    }
+  }
+
+  /**
+   * Long-lived XREADGROUP loop. The `>` cursor delivers only new entries
+   * never seen by this consumer group. BLOCK <ms> means the call returns
+   * empty after the timeout if no new entries arrived, so the loop can
+   * notice a shutdown signal in bounded time.
+   */
+  private async runReadLoop(): Promise<void> {
+    while (this.running) {
+      try {
+        // ioredis's typed overloads don't model XREADGROUP's variadic shape.
+        const xreadgroup = this.redis.xreadgroup.bind(this.redis) as (...args: (string | number)[]) => Promise<null | Array<[string, Array<[string, string[]]>]>>;
+        const result = await xreadgroup('GROUP', RUN_EVENTS_CONSUMER_GROUP, this.consumerName, 'COUNT', READ_BATCH_SIZE, 'BLOCK', READ_BLOCK_MS, 'STREAMS', RUN_EVENTS_STREAM_KEY, '>');
+        if (!result || result.length === 0) continue;
+
+        const entries = result[0][1];
+        for (const [id, fields] of entries) {
+          await this.processEntry(id, fields);
+          if (!this.running) return;
+        }
+      } catch (err) {
+        // Don't kill the loop on transient errors. Log + back off briefly.
+        this.logger.warn(`xreadgroup error: ${(err as Error).message}`);
+        await new Promise((r) => setTimeout(r, 1_000));
+      }
+    }
+  }
+
+  /**
+   * Parse a single stream entry, attempt the upsert, ACK on success.
+   * Failed entries are intentionally NOT ACKed — the reaper will retry them
+   * after PENDING_IDLE_THRESHOLD_MS.
+   */
+  async processEntry(id: string, fields: string[]): Promise<void> {
+    const eventIdx = fields.indexOf('event');
+    if (eventIdx === -1) {
+      // Malformed entry — ACK to drop it (no useful retry) and log.
+      this.logger.warn(`entry ${id} missing 'event' field; ACKing to drop`);
+      await this.ack(id);
+      return;
+    }
+    const payload = fields[eventIdx + 1];
+    let event: RunEvent;
+    try {
+      event = JSON.parse(payload) as RunEvent;
+    } catch (err) {
+      this.logger.warn(`entry ${id} JSON parse failed: ${(err as Error).message}; ACKing`);
+      await this.ack(id);
+      return;
+    }
+    try {
+      const eventSeq = parseEventSeqFromStreamId(id);
+      await this.results.upsertFromEvent(event, eventSeq);
+      await this.ack(id);
+      this.reaperRetries.delete(id);
+    } catch (err) {
+      this.logger.warn(`upsert failed for entry ${id}: ${(err as Error).message}`);
+      // Leave on pending list; reaper will retry.
+    }
+  }
+
+  /**
+   * Reaper sweep: re-attempt any entry pending > PENDING_IDLE_THRESHOLD_MS.
+   * After MAX_REAPER_RETRIES failures, dead-letter to a separate stream and
+   * ACK to release the pending entry.
+   */
+  async reaperSweep(): Promise<void> {
+    // XPENDING <stream> <group> IDLE <ms> <start> <end> <count>
+    const xpending = this.redis.xpending.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string, number, number]>>;
+    const pending = await xpending(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, 'IDLE', PENDING_IDLE_THRESHOLD_MS, '-', '+', 100);
+    if (!pending || pending.length === 0) return;
+
+    for (const entry of pending) {
+      const id = entry[0];
+      const retries = (this.reaperRetries.get(id) ?? 0) + 1;
+      if (retries > MAX_REAPER_RETRIES) {
+        await this.deadLetter(id);
+        continue;
+      }
+      this.reaperRetries.set(id, retries);
+
+      // Re-read the entry payload (XPENDING doesn't return fields).
+      const range = this.redis.xrange.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
+      const got = await range(RUN_EVENTS_STREAM_KEY, id, id);
+      if (!got || got.length === 0) {
+        // Entry is gone (pruned by MAXLEN). ACK to release pending.
+        await this.ack(id);
+        this.reaperRetries.delete(id);
+        continue;
+      }
+      await this.processEntry(id, got[0][1]);
+    }
+  }
+
+  private async ack(id: string): Promise<void> {
+    try {
+      await this.redis.xack(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, id);
+    } catch (err) {
+      this.logger.warn(`xack failed for ${id}: ${(err as Error).message}`);
+    }
+  }
+
+  private async deadLetter(id: string): Promise<void> {
+    try {
+      const range = this.redis.xrange.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
+      const got = await range(RUN_EVENTS_STREAM_KEY, id, id);
+      if (got && got.length > 0) {
+        const fields = got[0][1];
+        await this.redis.xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id);
+      }
+      await this.ack(id);
+      this.reaperRetries.delete(id);
+      this.logger.error(`dead-lettered entry ${id} after ${MAX_REAPER_RETRIES} retries`);
+    } catch (err) {
+      this.logger.error(`dead-letter failed for ${id}: ${(err as Error).message}`);
+    }
+  }
+}
+
+/**
+ * Stream entry id is `<ms>-<seq>`; eventSeq is the ms portion. Strictly
+ * monotonic within a Redis stream (entries are time-ordered with a sequence
+ * counter for same-millisecond ties). Returned as a string for safe bigint
+ * round-trip through Postgres.
+ */
+export function parseEventSeqFromStreamId(id: string): string {
+  const dash = id.indexOf('-');
+  if (dash === -1) return id;
+  return id.slice(0, dash);
+}
