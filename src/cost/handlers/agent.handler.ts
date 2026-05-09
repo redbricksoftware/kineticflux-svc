@@ -1,6 +1,9 @@
 // svc/src/cost/handlers/agent.handler.ts
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
 import { lookupPricing } from '../pricing-table';
+import type { CostRangeStringified } from './types';
+
+export type { CostRangeStringified } from './types';
 
 // 1.25× safety multiplier on the high estimate covers tokenization variance
 // plus growth-factor variance — defensible for budgeting. See:
@@ -21,13 +24,6 @@ export interface AgentHandlerInput {
    * literal-input lengths, plus tools × growth.
    */
   baseChars: number;
-}
-
-export interface CostRangeStringified {
-  lowUsd: string;
-  expectedUsd: string;
-  highUsd: string;
-  warning?: string;
 }
 
 export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringified {
