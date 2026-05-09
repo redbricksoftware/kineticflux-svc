@@ -1,0 +1,268 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import {
+  FlowRun,
+  PermissionENUM,
+  RunStatusENUM,
+  RunTriggerENUM,
+  SecretRef,
+  SignatureStrategyENUM,
+  Trigger,
+  TriggerKindENUM,
+  WebhookDelivery,
+  WebhookDeliveryResultENUM,
+} from '@kineticflux/shared-dto';
+import { signHmacSha256 } from '@kineticflux/runner';
+import { DataSource } from 'typeorm';
+import express from 'express';
+import request from 'supertest';
+import { AppModule } from '../../src/app.module';
+import { GlobalExceptionFilter } from '../../src/exception.filter';
+import { VaultClient } from '../../src/secretRefs/services/vault.client';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
+import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+
+/**
+ * Phase-1 webhook triggers e2e. The signature path is fully exercised
+ * (happy / bad-sig / replay / disabled / unknown / large / null / empty).
+ * The downstream FlowRun is enqueued but NOT executed — we don't spawn a
+ * worker here. The test asserts a QUEUED row exists, which is the contract
+ * the spec calls "async-only — return 202 immediately after enqueue".
+ */
+describe('Webhook ingress (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let org: SeededFixture;
+  let userEdit: BootstrappedUser;
+  let secretByPath: Map<string, string>;
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(VaultClient)
+      .useValue({
+        // Capture every write so the read can return what was written.
+        write: jest.fn((path: string, value: string) => {
+          secretByPath.set(path, value);
+          return Promise.resolve();
+        }),
+        read: jest.fn((path: string) => Promise.resolve(secretByPath.get(path) ?? '')),
+        delete: jest.fn(() => Promise.resolve()),
+      })
+      .compile();
+
+    secretByPath = new Map();
+    app = module.createNestApplication();
+    // Mirror main.ts wiring so request raw-body is preserved.
+    app.use(
+      express.json({
+        limit: '2mb',
+        verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
+          req.rawBody = Buffer.from(buf);
+        },
+      }),
+    );
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    app.useGlobalFilters(new GlobalExceptionFilter());
+    await app.init();
+
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+    org = await seedOrgAndFlow(ds);
+    userEdit = await bootstrapTestUser(ds, org.org.organizationId, jwt, [
+      PermissionENUM.FLOW_EDIT,
+      PermissionENUM.FLOW_READ,
+      PermissionENUM.SECRET_MANAGE,
+    ]);
+
+    // The seeded flow's vertex `v1` is what triggers will reference.
+  }, 60_000);
+
+  afterAll(async () => {
+    if (userEdit) await deleteBootstrappedUser(ds, userEdit);
+    if (org) {
+      await ds.getRepository(WebhookDelivery).delete({ organizationId: org.org.organizationId });
+      await ds.getRepository(Trigger).delete({ organizationId: org.org.organizationId });
+      await ds.getRepository(FlowRun).delete({ organizationId: org.org.organizationId });
+      await ds.getRepository(SecretRef).delete({ organizationId: org.org.organizationId });
+      await deleteSeededOrg(ds, org.org.organizationId);
+    }
+    await app.close();
+  });
+
+  async function createTrigger(
+    overrides?: Partial<{ enabled: boolean; replayWindowSeconds: number; maxBodyBytes: number; timestampHeader: string | null }>,
+  ): Promise<{ triggerId: string; vertexId: string; signingSecret: string }> {
+    const vertexId = `v-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const res = await request(app.getHttpServer())
+      .post(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers`)
+      .set('Authorization', `Bearer ${userEdit.accessToken}`)
+      .send({
+        vertexId,
+        kind: TriggerKindENUM.WEBHOOK,
+        name: 'e2e-trigger',
+        config: {
+          signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+          signatureHeader: 'X-Kf-Signature',
+          timestampHeader: overrides?.timestampHeader === undefined ? null : overrides.timestampHeader,
+          replayWindowSeconds: overrides?.replayWindowSeconds ?? 300,
+          maxBodyBytes: overrides?.maxBodyBytes ?? 1_048_576,
+          vendor: 'generic',
+        },
+      })
+      .expect(201);
+    if (overrides?.enabled === false) {
+      await ds.getRepository(Trigger).update({ triggerId: res.body.triggerId }, { enabled: false });
+    }
+    return {
+      triggerId: res.body.triggerId,
+      vertexId,
+      signingSecret: res.body.signingSecret,
+    };
+  }
+
+  it('happy path: signed POST returns 202 with runId and writes ACCEPTED delivery + QUEUED run', async () => {
+    const t = await createTrigger();
+    const body = JSON.stringify({ hello: 'world' });
+    const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
+
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', sig)
+      .send(body)
+      .expect(202);
+
+    expect(res.body.flowRunId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(res.body.organizationId).toBe(org.org.organizationId);
+    expect(res.body.flowId).toBe(org.flow.flowId);
+    expect(res.body.triggerId).toBe(t.triggerId);
+
+    const run = await ds.getRepository(FlowRun).findOneOrFail({ where: { flowRunId: res.body.flowRunId } });
+    expect(run.status).toBe(RunStatusENUM.QUEUED);
+    expect(run.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
+    expect(run.inputs).toMatchObject({ [t.vertexId]: { body: { hello: 'world' } } });
+
+    const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId } });
+    const accepted = deliveries.find((d) => d.result === WebhookDeliveryResultENUM.ACCEPTED);
+    expect(accepted).toBeDefined();
+    expect(accepted!.flowRunId).toBe(res.body.flowRunId);
+    expect(accepted!.status).toBe(202);
+    expect(accepted!.bodyHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('empty {} body is valid and produces 202', async () => {
+    const t = await createTrigger();
+    const body = '{}';
+    const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', sig)
+      .send(body)
+      .expect(202);
+    expect(res.body.flowRunId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('bad signature returns 401 with generic body and writes SIGNATURE_INVALID delivery', async () => {
+    const t = await createTrigger();
+    const body = JSON.stringify({ x: 1 });
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', 'sha256=deadbeef')
+      .send(body)
+      .expect(401);
+    expect(res.body.error).toBe('unauthorized');
+    // Generic 401 — must not leak the specific reason.
+    expect(JSON.stringify(res.body).toLowerCase()).not.toContain('signature_invalid');
+
+    const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId } });
+    expect(deliveries.some((d) => d.result === WebhookDeliveryResultENUM.SIGNATURE_INVALID)).toBe(true);
+  });
+
+  it('missing signature header returns 401', async () => {
+    const t = await createTrigger();
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ x: 1 }))
+      .expect(401);
+    expect(res.body.error).toBe('unauthorized');
+  });
+
+  it('unknown trigger UUID returns 404 + NOT_FOUND delivery', async () => {
+    const fakeTriggerId = '00000000-0000-4000-8000-000000000999';
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${fakeTriggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', 'sha256=anything')
+      .send(JSON.stringify({ x: 1 }))
+      .expect(404);
+    expect(res.body.error).toBe('not_found');
+
+    const deliveries = await ds
+      .getRepository(WebhookDelivery)
+      .find({ where: { result: WebhookDeliveryResultENUM.NOT_FOUND } });
+    expect(deliveries.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('disabled trigger returns 410 + TRIGGER_DISABLED delivery', async () => {
+    const t = await createTrigger({ enabled: false });
+    const body = JSON.stringify({ hello: 'world' });
+    const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', sig)
+      .send(body)
+      .expect(410);
+    expect(res.body.error).toBe('trigger_disabled');
+
+    const deliveries = await ds
+      .getRepository(WebhookDelivery)
+      .find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.TRIGGER_DISABLED } });
+    expect(deliveries.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('payload exceeding maxBodyBytes returns 413 + PAYLOAD_TOO_LARGE', async () => {
+    const t = await createTrigger({ maxBodyBytes: 100 });
+    const body = JSON.stringify({ huge: 'x'.repeat(500) });
+    const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', sig)
+      .send(body)
+      .expect(413);
+    expect(res.body.error).toBe('payload_too_large');
+
+    const deliveries = await ds
+      .getRepository(WebhookDelivery)
+      .find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE } });
+    expect(deliveries.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('replay window expired returns 401 + REPLAY_WINDOW_EXPIRED', async () => {
+    const t = await createTrigger({ timestampHeader: 'X-Kf-Timestamp', replayWindowSeconds: 60 });
+    // Generate a signed-payload with an expired timestamp.
+    const body = JSON.stringify({ x: 1 });
+    const ts = new Date(Date.now() - 600_000).toISOString();
+    const signed = Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), Buffer.from(body, 'utf8')]);
+    const sig = signHmacSha256({ secret: t.signingSecret, body: signed });
+    const res = await request(app.getHttpServer())
+      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Signature', sig)
+      .set('X-Kf-Timestamp', ts)
+      .send(body)
+      .expect(401);
+    expect(res.body.error).toBe('unauthorized');
+
+    const deliveries = await ds
+      .getRepository(WebhookDelivery)
+      .find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED } });
+    expect(deliveries.length).toBeGreaterThanOrEqual(1);
+  });
+});

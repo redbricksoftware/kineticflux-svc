@@ -1,0 +1,400 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  GoneException,
+  HttpException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  PayloadTooLargeException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import {
+  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+  RunTriggerENUM,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+  SecretRef,
+  SignatureStrategyENUM,
+  Trigger,
+  WebhookDeliveryResultENUM,
+  type WebhookTriggerConfig,
+} from '@kineticflux/shared-dto';
+import { createHash } from 'crypto';
+import { Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { VaultClient } from '../../secretRefs/services/vault.client';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
+import { TriggerSignatureService } from './triggerSignature.service';
+import { WebhookDeliveryService } from './webhookDelivery.service';
+
+export interface WebhookIngressArgs {
+  flowId: string;
+  triggerId: string;
+  rawBody: Buffer;
+  headers: Record<string, string>;
+  query: Record<string, string>;
+  sourceIp: string | null;
+  userAgent: string | null;
+}
+
+export interface WebhookIngressResult {
+  flowRunId: string;
+  organizationId: string;
+  flowId: string;
+  triggerId: string;
+}
+
+const SIG_HEADER_LOG_PREFIX_LEN = 12; // sha256=abcdef…
+
+/**
+ * Orchestrates the inbound webhook path:
+ *
+ *   1. Resolve trigger row and assert flow + enabled.
+ *   2. Enforce body-size cap (defense-in-depth on top of the framework limit).
+ *   3. Resolve signing secret from Vault.
+ *   4. Verify signature (and replay window) via TriggerSignatureService.
+ *   5. Parse JSON body.
+ *   6. Enqueue a FlowRun via RunsEnqueueService with seedInputs.
+ *   7. Update lastTriggeredAt; write WebhookDelivery ACCEPTED row.
+ *
+ * Every reject path writes its own WebhookDelivery row (NOT_FOUND,
+ * SIGNATURE_INVALID, REPLAY_WINDOW_EXPIRED, PAYLOAD_TOO_LARGE,
+ * TRIGGER_DISABLED, BAD_REQUEST, ERROR) and re-throws an `HttpException` so
+ * the controller maps to the correct status code.
+ *
+ * Logging: redactSecrets-style discipline — the signature header is
+ * truncated to its prefix; the secret never logs.
+ */
+@Injectable()
+export class WebhookIngressService {
+  private readonly logger = new Logger(WebhookIngressService.name);
+
+  constructor(
+    @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
+    @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
+    @InjectRepository(SecretRef, 'read') private readonly secretRefsRead: Repository<SecretRef>,
+    private readonly vault: VaultClient,
+    private readonly enqueue: RunsEnqueueService,
+    private readonly signatures: TriggerSignatureService,
+    private readonly delivery: WebhookDeliveryService,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult> {
+    const startedAt = Date.now();
+    const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
+    const sigHeaderRaw = args.headers[
+      (DEFAULT_WEBHOOK_TRIGGER_CONFIG.signatureHeader.toLowerCase())
+    ];
+
+    const trigger = await this.triggersRead.findOne({
+      where: { triggerId: args.triggerId, flowId: args.flowId },
+    });
+    if (!trigger) {
+      await this.recordReject({
+        organizationId: null,
+        triggerId: null,
+        flowId: args.flowId,
+        result: WebhookDeliveryResultENUM.NOT_FOUND,
+        status: 404,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'No trigger row matches the URL parameters.',
+      });
+      throw new NotFoundException({ error: 'not_found' });
+    }
+
+    if (trigger.flowId !== args.flowId) {
+      // IDOR defense — never reachable through the SQL where-clause above,
+      // but kept as belt-and-braces against future query refactors.
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: args.flowId,
+        result: WebhookDeliveryResultENUM.NOT_FOUND,
+        status: 404,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger.flowId does not match URL flowId.',
+      });
+      throw new NotFoundException({ error: 'not_found' });
+    }
+
+    if (!trigger.enabled) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.TRIGGER_DISABLED,
+        status: 410,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger is disabled.',
+      });
+      throw new GoneException({ error: 'trigger_disabled' });
+    }
+
+    const cfg: WebhookTriggerConfig = {
+      ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+      ...(trigger.config as unknown as Partial<WebhookTriggerConfig>),
+    };
+
+    if (args.rawBody.length > cfg.maxBodyBytes) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE,
+        status: 413,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: `Body ${args.rawBody.length}B exceeds cap ${cfg.maxBodyBytes}B.`,
+      });
+      throw new PayloadTooLargeException({ error: 'payload_too_large' });
+    }
+
+    if (cfg.signatureStrategy !== SignatureStrategyENUM.NONE) {
+      let secret = '';
+      if (trigger.signingSecretRefId) {
+        const ref = await this.secretRefsRead.findOne({
+          where: { secretRefId: trigger.signingSecretRefId, organizationId: trigger.organizationId },
+        });
+        if (ref) {
+          try {
+            secret = await this.vault.read(ref.vaultPath, {
+              organizationId: trigger.organizationId,
+              secretRefId: ref.secretRefId,
+              actorType: SecretAccessActorTypeENUM.SYSTEM,
+              actorId: 'webhook-ingress',
+              source: SecretAccessSourceENUM.SVC,
+            });
+          } catch (err) {
+            this.logger.error(`Failed to resolve trigger secret: ${(err as Error).message}`);
+            await this.recordReject({
+              organizationId: trigger.organizationId,
+              triggerId: trigger.triggerId,
+              flowId: trigger.flowId,
+              result: WebhookDeliveryResultENUM.ERROR,
+              status: 500,
+              startedAt,
+              sigHeaderRaw,
+              bodyHash,
+              sourceIp: args.sourceIp,
+              userAgent: args.userAgent,
+              errorMessage: 'Failed to resolve trigger signing secret.',
+            });
+            throw new InternalServerErrorException({ error: 'internal_error' });
+          }
+        }
+      }
+
+      const verifyResult = this.signatures.verify(cfg.signatureStrategy, {
+        secret,
+        rawBody: args.rawBody,
+        headers: args.headers,
+        timestampHeader: cfg.timestampHeader,
+        replayWindowSeconds: cfg.replayWindowSeconds,
+        signatureHeader: cfg.signatureHeader,
+      });
+      if (!verifyResult.ok) {
+        const result =
+          verifyResult.reason === 'REPLAY_WINDOW_EXPIRED'
+            ? WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED
+            : WebhookDeliveryResultENUM.SIGNATURE_INVALID;
+        await this.recordReject({
+          organizationId: trigger.organizationId,
+          triggerId: trigger.triggerId,
+          flowId: trigger.flowId,
+          result,
+          status: 401,
+          startedAt,
+          sigHeaderRaw,
+          bodyHash,
+          sourceIp: args.sourceIp,
+          userAgent: args.userAgent,
+          errorMessage:
+            verifyResult.reason === 'REPLAY_WINDOW_EXPIRED'
+              ? 'Timestamp outside replay window.'
+              : 'Signature did not verify.',
+        });
+        // Generic 401 body — never leak which sub-case failed.
+        throw new UnauthorizedException({ error: 'unauthorized' });
+      }
+    }
+
+    // Parse JSON.
+    let body: unknown;
+    if (args.rawBody.length === 0) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.BAD_REQUEST,
+        status: 400,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Empty body.',
+      });
+      throw new BadRequestException({ error: 'invalid_body' });
+    }
+    try {
+      body = JSON.parse(args.rawBody.toString('utf8'));
+    } catch {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.BAD_REQUEST,
+        status: 400,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Body is not valid JSON.',
+      });
+      throw new BadRequestException({ error: 'invalid_body' });
+    }
+    if (body === null) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.BAD_REQUEST,
+        status: 400,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Body is JSON null.',
+      });
+      throw new BadRequestException({ error: 'invalid_body' });
+    }
+
+    // Enqueue.
+    let runId: string;
+    try {
+      const run = await this.enqueue.enqueue({
+        organizationId: trigger.organizationId,
+        flowId: trigger.flowId,
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        inputs: {
+          [trigger.vertexId]: {
+            body,
+            headers: args.headers,
+            query: args.query,
+          },
+        },
+      });
+      runId = run.flowRunId;
+    } catch (err) {
+      const status = err instanceof HttpException ? err.getStatus() : 500;
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.ERROR,
+        status,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: `Enqueue failed: ${(err as Error).message}`,
+      });
+      throw err;
+    }
+
+    await this.triggers.update({ triggerId: trigger.triggerId }, { lastTriggeredAt: new Date() });
+
+    await this.delivery.record({
+      organizationId: trigger.organizationId,
+      triggerId: trigger.triggerId,
+      flowId: trigger.flowId,
+      flowRunId: runId,
+      result: WebhookDeliveryResultENUM.ACCEPTED,
+      status: 202,
+      receivedAt: new Date(startedAt),
+      latencyMs: Date.now() - startedAt,
+      sourceIp: args.sourceIp,
+      userAgent: args.userAgent,
+      bodyHash,
+      sigHeader: this.redactSig(sigHeaderRaw),
+    });
+
+    await this.events.sendMessage('webhook.accepted', {
+      triggerId: trigger.triggerId,
+      flowId: trigger.flowId,
+      organizationId: trigger.organizationId,
+      flowRunId: runId,
+    });
+
+    return {
+      flowRunId: runId,
+      organizationId: trigger.organizationId,
+      flowId: trigger.flowId,
+      triggerId: trigger.triggerId,
+    };
+  }
+
+  private async recordReject(args: {
+    organizationId: string | null;
+    triggerId: string | null;
+    flowId: string | null;
+    result: WebhookDeliveryResultENUM;
+    status: number;
+    startedAt: number;
+    sigHeaderRaw: string | undefined;
+    bodyHash: string;
+    sourceIp: string | null;
+    userAgent: string | null;
+    errorMessage?: string | null;
+  }): Promise<void> {
+    await this.delivery.record({
+      organizationId: args.organizationId,
+      triggerId: args.triggerId,
+      flowId: args.flowId,
+      flowRunId: null,
+      result: args.result,
+      status: args.status,
+      receivedAt: new Date(args.startedAt),
+      latencyMs: Date.now() - args.startedAt,
+      sourceIp: args.sourceIp,
+      userAgent: args.userAgent,
+      bodyHash: args.bodyHash,
+      sigHeader: this.redactSig(args.sigHeaderRaw),
+      errorMessage: args.errorMessage ?? null,
+    });
+    await this.events.sendMessage('webhook.rejected', {
+      triggerId: args.triggerId,
+      flowId: args.flowId,
+      organizationId: args.organizationId,
+      result: args.result,
+    });
+  }
+
+  private redactSig(value: string | undefined): string | null {
+    if (!value) return null;
+    if (value.length <= SIG_HEADER_LOG_PREFIX_LEN) return value;
+    return `${value.slice(0, SIG_HEADER_LOG_PREFIX_LEN)}…`;
+  }
+}

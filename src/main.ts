@@ -58,6 +58,21 @@ async function bootstrap() {
   const dsRead = app.get<DataSource>(getDataSourceToken('read'));
   installMissingOrgFilterGuard(dsRead);
   app.use(cookieParser());
+  // Capture raw body for webhook ingress (HMAC verifies over bytes, not the
+  // parsed JSON). The framework still parses JSON for other routes; this
+  // verify hook just retains the original Buffer on `req.rawBody`.
+  // 1MB is the per-trigger default cap; we set the parser limit slightly
+  // higher and re-check inside the ingress service.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const express = require('express');
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
+        req.rawBody = Buffer.from(buf);
+      },
+    }),
+  );
   app.enableCors({
     origin: resolveCorsOrigins(),
     credentials: true,

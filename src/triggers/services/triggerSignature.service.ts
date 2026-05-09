@@ -1,0 +1,36 @@
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy';
+import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy';
+import { NoneStrategy } from '../strategies/none.strategy';
+import type { SignatureStrategy, VerifyArgs, VerifyResult } from '../strategies/signatureStrategy';
+
+/**
+ * Routes a signature-strategy enum to its concrete verifier. New strategies
+ * (Phase 2: ADP, future: Slack, GitHub, Stripe) plug in by registering in
+ * the strategies map — no other call site changes.
+ */
+@Injectable()
+export class TriggerSignatureService {
+  private readonly byId: ReadonlyMap<SignatureStrategyENUM, SignatureStrategy>;
+
+  constructor(
+    private readonly hmac: HmacSha256Strategy,
+    private readonly adp: AdpSharedSecretStrategy,
+    private readonly none: NoneStrategy,
+  ) {
+    this.byId = new Map<SignatureStrategyENUM, SignatureStrategy>([
+      [hmac.id, hmac],
+      [adp.id, adp],
+      [none.id, none],
+    ]);
+  }
+
+  verify(strategy: SignatureStrategyENUM, args: VerifyArgs): VerifyResult {
+    const impl = this.byId.get(strategy);
+    if (!impl) {
+      throw new InternalServerErrorException(`Unknown signature strategy: ${strategy}`);
+    }
+    return impl.verify(args);
+  }
+}
