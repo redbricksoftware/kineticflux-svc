@@ -1,11 +1,28 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
+import { AlertsModule } from '../alerts/alerts.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { TokenWebhookConfig } from './entities/token-webhook-config.entity';
+import { TokenSvcProvisioningService } from './services/token-svc-provisioning.service';
+import { TokenWebhookSignatureGuard } from './guards/token-webhook-signature.guard';
+import { TokenWebhookController } from './controllers/token-webhook.controller';
+
+const ENTITIES = [TokenWebhookConfig];
 
 @Module({
-  imports: [AuthModule],
-  controllers: [],
-  providers: [KFEventEmitterV2],
-  exports: [],
+  imports: [
+    AuthModule,
+    AlertsModule,
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+  ],
+  controllers: [TokenWebhookController],
+  providers: [
+    KFEventEmitterV2,
+    TokenSvcProvisioningService,
+    TokenWebhookSignatureGuard,
+  ],
+  exports: [TokenSvcProvisioningService],
 })
 export class TokenSvcModule {}
