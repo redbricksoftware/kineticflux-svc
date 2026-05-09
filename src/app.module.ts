@@ -34,6 +34,7 @@ import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
+import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity';
 import { AlertsModule } from './alerts/alerts.module';
 import { RateLimitsModule } from './rateLimits/rateLimits.module';
 import { AppController } from './app.controller';
@@ -85,6 +86,7 @@ const ENTITIES = [
   SecretAccessLog,
   SecretRef,
   Template,
+  TokenWebhookConfig,
   Trigger,
   User,
   WebhookDelivery,
