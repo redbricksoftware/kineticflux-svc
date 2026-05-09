@@ -3,6 +3,7 @@ import { Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { OrganizationService } from './organization.service';
+import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
 
 function matchWhere(row: any, where: any): boolean {
   return Object.entries(where).every(([k, v]: [string, any]) => {
@@ -113,12 +114,17 @@ describe('OrganizationService', () => {
     } as Organization,
   ];
 
+  function makeProvisioningStub(): TokenSvcProvisioningService {
+    return { provisionOrg: jest.fn().mockResolvedValue(undefined) } as unknown as TokenSvcProvisioningService;
+  }
+
   function build(orgsArg = orgs, memberships: RoleMembership[] = [], orgQbResults: Array<QbResult<Organization>> = [], memberQbResults: Array<QbResult<RoleMembership>> = []) {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>(orgsArg, orgQbResults);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, memberQbResults);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo);
-    return { sut, orgRepo, orgReadRepo, membershipReadRepo };
+    const tokenSvcProvisioning = makeProvisioningStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning);
+    return { sut, orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning };
   }
 
   it('list returns ALL orgs when user has PLATFORM_ADMIN platform-level perm', async () => {
@@ -213,7 +219,7 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
 
     await sut.create({ name: 'Acme  Co' });
 
@@ -231,7 +237,7 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A' } as Organization]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
     await sut.softDelete('org-A');
     expect(orgRepo.softDelete).toHaveBeenCalledWith({
       organizationId: 'org-A',

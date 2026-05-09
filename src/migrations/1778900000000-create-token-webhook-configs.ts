@@ -6,16 +6,13 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * 2. Creates `token_webhook_configs` — one row per org, storing the two
  *    per-org HMAC secrets used to verify inbound token-svc webhooks.
  *
- * NOTE: `ALTER TYPE … ADD VALUE` is not transactional in Postgres, so this
- * migration sets `transaction = false`. The table creation below is safe
- * regardless — it is idempotent via `IF NOT EXISTS`.
+ * NOTE: Postgres 12+ allows `ALTER TYPE … ADD VALUE` inside a transaction
+ * block (with the `IF NOT EXISTS` guard). We do NOT set `transaction = false`
+ * so this migration runs inside TypeORM's global "all" transaction mode.
  *
  * See: meta/docs/superpowers/plans/2026-05-09-svc-token-webhook-ingress.md
  */
 export class CreateTokenWebhookConfigs1778900000000 implements MigrationInterface {
-  /** Must be false because ALTER TYPE ADD VALUE cannot run inside a transaction. */
-  transaction = false;
-
   public async up(queryRunner: QueryRunner): Promise<void> {
     // ── 1. Extend the Postgres enum ────────────────────────────────────────
     // IF NOT EXISTS is supported since Postgres 9.3 and prevents double-apply.
