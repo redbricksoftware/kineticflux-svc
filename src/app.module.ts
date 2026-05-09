@@ -28,10 +28,12 @@ import {
   User,
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
+import { ConnectorRateLimit } from '@kineticflux/shared-dto/dist/rateLimits/ConnectorRateLimit.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
 import { AlertsModule } from './alerts/alerts.module';
+import { RateLimitsModule } from './rateLimits/rateLimits.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AssistConfigModule } from './assist-config/assist-config.module';
@@ -64,6 +66,7 @@ const ENTITIES = [
   ComponentAIMetadata,
   Connector,
   ConnectorInstance,
+  ConnectorRateLimit,
   Flow,
   FlowRun,
   FlowRunVertexResult,
@@ -125,6 +128,7 @@ const ENTITIES = [
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
     AlertsModule,
     AssistConfigModule,
+    RateLimitsModule,
     AssistModule,
     AuthModule,
     ConnectorsModule,
