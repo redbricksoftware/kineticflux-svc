@@ -12,6 +12,7 @@ import { AppService } from './app.service';
 import { AssistConfigModule } from './assist-config/assist-config.module';
 import { AssistModule } from './assist/assist.module';
 import { AuthModule } from './auth/auth.module';
+import { ConnectorsModule } from './connectors/connectors.module';
 import { CategoriesModule } from './categories/categories.module';
 import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-metadata.module';
 import { ComponentAssistModule } from './component-assist/component-assist.module';
@@ -70,6 +71,7 @@ const ENTITIES = [AssistConversation, AssistMessage, AssistOrgConfig, AssistPlat
     AssistConfigModule,
     AssistModule,
     AuthModule,
+    ConnectorsModule,
     CategoriesModule,
     ComponentAIMetadataModule,
     ComponentAssistModule,

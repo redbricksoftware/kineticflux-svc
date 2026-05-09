@@ -141,6 +141,11 @@ const PERMISSION_DEFS: Array<{
     name: 'ASSIST_ORG_CONFIGURE',
     description: "Configure own org's Assist mode and ORG_KEY config",
   },
+  {
+    permissionENUM: PermissionENUM.CONNECTOR_MANAGE,
+    name: 'Manage Connectors',
+    description: 'Create, update, delete connector instances. Equivalent trust level to SECRET_MANAGE.',
+  },
 ];
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
@@ -152,7 +157,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // model that opens template authorship to org users. See §7 of the template spec.
   [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
-  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE],
+  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -163,6 +168,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_PUBLISH,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.CONNECTOR_MANAGE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
@@ -176,6 +182,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_PUBLISH,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.CONNECTOR_MANAGE,
     PermissionENUM.TEMPLATE_CREATE_PLATFORM,
     PermissionENUM.TEMPLATE_CREATE_ORG,
     PermissionENUM.TEMPLATE_EDIT,

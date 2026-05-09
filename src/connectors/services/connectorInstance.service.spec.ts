@@ -1,0 +1,244 @@
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { Connector, ConnectorInstance, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { ConnectorInstanceService } from './connectorInstance.service';
+
+const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const ACTOR = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const CONNECTOR_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+const INSTANCE_ID = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+const SECRET_REF_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+
+function buildConnector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: CONNECTOR_ID,
+    vendor: 'adp',
+    displayName: 'ADP Workforce Now',
+    category: ConnectorCategoryENUM.HR_PAYROLL,
+    icon: 'adp-logo',
+    authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+    docsUrl: 'https://developers.adp.com/',
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: {} as any,
+    ...overrides,
+  } as Connector;
+}
+
+function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_A,
+    connectorId: CONNECTOR_ID,
+    name: 'Production ADP',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: null,
+    connector: buildConnector(),
+    standardFields: {} as any,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
+function build(instances: ConnectorInstance[] = [buildInstance()], connectors: Connector[] = [buildConnector()]) {
+  const instanceRead = {
+    find: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) =>
+      Promise.resolve(instances.filter((i) => i.organizationId === where.organizationId)),
+    ),
+    findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
+      const match = instances.find((i) => {
+        let ok = true;
+        if (where.organizationId) ok = ok && i.organizationId === where.organizationId;
+        if (where.connectorInstanceId) ok = ok && i.connectorInstanceId === where.connectorInstanceId;
+        if (where.name) ok = ok && i.name === where.name;
+        return ok;
+      });
+      return Promise.resolve(match ?? null);
+    }),
+  } as any;
+
+  const instanceWrite = {
+    findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
+      const match = instances.find((i) => {
+        let ok = true;
+        if (where.organizationId) ok = ok && i.organizationId === where.organizationId;
+        if (where.connectorInstanceId) ok = ok && i.connectorInstanceId === where.connectorInstanceId;
+        return ok;
+      });
+      return Promise.resolve(match ?? null);
+    }),
+    findOneOrFail: jest.fn(),
+    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...buildInstance(), ...d })),
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? INSTANCE_ID })),
+    remove: jest.fn().mockResolvedValue(undefined),
+  } as any;
+
+  const connectorRead = {
+    findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) =>
+      Promise.resolve(connectors.find((c) => c.connectorId === where.connectorId) ?? null),
+    ),
+  } as any;
+
+  const secretRefRead = {} as any;
+
+  const events: KFEventEmitterV2 = {
+    sendMessage: jest.fn().mockResolvedValue(undefined),
+    emit: jest.fn().mockReturnValue(true),
+  } as unknown as KFEventEmitterV2;
+
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, events);
+  return { svc, instanceRead, instanceWrite, connectorRead, events };
+}
+
+describe('ConnectorInstanceService', () => {
+  // ─── listForOrg ───────────────────────────────────────────────────────────
+  describe('listForOrg', () => {
+    it('returns instances scoped to the given org', async () => {
+      const orgBInstance = buildInstance({ connectorInstanceId: '11111111-1111-1111-1111-111111111111', organizationId: ORG_B, name: 'Other Org' });
+      const { svc } = build([buildInstance(), orgBInstance]);
+      const result = await svc.listForOrg(ORG_A);
+      expect(result).toHaveLength(1);
+      expect(result[0].organizationId).toBe(ORG_A);
+    });
+
+    it('uses the read replica', async () => {
+      const { svc, instanceRead } = build();
+      await svc.listForOrg(ORG_A);
+      expect(instanceRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: ORG_A } }));
+    });
+  });
+
+  // ─── findById ─────────────────────────────────────────────────────────────
+  describe('findById', () => {
+    it('returns the instance when it belongs to the org', async () => {
+      const { svc } = build();
+      const result = await svc.findById(ORG_A, INSTANCE_ID);
+      expect(result.connectorInstanceId).toBe(INSTANCE_ID);
+    });
+
+    it('throws NotFoundException for unknown id', async () => {
+      const { svc } = build([]);
+      await expect(svc.findById(ORG_A, INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws NotFoundException when instance belongs to a different org (org-scoping leak test)', async () => {
+      const instanceFromOrgB = buildInstance({ organizationId: ORG_B });
+      const { svc } = build([instanceFromOrgB]);
+      // ORG_A is querying for an instance that belongs to ORG_B — should get 404
+      await expect(svc.findById(ORG_A, INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // ─── create ───────────────────────────────────────────────────────────────
+  describe('create', () => {
+    it('creates and returns the instance with correct fields', async () => {
+      const { svc, instanceWrite, events } = build([], [buildConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null); // no existing
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID };
+      const result = await svc.create(ORG_A, dto, ACTOR);
+      expect(instanceWrite.save).toHaveBeenCalled();
+      expect(result.connectorInstanceId).toBeDefined();
+    });
+
+    it('emits connectorInstance.created with correct payload', async () => {
+      const { svc, instanceWrite, events } = build([], [buildConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance' };
+      await svc.create(ORG_A, dto, ACTOR);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ organizationId: ORG_A, actorUserId: ACTOR }));
+    });
+
+    it('throws ConflictException when name already exists in org', async () => {
+      const { svc } = build([buildInstance()], [buildConnector()]);
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'Production ADP' };
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('throws NotFoundException when connector does not exist', async () => {
+      const { svc } = build([], []);
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance' };
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws ConflictException when connector is DEPRECATED', async () => {
+      const deprecated = buildConnector({ status: ConnectorStatusENUM.DEPRECATED });
+      const { svc } = build([], [deprecated]);
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance' };
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('throws BadRequestException when name is blank', async () => {
+      const { svc } = build([], [buildConnector()]);
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: '   ' };
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  // ─── update ───────────────────────────────────────────────────────────────
+  describe('update', () => {
+    it('updates the instance and returns the saved row', async () => {
+      const { svc, instanceRead } = build();
+      // No conflict on rename (different name)
+      instanceRead.findOne.mockResolvedValueOnce(null);
+      const dto: UpdateConnectorInstanceDTO = { name: 'Renamed ADP', enabled: false };
+      const result = await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+      expect(result).toBeDefined();
+    });
+
+    it('emits connectorInstance.updated on success', async () => {
+      const { svc, instanceRead, events } = build();
+      instanceRead.findOne.mockResolvedValue(null); // no name conflict
+      const dto: UpdateConnectorInstanceDTO = { enabled: false };
+      await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ connectorInstanceId: INSTANCE_ID, organizationId: ORG_A, actorUserId: ACTOR }));
+    });
+
+    it('throws NotFoundException when instance is not in the org', async () => {
+      const { svc, instanceWrite } = build();
+      instanceWrite.findOne.mockResolvedValue(null);
+      const dto: UpdateConnectorInstanceDTO = { enabled: false };
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws ConflictException when renaming to an existing name', async () => {
+      const existing = buildInstance({ connectorInstanceId: '99999999-9999-9999-9999-999999999999', name: 'Taken Name' });
+      const { svc, instanceRead } = build([buildInstance(), existing]);
+      instanceRead.findOne.mockResolvedValue(existing); // conflict found on rename lookup
+      const dto: UpdateConnectorInstanceDTO = { name: 'Taken Name' };
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  // ─── delete ───────────────────────────────────────────────────────────────
+  describe('delete', () => {
+    it('removes the instance', async () => {
+      const { svc, instanceWrite } = build();
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+      expect(instanceWrite.remove).toHaveBeenCalled();
+    });
+
+    it('emits connectorInstance.deleted with correct payload', async () => {
+      const { svc, events } = build();
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID, organizationId: ORG_A, actorUserId: ACTOR }));
+    });
+
+    it('throws NotFoundException when instance not found', async () => {
+      const { svc, instanceWrite } = build();
+      instanceWrite.findOne.mockResolvedValue(null);
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('does not delete instances from another org (org-scoping leak test)', async () => {
+      const orgBInstance = buildInstance({ organizationId: ORG_B });
+      const { svc, instanceWrite } = build([orgBInstance]);
+      // instanceWrite.findOne will return null because organizationId=ORG_A doesn't match ORG_B's instance
+      instanceWrite.findOne.mockResolvedValue(null);
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+      expect(instanceWrite.remove).not.toHaveBeenCalled();
+    });
+  });
+});

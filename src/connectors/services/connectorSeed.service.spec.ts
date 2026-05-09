@@ -1,0 +1,90 @@
+import { Connector } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import { ConnectorSeedService } from './connectorSeed.service';
+
+function buildConnectorRow(vendor: string): Connector {
+  return {
+    connectorId: `${vendor}-id`,
+    vendor,
+    displayName: vendor,
+    category: ConnectorCategoryENUM.OTHER,
+    icon: null,
+    authType: ConnectorAuthTypeENUM.NONE,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: null,
+    deprecationNote: null,
+    standardFields: {} as any,
+  } as Connector;
+}
+
+function build(existingVendors: string[] = []) {
+  const saved: string[] = [];
+  const createdRows: Connector[] = [];
+
+  const connectorWrite = {
+    findOne: jest.fn().mockImplementation(({ where }: { where: { vendor: string } }) => {
+      const found = existingVendors.includes(where.vendor);
+      return Promise.resolve(found ? buildConnectorRow(where.vendor) : null);
+    }),
+    create: jest.fn().mockImplementation((data: Partial<Connector>) => {
+      const row = { ...buildConnectorRow(data.vendor ?? ''), ...data };
+      createdRows.push(row as Connector);
+      return row;
+    }),
+    save: jest.fn().mockImplementation((row: Connector) => {
+      saved.push(row.vendor);
+      return Promise.resolve(row);
+    }),
+  } as any;
+
+  const svc = new ConnectorSeedService(connectorWrite);
+  return { svc, connectorWrite, saved, createdRows };
+}
+
+describe('ConnectorSeedService', () => {
+  describe('seedCatalog', () => {
+    it('seeds all known vendors on first run', async () => {
+      const { svc, saved } = build([]);
+      await svc.seedCatalog();
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic']));
+      expect(saved).toHaveLength(3);
+    });
+
+    it('is idempotent: calling twice creates each vendor only once', async () => {
+      const { svc, connectorWrite, saved } = build([]);
+      await svc.seedCatalog();
+      const firstRunSaved = [...saved];
+
+      // Second call: now all vendors "exist"
+      connectorWrite.findOne.mockImplementation(({ where }: { where: { vendor: string } }) => {
+        return Promise.resolve(firstRunSaved.includes(where.vendor) ? buildConnectorRow(where.vendor) : null);
+      });
+
+      await svc.seedCatalog();
+      // No additional saves
+      expect(saved).toHaveLength(firstRunSaved.length);
+    });
+
+    it('skips vendors that already exist', async () => {
+      const { svc, saved } = build(['adp', 'system']);
+      await svc.seedCatalog();
+      // Only anthropic should be saved
+      expect(saved).toEqual(['anthropic']);
+    });
+
+    it('seeds adp, system, and anthropic vendors', async () => {
+      const { svc } = build([]);
+      await svc.seedCatalog();
+      expect(ConnectorSeedService.knownVendors).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic']));
+    });
+  });
+
+  describe('onApplicationBootstrap', () => {
+    it('delegates to seedCatalog', async () => {
+      const { svc } = build([]);
+      const spy = jest.spyOn(svc, 'seedCatalog').mockResolvedValue(undefined);
+      await svc.onApplicationBootstrap();
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+  });
+});

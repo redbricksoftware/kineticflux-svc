@@ -1,0 +1,72 @@
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Connector } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+
+type SeedConnector = Omit<Connector, 'connectorId' | 'standardFields'>;
+
+const KNOWN_CONNECTORS: SeedConnector[] = [
+  {
+    vendor: 'adp',
+    displayName: 'ADP Workforce Now',
+    category: ConnectorCategoryENUM.HR_PAYROLL,
+    icon: 'adp-logo',
+    authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.adp.com/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'system',
+    displayName: 'System (built-in)',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'cog',
+    authType: ConnectorAuthTypeENUM.NONE,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: null,
+    deprecationNote: null,
+  },
+  {
+    vendor: 'anthropic',
+    displayName: 'Anthropic',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'anthropic-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.anthropic.com/',
+    deprecationNote: null,
+  },
+];
+
+@Injectable()
+export class ConnectorSeedService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(ConnectorSeedService.name);
+
+  constructor(
+    @InjectRepository(Connector)
+    private readonly connectorWrite: Repository<Connector>,
+  ) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    await this.seedCatalog();
+  }
+
+  async seedCatalog(): Promise<void> {
+    for (const data of KNOWN_CONNECTORS) {
+      const existing = await this.connectorWrite.findOne({ where: { vendor: data.vendor } });
+      if (existing) {
+        this.logger.debug(`Connector "${data.vendor}" already exists — skipping seed.`);
+        continue;
+      }
+      await this.connectorWrite.save(this.connectorWrite.create(data));
+      this.logger.log(`ConnectorSeedService: seeded connector "${data.vendor}" (${data.displayName}).`);
+    }
+    this.logger.log(`ConnectorSeedService: catalog seed complete. ${KNOWN_CONNECTORS.length} vendors checked.`);
+  }
+
+  /** Exposed for testing idempotency: returns the list of expected vendors. */
+  static get knownVendors(): string[] {
+    return KNOWN_CONNECTORS.map((c) => c.vendor);
+  }
+}
