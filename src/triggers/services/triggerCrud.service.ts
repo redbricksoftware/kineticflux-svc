@@ -87,8 +87,8 @@ export class TriggerCrudService {
     if (config.signatureStrategy !== SignatureStrategyENUM.NONE) {
       plaintext = randomBytes(SECRET_BYTES).toString('hex');
       const ref = await this.secretRefs.create(
+        organizationId,
         {
-          organizationId,
           name: `webhook-signing-${flowId}-${dto.vertexId}-${Date.now()}`,
           kind: SecretKindENUM.WEBHOOK_SECRET,
           value: plaintext,
@@ -168,8 +168,8 @@ export class TriggerCrudService {
       }
       plaintext = randomBytes(SECRET_BYTES).toString('hex');
       const newRef = await this.secretRefs.create(
+        organizationId,
         {
-          organizationId,
           name: `webhook-signing-${flowId}-${row.vertexId}-rot-${Date.now()}`,
           kind: SecretKindENUM.WEBHOOK_SECRET,
           value: plaintext,

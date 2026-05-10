@@ -61,11 +61,11 @@ export class SecretRefService {
     }));
   }
 
-  async create(dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+  async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     const secretRefId = randomUUID();
-    const vaultPath = `secret/data/orgs/${dto.organizationId}/${secretRefId}`;
+    const vaultPath = `secret/data/orgs/${organizationId}/${secretRefId}`;
     await this.vault.write(vaultPath, dto.value, {
-      organizationId: dto.organizationId,
+      organizationId,
       secretRefId,
       actorType: SecretAccessActorTypeENUM.USER,
       actorId: actorUserId,
@@ -75,7 +75,7 @@ export class SecretRefService {
     try {
       const saved = await this.repo.save({
         secretRefId,
-        organizationId: dto.organizationId,
+        organizationId,
         name: dto.name,
         kind: dto.kind,
         vaultPath,
@@ -83,14 +83,14 @@ export class SecretRefService {
       });
       await this.events.sendMessage('secretref.created', {
         secretRefId,
-        organizationId: dto.organizationId,
+        organizationId,
       });
       return saved;
     } catch (err) {
       // Compensating delete so a Vault entry without a row doesn't linger
       await this.vault
         .delete(vaultPath, {
-          organizationId: dto.organizationId,
+          organizationId,
           secretRefId,
           actorType: SecretAccessActorTypeENUM.SYSTEM,
           actorId: actorUserId,
@@ -123,8 +123,8 @@ export class SecretRefService {
     const rand = randomUUID().split('-')[0];
     const variableName = `KF_VAR_${slugSource}_${rand}`;
     const created = await this.create(
+      organizationId,
       {
-        organizationId,
         name: variableName,
         kind: SecretKindENUM.GENERIC,
         value: plaintext,

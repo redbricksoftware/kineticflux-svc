@@ -96,9 +96,9 @@ export class SecretRefController {
   })
   @ApiBadRequestResponse({ description: 'Validation failure (missing field, value too long, etc.).' })
   @ApiConflictResponse({ description: 'A secret ref with the same name already exists in this organization.' })
-  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: Omit<CreateSecretRefDTO, 'organizationId'>, @Req() req: Request) {
+  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateSecretRefDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    const created = await this.service.create({ ...body, organizationId }, userId, req.ip);
+    const created = await this.service.create(organizationId, body, userId, req.ip);
     return {
       secretRefId: created.secretRefId,
       name: created.name,
