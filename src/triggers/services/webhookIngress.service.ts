@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
@@ -76,6 +76,9 @@ export class WebhookIngressService {
         triggerId: null,
         flowId: args.flowId,
         result: WebhookDeliveryResultENUM.NOT_FOUND,
+        // SECURITY (audit I4): delivery-log status stays 404 so operators can
+        // grep for NOT_FOUND rows and distinguish them from SIGNATURE_INVALID.
+        // Only the HTTP response is uniform 401 (see throw below).
         status: 404,
         startedAt,
         sigHeaderRaw,
@@ -84,7 +87,10 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         errorMessage: 'No trigger row matches the URL parameters.',
       });
-      throw new NotFoundException({ error: 'not_found' });
+      // SECURITY (audit I4): return 401 (not 404) so callers cannot enumerate
+      // valid (flowId, triggerId) pairs. The delivery log still records
+      // NOT_FOUND so operators can debug missing triggers.
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     if (trigger.flowId !== args.flowId) {
@@ -95,6 +101,8 @@ export class WebhookIngressService {
         triggerId: trigger.triggerId,
         flowId: args.flowId,
         result: WebhookDeliveryResultENUM.NOT_FOUND,
+        // SECURITY (audit I4): delivery-log status stays 404 so operators can
+        // distinguish this case from SIGNATURE_INVALID in the audit log.
         status: 404,
         startedAt,
         sigHeaderRaw,
@@ -103,7 +111,9 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         errorMessage: 'Trigger.flowId does not match URL flowId.',
       });
-      throw new NotFoundException({ error: 'not_found' });
+      // SECURITY (audit I4): return 401 (not 404) — uniform response prevents
+      // callers from enumerating valid trigger IDs via IDOR probing.
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     if (!trigger.enabled) {

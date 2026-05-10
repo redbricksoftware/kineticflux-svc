@@ -1,5 +1,5 @@
 import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiNotFoundResponse, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard';
 import { WebhookIngressService } from '../services/webhookIngress.service';
@@ -79,9 +79,8 @@ export class WebhooksController {
     },
   })
   @ApiBadRequestResponse({ description: 'Body missing/malformed, or required signature/timestamp headers absent.' })
-  @ApiUnauthorizedResponse({ description: 'Signature did not verify, or timestamp outside the configured replay window.' })
+  @ApiUnauthorizedResponse({ description: 'Signature did not verify, timestamp outside the configured replay window, or no matching Trigger for the URL params (uniform response by design — the delivery log distinguishes the cases for operators).' })
   @ApiForbiddenResponse({ description: 'Reserved for vendor-specific authorization failures.' })
-  @ApiNotFoundResponse({ description: 'No matching Trigger row for the URL params.' })
   @ApiGoneResponse({ description: 'Trigger row exists but is disabled (`enabled = false`).' })
   @ApiPayloadTooLargeResponse({ description: 'Body exceeded the per-trigger `maxBodyBytes` cap.' })
   async handle(
