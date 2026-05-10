@@ -15,13 +15,7 @@ import { TemplateEventsController } from './eventControllers/template.events.con
 const ENTITIES = [Template, Category, Flow, FlowVersion, FlowRun];
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-    ScheduleModule.forRoot(),
-    AuthModule,
-    RunsModule,
-  ],
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController],
   providers: [TemplateService, TemplateTestRunService, KFEventEmitterV2, TemplateEventsController],
   exports: [TemplateService, TemplateTestRunService],

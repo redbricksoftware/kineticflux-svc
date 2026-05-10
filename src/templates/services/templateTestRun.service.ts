@@ -4,24 +4,10 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, LessThan, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
-import {
-  Flow,
-  FlowRun,
-  FlowVersion,
-  RunPriorityTierENUM,
-  RunTriggerENUM,
-  type TestRunResponseDTO,
-} from '@kineticflux/shared-dto';
-import {
-  RunsEnqueueService,
-  type QueueDescriptor,
-  type KickoffTransactionInput,
-} from '../../runs/services/runsEnqueue.service';
+import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
+import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  TEMPLATE_TEST_RUN_STARTED,
-  type TemplateTestRunStartedPayload,
-} from '../events/template.events';
+import { TEMPLATE_TEST_RUN_STARTED, type TemplateTestRunStartedPayload } from '../events/template.events';
 
 export interface TemplateTestRunCaller {
   userId: string;
@@ -53,86 +39,74 @@ export class TemplateTestRunService {
    * The ephemeral flow is flagged with `isEphemeralTestRun = true` so the
    * terminal-event listener and hourly sweeper can clean it up.
    */
-  async kickoff(
-    orgId: string,
-    templateId: string,
-    graph: { nodes: unknown[]; edges: unknown[] },
-    caller: TemplateTestRunCaller,
-  ): Promise<TestRunResponseDTO> {
-    const { runId, ephemeralFlowId, queueDescriptor } =
-      await this.dataSource.transaction(async (em) => {
-        // 1. Create the ephemeral Flow row.
-        const flowData = em.create(Flow, {
-          organizationId: orgId,
-          name: `__test_run_${templateId}_${randomUUID().slice(0, 8)}`,
-          isActive: true,
-          basedOnTemplateId: templateId,
-          isEphemeralTestRun: true,
-          isLocked: false,
-          lockedByUserId: null,
-          lockedAt: null,
-          publishedVersionId: null,
-          draftVersionId: null,
-        } as Partial<Flow>);
+  async kickoff(orgId: string, templateId: string, graph: { nodes: unknown[]; edges: unknown[] }, caller: TemplateTestRunCaller): Promise<TestRunResponseDTO> {
+    const { runId, ephemeralFlowId, queueDescriptor } = await this.dataSource.transaction(async (em) => {
+      // 1. Create the ephemeral Flow row.
+      const flowData = em.create(Flow, {
+        organizationId: orgId,
+        name: `__test_run_${templateId}_${randomUUID().slice(0, 8)}`,
+        isActive: true,
+        basedOnTemplateId: templateId,
+        isEphemeralTestRun: true,
+        isLocked: false,
+        lockedByUserId: null,
+        lockedAt: null,
+        publishedVersionId: null,
+        draftVersionId: null,
+      } as Partial<Flow>);
 
-        const flow = (await em.save(Flow, flowData)) as Flow;
+      const flow = await em.save(Flow, flowData);
 
-        // 2. Compute versionNumber = MAX+1 within this transaction.
-        const result = await em.query(
-          `SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`,
-          [flow.flowId],
-        );
-        const versionNumber = Number(result[0]?.next ?? 1);
+      // 2. Compute versionNumber = MAX+1 within this transaction.
+      const result = await em.query(`SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`, [flow.flowId]);
+      const versionNumber = Number(result[0]?.next ?? 1);
 
-        // 3. Create the FlowVersion row.
-        const versionData = em.create(FlowVersion, {
-          organizationId: orgId,
-          flowId: flow.flowId,
-          versionNumber,
-          data: { nodes: graph.nodes, edges: graph.edges, viewport: { x: 0, y: 0, zoom: 1 } },
-          publishedAt: new Date(), // published immediately for test-run purposes
-          createdByUserId: caller.userId,
-        } as Partial<FlowVersion>);
+      // 3. Create the FlowVersion row.
+      const versionData = em.create(FlowVersion, {
+        organizationId: orgId,
+        flowId: flow.flowId,
+        versionNumber,
+        data: { nodes: graph.nodes, edges: graph.edges, viewport: { x: 0, y: 0, zoom: 1 } },
+        publishedAt: new Date(), // published immediately for test-run purposes
+        createdByUserId: caller.userId,
+      } as Partial<FlowVersion>);
 
-        const version = (await em.save(FlowVersion, versionData)) as FlowVersion;
+      const version = await em.save(FlowVersion, versionData);
 
-        // 4. Update flow to point both pointers at the new version.
-        await em.save(Flow, {
-          ...flow,
-          publishedVersionId: version.flowVersionId,
-          draftVersionId: version.flowVersionId,
-        } as Flow);
+      // 4. Update flow to point both pointers at the new version.
+      await em.save(Flow, {
+        ...flow,
+        publishedVersionId: version.flowVersionId,
+        draftVersionId: version.flowVersionId,
+      } as Flow);
 
-        // 5. Build the flow snapshot to pass to the runner.
-        const flowSnapshot = {
-          nodes: graph.nodes,
-          edges: graph.edges,
-          viewport: { x: 0, y: 0, zoom: 1 },
-        };
+      // 5. Build the flow snapshot to pass to the runner.
+      const flowSnapshot = {
+        nodes: graph.nodes,
+        edges: graph.edges,
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
 
-        // 6. Kick off the run within the same transaction.
-        const kickoffInput: KickoffTransactionInput = {
-          organizationId: orgId,
-          flowId: flow.flowId,
-          triggeredBy: RunTriggerENUM.MANUAL_UI,
-          actorUserId: caller.userId,
-          priorityTier: RunPriorityTierENUM.DEFAULT,
-          maxRetries: 0,
-          timeoutSeconds: null,
-          flowSnapshot,
-        };
+      // 6. Kick off the run within the same transaction.
+      const kickoffInput: KickoffTransactionInput = {
+        organizationId: orgId,
+        flowId: flow.flowId,
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
+        actorUserId: caller.userId,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        maxRetries: 0,
+        timeoutSeconds: null,
+        flowSnapshot,
+      };
 
-        const { run, queueDescriptor } = await this.runsEnqueue.kickoffWithinTransaction(
-          em,
-          kickoffInput,
-        );
+      const { run, queueDescriptor } = await this.runsEnqueue.kickoffWithinTransaction(em, kickoffInput);
 
-        return {
-          runId: run.flowRunId,
-          ephemeralFlowId: flow.flowId,
-          queueDescriptor,
-        };
-      });
+      return {
+        runId: run.flowRunId,
+        ephemeralFlowId: flow.flowId,
+        queueDescriptor,
+      };
+    });
 
     // 7. Post-commit: enqueue the BullMQ job (must be after the transaction commits).
     await this.runsEnqueue.enqueueRun(queueDescriptor);

@@ -1,13 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { DataSource, Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import {
-  Flow,
-  FlowRun,
-  FlowVersion,
-  RunPriorityTierENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { Flow, FlowRun, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { TemplateTestRunService } from './templateTestRun.service';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -31,44 +25,13 @@ function makeFakeRun(flowId: string): Partial<FlowRun> {
     flowRunId: FAKE_RUN_ID,
     flowId,
     organizationId: ORG_ID,
-  } as FlowRun;
+  };
 }
 
 const FAKE_QUEUE_DESCRIPTOR = {
   flowRunId: FAKE_RUN_ID,
   tier: RunPriorityTierENUM.DEFAULT,
 };
-
-// ─── Fake EntityManager ────────────────────────────────────────────────────────
-
-function makeFakeEm(opts: {
-  savedFlow?: Partial<Flow>;
-  savedVersion?: Partial<FlowVersion>;
-  savedRun?: Partial<FlowRun>;
-  kickoffResult?: { run: Partial<FlowRun>; queueDescriptor: typeof FAKE_QUEUE_DESCRIPTOR };
-  throwOnKickoff?: Error;
-  throwOnFlowSave?: Error;
-}) {
-  const savedEntities: unknown[] = [];
-  let callCount = 0;
-
-  return {
-    create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => ({ ...(data as object) })),
-    save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
-      callCount++;
-      if (opts.throwOnFlowSave && callCount === 1) {
-        throw opts.throwOnFlowSave;
-      }
-      const saved = { ...(entity as object) };
-      savedEntities.push(saved);
-      return saved;
-    }),
-    query: jest.fn().mockResolvedValue([{ next: 1 }]),
-    findOne: jest.fn().mockResolvedValue(null),
-    delete: jest.fn().mockResolvedValue({ affected: 1, raw: {} }),
-    _savedEntities: savedEntities,
-  };
-}
 
 // ─── Suite ────────────────────────────────────────────────────────────────────
 
@@ -94,7 +57,7 @@ describe('TemplateTestRunService', () => {
 
     flowRead = {
       findOne: jest.fn().mockResolvedValue(null),
-    } as unknown as jest.Mocked<Repository<Flow>>;
+    };
 
     // Default transaction mock: runs callback with a fake EntityManager whose
     // save returns the entity with injected IDs.
@@ -131,12 +94,7 @@ describe('TemplateTestRunService', () => {
 
   describe('kickoff()', () => {
     it('returns runId and ephemeralFlowId', async () => {
-      const result = await service.kickoff(
-        ORG_ID,
-        TEMPLATE_ID,
-        { nodes: [], edges: [] },
-        platformAdminCaller,
-      );
+      const result = await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller);
 
       expect(result).toMatchObject({
         runId: FAKE_RUN_ID,
@@ -166,18 +124,11 @@ describe('TemplateTestRunService', () => {
     it('calls enqueueRun post-commit with the descriptor', async () => {
       await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller);
 
-      expect(runsEnqueueService.enqueueRun).toHaveBeenCalledWith(
-        expect.objectContaining({ flowRunId: FAKE_RUN_ID }),
-      );
+      expect(runsEnqueueService.enqueueRun).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: FAKE_RUN_ID }));
     });
 
     it('emits TEMPLATE_TEST_RUN_STARTED with correct payload', async () => {
-      const result = await service.kickoff(
-        ORG_ID,
-        TEMPLATE_ID,
-        { nodes: [], edges: [] },
-        platformAdminCaller,
-      );
+      const result = await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller);
 
       expect(events.sendMessage).toHaveBeenCalledWith(
         TEMPLATE_TEST_RUN_STARTED,
@@ -192,9 +143,7 @@ describe('TemplateTestRunService', () => {
     });
 
     it('rolls back and does NOT enqueue when kickoffWithinTransaction rejects', async () => {
-      runsEnqueueService.kickoffWithinTransaction.mockRejectedValueOnce(
-        new Error('queue unavailable'),
-      );
+      runsEnqueueService.kickoffWithinTransaction.mockRejectedValueOnce(new Error('queue unavailable'));
 
       // Override transaction mock to actually throw when kickoff fails
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
@@ -211,17 +160,13 @@ describe('TemplateTestRunService', () => {
         return cb(fakeEm);
       });
 
-      await expect(
-        service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller),
-      ).rejects.toThrow('queue unavailable');
+      await expect(service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller)).rejects.toThrow('queue unavailable');
 
       expect(runsEnqueueService.enqueueRun).not.toHaveBeenCalled();
     });
 
     it('does NOT emit event when kickoffWithinTransaction rejects', async () => {
-      runsEnqueueService.kickoffWithinTransaction.mockRejectedValueOnce(
-        new Error('queue unavailable'),
-      );
+      runsEnqueueService.kickoffWithinTransaction.mockRejectedValueOnce(new Error('queue unavailable'));
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => ({ ...(data as object) })),
@@ -235,9 +180,7 @@ describe('TemplateTestRunService', () => {
         return cb(fakeEm);
       });
 
-      await expect(
-        service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller),
-      ).rejects.toThrow();
+      await expect(service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller)).rejects.toThrow();
 
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -252,7 +195,7 @@ describe('TemplateTestRunService', () => {
         organizationId: ORG_ID,
         isEphemeralTestRun: true,
       };
-      flowRead.findOne.mockResolvedValueOnce(ephemeralFlow as Flow);
+      flowRead.findOne.mockResolvedValueOnce(ephemeralFlow);
 
       let deletedFlowId: string | undefined;
       let deletedFromFlowRun = false;
@@ -264,7 +207,7 @@ describe('TemplateTestRunService', () => {
           findOne: jest.fn().mockResolvedValue({ ...ephemeralFlow }),
           delete: jest.fn().mockImplementation(async (_cls: unknown, criteria: unknown) => {
             const entity = _cls as { name?: string } | { name: string };
-            const name = (entity as unknown as { name: string }).name ?? String(entity);
+            const name = (entity as unknown as { name: string }).name;
             if (name === 'FlowRun') deletedFromFlowRun = true;
             if (name === 'FlowVersion') deletedFromFlowVersion = true;
             if (name === 'Flow') {
@@ -291,7 +234,7 @@ describe('TemplateTestRunService', () => {
         organizationId: ORG_ID,
         isEphemeralTestRun: false,
       };
-      flowRead.findOne.mockResolvedValueOnce(realFlow as Flow);
+      flowRead.findOne.mockResolvedValueOnce(realFlow);
 
       await service.onRunTerminal({ flowId: FAKE_FLOW_ID });
 
