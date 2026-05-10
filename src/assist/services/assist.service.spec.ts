@@ -873,6 +873,21 @@ describe('AssistService — config resolver gates', () => {
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
     expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
   });
+
+  it('does not log apiKey length — only logs apiKeyPresent boolean (L6 security fix)', async () => {
+    // SECURITY (audit L6): verify the log line never emits key-length metadata.
+    service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test-key', baseUrl: null }));
+    const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
+    jest.spyOn(service, 'buildClient').mockReturnValue({ messages: { stream: streamSpy } });
+    const logSpy = jest.spyOn((service as unknown as { logger: { log: jest.Mock } }).logger, 'log');
+    const sink = { emit: jest.fn(), close: jest.fn() } as never;
+    await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
+    const logged = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(logged).not.toMatch(/apiKeyLen/);
+    expect(logged).not.toMatch(/apiKey.*length/i);
+    expect(logged).toMatch(/apiKeyPresent=true/);
+    logSpy.mockRestore();
+  });
 });
 
 describe('AssistService.buildClient', () => {

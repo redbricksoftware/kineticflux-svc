@@ -247,7 +247,7 @@ export class AssistService {
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId);
-    this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyLen=${resolved.apiKey.length}`);
+    this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)}`);
     const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
