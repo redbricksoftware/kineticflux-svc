@@ -1,10 +1,6 @@
 import { Repository } from 'typeorm';
 import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
@@ -36,7 +32,7 @@ function makeRepoMock<T>(): jest.Mocked<Repository<T>> {
     update: jest.fn(),
     delete: jest.fn(),
     createQueryBuilder: jest.fn(),
-  } as unknown as jest.Mocked<Repository<T>>;
+  };
 }
 
 function makeQueryBuilderMock(results: SecretRef[]) {
@@ -81,13 +77,7 @@ describe('MigrationSweeperService', () => {
     vaultClient = makeVaultClientMock();
     kDerivedCache = makeKDerivedCacheMock();
 
-    sweeper = new MigrationSweeperService(
-      secretRefRead as unknown as Repository<SecretRef>,
-      secretRefWrite as unknown as Repository<SecretRef>,
-      secretAccessLogWrite as unknown as Repository<SecretAccessLog>,
-      kDerivedCache as unknown as KDerivedCacheService,
-      vaultClient as unknown as VaultClient,
-    );
+    sweeper = new MigrationSweeperService(secretRefRead, secretRefWrite, secretAccessLogWrite, kDerivedCache, vaultClient);
   });
 
   // -------------------------------------------------------------------------
@@ -101,14 +91,8 @@ describe('MigrationSweeperService', () => {
     await sweeper.sweep();
 
     expect(secretRefRead.createQueryBuilder).toHaveBeenCalledWith('ref');
-    expect(qb.where).toHaveBeenCalledWith(
-      'ref.migrationState = :state',
-      { state: SecretRefMigrationStateENUM.MIGRATING },
-    );
-    expect(qb.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('ref."updatedAt" < :cutoff'),
-      expect.objectContaining({ cutoff: expect.any(Date) }),
-    );
+    expect(qb.where).toHaveBeenCalledWith('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.MIGRATING });
+    expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ref."updatedAt" < :cutoff'), expect.objectContaining({ cutoff: expect.any(Date) }));
 
     // Verify the cutoff is approximately 2 minutes in the past
     const callArgs = qb.andWhere.mock.calls[0][1] as { cutoff: Date };
@@ -302,9 +286,7 @@ describe('MigrationSweeperService', () => {
     kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
 
     // First ref throws; second succeeds
-    vaultClient.kvReadVersion
-      .mockRejectedValueOnce(new Error('network error'))
-      .mockResolvedValueOnce({ value: 'ciphertext', version: 2 });
+    vaultClient.kvReadVersion.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce({ value: 'ciphertext', version: 2 });
 
     vaultClient.kvRollback.mockResolvedValue(undefined);
     secretRefWrite.update.mockResolvedValue({ affected: 1 } as any);
@@ -314,10 +296,7 @@ describe('MigrationSweeperService', () => {
 
     // Second ref still processed despite first failing
     expect(secretRefWrite.update).toHaveBeenCalledTimes(1);
-    expect(secretRefWrite.update).toHaveBeenCalledWith(
-      { secretRefId: 'sr-2' },
-      expect.objectContaining({ migrationState: SecretRefMigrationStateENUM.PHASE1 }),
-    );
+    expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: 'sr-2' }, expect.objectContaining({ migrationState: SecretRefMigrationStateENUM.PHASE1 }));
 
     // Two audit log entries — one failed, one succeeded
     expect(secretAccessLogWrite.save).toHaveBeenCalledTimes(2);

@@ -14,11 +14,7 @@ const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault]),
-    TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault], 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault]), TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault], 'read')],
   controllers: [SecretRefController],
   providers: [
     {

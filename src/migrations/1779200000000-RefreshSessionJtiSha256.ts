@@ -26,15 +26,9 @@ export class RefreshSessionJtiSha2561779200000000 implements MigrationInterface 
     // columns. Forces every active session to log in again.
     await queryRunner.query(`TRUNCATE TABLE "refresh_token_sessions"`);
 
-    await queryRunner.query(
-      `ALTER TABLE "refresh_token_sessions" DROP COLUMN IF EXISTS "refreshTokenHash"`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "refresh_token_sessions" ADD COLUMN "jtiSha256" varchar(64) NOT NULL`,
-    );
-    await queryRunner.query(
-      `CREATE UNIQUE INDEX "IDX_refresh_token_sessions_jtiSha256" ON "refresh_token_sessions" ("jtiSha256")`,
-    );
+    await queryRunner.query(`ALTER TABLE "refresh_token_sessions" DROP COLUMN IF EXISTS "refreshTokenHash"`);
+    await queryRunner.query(`ALTER TABLE "refresh_token_sessions" ADD COLUMN "jtiSha256" varchar(64) NOT NULL`);
+    await queryRunner.query(`CREATE UNIQUE INDEX "IDX_refresh_token_sessions_jtiSha256" ON "refresh_token_sessions" ("jtiSha256")`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
@@ -42,14 +36,8 @@ export class RefreshSessionJtiSha2561779200000000 implements MigrationInterface 
     // from sha256(jti), and no path back to the original JTI either.
     await queryRunner.query(`TRUNCATE TABLE "refresh_token_sessions"`);
 
-    await queryRunner.query(
-      `DROP INDEX IF EXISTS "IDX_refresh_token_sessions_jtiSha256"`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "refresh_token_sessions" DROP COLUMN IF EXISTS "jtiSha256"`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "refresh_token_sessions" ADD COLUMN "refreshTokenHash" varchar NOT NULL`,
-    );
+    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_refresh_token_sessions_jtiSha256"`);
+    await queryRunner.query(`ALTER TABLE "refresh_token_sessions" DROP COLUMN IF EXISTS "jtiSha256"`);
+    await queryRunner.query(`ALTER TABLE "refresh_token_sessions" ADD COLUMN "refreshTokenHash" varchar NOT NULL`);
   }
 }

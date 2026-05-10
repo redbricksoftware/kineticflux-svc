@@ -80,7 +80,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
       inputPerMtok: 3,
       outputPerMtok: 15,
       cacheCreationPerMtok: 3.75,
-      cacheReadPerMtok: 0.30,
+      cacheReadPerMtok: 0.3,
     });
   });
 

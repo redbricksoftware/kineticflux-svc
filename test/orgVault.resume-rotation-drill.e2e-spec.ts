@@ -22,19 +22,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import * as crypto from 'crypto';
-import {
-  FlowRun,
-  OrganizationVault,
-  OrgVaultRecoveryShare,
-  PermissionENUM,
-  RoleENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  SecretAccessLog,
-  SecretKindENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module';
 import { VaultClient } from '../src/secretRefs/services/vault.client';
@@ -63,7 +51,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
 
   let capturedOldToken: string;
   let capturedNewToken: string;
-  let secretRefIds: string[] = [];
+  const secretRefIds: string[] = [];
   let flowRunId: string;
   // Saved original transitDecrypt impl for restoration after fault injection.
   let originalTransitDecrypt: ((...args: unknown[]) => unknown) | undefined;
@@ -142,12 +130,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
     kDerivedCache = module.get(KDerivedCacheService);
 
     fixture = await seedOrgAndFlow(ds);
-    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [
-      PermissionENUM.MANAGE_ORG_VAULT,
-      PermissionENUM.VIEW_ORG_VAULT_STATUS,
-      PermissionENUM.SECRET_MANAGE,
-      PermissionENUM.FLOW_READ,
-    ], RoleENUM.ADMIN);
+    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
 
     const flowGraph = (fixture.flow as any).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const savedRun = await ds.getRepository(FlowRun).save(
@@ -185,10 +168,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   // Step 1 — Initialize + create 4 SecretRefs
   // ---------------------------------------------------------------------------
   it('step 1: initialize vault', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({});
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/initialize`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
 
     expect(res.status).toBe(201);
     capturedOldToken = res.body.generatedToken as string;
@@ -235,10 +215,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
     const newToken = 'e2e-resume-new-token-with-sufficient-entropy-for-vault-spec';
     capturedNewToken = newToken;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/vault/rotate`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ currentToken: capturedOldToken, newToken });
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/rotate`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken, newToken });
 
     // Rotation throws due to fault injection → 5xx
     expect(res.status).toBeGreaterThanOrEqual(500);
@@ -278,10 +255,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
     // Restore transitDecrypt to the normal per-instance implementation
     vaultClientMock['transitDecrypt'].mockImplementation(originalTransitDecrypt!);
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/vault/resume-rotation`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ currentToken: capturedOldToken, newToken: capturedNewToken });
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/resume-rotation`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken, newToken: capturedNewToken });
 
     expect(res.status).toBe(200);
     expect(res.body.kekVersion).toBe(2);
@@ -308,10 +282,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   });
 
   it('step 5c: resolve-secrets post-resume-rotation → plaintext returned', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/internal/runs/${flowRunId}/resolve-secrets`)
-      .set('Authorization', `Bearer ${internalToken}`)
-      .send({ secretRefIds });
+    const res = await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds });
 
     expect([200, 201]).toContain(res.status);
     for (const id of secretRefIds) {

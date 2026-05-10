@@ -12,16 +12,18 @@ const baseArgs: WebhookIngressArgs = {
   userAgent: 'test-agent',
 };
 
-function makeSvc(overrides: Partial<{
-  triggersRead: unknown;
-  triggers: unknown;
-  secretRefsRead: unknown;
-  vault: unknown;
-  enqueue: unknown;
-  signatures: unknown;
-  delivery: unknown;
-  events: unknown;
-}> = {}) {
+function makeSvc(
+  overrides: Partial<{
+    triggersRead: unknown;
+    triggers: unknown;
+    secretRefsRead: unknown;
+    vault: unknown;
+    enqueue: unknown;
+    signatures: unknown;
+    delivery: unknown;
+    events: unknown;
+  }> = {},
+) {
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn() };
   const triggers = overrides.triggers ?? { update: jest.fn() };
   const secretRefsRead = overrides.secretRefsRead ?? { findOne: jest.fn() };
@@ -32,16 +34,7 @@ function makeSvc(overrides: Partial<{
   const events = overrides.events ?? { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
   return {
-    svc: new WebhookIngressService(
-      triggersRead as any,
-      triggers as any,
-      secretRefsRead as any,
-      vault as any,
-      enqueue as any,
-      signatures as any,
-      delivery as any,
-      events as any,
-    ),
+    svc: new WebhookIngressService(triggersRead as any, triggers as any, secretRefsRead as any, vault as any, enqueue as any, signatures as any, delivery as any, events as any),
     triggersRead: triggersRead as { findOne: jest.Mock },
     delivery: delivery as { record: jest.Mock },
   };
@@ -65,17 +58,13 @@ describe('WebhookIngressService — webhook ingress error response uniformity (I
     const { svc, triggersRead, delivery } = makeSvc();
     triggersRead.findOne.mockResolvedValueOnce(null);
     await svc.ingress(baseArgs).catch(() => {});
-    expect(delivery.record).toHaveBeenCalledWith(
-      expect.objectContaining({ result: WebhookDeliveryResultENUM.NOT_FOUND }),
-    );
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.NOT_FOUND }));
   });
 
   it('still records NOT_FOUND with delivery-log status 404 for operator clarity', async () => {
     const { svc, triggersRead, delivery } = makeSvc();
     triggersRead.findOne.mockResolvedValueOnce(null);
     await svc.ingress(baseArgs).catch(() => {});
-    expect(delivery.record).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 404 }),
-    );
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ status: 404 }));
   });
 });

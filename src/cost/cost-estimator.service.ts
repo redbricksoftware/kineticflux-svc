@@ -156,9 +156,7 @@ export class CostEstimatorService {
           // Tokenize once for both the cost handler and the budget-check surface.
           // Spec §5.5.a: cost-estimator.service computes tokens; the handler
           // consumes baseTokens directly (no internal /4).
-          const baseTokens = resolvedModelId
-            ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId)
-            : 0;
+          const baseTokens = resolvedModelId ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId) : 0;
 
           cost = estimateAgentCost({
             contract,

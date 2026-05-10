@@ -60,7 +60,6 @@ async function bootstrap() {
   // TRUST_PROXY env (e.g. `2` for nested LBs, `false` to disable).
   const trustProxyRaw = process.env.TRUST_PROXY;
   if (process.env.NODE_ENV === 'production' && trustProxyRaw === undefined) {
-    // eslint-disable-next-line no-console
     console.warn('[svc] WARNING: NODE_ENV=production but TRUST_PROXY is unset. Defaulting to 1 — set TRUST_PROXY explicitly to silence this warning.');
   }
   const trustProxy = trustProxyRaw === undefined ? 1 : trustProxyRaw === 'false' ? false : Number.isNaN(Number(trustProxyRaw)) ? trustProxyRaw : Number(trustProxyRaw);

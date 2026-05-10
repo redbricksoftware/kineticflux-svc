@@ -17,8 +17,7 @@ export const MAX_USERNAME_TRACKER_LEN = 256;
 @Injectable()
 export class LoginUsernameThrottleGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    const raw = (req.body as { emailOrUserName?: unknown } | undefined)
-      ?.emailOrUserName;
+    const raw = (req.body as { emailOrUserName?: unknown } | undefined)?.emailOrUserName;
     if (typeof raw === 'string' && raw.trim().length > 0) {
       const normalized = raw.trim().toLowerCase().slice(0, MAX_USERNAME_TRACKER_LEN);
       return `user:${normalized}`;

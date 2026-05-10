@@ -15,8 +15,7 @@ export class RecoverOrgVaultDTO {
   shares: string[];
 
   @ApiPropertyOptional({
-    description:
-      'New org token to set after successful recovery. If omitted, a cryptographically random token is generated and returned once.',
+    description: 'New org token to set after successful recovery. If omitted, a cryptographically random token is generated and returned once.',
     minLength: 32,
     maxLength: 512,
   })

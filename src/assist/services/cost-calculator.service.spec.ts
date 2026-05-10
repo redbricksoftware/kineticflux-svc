@@ -12,12 +12,12 @@ function makeCache(table: Record<string, ModelPricing>): PricingCacheService {
 
 const FULL_PRICING: Record<string, ModelPricing> = {
   // Anthropic: full cache pricing.
-  'claude-opus-4-7':   { inputPerMtok: 15.0, outputPerMtok: 75.0, cacheCreationPerMtok: 18.75, cacheReadPerMtok: 1.50 },
-  'claude-sonnet-4-6': { inputPerMtok: 3.0,  outputPerMtok: 15.0, cacheCreationPerMtok: 3.75,  cacheReadPerMtok: 0.30 },
+  'claude-opus-4-7': { inputPerMtok: 15.0, outputPerMtok: 75.0, cacheCreationPerMtok: 18.75, cacheReadPerMtok: 1.5 },
+  'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0, cacheCreationPerMtok: 3.75, cacheReadPerMtok: 0.3 },
   // OpenAI: cache-read only, no cache-creation.
-  'gpt-5':             { inputPerMtok: 1.25, outputPerMtok: 10.0, cacheReadPerMtok: 0.125 },
+  'gpt-5': { inputPerMtok: 1.25, outputPerMtok: 10.0, cacheReadPerMtok: 0.125 },
   // Legacy: no cache fields at all.
-  'legacy-model':      { inputPerMtok: 2.0,  outputPerMtok: 8.0 },
+  'legacy-model': { inputPerMtok: 2.0, outputPerMtok: 8.0 },
 };
 
 describe('CostCalculatorService', () => {
@@ -29,8 +29,11 @@ describe('CostCalculatorService', () => {
   describe('regression — pre-cache-pricing behavior', () => {
     it('zero cache tokens billed identically to old math', () => {
       const r = svc.calculate({
-        modelId: 'claude-opus-4-7', inputTokens: 1000, outputTokens: 500,
-        cacheCreationTokens: 0, cacheReadTokens: 0,
+        modelId: 'claude-opus-4-7',
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
       });
       // 1000 × $15/Mtok + 500 × $75/Mtok = $0.015 + $0.0375 = $0.0525
       expect(r.costUsd).toBe('0.052500');
@@ -38,8 +41,11 @@ describe('CostCalculatorService', () => {
 
     it('legacy model with no cache fields bills identically when cache tokens are 0', () => {
       const r = svc.calculate({
-        modelId: 'legacy-model', inputTokens: 1000, outputTokens: 500,
-        cacheCreationTokens: 0, cacheReadTokens: 0,
+        modelId: 'legacy-model',
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
       });
       // 1000 × $2/Mtok + 500 × $8/Mtok = $0.002 + $0.004 = $0.006
       expect(r.costUsd).toBe('0.006000');
@@ -50,10 +56,10 @@ describe('CostCalculatorService', () => {
     it('charges separate rates for input, cacheCreation, cacheRead, and output', () => {
       const r = svc.calculate({
         modelId: 'claude-sonnet-4-6',
-        inputTokens: 100,           // $3/Mtok    → $0.000300
-        cacheCreationTokens: 200,   // $3.75/Mtok → $0.000750
-        cacheReadTokens: 800,       // $0.30/Mtok → $0.000240
-        outputTokens: 50,           // $15/Mtok   → $0.000750
+        inputTokens: 100, // $3/Mtok    → $0.000300
+        cacheCreationTokens: 200, // $3.75/Mtok → $0.000750
+        cacheReadTokens: 800, // $0.30/Mtok → $0.000240
+        outputTokens: 50, // $15/Mtok   → $0.000750
       });
       // Total: 0.000300 + 0.000750 + 0.000240 + 0.000750 = 0.002040
       expect(r.costUsd).toBe('0.002040');
@@ -80,10 +86,10 @@ describe('CostCalculatorService', () => {
     it('cache-read uses discounted rate; cacheCreationTokens fall through to base-input rate via ?? fallback', () => {
       const r = svc.calculate({
         modelId: 'gpt-5',
-        inputTokens: 1000,         // $1.25/Mtok  → $0.001250
-        cacheCreationTokens: 500,  // no field → falls to $1.25/Mtok → $0.000625
-        cacheReadTokens: 2000,     // $0.125/Mtok → $0.000250
-        outputTokens: 100,         // $10/Mtok    → $0.001000
+        inputTokens: 1000, // $1.25/Mtok  → $0.001250
+        cacheCreationTokens: 500, // no field → falls to $1.25/Mtok → $0.000625
+        cacheReadTokens: 2000, // $0.125/Mtok → $0.000250
+        outputTokens: 100, // $10/Mtok    → $0.001000
       });
       // Total: 0.001250 + 0.000625 + 0.000250 + 0.001000 = 0.003125
       expect(r.costUsd).toBe('0.003125');
@@ -106,25 +112,38 @@ describe('CostCalculatorService', () => {
 
   describe('error paths', () => {
     it('throws on unknown model', () => {
-      expect(() => svc.calculate({
-        modelId: 'claude-mythical-99', inputTokens: 100, outputTokens: 100,
-        cacheCreationTokens: 0, cacheReadTokens: 0,
-      })).toThrow(/unknown model/i);
+      expect(() =>
+        svc.calculate({
+          modelId: 'claude-mythical-99',
+          inputTokens: 100,
+          outputTokens: 100,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+        }),
+      ).toThrow(/unknown model/i);
     });
 
     it('throws on cost >= 1_000_000 (numeric(12,6) overflow)', () => {
-      expect(() => svc.calculate({
-        modelId: 'claude-opus-4-7', inputTokens: 0, outputTokens: 40_000_000_000,
-        cacheCreationTokens: 0, cacheReadTokens: 0,
-      })).toThrow(/cost overflow for numeric\(12,6\)/);
+      expect(() =>
+        svc.calculate({
+          modelId: 'claude-opus-4-7',
+          inputTokens: 0,
+          outputTokens: 40_000_000_000,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+        }),
+      ).toThrow(/cost overflow for numeric\(12,6\)/);
     });
   });
 
   describe('helpers', () => {
     it('handles all-zero tokens', () => {
       const r = svc.calculate({
-        modelId: 'claude-opus-4-7', inputTokens: 0, outputTokens: 0,
-        cacheCreationTokens: 0, cacheReadTokens: 0,
+        modelId: 'claude-opus-4-7',
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
       });
       expect(r.costUsd).toBe('0.000000');
     });

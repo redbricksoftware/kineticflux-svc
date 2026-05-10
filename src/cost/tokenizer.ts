@@ -27,7 +27,7 @@ const encoderCache = new Map<Encoding, Tiktoken>();
 function getEncoder(encoding: Encoding): Tiktoken {
   let enc = encoderCache.get(encoding);
   if (!enc) {
-    enc = getEncoding(encoding as TiktokenEncoding);
+    enc = getEncoding(encoding);
     encoderCache.set(encoding, enc);
   }
   return enc;

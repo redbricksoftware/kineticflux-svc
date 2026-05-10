@@ -172,10 +172,7 @@ const PERMISSION_DEFS: Array<{
  *
  * See spec: 2026-05-08-vault-per-org-cryptographic-isolation-design.md §11.4
  */
-const PLATFORM_EXCLUDED_PERMISSIONS: ReadonlySet<PermissionENUM> = new Set([
-  PermissionENUM.MANAGE_ORG_VAULT,
-  PermissionENUM.VIEW_ORG_VAULT_STATUS,
-]);
+const PLATFORM_EXCLUDED_PERMISSIONS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS]);
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // DASHBOARD_VIEW is granted everywhere FLOW_READ is granted — the dashboard

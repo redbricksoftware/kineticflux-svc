@@ -39,14 +39,10 @@ export class KDerivedCacheService implements OnApplicationShutdown {
   setPrevious(orgId: string, entry: KDerivedEntry): void {
     const slot = this.cache.get(orgId);
     if (!slot) {
-      throw new Error(
-        `KDerivedCacheService.setPrevious: no current entry for org "${orgId}"; call setCurrent first`,
-      );
+      throw new Error(`KDerivedCacheService.setPrevious: no current entry for org "${orgId}"; call setCurrent first`);
     }
     if (entry.kekVersion === slot.current.kekVersion) {
-      throw new Error(
-        `KDerivedCacheService.setPrevious: previous kekVersion (${entry.kekVersion}) must differ from current kekVersion (${slot.current.kekVersion}) for org "${orgId}"`,
-      );
+      throw new Error(`KDerivedCacheService.setPrevious: previous kekVersion (${entry.kekVersion}) must differ from current kekVersion (${slot.current.kekVersion}) for org "${orgId}"`);
     }
     slot.previous = entry;
   }

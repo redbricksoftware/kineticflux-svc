@@ -13,21 +13,11 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ConflictException } from '@nestjs/common';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
-import {
-  FlowSecretBinding,
-  OrganizationVault,
-  OrgVaultStatusENUM,
-  SecretAccessLog,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/dist/secrets/secretRef.entity';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from './vault.client';
 import { SecretRefService } from './secretRef.service';
@@ -52,7 +42,7 @@ function makeRepoMock<T extends ObjectLiteral>(): RepoMock<T> {
     count: jest.fn().mockResolvedValue(0),
     save: jest.fn().mockImplementation(async (entity: any) => ({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref-id' })),
     remove: jest.fn().mockResolvedValue(undefined),
-  } as unknown as RepoMock<T>;
+  };
 }
 
 type VaultClientMock = {
@@ -476,9 +466,7 @@ describe('SecretRefService', () => {
 
       await h.service.list(ORG_ID);
 
-      expect(h.repos.secretRefRead.find).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG_ID }) }),
-      );
+      expect(h.repos.secretRefRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG_ID }) }));
       expect(h.repos.secretRefWrite.find).not.toHaveBeenCalled();
     });
   });

@@ -7,7 +7,7 @@ export interface CalculatedCost {
 
 export interface CalculateInput {
   modelId: string;
-  inputTokens: number;          // freshly-counted input tokens (excludes cache hits/creations)
+  inputTokens: number; // freshly-counted input tokens (excludes cache hits/creations)
   outputTokens: number;
   cacheCreationTokens: number;
   cacheReadTokens: number;
@@ -24,11 +24,11 @@ export class CostCalculatorService {
     // Per spec §3.4: cache fields fall through to base-input rate when null,
     // preserving pre-cache-pricing behavior for any model row without
     // published cache rates.
-    const inputCost         = (input.inputTokens         / 1_000_000) * p.inputPerMtok;
+    const inputCost = (input.inputTokens / 1_000_000) * p.inputPerMtok;
     const cacheCreationCost = (input.cacheCreationTokens / 1_000_000) * (p.cacheCreationPerMtok ?? p.inputPerMtok);
-    const cacheReadCost     = (input.cacheReadTokens     / 1_000_000) * (p.cacheReadPerMtok     ?? p.inputPerMtok);
-    const outputCost        = (input.outputTokens        / 1_000_000) * p.outputPerMtok;
-    const cost              = inputCost + cacheCreationCost + cacheReadCost + outputCost;
+    const cacheReadCost = (input.cacheReadTokens / 1_000_000) * (p.cacheReadPerMtok ?? p.inputPerMtok);
+    const outputCost = (input.outputTokens / 1_000_000) * p.outputPerMtok;
+    const cost = inputCost + cacheCreationCost + cacheReadCost + outputCost;
 
     if (cost >= 1_000_000) {
       throw new Error(`cost overflow for numeric(12,6): ${cost}`);

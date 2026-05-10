@@ -1,9 +1,6 @@
 import { KDerivedCacheService, KDerivedEntry } from './kDerivedCache.service';
 
-function makeEntry(
-  kekVersion: number,
-  populatedBy: KDerivedEntry['populatedBy'] = 'initialize',
-): KDerivedEntry {
+function makeEntry(kekVersion: number, populatedBy: KDerivedEntry['populatedBy'] = 'initialize'): KDerivedEntry {
   return {
     kDerived: Buffer.alloc(32, kekVersion), // fill with kekVersion byte to make each unique
     kekVersion,

@@ -7,7 +7,7 @@ export type { AgentHandlerInput, CostRangeStringified } from './types';
 // (js-tiktoken), the chars/4 inaccuracy that justified 1.25× is gone. Residual
 // variance covers tool-growth + Claude cl100k_base proxy approximation (~10%).
 // Reverting to 1.25 is a one-line change if estimates run too tight.
-const SAFETY_MULTIPLIER_HIGH = 1.10;
+const SAFETY_MULTIPLIER_HIGH = 1.1;
 
 export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringified {
   const pricing = input.modelId ? input.lookupPricing(input.modelId) : null;

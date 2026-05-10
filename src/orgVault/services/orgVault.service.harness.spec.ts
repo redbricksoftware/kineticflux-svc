@@ -13,14 +13,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
-import {
-  FlowRun,
-  OrganizationVault,
-  OrgVaultRecoveryShare,
-  OrgVaultStatusENUM,
-  SecretAccessLog,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
@@ -49,7 +42,7 @@ function makeRepoMock<T extends ObjectLiteral>(): RepoMock<T> {
     save: jest.fn(),
     update: jest.fn(),
     delete: jest.fn(),
-  } as unknown as RepoMock<T>;
+  };
 }
 
 /** Full VaultClient mock — covers every method OrgVaultService may call. */
@@ -282,9 +275,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     return ref;
   }
 
-  function seedFlowRun(
-    overrides: { flowRunId: string; organizationId: string } & Partial<FlowRun>,
-  ): FlowRun {
+  function seedFlowRun(overrides: { flowRunId: string; organizationId: string } & Partial<FlowRun>): FlowRun {
     const run: Partial<FlowRun> = {
       flowRunId: overrides.flowRunId,
       organizationId: overrides.organizationId,
@@ -296,14 +287,9 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
 
   function expectAuditLog(shape: Partial<SecretAccessLog>): void {
     const calls = (secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
-    const found = calls.some(([saved]) =>
-      Object.entries(shape).every(([k, v]) => (saved as Record<string, unknown>)[k] === v),
-    );
+    const found = calls.some(([saved]) => Object.entries(shape).every(([k, v]) => (saved as Record<string, unknown>)[k] === v));
     if (!found) {
-      throw new Error(
-        `Expected secretAccessLogWrite.save to be called with ${JSON.stringify(shape)}, ` +
-          `but actual calls were: ${JSON.stringify(calls.map(([s]) => s))}`,
-      );
+      throw new Error(`Expected secretAccessLogWrite.save to be called with ${JSON.stringify(shape)}, ` + `but actual calls were: ${JSON.stringify(calls.map(([s]) => s))}`);
     }
   }
 

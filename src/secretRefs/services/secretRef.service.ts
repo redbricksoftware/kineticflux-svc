@@ -1,19 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  CreateSecretRefDTO,
-  FlowSecretBinding,
-  OrganizationVault,
-  OrgVaultStatusENUM,
-  SecretAccessLog,
-  SecretRef,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-  uuidv7,
-} from '@kineticflux/shared-dto';
-import {
-  SecretAccessActionENUM,
-} from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
+import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { SecretAccessActionENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -102,7 +90,7 @@ export class SecretRefService {
     const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
     if (isPhase2) {
-      return this.createPhase2(organizationId, secretRefId, vaultPath, dto, actorUserId, orgVault!);
+      return this.createPhase2(organizationId, secretRefId, vaultPath, dto, actorUserId, orgVault);
     }
 
     // Phase 1 fallback: write plaintext to Vault KV.
@@ -114,21 +102,11 @@ export class SecretRefService {
    * Checks rotation advisory lock first; throws ConflictException when locked or
    * when K_derived is not cached.
    */
-  private async createPhase2(
-    organizationId: string,
-    secretRefId: string,
-    vaultPath: string,
-    dto: CreateSecretRefDTO,
-    actorUserId: string,
-    orgVault: OrganizationVault,
-  ): Promise<SecretRef> {
+  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, orgVault: OrganizationVault): Promise<SecretRef> {
     // Probe rotation lock — fail fast. We acquire and immediately release;
     // "acquired=false" means someone else holds it (rotation is in progress).
     const rotationLockKey = computeAdvisoryLockKey(organizationId, 'rotation');
-    const probe = await this.dataSource.query<Array<{ acquired: boolean }>>(
-      'SELECT pg_try_advisory_lock($1) AS acquired',
-      [rotationLockKey],
-    );
+    const probe = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [rotationLockKey]);
     if (!probe[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS — retry after rotation completes');
     }
@@ -138,9 +116,7 @@ export class SecretRefService {
     // Require K_derived in cache — admin must run /verify-token first.
     const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
     if (!kDerived) {
-      throw new ConflictException(
-        'VAULT_LOCKED — admin must run /verify-token before secrets can be written',
-      );
+      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
     }
 
     // Generate fresh DEK, encrypt value, inner-wrap DEK, transit-encrypt inner blob.
@@ -185,14 +161,7 @@ export class SecretRefService {
   /**
    * Phase 1 create: write plaintext to Vault KV. Existing behavior.
    */
-  private async createPhase1(
-    organizationId: string,
-    secretRefId: string,
-    vaultPath: string,
-    dto: CreateSecretRefDTO,
-    actorUserId: string,
-    ipAddress?: string,
-  ): Promise<SecretRef> {
+  private async createPhase1(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     await this.vault.write(vaultPath, dto.value, {
       organizationId,
       secretRefId,
@@ -240,13 +209,7 @@ export class SecretRefService {
    * the org is Phase 1 / uninitialized, the plaintext is overwritten via
    * `vault.write`. Name-only updates skip all Vault writes.
    */
-  async update(
-    organizationId: string,
-    secretRefId: string,
-    payload: UpdateSecretRefPayload,
-    actorUserId: string,
-    ipAddress?: string,
-  ): Promise<SecretRef> {
+  async update(organizationId: string, secretRefId: string, payload: UpdateSecretRefPayload, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
     if (!ref) throw new NotFoundException('SecretRef not found');
 
@@ -263,20 +226,15 @@ export class SecretRefService {
       if (isPhase2) {
         // Same lock-probe + K_derived lookup as create.
         const rotationLockKey = computeAdvisoryLockKey(organizationId, 'rotation');
-        const probe = await this.dataSource.query<Array<{ acquired: boolean }>>(
-          'SELECT pg_try_advisory_lock($1) AS acquired',
-          [rotationLockKey],
-        );
+        const probe = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [rotationLockKey]);
         if (!probe[0].acquired) {
           throw new ConflictException('ROTATION_IN_PROGRESS — retry after rotation completes');
         }
         await this.dataSource.query('SELECT pg_advisory_unlock($1)', [rotationLockKey]);
 
-        const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault!.kekVersion);
+        const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
         if (!kDerived) {
-          throw new ConflictException(
-            'VAULT_LOCKED — admin must run /verify-token before secrets can be written',
-          );
+          throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
         }
 
         const dek = crypto.randomBytes(32);
@@ -284,12 +242,12 @@ export class SecretRefService {
         const valueCtPacked = packAesGcm(valueCt);
         const innerBlob = aesGcmEncrypt(dek, kDerived);
         const innerBlobPacked = packAesGcm(innerBlob);
-        const wrappedDek = await this.vault.transitEncrypt(orgVault!.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+        const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
         await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
 
         ref.wrappedDek = wrappedDek;
-        ref.kekVersion = orgVault!.kekVersion;
+        ref.kekVersion = orgVault.kekVersion;
         ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
 
         // Audit DEK_WRAP for the value update.

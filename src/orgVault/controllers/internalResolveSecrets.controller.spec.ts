@@ -26,9 +26,7 @@ describe('InternalResolveSecretsController', () => {
 
     const mod: TestingModule = await Test.createTestingModule({
       controllers: [InternalResolveSecretsController],
-      providers: [
-        { provide: OrgVaultService, useValue: orgVaultService },
-      ],
+      providers: [{ provide: OrgVaultService, useValue: orgVaultService }],
     }).compile();
 
     controller = mod.get(InternalResolveSecretsController);
@@ -52,18 +50,10 @@ describe('InternalResolveSecretsController', () => {
     const secretMap = { 'ref-1': 'plaintext-1', 'ref-2': 'plaintext-2' };
     orgVaultService.resolveSecretsForRun.mockResolvedValue({ secrets: secretMap });
 
-    const result = await controller.resolveSecrets(
-      'run-id-abc',
-      { secretRefIds: ['ref-1', 'ref-2'] },
-      buildReq(),
-    );
+    const result = await controller.resolveSecrets('run-id-abc', { secretRefIds: ['ref-1', 'ref-2'] }, buildReq());
 
     expect(result).toEqual({ secrets: secretMap });
-    expect(orgVaultService.resolveSecretsForRun).toHaveBeenCalledWith(
-      'run-id-abc',
-      ['ref-1', 'ref-2'],
-      {},
-    );
+    expect(orgVaultService.resolveSecretsForRun).toHaveBeenCalledWith('run-id-abc', ['ref-1', 'ref-2'], {});
   });
 
   // -------------------------------------------------------------------------
@@ -72,11 +62,7 @@ describe('InternalResolveSecretsController', () => {
   it('passes empty secretRefIds to service', async () => {
     orgVaultService.resolveSecretsForRun.mockResolvedValue({ secrets: {} });
 
-    const result = await controller.resolveSecrets(
-      'run-id-empty',
-      { secretRefIds: [] },
-      buildReq(),
-    );
+    const result = await controller.resolveSecrets('run-id-empty', { secretRefIds: [] }, buildReq());
 
     expect(result).toEqual({ secrets: {} });
     expect(orgVaultService.resolveSecretsForRun).toHaveBeenCalledWith('run-id-empty', [], {});
@@ -86,26 +72,18 @@ describe('InternalResolveSecretsController', () => {
   // 3. Service throws ServiceUnavailableException → propagates 503
   // -------------------------------------------------------------------------
   it('propagates 503 ServiceUnavailableException from service', async () => {
-    orgVaultService.resolveSecretsForRun.mockRejectedValue(
-      new ServiceUnavailableException('VAULT_LOCKED'),
-    );
+    orgVaultService.resolveSecretsForRun.mockRejectedValue(new ServiceUnavailableException('VAULT_LOCKED'));
 
-    await expect(
-      controller.resolveSecrets('run-id-1', { secretRefIds: ['ref-1'] }, buildReq()),
-    ).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
+    await expect(controller.resolveSecrets('run-id-1', { secretRefIds: ['ref-1'] }, buildReq())).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
   });
 
   // -------------------------------------------------------------------------
   // 4. Service throws ForbiddenException → propagates 403
   // -------------------------------------------------------------------------
   it('propagates 403 ForbiddenException from service', async () => {
-    orgVaultService.resolveSecretsForRun.mockRejectedValue(
-      new ForbiddenException('RUNNER_ORG_MISMATCH'),
-    );
+    orgVaultService.resolveSecretsForRun.mockRejectedValue(new ForbiddenException('RUNNER_ORG_MISMATCH'));
 
-    await expect(
-      controller.resolveSecrets('run-id-1', { secretRefIds: [] }, buildReq()),
-    ).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
+    await expect(controller.resolveSecrets('run-id-1', { secretRefIds: [] }, buildReq())).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
   });
 
   // -------------------------------------------------------------------------
@@ -117,11 +95,7 @@ describe('InternalResolveSecretsController', () => {
     const runner = { boundOrganizationId: 'org-on-prem-123' };
     await controller.resolveSecrets('run-id-onprem', { secretRefIds: [] }, buildReq(runner));
 
-    expect(orgVaultService.resolveSecretsForRun).toHaveBeenCalledWith(
-      'run-id-onprem',
-      [],
-      { boundOrganizationId: 'org-on-prem-123' },
-    );
+    expect(orgVaultService.resolveSecretsForRun).toHaveBeenCalledWith('run-id-onprem', [], { boundOrganizationId: 'org-on-prem-123' });
   });
 
   // -------------------------------------------------------------------------

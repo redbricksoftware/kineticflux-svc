@@ -16,11 +16,7 @@ export function buildCanary(kDerived: Buffer, plaintext: string): string {
  * Returns false on any crypto error or mismatch — never throws.
  * The comparison uses `crypto.timingSafeEqual` to prevent timing oracle attacks.
  */
-export function verifyCanary(
-  ciphertextB64: string,
-  expectedPlaintext: string,
-  kDerived: Buffer,
-): boolean {
+export function verifyCanary(ciphertextB64: string, expectedPlaintext: string, kDerived: Buffer): boolean {
   let decrypted: Buffer;
   try {
     const ct = unpackAesGcm(ciphertextB64);

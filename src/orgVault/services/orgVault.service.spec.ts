@@ -146,9 +146,7 @@ describe('OrgVaultService', () => {
     // 5. Rejects weak user-supplied token
     // -----------------------------------------------------------------------
     it('throws BadRequestException for a short/weak orgToken and does not write to DB', async () => {
-      await expect(
-        h.service.initialize(ORG_ID, { orgToken: 'short' }, USER_ID),
-      ).rejects.toMatchObject({ status: 400 });
+      await expect(h.service.initialize(ORG_ID, { orgToken: 'short' }, USER_ID)).rejects.toMatchObject({ status: 400 });
 
       expect(h.repos.orgVaultWrite.save).not.toHaveBeenCalled();
     });
@@ -179,11 +177,7 @@ describe('OrgVaultService', () => {
     // 7. Recovery shares: returned in response but NOT stored in DB (no share material)
     // -----------------------------------------------------------------------
     it('returns 5 shares when recovery { threshold: 3, totalShares: 5 } supplied; only metadata stored in DB', async () => {
-      const result = await h.service.initialize(
-        ORG_ID,
-        { recovery: { threshold: 3, totalShares: 5 } },
-        USER_ID,
-      );
+      const result = await h.service.initialize(ORG_ID, { recovery: { threshold: 3, totalShares: 5 } }, USER_ID);
 
       expect(result.recoveryShares).toBeDefined();
       expect(result.recoveryShares!.length).toBe(5);
@@ -394,10 +388,12 @@ describe('OrgVaultService', () => {
     // 6. Token value never leaks into audit log (valid path)
     // -----------------------------------------------------------------------
     it('token never leaks: orgToken sentinel does not appear in any audit log save call (valid path)', async () => {
-      const sentinel = 'TEST-TOKEN-DO-NOT-LEAK-' + 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-        const r = Math.random() * 16 | 0;
-        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-      });
+      const sentinel =
+        'TEST-TOKEN-DO-NOT-LEAK-' +
+        'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+        });
       // Build a real canary for this sentinel token (it's long enough)
       // sentinel is ~55 chars — meets the 32-char minimum
       const { buildCanary } = require('../utils/canary.util');
@@ -418,10 +414,12 @@ describe('OrgVaultService', () => {
     // 6b. Token never leaks on the invalid path either
     // -----------------------------------------------------------------------
     it('token never leaks: orgToken sentinel does not appear in any audit log save call (invalid path)', async () => {
-      const sentinel = 'TEST-TOKEN-DO-NOT-LEAK-' + 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-        const r = Math.random() * 16 | 0;
-        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-      });
+      const sentinel =
+        'TEST-TOKEN-DO-NOT-LEAK-' +
+        'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+        });
       const { buildCanary } = require('../utils/canary.util');
       const { deriveKDerived } = require('../utils/hkdf.util');
       const kDerived: Buffer = deriveKDerived(VALID_USER_TOKEN, ORG_ID);
@@ -511,9 +509,7 @@ describe('OrgVaultService', () => {
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
 
       const WRONG_TOKEN = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1111';
-      await expect(
-        h.service.rotate(ORG_ID, { currentToken: WRONG_TOKEN, newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 422 });
+      await expect(h.service.rotate(ORG_ID, { currentToken: WRONG_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
 
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
       expect(h.vaultClient.transitEncrypt).not.toHaveBeenCalled();
@@ -551,9 +547,7 @@ describe('OrgVaultService', () => {
         return Promise.resolve([]);
       });
 
-      await expect(
-        h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
+      await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
 
       // No further work should be performed
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
@@ -693,10 +687,7 @@ describe('OrgVaultService', () => {
 
       await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
 
-      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(
-        `org-kek-${ORG_ID}`,
-        expect.objectContaining({ minDecryptionVersion: 2 }),
-      );
+      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`, expect.objectContaining({ minDecryptionVersion: 2 }));
     });
 
     // -----------------------------------------------------------------------
@@ -720,11 +711,7 @@ describe('OrgVaultService', () => {
 
       const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
       // Final finalize update should promote the canary and clear pending fields
-      const finalUpdate = updateCalls.find(
-        ([, data]) =>
-          data.kekVersion === 2 &&
-          typeof data.pendingKekVersion === 'function',
-      );
+      const finalUpdate = updateCalls.find(([, data]) => data.kekVersion === 2 && typeof data.pendingKekVersion === 'function');
       expect(finalUpdate).toBeDefined();
       expect(finalUpdate![1].canaryCiphertext).toBe(capturedPendingCiphertext);
       expect(finalUpdate![1].pendingCanaryCiphertext).toEqual(expect.any(Function));
@@ -784,9 +771,7 @@ describe('OrgVaultService', () => {
     it('throws when vault is LOCKED (not ACTIVE)', async () => {
       h.seedLockedOrg(ORG_ID);
 
-      await expect(
-        h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toBeDefined();
+      await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toBeDefined();
 
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
     });
@@ -842,9 +827,7 @@ describe('OrgVaultService', () => {
     it('no rotation in flight: pendingKekVersion null → ConflictException with NO_ROTATION_IN_PROGRESS; lock NOT acquired', async () => {
       h.seedActiveOrg(ORG_ID, { pendingKekVersion: undefined });
 
-      await expect(
-        h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('NO_ROTATION_IN_PROGRESS') });
+      await expect(h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('NO_ROTATION_IN_PROGRESS') });
 
       const queryCalls = (h.dataSource.query as jest.Mock).mock.calls as Array<[string]>;
       const lockCall = queryCalls.find(([sql]) => sql.includes('pg_try_advisory_lock'));
@@ -880,9 +863,7 @@ describe('OrgVaultService', () => {
         return Promise.resolve([]);
       });
 
-      await expect(
-        h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
+      await expect(h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
     });
 
     // -----------------------------------------------------------------------
@@ -894,9 +875,7 @@ describe('OrgVaultService', () => {
 
       const WRONG_TOKEN = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1111';
 
-      await expect(
-        h.service.resumeRotation(ORG_ID, { currentToken: WRONG_TOKEN, newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 422 });
+      await expect(h.service.resumeRotation(ORG_ID, { currentToken: WRONG_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
 
       // Lock must have been released in finally
       const queryCalls = (h.dataSource.query as jest.Mock).mock.calls as Array<[string]>;
@@ -913,9 +892,7 @@ describe('OrgVaultService', () => {
 
       const WRONG_NEW_TOKEN = 'pP8oO7nN6mM5lL4kK3jJ2iI1hH0gG9fF8eE7dD6cC5bB';
 
-      await expect(
-        h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: WRONG_NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 422, message: expect.stringContaining('NEWTOKEN_MISMATCH') });
+      await expect(h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: WRONG_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422, message: expect.stringContaining('NEWTOKEN_MISMATCH') });
     });
 
     // -----------------------------------------------------------------------
@@ -1005,18 +982,11 @@ describe('OrgVaultService', () => {
       await h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
 
       // transitConfigKey called with minDecryptionVersion=2
-      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(
-        `org-kek-${ORG_ID}`,
-        expect.objectContaining({ minDecryptionVersion: 2 }),
-      );
+      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`, expect.objectContaining({ minDecryptionVersion: 2 }));
 
       // OrganizationVault finalize update
       const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
-      const finalUpdate = updateCalls.find(
-        ([, data]) =>
-          data.kekVersion === 2 &&
-          typeof data.pendingKekVersion === 'function',
-      );
+      const finalUpdate = updateCalls.find(([, data]) => data.kekVersion === 2 && typeof data.pendingKekVersion === 'function');
       expect(finalUpdate).toBeDefined();
       expect(finalUpdate![1].canaryCiphertext).toBe(pendingCanaryCiphertext);
       expect(finalUpdate![1].pendingCanaryCiphertext).toEqual(expect.any(Function));
@@ -1056,10 +1026,7 @@ describe('OrgVaultService', () => {
       expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
 
       // Finalization still ran
-      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(
-        `org-kek-${ORG_ID}`,
-        expect.objectContaining({ minDecryptionVersion: 2 }),
-      );
+      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`, expect.objectContaining({ minDecryptionVersion: 2 }));
 
       // KEK_ROTATE audit log still emitted
       h.expectAuditLog({
@@ -1280,11 +1247,7 @@ describe('OrgVaultService', () => {
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
 
       // Split K_derived into 5 shares with threshold 3.
-      const rawShares: Uint8Array[] = await shamirSplit(
-        new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength),
-        5,
-        3,
-      );
+      const rawShares: Uint8Array[] = await shamirSplit(new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength), 5, 3);
       const shareStrings: string[] = rawShares.map((s: Uint8Array) => Buffer.from(s).toString('base64'));
 
       return { kDerived, canaryExpected, canaryCiphertext, shareStrings };
@@ -1309,11 +1272,7 @@ describe('OrgVaultService', () => {
         transitKeyName: `org-kek-${ORG_ID}`,
       });
 
-      const result = await h.service.recover(
-        ORG_ID,
-        { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN },
-        USER_ID,
-      );
+      const result = await h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN }, USER_ID);
 
       // Rotation pipeline executed
       expect(h.vaultClient.transitRotateKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`);
@@ -1377,9 +1336,7 @@ describe('OrgVaultService', () => {
       const { shareStrings: wrongOrgShares } = await buildRealVaultWithShares('org-other-111');
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
 
-      await expect(
-        h.service.recover(ORG_ID, { shares: wrongOrgShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 422 });
+      await expect(h.service.recover(ORG_ID, { shares: wrongOrgShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
 
       // No rotation should have started
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
@@ -1396,9 +1353,7 @@ describe('OrgVaultService', () => {
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
 
       // Supply only 1 share when threshold is 3; combine will throw or produce garbage
-      await expect(
-        h.service.recover(ORG_ID, { shares: [shareStrings[0]], newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 422 });
+      await expect(h.service.recover(ORG_ID, { shares: [shareStrings[0]], newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
 
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
     });
@@ -1409,9 +1364,7 @@ describe('OrgVaultService', () => {
     it('no vault row: throws NotFoundException (404)', async () => {
       h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
 
-      await expect(
-        h.service.recover(ORG_ID, { shares: ['dGVzdA==', 'dGVzdA==', 'dGVzdA=='], newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 404 });
+      await expect(h.service.recover(ORG_ID, { shares: ['dGVzdA==', 'dGVzdA==', 'dGVzdA=='], newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 404 });
     });
 
     // -----------------------------------------------------------------------
@@ -1427,9 +1380,7 @@ describe('OrgVaultService', () => {
         return Promise.resolve([]);
       });
 
-      await expect(
-        h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
+      await expect(h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
     });
 
     // -----------------------------------------------------------------------
@@ -1446,9 +1397,7 @@ describe('OrgVaultService', () => {
 
       h.seedActiveOrg(ORG_B, { canaryCiphertext, canaryExpected, kekVersion: 1 });
 
-      await expect(
-        h.service.recover(ORG_B, { shares: orgAShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toMatchObject({ status: 422 });
+      await expect(h.service.recover(ORG_B, { shares: orgAShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
 
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
     });
@@ -1461,9 +1410,7 @@ describe('OrgVaultService', () => {
       const { shareStrings: wrongShares } = await buildRealVaultWithShares('org-wrong-999');
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
 
-      await expect(
-        h.service.recover(ORG_ID, { shares: wrongShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
-      ).rejects.toBeDefined();
+      await expect(h.service.recover(ORG_ID, { shares: wrongShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID)).rejects.toBeDefined();
 
       const queryCalls = (h.dataSource.query as jest.Mock).mock.calls as Array<[string, any[]]>;
       const lockCall = queryCalls.find(([sql]) => sql.includes('pg_try_advisory_lock'));
@@ -1648,8 +1595,8 @@ describe('OrgVaultService', () => {
 
       // kvWriteVersion: succeeds for ref1's path, throws for ref2's path
       h.vaultClient.kvWriteVersion
-        .mockResolvedValueOnce({ version: 2 })    // ref1 succeeds
-        .mockRejectedValueOnce(new Error('vault write failed'));  // ref2 fails
+        .mockResolvedValueOnce({ version: 2 }) // ref1 succeeds
+        .mockRejectedValueOnce(new Error('vault write failed')); // ref2 fails
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
@@ -1661,11 +1608,7 @@ describe('OrgVaultService', () => {
 
       // The failed ref had its state rolled back to PHASE1 with null wrappedDek
       const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls;
-      const rollbackCall = updateCalls.find(
-        ([criteria, update]) =>
-          typeof criteria === 'object' && criteria.secretRefId === ref2.secretRefId &&
-          update.migrationState === 'PHASE1',
-      );
+      const rollbackCall = updateCalls.find(([criteria, update]) => typeof criteria === 'object' && criteria.secretRefId === ref2.secretRefId && update.migrationState === 'PHASE1');
       expect(rollbackCall).toBeDefined();
       expect(rollbackCall[1]).toMatchObject({
         migrationState: 'PHASE1',
@@ -1706,8 +1649,8 @@ describe('OrgVaultService', () => {
       //   call 2: commit (MIGRATING → PHASE2) — throws
       //   call 3: rollback (→ PHASE1) — succeeds
       h.repos.secretRefWrite.update
-        .mockResolvedValueOnce({ affected: 1, raw: [], generatedMaps: [] } as any)  // claim
-        .mockRejectedValueOnce(new Error('db commit failed'))                        // commit fails
+        .mockResolvedValueOnce({ affected: 1, raw: [], generatedMaps: [] } as any) // claim
+        .mockRejectedValueOnce(new Error('db commit failed')) // commit fails
         .mockResolvedValueOnce({ affected: 1, raw: [], generatedMaps: [] } as any); // rollback
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
@@ -1818,11 +1761,7 @@ describe('OrgVaultService', () => {
 
       // Build real encrypted data for 3 refs.
       const plaintexts = ['secret-value-1', 'secret-value-2', 'secret-value-3'];
-      const deks = [
-        Buffer.alloc(32, 0xaa),
-        Buffer.alloc(32, 0xbb),
-        Buffer.alloc(32, 0xcc),
-      ];
+      const deks = [Buffer.alloc(32, 0xaa), Buffer.alloc(32, 0xbb), Buffer.alloc(32, 0xcc)];
       const innerBlobs = deks.map((dek) => buildInnerBlob(dek, K_DERIVED));
       const valueCts = plaintexts.map((pt, i) => buildValueCt(pt, deks[i]));
 
@@ -1838,18 +1777,16 @@ describe('OrgVaultService', () => {
       );
 
       // transitDecrypt returns the inner blob buffer for each ref.
-      h.vaultClient.transitDecrypt
-        .mockResolvedValueOnce(Buffer.from(innerBlobs[0], 'utf8'))
-        .mockResolvedValueOnce(Buffer.from(innerBlobs[1], 'utf8'))
-        .mockResolvedValueOnce(Buffer.from(innerBlobs[2], 'utf8'));
+      h.vaultClient.transitDecrypt.mockResolvedValueOnce(Buffer.from(innerBlobs[0], 'utf8')).mockResolvedValueOnce(Buffer.from(innerBlobs[1], 'utf8')).mockResolvedValueOnce(Buffer.from(innerBlobs[2], 'utf8'));
 
       // kvReadVersion returns the value ciphertext for each ref.
-      h.vaultClient.kvReadVersion
-        .mockResolvedValueOnce({ value: valueCts[0], version: 2 })
-        .mockResolvedValueOnce({ value: valueCts[1], version: 2 })
-        .mockResolvedValueOnce({ value: valueCts[2], version: 2 });
+      h.vaultClient.kvReadVersion.mockResolvedValueOnce({ value: valueCts[0], version: 2 }).mockResolvedValueOnce({ value: valueCts[1], version: 2 }).mockResolvedValueOnce({ value: valueCts[2], version: 2 });
 
-      const result = await h.service.resolveSecretsForRun(RUN_ID, refs.map((r) => r.secretRefId), {});
+      const result = await h.service.resolveSecretsForRun(
+        RUN_ID,
+        refs.map((r) => r.secretRefId),
+        {},
+      );
 
       expect(result.secrets['ref-0']).toBe('secret-value-1');
       expect(result.secrets['ref-1']).toBe('secret-value-2');
@@ -1876,9 +1813,7 @@ describe('OrgVaultService', () => {
         kekVersion: KEK_VERSION,
       });
 
-      await expect(
-        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
-      ).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
 
       h.expectAuditLog({
         action: 'KEK_VERIFY',
@@ -1913,9 +1848,7 @@ describe('OrgVaultService', () => {
 
       h.vaultClient.transitDecrypt.mockRejectedValueOnce(new Error('connection refused'));
 
-      await expect(
-        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
-      ).rejects.toMatchObject({ status: 503, message: 'VAULT_UNREACHABLE' });
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 503, message: 'VAULT_UNREACHABLE' });
     });
 
     // -----------------------------------------------------------------------
@@ -1963,9 +1896,7 @@ describe('OrgVaultService', () => {
         kekVersion: null as any,
       });
 
-      await expect(
-        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
-      ).rejects.toMatchObject({ status: 503, message: 'MIGRATION_IN_PROGRESS' });
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 503, message: 'MIGRATION_IN_PROGRESS' });
 
       expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
       expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
@@ -1986,9 +1917,7 @@ describe('OrgVaultService', () => {
         kekVersion: KEK_VERSION,
       });
 
-      await expect(
-        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
-      ).rejects.toMatchObject({ status: 403 });
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 403 });
 
       expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
     });
@@ -2005,9 +1934,7 @@ describe('OrgVaultService', () => {
       // No refs needed — check happens before ref loading.
       h.repos.secretRefRead.find.mockResolvedValue([] as any);
 
-      await expect(
-        h.service.resolveSecretsForRun(RUN_ID, [], runner),
-      ).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [], runner)).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
     });
 
     // -----------------------------------------------------------------------

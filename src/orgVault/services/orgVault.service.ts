@@ -1,28 +1,10 @@
-import {
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-  ServiceUnavailableException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
-import {
-  FlowRun,
-  OrganizationVault,
-  OrgVaultRecoveryShare,
-  OrgVaultStatusENUM,
-  SecretAccessLog,
-  SecretRef,
-} from '@kineticflux/shared-dto';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
@@ -130,14 +112,8 @@ export class OrgVaultService {
   async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string): Promise<InitOrgVaultResult> {
     // Step 1 — Verify no existing ACTIVE/LOCKED vault for this org.
     const existing = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
-    if (
-      existing &&
-      (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)
-    ) {
-      throw new ConflictException(
-        `Organization vault already exists for org "${orgId}" with status "${existing.status}". ` +
-          'Use the rotate endpoint to change the org token.',
-      );
+    if (existing && (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)) {
+      throw new ConflictException(`Organization vault already exists for org "${orgId}" with status "${existing.status}". ` + 'Use the rotate endpoint to change the org token.');
     }
 
     // Step 2 — Resolve T_org.
@@ -159,10 +135,7 @@ export class OrgVaultService {
     await this.vaultClient.transitCreateKey(transitKeyName);
 
     // Step 5 — Create a Vault identity entity for the org.
-    const { entityId } = await this.vaultClient.identityCreateEntity(
-      `kf-org-${orgId}`,
-      { org_id: orgId },
-    );
+    const { entityId } = await this.vaultClient.identityCreateEntity(`kf-org-${orgId}`, { org_id: orgId });
 
     // Step 6 — Encrypt the canary under K_derived.
     const canaryExpected = 'kf-canary-v1';
@@ -172,11 +145,7 @@ export class OrgVaultService {
     let shareStrings: string[] | undefined;
     if (dto.recovery) {
       // shamir-secret-sharing requires a plain Uint8Array (not a Buffer subclass).
-      const rawShares: Uint8Array[] = await split(
-        new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength),
-        dto.recovery.totalShares,
-        dto.recovery.threshold,
-      );
+      const rawShares: Uint8Array[] = await split(new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength), dto.recovery.totalShares, dto.recovery.threshold);
       shareStrings = rawShares.map((s) => Buffer.from(s).toString('base64'));
 
       // Persist share metadata (NO share material stored).
@@ -230,9 +199,7 @@ export class OrgVaultService {
       sharesGenerated: dto.recovery?.totalShares ?? 0,
       generatedToken,
       recoveryShares: shareStrings,
-      warning: dto.recovery
-        ? undefined
-        : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
+      warning: dto.recovery ? undefined : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
     };
   }
 
@@ -244,10 +211,7 @@ export class OrgVaultService {
   async rotate(orgId: string, dto: RotateOrgVaultDTO, userId: string): Promise<RotateOrgVaultResult> {
     // Step 1 — Acquire per-org advisory lock.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query(
-      'SELECT pg_try_advisory_lock($1) AS acquired',
-      [lockKey],
-    );
+    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -256,9 +220,7 @@ export class OrgVaultService {
       // Step 2 — Load OrganizationVault. Throw if not ACTIVE.
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
       if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
-        throw new ConflictException(
-          `Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`,
-        );
+        throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
       }
 
       // Step 3 — Derive K_derived_old.
@@ -291,10 +253,7 @@ export class OrgVaultService {
 
       // Step 6a — Persist rotation marker before rewrap loop.
       const pendingCanaryCiphertext = buildCanary(kNew, orgVault.canaryExpected);
-      await this.orgVaultWrite.update(
-        { organizationId: orgId },
-        { pendingKekVersion: newKekVersion, pendingCanaryCiphertext },
-      );
+      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: newKekVersion, pendingCanaryCiphertext });
       // Reflect persisted pending state on the in-memory snapshot so finalizeRotation
       // can read pendingCanaryCiphertext without a DB round-trip.
       orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
@@ -363,10 +322,7 @@ export class OrgVaultService {
 
     // Step 2 — Acquire per-org advisory lock.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query(
-      'SELECT pg_try_advisory_lock($1) AS acquired',
-      [lockKey],
-    );
+    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -555,10 +511,7 @@ export class OrgVaultService {
 
     // Step 2 — Acquire rotation lock so the recover→rotate flow is atomic.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query(
-      'SELECT pg_try_advisory_lock($1) AS acquired',
-      [lockKey],
-    );
+    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0]?.acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -628,10 +581,7 @@ export class OrgVaultService {
 
       // Step 6b — Persist pending rotation marker before rewrap loop.
       const pendingCanaryCiphertext = buildCanary(kDerivedNew, orgVault.canaryExpected);
-      await this.orgVaultWrite.update(
-        { organizationId: orgId },
-        { pendingKekVersion: newKekVersion, pendingCanaryCiphertext },
-      );
+      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: newKekVersion, pendingCanaryCiphertext });
       // Reflect on in-memory snapshot so finalizeRotation can read it.
       orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
       orgVault.pendingKekVersion = newKekVersion;
@@ -676,8 +626,7 @@ export class OrgVaultService {
         status: OrgVaultStatusENUM.ACTIVE,
         kekVersion: newKekVersion,
         generatedToken,
-        warning:
-          'Recovery completed. The previous T_org is invalidated; recovery shares (if any) must be re-issued.',
+        warning: 'Recovery completed. The previous T_org is invalidated; recovery shares (if any) must be re-issued.',
       };
     } finally {
       await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
@@ -700,10 +649,7 @@ export class OrgVaultService {
    *
    * Spec §4.8 + §8.3 + §8.4.
    */
-  async migrate(
-    orgId: string,
-    userId: string,
-  ): Promise<{ migratedCount: number; skippedCount: number; failedCount: number }> {
+  async migrate(orgId: string, userId: string): Promise<{ migratedCount: number; skippedCount: number; failedCount: number }> {
     // Step 1 — Load org vault, verify ACTIVE.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
@@ -730,10 +676,7 @@ export class OrgVaultService {
         batch.map(async (ref) => {
           // Step 4a — Claim this ref atomically: PHASE1 → MIGRATING.
           // If affected=0, another process already claimed it; skip silently.
-          const claim = await this.secretRefWrite.update(
-            { secretRefId: ref.secretRefId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
-            { migrationState: SecretRefMigrationStateENUM.MIGRATING },
-          );
+          const claim = await this.secretRefWrite.update({ secretRefId: ref.secretRefId, migrationState: SecretRefMigrationStateENUM.PHASE1 }, { migrationState: SecretRefMigrationStateENUM.MIGRATING });
           if (!claim.affected) return;
 
           let prevVersion: number | null = null;
@@ -750,10 +693,7 @@ export class OrgVaultService {
             // Step 4d — Wrap the DEK under K_derived, then Transit-encrypt the inner blob.
             const innerBlob = aesGcmEncrypt(dek, kDerived);
             const innerBlobPacked = packAesGcm(innerBlob);
-            const wrappedDek = await this.vaultClient.transitEncrypt(
-              orgVault.transitKeyName,
-              Buffer.from(innerBlobPacked, 'utf8'),
-            );
+            const wrappedDek = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
             // Step 4e — Write ciphertext to Vault KV (creates a new version).
             await this.vaultClient.kvWriteVersion(ref.vaultPath, valueCtPacked);
@@ -830,11 +770,7 @@ export class OrgVaultService {
    * the call fails with 503 VAULT_LOCKED.
    * Spec §5.2 + §5.3 (Phase 1 fallback) + §5.5 (runner-org binding).
    */
-  async resolveSecretsForRun(
-    runId: string,
-    secretRefIds: string[],
-    runner: { boundOrganizationId?: string | null },
-  ): Promise<{ secrets: Record<string, string> }> {
+  async resolveSecretsForRun(runId: string, secretRefIds: string[], runner: { boundOrganizationId?: string | null }): Promise<{ secrets: Record<string, string> }> {
     // Step 2: load FlowRun, get organizationId.
     const flowRun = await this.flowRunRead.findOne({ where: { flowRunId: runId } });
     if (!flowRun) throw new NotFoundException('flow run not found');
@@ -847,9 +783,7 @@ export class OrgVaultService {
 
     // Step 4: load org vault + all requested refs.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
-    const refs = secretRefIds.length > 0
-      ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds) } })
-      : [];
+    const refs = secretRefIds.length > 0 ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds) } }) : [];
 
     // Pre-pass: assert no per-ref org-mismatch and no MIGRATING ref.
     for (const ref of refs) {
@@ -903,11 +837,7 @@ export class OrgVaultService {
           metadata: { org_id: orgId },
           ttlSeconds: 60,
         });
-        innerBlobBuf = await this.vaultClient.transitDecrypt(
-          orgVault!.transitKeyName,
-          ref.wrappedDek!,
-          { childToken: childToken.clientToken },
-        );
+        innerBlobBuf = await this.vaultClient.transitDecrypt(orgVault!.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
       } catch {
         throw new ServiceUnavailableException('VAULT_UNREACHABLE');
       }
@@ -955,13 +885,7 @@ export class OrgVaultService {
    * the new wrappedDek + targetKekVersion on each ref row.
    * Called by both rotate() and resumeRotation().
    */
-  private async rewrapPhase2Refs(
-    orgId: string,
-    orgVault: OrganizationVault,
-    kOld: Buffer,
-    kNew: Buffer,
-    targetKekVersion: number,
-  ): Promise<void> {
+  private async rewrapPhase2Refs(orgId: string, orgVault: OrganizationVault, kOld: Buffer, kNew: Buffer, targetKekVersion: number): Promise<void> {
     const refs = await this.secretRefRead.find({
       where: {
         organizationId: orgId,
@@ -980,11 +904,7 @@ export class OrgVaultService {
             ttlSeconds: 60,
           });
           // Transit-decrypt wrappedDek → innerBlob (base64 string from Vault).
-          const innerBlobRaw = await this.vaultClient.transitDecrypt(
-            orgVault.transitKeyName,
-            ref.wrappedDek!,
-            { childToken: childTokenResult.clientToken },
-          );
+          const innerBlobRaw = await this.vaultClient.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childTokenResult.clientToken });
           const innerBlobOldB64 = innerBlobRaw.toString('utf8');
           const innerBlobOld = unpackAesGcm(innerBlobOldB64);
           // AES-GCM-decrypt DEK with K_derived_old.
@@ -993,15 +913,9 @@ export class OrgVaultService {
           const innerBlobNew = aesGcmEncrypt(dek, kNew);
           const innerBlobNewB64 = packAesGcm(innerBlobNew);
           // Transit-encrypt inner blob with the new Transit key version.
-          const wrappedDekNew = await this.vaultClient.transitEncrypt(
-            orgVault.transitKeyName,
-            Buffer.from(innerBlobNewB64, 'utf8'),
-          );
+          const wrappedDekNew = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobNewB64, 'utf8'));
           // Update SecretRef row.
-          await this.secretRefWrite.update(
-            { secretRefId: ref.secretRefId },
-            { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion },
-          );
+          await this.secretRefWrite.update({ secretRefId: ref.secretRefId }, { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion });
         }),
       );
     }
@@ -1014,11 +928,7 @@ export class OrgVaultService {
    * Returns the rotatedAt timestamp.
    * Called by both rotate() and resumeRotation().
    */
-  private async finalizeRotation(
-    orgId: string,
-    orgVault: OrganizationVault,
-    newKekVersion: number,
-  ): Promise<Date> {
+  private async finalizeRotation(orgId: string, orgVault: OrganizationVault, newKekVersion: number): Promise<Date> {
     await this.vaultClient.transitConfigKey(orgVault.transitKeyName, {
       minDecryptionVersion: newKekVersion,
     });

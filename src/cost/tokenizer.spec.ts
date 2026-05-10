@@ -72,7 +72,7 @@ describe('countTokens', () => {
   it('different encodings can produce different counts on the same text', () => {
     // English text: cl100k and o200k tokenize similarly but not always identically.
     // We just assert both counts are positive integers, not that they differ.
-    const text = 'The quick brown fox jumps over the lazy dog. ' .repeat(20);
+    const text = 'The quick brown fox jumps over the lazy dog. '.repeat(20);
     const cl = countTokens(text, 'claude-sonnet-4-6');
     const o2 = countTokens(text, 'gpt-5');
     expect(cl).toBeGreaterThan(0);

@@ -3,11 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Cron } from '@nestjs/schedule';
 import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
-import {
-  SecretAccessActionENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
@@ -56,11 +52,7 @@ export class MigrationSweeperService {
   async sweep(): Promise<void> {
     const cutoff = new Date(Date.now() - MigrationSweeperService.STALE_THRESHOLD_MS);
 
-    const stuck = await this.secretRefRead
-      .createQueryBuilder('ref')
-      .where('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.MIGRATING })
-      .andWhere('ref."updatedAt" < :cutoff', { cutoff })
-      .getMany();
+    const stuck = await this.secretRefRead.createQueryBuilder('ref').where('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.MIGRATING }).andWhere('ref."updatedAt" < :cutoff', { cutoff }).getMany();
 
     if (stuck.length === 0) {
       return;
@@ -69,16 +61,10 @@ export class MigrationSweeperService {
     this.logger.log(`MigrationSweeper: found ${stuck.length} stuck MIGRATING ref(s)`);
 
     for (const ref of stuck) {
-      const orgKDerived = this.kDerivedCache.getForKekVersion(
-        ref.organizationId,
-        ref.kekVersion ?? 1,
-      );
+      const orgKDerived = this.kDerivedCache.getForKekVersion(ref.organizationId, ref.kekVersion ?? 1);
 
       if (!orgKDerived) {
-        this.logger.warn(
-          `Stuck MIGRATING ref ${ref.secretRefId} for org ${ref.organizationId} — ` +
-            `K_derived not cached (kekVersion=${ref.kekVersion ?? 1}), retrying next tick`,
-        );
+        this.logger.warn(`Stuck MIGRATING ref ${ref.secretRefId} for org ${ref.organizationId} — ` + `K_derived not cached (kekVersion=${ref.kekVersion ?? 1}), retrying next tick`);
         continue;
       }
 
@@ -115,15 +101,10 @@ export class MigrationSweeperService {
           succeeded: true,
         });
 
-        this.logger.log(
-          `MigrationSweeper: rolled back ref ${ref.secretRefId} (org=${ref.organizationId}) to PHASE1`,
-        );
+        this.logger.log(`MigrationSweeper: rolled back ref ${ref.secretRefId} (org=${ref.organizationId}) to PHASE1`);
       } catch (err) {
         const errorReason = err instanceof Error ? err.message : 'unknown';
-        this.logger.error(
-          `MigrationSweeper: MIGRATION_ROLLBACK failed for ref ${ref.secretRefId} (org=${ref.organizationId}): ${errorReason}`,
-          err,
-        );
+        this.logger.error(`MigrationSweeper: MIGRATION_ROLLBACK failed for ref ${ref.secretRefId} (org=${ref.organizationId}): ${errorReason}`, err);
 
         try {
           await this.secretAccessLogWrite.save({
@@ -137,10 +118,7 @@ export class MigrationSweeperService {
             errorReason,
           });
         } catch (logErr) {
-          this.logger.error(
-            `MigrationSweeper: failed to write audit log for ref ${ref.secretRefId}`,
-            logErr,
-          );
+          this.logger.error(`MigrationSweeper: failed to write audit log for ref ${ref.secretRefId}`, logErr);
         }
         // Continue to next ref — do not let one failure abort the whole sweep.
       }

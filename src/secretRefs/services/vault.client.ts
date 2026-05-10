@@ -83,7 +83,7 @@ export class VaultClient {
   }
 
   async transitEncrypt(keyName: string, plaintext: Buffer, opts?: { childToken?: string }): Promise<string> {
-    const token = opts?.childToken ?? await this.deps.tokenProvider.getToken();
+    const token = opts?.childToken ?? (await this.deps.tokenProvider.getToken());
     const res = await fetch(`${this.deps.baseUrl}/v1/transit/encrypt/${keyName}`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
@@ -149,9 +149,7 @@ export class VaultClient {
 
   async kvReadVersion(path: string, version?: number): Promise<{ value: string; version: number }> {
     const token = await this.deps.tokenProvider.getToken();
-    const url = version !== undefined
-      ? `${this.deps.baseUrl}/v1/secret/data/${path}?version=${version}`
-      : `${this.deps.baseUrl}/v1/secret/data/${path}`;
+    const url = version !== undefined ? `${this.deps.baseUrl}/v1/secret/data/${path}?version=${version}` : `${this.deps.baseUrl}/v1/secret/data/${path}`;
     const res = await fetch(url, {
       method: 'GET',
       headers: { 'X-Vault-Token': token },

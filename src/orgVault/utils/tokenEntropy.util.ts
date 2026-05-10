@@ -15,8 +15,7 @@ zxcvbnOptions.setOptions({
   },
 });
 
-const ERROR_MESSAGE =
-  'Organization vault token must be at least 32 characters and pass entropy check (zxcvbn score >= 4).';
+const ERROR_MESSAGE = 'Organization vault token must be at least 32 characters and pass entropy check (zxcvbn score >= 4).';
 
 /**
  * Asserts that `token` meets the minimum entropy requirements for a T_org value per spec §11.2:

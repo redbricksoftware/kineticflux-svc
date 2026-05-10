@@ -35,8 +35,10 @@ describe('CostEstimatorController', () => {
         { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: resultRepo },
       ],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctrl = module.get(CostEstimatorController);
     app = module.createNestApplication();
@@ -111,28 +113,22 @@ describe('CostEstimatorController', () => {
 
   describe('UUID validation — ParseUUIDPipe on @Param', () => {
     it('rejects non-UUID orgId on POST /cost-estimate with 400', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/organizations/not-a-uuid/flows/00000000-0000-0000-0000-000000000000/cost-estimate')
-        .send({ flowData: {}, sampleSizesByVertexId: {} });
+      const res = await request(app.getHttpServer()).post('/organizations/not-a-uuid/flows/00000000-0000-0000-0000-000000000000/cost-estimate').send({ flowData: {}, sampleSizesByVertexId: {} });
       expect(res.status).toBe(400);
     });
 
     it('rejects non-UUID flowId on POST /cost-estimate with 400', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/organizations/00000000-0000-0000-0000-000000000000/flows/not-a-uuid/cost-estimate')
-        .send({ flowData: {}, sampleSizesByVertexId: {} });
+      const res = await request(app.getHttpServer()).post('/organizations/00000000-0000-0000-0000-000000000000/flows/not-a-uuid/cost-estimate').send({ flowData: {}, sampleSizesByVertexId: {} });
       expect(res.status).toBe(400);
     });
 
     it('rejects non-UUID flowId on GET /cost-estimate/sample-sizes with 400', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/organizations/00000000-0000-0000-0000-000000000000/flows/not-a-uuid/cost-estimate/sample-sizes');
+      const res = await request(app.getHttpServer()).get('/organizations/00000000-0000-0000-0000-000000000000/flows/not-a-uuid/cost-estimate/sample-sizes');
       expect(res.status).toBe(400);
     });
 
     it('rejects non-UUID orgId on GET /cost-estimate/sample-sizes with 400', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/organizations/not-a-uuid/flows/00000000-0000-0000-0000-000000000000/cost-estimate/sample-sizes');
+      const res = await request(app.getHttpServer()).get('/organizations/not-a-uuid/flows/00000000-0000-0000-0000-000000000000/cost-estimate/sample-sizes');
       expect(res.status).toBe(400);
     });
   });

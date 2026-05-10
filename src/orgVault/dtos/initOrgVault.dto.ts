@@ -5,9 +5,7 @@ import { RecoveryShareConfigDTO } from './recoveryShareConfig.dto';
 
 export class InitOrgVaultDTO {
   @ApiPropertyOptional({
-    description:
-      'Organization-provided token to derive the vault encryption key. Must be 32–512 characters. ' +
-      'If omitted, a cryptographically random token is generated and returned once.',
+    description: 'Organization-provided token to derive the vault encryption key. Must be 32–512 characters. ' + 'If omitted, a cryptographically random token is generated and returned once.',
     minLength: 32,
     maxLength: 512,
   })

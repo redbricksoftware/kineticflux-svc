@@ -64,7 +64,7 @@ describe('estimateAgentCost', () => {
   it('includes the 1.10× safety multiplier on high (reduced from 1.25 after tokenizer accuracy upgrade)', () => {
     const r = call({ maxIterations: 1 });
     const ratio = parseFloat(r.highUsd) / parseFloat(r.lowUsd);
-    expect(ratio).toBeCloseTo(1.10, 4);
+    expect(ratio).toBeCloseTo(1.1, 4);
   });
 
   it('returns zeros + warning when modelId is null', () => {

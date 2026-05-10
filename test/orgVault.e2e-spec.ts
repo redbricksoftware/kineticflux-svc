@@ -29,19 +29,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import * as crypto from 'crypto';
-import {
-  FlowRun,
-  OrganizationVault,
-  OrgVaultRecoveryShare,
-  PermissionENUM,
-  RoleENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  SecretAccessLog,
-  SecretKindENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module';
 import { VaultClient } from '../src/secretRefs/services/vault.client';
@@ -138,7 +126,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // Captured across steps
   let capturedToken: string;
   let capturedShares: string[];
-  let createdSecretRefIds: string[] = [];
+  const createdSecretRefIds: string[] = [];
   let flowRunId: string;
 
   beforeAll(async () => {
@@ -162,13 +150,7 @@ describe('OrgVault happy-path (e2e)', () => {
 
     fixture = await seedOrgAndFlow(ds);
 
-    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [
-      PermissionENUM.MANAGE_ORG_VAULT,
-      PermissionENUM.VIEW_ORG_VAULT_STATUS,
-      PermissionENUM.SECRET_MANAGE,
-      PermissionENUM.FLOW_READ,
-      PermissionENUM.FLOW_EDIT,
-    ], RoleENUM.ADMIN);
+    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
 
     // Seed a FlowRun so resolve-secrets can look it up.
     const flowGraph = (fixture.flow as any).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
@@ -272,10 +254,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // Step 3 — Lock vault
   // ---------------------------------------------------------------------------
   it('step 3: POST /vault/lock — evicts cache, returns { locked: true }', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/vault/lock`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({});
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
 
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('LOCKED');
@@ -289,10 +268,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // Step 4 — Create SecretRef while locked → 409
   // ---------------------------------------------------------------------------
   it('step 4: create SecretRef while vault locked → 409 VAULT_LOCKED', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/secret-refs`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ name: 'locked-attempt', kind: SecretKindENUM.GENERIC, value: 'value' });
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'locked-attempt', kind: SecretKindENUM.GENERIC, value: 'value' });
 
     expect(res.status).toBe(409);
     expect(JSON.stringify(res.body)).toContain('VAULT_LOCKED');
@@ -302,10 +278,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // Step 5 — Verify-token → repopulates cache
   // ---------------------------------------------------------------------------
   it('step 5: POST /vault/verify-token — repopulates K_derived cache', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/vault/verify-token`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ orgToken: capturedToken });
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/verify-token`).set('Authorization', `Bearer ${admin.accessToken}`).send({ orgToken: capturedToken });
 
     expect(res.status).toBe(200);
     expect(res.body.valid).toBe(true);
@@ -338,10 +311,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // Step 7 — Resolve secrets via internal endpoint
   // ---------------------------------------------------------------------------
   it('step 7: POST /internal/runs/:runId/resolve-secrets → plaintext map', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/internal/runs/${flowRunId}/resolve-secrets`)
-      .set('Authorization', `Bearer ${internalToken}`)
-      .send({ secretRefIds: createdSecretRefIds });
+    const res = await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
 
     expect([200, 201]).toContain(res.status);
     expect(res.body.secrets).toBeDefined();
@@ -355,10 +325,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // Step 8 — Rotate vault
   // ---------------------------------------------------------------------------
   it('step 8: POST /vault/rotate — bumps kekVersion and returns success', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/vault/rotate`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ currentToken: capturedToken });
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/rotate`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedToken });
 
     expect(res.status).toBe(200);
     expect(res.body.kekVersion).toBe(2);
@@ -378,10 +345,7 @@ describe('OrgVault happy-path (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 9: resolve-secrets post-rotation → still returns plaintext', async () => {
     // After rotation, all refs should have kekVersion=2; cache should hold new K_derived.
-    const res = await request(app.getHttpServer())
-      .post(`/internal/runs/${flowRunId}/resolve-secrets`)
-      .set('Authorization', `Bearer ${internalToken}`)
-      .send({ secretRefIds: createdSecretRefIds });
+    const res = await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
 
     expect([200, 201]).toContain(res.status);
     for (const id of createdSecretRefIds) {
@@ -394,12 +358,8 @@ describe('OrgVault happy-path (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 10: vault/status + secret-refs list responses do not leak wrappedDek / canary ciphertext', async () => {
     const [statusRes, listRes] = await Promise.all([
-      request(app.getHttpServer())
-        .get(`/organizations/${fixture.org.organizationId}/vault/status`)
-        .set('Authorization', `Bearer ${admin.accessToken}`),
-      request(app.getHttpServer())
-        .get(`/organizations/${fixture.org.organizationId}/secret-refs`)
-        .set('Authorization', `Bearer ${admin.accessToken}`),
+      request(app.getHttpServer()).get(`/organizations/${fixture.org.organizationId}/vault/status`).set('Authorization', `Bearer ${admin.accessToken}`),
+      request(app.getHttpServer()).get(`/organizations/${fixture.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${admin.accessToken}`),
     ]);
 
     const sensitivePatterns = [

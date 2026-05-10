@@ -190,7 +190,8 @@ describe('VaultClient', () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { ciphertext: 'vault:v1:x' } }),
         text: async () => '',
       });
@@ -312,7 +313,8 @@ describe('VaultClient', () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { version: 3 } }),
         text: async () => '',
       });
@@ -336,7 +338,8 @@ describe('VaultClient', () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { data: { value: 'secret123' }, metadata: { version: 5 } } }),
         text: async () => '',
       });
@@ -344,10 +347,7 @@ describe('VaultClient', () => {
       const result = await client.kvReadVersion('orgs/org-1/sr-1');
 
       expect(result).toEqual({ value: 'secret123', version: 5 });
-      expect(fetchSpy).toHaveBeenCalledWith(
-        'http://v/v1/secret/data/orgs/org-1/sr-1',
-        expect.objectContaining({ method: 'GET' }),
-      );
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/data/orgs/org-1/sr-1', expect.objectContaining({ method: 'GET' }));
     });
 
     it('GET with version appends ?version=N query param', async () => {
@@ -355,17 +355,15 @@ describe('VaultClient', () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { data: { value: 'old-secret' }, metadata: { version: 2 } } }),
         text: async () => '',
       });
 
       await client.kvReadVersion('orgs/org-1/sr-1', 2);
 
-      expect(fetchSpy).toHaveBeenCalledWith(
-        'http://v/v1/secret/data/orgs/org-1/sr-1?version=2',
-        expect.anything(),
-      );
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/data/orgs/org-1/sr-1?version=2', expect.anything());
     });
   });
 
@@ -376,13 +374,15 @@ describe('VaultClient', () => {
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       // First call: read old version
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { data: { value: 'rollback-value' }, metadata: { version: 2 } } }),
         text: async () => '',
       });
       // Second call: write as new current
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { version: 6 } }),
         text: async () => '',
       });
@@ -429,7 +429,8 @@ describe('VaultClient', () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ data: { id: 'entity-abc-123' } }),
         text: async () => '',
       });
@@ -454,7 +455,8 @@ describe('VaultClient', () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         json: async () => ({ auth: { client_token: 'hvs.child-minted' } }),
         text: async () => '',
       });
