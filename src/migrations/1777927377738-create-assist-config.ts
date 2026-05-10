@@ -55,9 +55,7 @@ export class CreateAssistConfig1777927377738 implements MigrationInterface {
     await qr.query(
       `CREATE TYPE "public"."Permissions_permissionenum_enum" AS ENUM('SUPER_ADMIN_SUPER_ADMIN', 'PLATFORM_ADMIN', 'ORGANIZATION_READ', 'ORGANIZATION_UPDATE', 'ORGANIZATION_DELETE', 'FLOW_READ', 'FLOW_EDIT', 'FLOW_EXECUTE', 'MEMBERSHIP_MANAGE', 'SECRET_MANAGE', 'TEMPLATE_CREATE_PLATFORM', 'TEMPLATE_CREATE_ORG', 'TEMPLATE_EDIT', 'TEMPLATE_DELETE', 'CATEGORY_MANAGE', 'ASSIST_PLATFORM_CONFIGURE', 'ASSIST_ORG_CONFIGURE')`,
     );
-    await qr.query(
-      `ALTER TABLE "Permissions" ALTER COLUMN "permissionENUM" TYPE "public"."Permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."Permissions_permissionenum_enum"`,
-    );
+    await qr.query(`ALTER TABLE "Permissions" ALTER COLUMN "permissionENUM" TYPE "public"."Permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."Permissions_permissionenum_enum"`);
     await qr.query(`DROP TYPE "public"."Permissions_permissionenum_enum_old"`);
 
     // Permission seed — name is NOT NULL on the Permissions table
@@ -104,9 +102,7 @@ export class CreateAssistConfig1777927377738 implements MigrationInterface {
     await qr.query(
       `CREATE TYPE "public"."Permissions_permissionenum_enum" AS ENUM('SUPER_ADMIN_SUPER_ADMIN', 'PLATFORM_ADMIN', 'ORGANIZATION_READ', 'ORGANIZATION_UPDATE', 'ORGANIZATION_DELETE', 'FLOW_READ', 'FLOW_EDIT', 'FLOW_EXECUTE', 'MEMBERSHIP_MANAGE', 'SECRET_MANAGE', 'TEMPLATE_CREATE_PLATFORM', 'TEMPLATE_CREATE_ORG', 'TEMPLATE_EDIT', 'TEMPLATE_DELETE', 'CATEGORY_MANAGE')`,
     );
-    await qr.query(
-      `ALTER TABLE "Permissions" ALTER COLUMN "permissionENUM" TYPE "public"."Permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."Permissions_permissionenum_enum"`,
-    );
+    await qr.query(`ALTER TABLE "Permissions" ALTER COLUMN "permissionENUM" TYPE "public"."Permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."Permissions_permissionenum_enum"`);
     await qr.query(`DROP TYPE "public"."Permissions_permissionenum_enum_old"`);
 
     await qr.query(`ALTER TABLE "Organizations" DROP COLUMN "assistMode"`);

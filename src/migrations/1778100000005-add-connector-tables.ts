@@ -16,15 +16,9 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 export class AddConnectorTables1778100000005 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
     // --- Enum types ---
-    await queryRunner.query(
-      `CREATE TYPE "public"."connectors_category_enum" AS ENUM('HR_PAYROLL', 'COMMUNICATIONS', 'FINANCE', 'LLM', 'DATA', 'DEVTOOLS', 'OTHER')`,
-    );
-    await queryRunner.query(
-      `CREATE TYPE "public"."connectors_authtype_enum" AS ENUM('OAUTH2', 'API_KEY', 'BASIC', 'MTLS_OAUTH2', 'NONE')`,
-    );
-    await queryRunner.query(
-      `CREATE TYPE "public"."connectors_status_enum" AS ENUM('ALPHA', 'BETA', 'GA', 'DEPRECATED')`,
-    );
+    await queryRunner.query(`CREATE TYPE "public"."connectors_category_enum" AS ENUM('HR_PAYROLL', 'COMMUNICATIONS', 'FINANCE', 'LLM', 'DATA', 'DEVTOOLS', 'OTHER')`);
+    await queryRunner.query(`CREATE TYPE "public"."connectors_authtype_enum" AS ENUM('OAUTH2', 'API_KEY', 'BASIC', 'MTLS_OAUTH2', 'NONE')`);
+    await queryRunner.query(`CREATE TYPE "public"."connectors_status_enum" AS ENUM('ALPHA', 'BETA', 'GA', 'DEPRECATED')`);
 
     // --- connectors table (catalog — platform-wide) ---
     await queryRunner.query(`

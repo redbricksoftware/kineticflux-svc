@@ -116,10 +116,7 @@ export class FlowVersionsAndDraftPublished1778100000000 implements MigrationInte
     `);
     const remaining = Number(nullCount[0]?.count ?? 0);
     if (remaining > 0) {
-      throw new Error(
-        `Migration validation failed: ${remaining} flow(s) still have NULL publishedVersionId after backfill. ` +
-        `Aborting before dropping flows.data to preserve data integrity.`,
-      );
+      throw new Error(`Migration validation failed: ${remaining} flow(s) still have NULL publishedVersionId after backfill. ` + `Aborting before dropping flows.data to preserve data integrity.`);
     }
 
     // 6. Add FK constraints on the new flow columns now that all rows are set.

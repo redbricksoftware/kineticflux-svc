@@ -22,12 +22,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  */
 export class DashboardIndexes1778700000000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "idx_flow_runs_org_enqueuedAt" ON "flow_runs" ("organizationId", "enqueuedAt" DESC)`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "idx_flow_runs_flowId_enqueuedAt" ON "flow_runs" ("flowId", "enqueuedAt" DESC)`,
-    );
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "idx_flow_runs_org_enqueuedAt" ON "flow_runs" ("organizationId", "enqueuedAt" DESC)`);
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "idx_flow_runs_flowId_enqueuedAt" ON "flow_runs" ("flowId", "enqueuedAt" DESC)`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

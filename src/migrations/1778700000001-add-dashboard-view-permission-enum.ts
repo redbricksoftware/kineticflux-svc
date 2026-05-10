@@ -12,9 +12,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  */
 export class AddDashboardViewPermissionEnum1778700000001 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`);
     await queryRunner.query(
       `CREATE TYPE "public"."permissions_permissionenum_enum" AS ENUM(
         'SUPER_ADMIN_SUPER_ADMIN', 'PLATFORM_ADMIN',
@@ -28,9 +26,7 @@ export class AddDashboardViewPermissionEnum1778700000001 implements MigrationInt
         'DASHBOARD_VIEW'
       )`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`,
-    );
+    await queryRunner.query(`ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`);
     await queryRunner.query(`DROP TYPE "public"."permissions_permissionenum_enum_old"`);
 
     // Seed the permissions row so role grants can FK to it on first boot.
@@ -45,13 +41,9 @@ export class AddDashboardViewPermissionEnum1778700000001 implements MigrationInt
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `DELETE FROM "role_permissions" WHERE "permissionId" IN (SELECT "permissionId" FROM "permissions" WHERE "permissionENUM" = 'DASHBOARD_VIEW')`,
-    );
+    await queryRunner.query(`DELETE FROM "role_permissions" WHERE "permissionId" IN (SELECT "permissionId" FROM "permissions" WHERE "permissionENUM" = 'DASHBOARD_VIEW')`);
     await queryRunner.query(`DELETE FROM "permissions" WHERE "permissionENUM" = 'DASHBOARD_VIEW'`);
-    await queryRunner.query(
-      `ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`);
     await queryRunner.query(
       `CREATE TYPE "public"."permissions_permissionenum_enum" AS ENUM(
         'SUPER_ADMIN_SUPER_ADMIN', 'PLATFORM_ADMIN',
@@ -64,9 +56,7 @@ export class AddDashboardViewPermissionEnum1778700000001 implements MigrationInt
         'CONNECTOR_MANAGE'
       )`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`,
-    );
+    await queryRunner.query(`ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`);
     await queryRunner.query(`DROP TYPE "public"."permissions_permissionenum_enum_old"`);
   }
 }

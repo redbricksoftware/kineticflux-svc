@@ -12,12 +12,12 @@ export class AddFlowRunEnqueueNonce1779000000000 implements MigrationInterface {
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
-      ALTER TABLE "FlowRuns"
+      ALTER TABLE "flow_runs"
       ADD COLUMN "enqueueNonce" text
     `);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "FlowRuns" DROP COLUMN IF EXISTS "enqueueNonce"`);
+    await queryRunner.query(`ALTER TABLE "flow_runs" DROP COLUMN IF EXISTS "enqueueNonce"`);
   }
 }
