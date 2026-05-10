@@ -2,7 +2,7 @@ import { Body, Controller, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
@@ -41,7 +41,7 @@ class SecretFromFormResponseDTO {
  * is NEVER sent to the LLM and is redacted from request logs.
  */
 @ApiTags('Assist Secrets')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated but lacks FLOW_EDIT in this org.' })
 @ApiNotFoundResponse({ description: 'Organization, flow, or referenced form-prompt message not found.' })

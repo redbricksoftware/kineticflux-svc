@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, UseGuards } 
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -30,7 +30,7 @@ class OllamaModelsResponseDTO {
 }
 
 @ApiTags('Assist Config — Org')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated but lacks ASSIST_ORG_CONFIGURE in this org.' })
 @ApiNotFoundResponse({ description: 'Organization not found or not visible.' })

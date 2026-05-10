@@ -28,8 +28,16 @@ export const JWT_ACCESS_EXPIRES_IN_INJECT = 'JWT_ACCESS_EXPIRES_IN_INJECT';
 export const JWT_REFRESH_EXPIRES_IN_INJECT = 'JWT_REFRESH_EXPIRES_IN_INJECT';
 export const WEB_BASE_URL_INJECT = 'WEB_BASE_URL_INJECT';
 
-const REFRESH_BCRYPT_ROUNDS = 10;
+// SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
+// Cost 10 was tractable on commodity GPUs; 12 quadruples the per-hash work.
+// Existing hashes are upgraded transparently at next successful login.
+const REFRESH_BCRYPT_ROUNDS = 12;
+const PASSWORD_HASH_TARGET_ROUNDS = 12;
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+// Pre-computed dummy hash used to keep the password-reset-request branch
+// where the email is unknown wall-clock-equivalent to the branch where it
+// matches a real user. SECURITY (audit svc-M5).
+const DUMMY_RESET_HASH_INPUT = 'kf-dummy-reset-target-input-do-not-rely-on';
 
 export interface BuiltSession {
   response: LoginResponseDTO;
@@ -79,6 +87,18 @@ export class AuthService {
     if (!user || !user.hashedPassword) throw new UnauthorizedException();
     const ok = await bcrypt.compare(dto.password, user.hashedPassword);
     if (!ok) throw new UnauthorizedException();
+    // SECURITY (audit svc-M2): if the stored hash uses a lower bcrypt cost
+    // than the current target, transparently upgrade it on this successful
+    // login. Failures here are non-fatal — log path treats it as best-effort.
+    try {
+      const storedRounds = bcrypt.getRounds(user.hashedPassword);
+      if (storedRounds < PASSWORD_HASH_TARGET_ROUNDS) {
+        const upgraded = await bcrypt.hash(dto.password, PASSWORD_HASH_TARGET_ROUNDS);
+        await this.userRepo.update({ userId: user.userId }, { hashedPassword: upgraded });
+      }
+    } catch {
+      // ignore — never block login on a rehash bookkeeping error
+    }
     return this.buildSession(user);
   }
 
@@ -119,7 +139,13 @@ export class AuthService {
 
   async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
-    if (!user) return;
+    // SECURITY (audit svc-M5): always perform a bcrypt.hash on the unknown-
+    // user branch so its wall-clock time matches the matched-user branch.
+    // Without this, response timing leaks whether the email is registered.
+    if (!user) {
+      await bcrypt.hash(DUMMY_RESET_HASH_INPUT, REFRESH_BCRYPT_ROUNDS);
+      return;
+    }
 
     const plaintext = randomUUID();
     const passwordResetCodeHash = await bcrypt.hash(plaintext, REFRESH_BCRYPT_ROUNDS);

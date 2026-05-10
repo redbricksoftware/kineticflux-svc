@@ -3,7 +3,7 @@ import {
   ApiBadRequestResponse,
   ApiBody,
   ApiConflictResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
@@ -24,7 +24,7 @@ import { AssistService } from '../services/assist.service';
 import { createSseSink } from '../services/assist-stream.service';
 
 @ApiTags('Assist')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated but lacks FLOW_EDIT in this org.' })
 @ApiNotFoundResponse({ description: 'Organization or flow not found, or not visible to this user.' })

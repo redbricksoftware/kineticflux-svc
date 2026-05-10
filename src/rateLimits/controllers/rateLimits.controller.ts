@@ -1,6 +1,6 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiOkResponse,
   ApiOperation,
@@ -29,7 +29,7 @@ import { RateLimitsService } from '../services/rateLimits.service';
  * Spec: meta/docs/superpowers/specs/2026-05-08-rate-limit-instrumentation-design.md §7
  */
 @ApiTags('rate-limits')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated user lacks FLOW_READ for this organization.' })
 @Controller('organizations/:orgId/rate-limits')

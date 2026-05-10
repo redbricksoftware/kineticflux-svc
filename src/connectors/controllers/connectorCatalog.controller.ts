@@ -1,6 +1,6 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -22,7 +22,7 @@ import { ConnectorCatalogService } from '../services/connectorCatalog.service';
  * PermissionsRESTGuard (which would block routes with no @RequirePermissions).
  */
 @ApiTags('Connectors — Catalog')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @Controller('connectors')
 @UseGuards(AccessTokenGuard)

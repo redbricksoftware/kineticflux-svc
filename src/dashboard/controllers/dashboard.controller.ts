@@ -1,5 +1,5 @@
 import { Controller, Get, Header, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
-import { ApiCookieAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConnectorHealthDTO, ConnectorStatusRowDTO, DashboardAlertDTO, DashboardKpisDTO, DashboardThroughputDTO, PermissionENUM, TimeRangeENUM, TopFlowsRowDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -15,7 +15,7 @@ import { DashboardTopFlowsService } from '../services/dashboardTopFlows.service'
 const CACHE_HEADER = 'private, max-age=15';
 
 @ApiTags('Dashboard')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks DASHBOARD_VIEW for this organization.' })
 @Controller('organizations/:orgId/dashboard')

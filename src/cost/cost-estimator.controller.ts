@@ -11,7 +11,7 @@ import {
   UseGuards,
   Version,
 } from '@nestjs/common';
-import { ApiCookieAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
@@ -32,7 +32,7 @@ import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { CostEstimatorService } from './cost-estimator.service';
 
 @ApiTags('cost-estimate')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiResponse({ status: 401, description: 'Not Authorized.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/flows/:flowId/cost-estimate')

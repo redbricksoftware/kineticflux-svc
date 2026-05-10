@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -19,7 +19,7 @@ import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';
 import { RolesAndPermissionService } from '../services/rolesAndPermission.service';
 
 @ApiTags('Roles')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @Controller('roles')
 export class RoleController {
   constructor(private readonly service: RolesAndPermissionService) {}

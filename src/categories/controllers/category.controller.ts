@@ -2,7 +2,7 @@ import { Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, 
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -23,7 +23,7 @@ import { CategoryService } from '../services/category.service';
 type AuthedRequest = Request & { user: { sub: string } };
 
 @ApiTags('Categories')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks CATEGORY_MANAGE.' })
 @Controller('categories')

@@ -3,7 +3,7 @@ import {
   ApiBadRequestResponse,
   ApiBody,
   ApiConflictResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -23,7 +23,7 @@ import { buildTemplateCaller } from './buildTemplateCaller';
 import type { AuthedRequest } from './buildTemplateCaller';
 
 @ApiTags('Templates')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)

@@ -1,6 +1,6 @@
 import { Controller, Get, Headers, Param, ParseUUIDPipe, Res, UseFilters, UseGuards, Version } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -19,7 +19,7 @@ import { GlobalExceptionFilter } from '../../exception.filter';
 import { RunEventsService } from '../services/runEvents.service';
 
 @ApiTags('Runs')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Run not in this organization or caller lacks FLOW_READ.' })
 @UseFilters(GlobalExceptionFilter)

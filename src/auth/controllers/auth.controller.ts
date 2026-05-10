@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Res, UseGuards } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiBearerAuth,
   ApiCookieAuth,
   ApiNoContentResponse,
   ApiOkResponse,
@@ -27,7 +28,11 @@ import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy';
 function refreshCookieOptions(maxAgeMs: number): CookieOptions {
   return {
     httpOnly: true,
-    sameSite: 'lax',
+    // SECURITY (audit svc-M1): 'strict' blocks the cookie on any cross-site
+    // navigation or fetch, including top-level GET. The web app is served from
+    // the same origin (or a sibling subdomain via cross-site cookies), so the
+    // login UX is unaffected.
+    sameSite: 'strict',
     secure: process.env.NODE_ENV === 'production',
     path: '/auth',
     maxAge: maxAgeMs,
@@ -69,7 +74,7 @@ export class AuthController {
   @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @UseGuards(RefreshTokenGuard)
-  @ApiCookieAuth('jwt')
+  @ApiCookieAuth('kf_refresh')
   @ApiOperation({
     summary: 'Exchange refresh-token cookie for a fresh access token',
     description:
@@ -92,7 +97,7 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(RefreshTokenGuard)
-  @ApiCookieAuth('jwt')
+  @ApiCookieAuth('kf_refresh')
   @ApiOperation({
     summary: 'Log out the current refresh-token session',
     description:
@@ -109,7 +114,7 @@ export class AuthController {
   @Post('change-password')
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(AccessTokenGuard)
-  @ApiCookieAuth('jwt')
+  @ApiBearerAuth()
   @ApiOperation({
     summary: "Change the current user's password",
     description:
@@ -151,7 +156,7 @@ export class AuthController {
 
   @Patch('update-profile')
   @UseGuards(AccessTokenGuard)
-  @ApiCookieAuth('jwt')
+  @ApiBearerAuth()
   @ApiOperation({
     summary: "Update the current user's profile fields",
     description: 'Updates display name, locale, theme, or notification preferences. Returns the updated user summary.',
@@ -165,7 +170,7 @@ export class AuthController {
 
   @Get('profile')
   @UseGuards(AccessTokenGuard)
-  @ApiCookieAuth('jwt')
+  @ApiBearerAuth()
   @ApiOperation({
     summary: "Get the current user's profile and memberships",
     description: 'Returns the authenticated user summary plus all role memberships (platform + per-organization).',
@@ -178,7 +183,7 @@ export class AuthController {
 
   @Get('useraccess')
   @UseGuards(AccessTokenGuard)
-  @ApiCookieAuth('jwt')
+  @ApiBearerAuth()
   @ApiOperation({
     summary: "Get the current user's effective permissions, grouped by scope",
     description:

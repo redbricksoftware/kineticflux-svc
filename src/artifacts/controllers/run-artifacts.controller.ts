@@ -8,7 +8,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -41,7 +41,7 @@ import { RunArtifactService } from '../services/run-artifact.service';
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.1
  */
 @ApiTags('artifacts')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission for this organization.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)

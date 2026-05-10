@@ -5,7 +5,8 @@ import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
-const PASSWORD_BCRYPT_ROUNDS = 10;
+// SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
+const PASSWORD_BCRYPT_ROUNDS = 12;
 const DEFAULT_PAGE_SIZE = 20;
 const PLATFORM_ROLE_VALUES = [RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN] as const;
 
@@ -248,9 +249,6 @@ export class AdminUserService {
     if (!m) {
       throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
-    await this.membershipRepo.update(
-      { roleMembershipId, userId, organizationId: IsNull() },
-      { isActive: false, deactivatedAt: new Date() },
-    );
+    await this.membershipRepo.update({ roleMembershipId, userId, organizationId: IsNull() }, { isActive: false, deactivatedAt: new Date() });
   }
 }

@@ -2,7 +2,7 @@ import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiOkResponse,
   ApiOperation,
@@ -52,7 +52,7 @@ class OllamaModelsResponseDTO {
 }
 
 @ApiTags('Assist Config — Platform')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated but lacks ASSIST_PLATFORM_CONFIGURE.' })
 @Controller('admin/assist-config')

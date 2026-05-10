@@ -2,7 +2,7 @@ import { Body, Controller, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } fro
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -49,7 +49,7 @@ class StreamComponentAssistDTO {
  * separate flow-level Assist surface owns durable conversation history.
  */
 @ApiTags('Component Assist')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @Controller('organizations/:orgId/flows/:flowId/component-assist')

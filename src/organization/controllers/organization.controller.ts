@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPi
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -22,7 +22,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { OrganizationService } from '../services/organization.service';
 
 @ApiTags('Organizations')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @Controller('organizations')
 @UseGuards(AccessTokenGuard)
 export class OrganizationController {

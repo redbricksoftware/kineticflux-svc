@@ -123,16 +123,35 @@ async function bootstrap() {
   // Mount Swagger / OpenAPI 3 docs. Disabled in production unless
   // ENABLE_SWAGGER=true so staging deployments can opt in. Sits AFTER global
   // pipes/filters so the document reflects the actual validation in effect.
-  const swaggerEnabled =
-    process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
+  // SECURITY (audit svc-M4): in production we require Basic-Auth on /api/docs
+  // when ENABLE_SWAGGER=true. The OpenAPI document leaks DTO/route shapes;
+  // staging may opt in via ENABLE_SWAGGER + SWAGGER_USERNAME/SWAGGER_PASSWORD.
+  const swaggerEnabled = process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
   if (swaggerEnabled) {
+    if (process.env.NODE_ENV === 'production') {
+      const swaggerUser = process.env.SWAGGER_USERNAME;
+      const swaggerPass = process.env.SWAGGER_PASSWORD;
+      if (!swaggerUser || !swaggerPass) {
+        throw new Error('FATAL: ENABLE_SWAGGER=true in production requires SWAGGER_USERNAME and SWAGGER_PASSWORD to be set. Refusing to expose Swagger without auth.');
+      }
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const basicAuth = require('express-basic-auth');
+      app.use(
+        '/api/docs',
+        basicAuth({
+          users: { [swaggerUser]: swaggerPass },
+          challenge: true,
+        }),
+      );
+    }
     const config = new DocumentBuilder()
       .setTitle('kineticflux svc')
       .setDescription(
-        "REST API for the kineticflux iPaaS backend.\n\nNote: Swagger UI's Authorize button cannot set HttpOnly cookies; sign in via POST /auth/login first, then refresh this page.",
+        'REST API for the kineticflux iPaaS backend.\n\nAuth: paste the access token from POST /auth/login into the Bearer token field. The refresh-token flow uses the HttpOnly `kf_refresh` cookie which Swagger UI cannot set — call /auth/refresh_token from a tool that can (the web app or curl with -b).',
       )
       .setVersion(process.env.npm_package_version ?? '0.0.1')
-      .addCookieAuth('jwt', { type: 'apiKey', in: 'cookie', name: 'jwt' })
+      .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT', in: 'header' }, 'bearer')
+      .addCookieAuth('kf_refresh', { type: 'apiKey', in: 'cookie', name: 'kf_refresh' }, 'kf_refresh')
       .addServer('/', 'this server')
       .build();
     const document = SwaggerModule.createDocument(app, config, { deepScanRoutes: true });

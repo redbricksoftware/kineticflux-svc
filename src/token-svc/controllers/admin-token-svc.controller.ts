@@ -16,7 +16,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -63,7 +63,7 @@ import {
  * enforces @RequirePermissions on each handler.
  */
 @ApiTags('Token-svc — Admin')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated user lacks PLATFORM_ADMIN.' })
 @Controller('admin/token-svc')

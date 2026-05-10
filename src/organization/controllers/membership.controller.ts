@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPi
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -20,7 +20,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { MembershipService, OrgMembershipResponse } from '../services/membership.service';
 
 @ApiTags('Memberships')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @Controller('organizations/:orgId/memberships')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @RequirePermissions(PermissionENUM.MEMBERSHIP_MANAGE)

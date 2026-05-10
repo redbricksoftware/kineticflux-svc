@@ -1,6 +1,6 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -18,7 +18,7 @@ import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto';
 import { RunInspectorService } from '../services/runInspector.service';
 
 @ApiTags('Runs')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks FLOW_READ permission for this organization.' })
 @Controller('organizations/:orgId/runs/:flowRunId')

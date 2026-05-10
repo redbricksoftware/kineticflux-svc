@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -19,7 +19,7 @@ import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';
 import { AdminUserService } from '../services/adminUser.service';
 
 @ApiTags('Admin Users')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @Controller('admin/users')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class AdminUserController {

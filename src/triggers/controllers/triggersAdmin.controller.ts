@@ -14,7 +14,7 @@ import {
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -46,7 +46,7 @@ import { TriggerCrudService } from '../services/triggerCrud.service';
  * unauthenticated at the framework layer.
  */
 @ApiTags('Triggers')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @Controller('organizations/:orgId/flows/:flowId/triggers')

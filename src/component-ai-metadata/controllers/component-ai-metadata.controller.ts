@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Put, UseGuards } from '
 import {
   ApiBadRequestResponse,
   ApiBody,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiNoContentResponse,
   ApiNotFoundResponse,
@@ -20,7 +20,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ComponentAIMetadataService } from '../services/component-ai-metadata.service';
 
 @ApiTags('Component AI Metadata')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks PLATFORM_ADMIN.' })
 @Controller('admin/component-ai-metadata')

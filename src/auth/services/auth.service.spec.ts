@@ -426,7 +426,7 @@ describe('AuthService.requestPasswordReset', () => {
     expect(fakeBcrypt.hash).toHaveBeenCalledTimes(1);
     const [hashedPlaintext, hashedRounds] = fakeBcrypt.hash.mock.calls[0];
     expect(hashedPlaintext).toMatch(/^[0-9a-f-]{36}$/);
-    expect(hashedRounds).toBe(10);
+    expect(hashedRounds).toBe(12);
 
     // userRepo.update called once with the right where + payload shape
     expect(userRepo.update).toHaveBeenCalledTimes(1);
@@ -630,7 +630,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     // bcrypt.compare called once with the plaintext UUID and the stored hash
     expect(fakeBcrypt.compare).toHaveBeenCalledWith('real-uuid', 'bc(real-uuid)');
     // bcrypt.hash called once for the new password with the standard rounds
-    expect(fakeBcrypt.hash).toHaveBeenCalledWith('brand-new-pass', 10);
+    expect(fakeBcrypt.hash).toHaveBeenCalledWith('brand-new-pass', 12);
 
     // exactly one userRepo.update with the four expected fields
     expect(userRepo.update).toHaveBeenCalledTimes(1);

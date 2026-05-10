@@ -1,6 +1,6 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -13,7 +13,7 @@ import { AccessTokenGuard } from '../guards/accessToken.guard';
 import { RolesAndPermissionService } from '../services/rolesAndPermission.service';
 
 @ApiTags('Permissions')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @Controller('permissions')
 @UseGuards(AccessTokenGuard)
 export class PermissionController {

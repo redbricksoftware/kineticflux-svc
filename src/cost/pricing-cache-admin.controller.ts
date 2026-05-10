@@ -1,6 +1,6 @@
 import { Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiOkResponse,
   ApiOperation,
@@ -20,7 +20,7 @@ class PricingCacheRefreshResponseDTO {
 }
 
 @ApiTags('Pricing Cache — Admin')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated but lacks PLATFORM_ADMIN.' })
 @Controller('admin/pricing-cache')

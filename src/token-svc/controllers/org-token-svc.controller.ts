@@ -11,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiForbiddenResponse,
   ApiOkResponse,
   ApiOperation,
@@ -37,7 +37,7 @@ import {
  * Routes added by Plan 3 batch B.
  */
 @ApiTags('Token-svc — Org')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @ApiForbiddenResponse({ description: 'Caller is not a member of :orgId, or :orgId is unknown to token-svc.' })
 @Controller('organizations/:orgId/token-svc')

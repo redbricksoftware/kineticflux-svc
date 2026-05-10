@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPi
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -26,7 +26,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
 
 @ApiTags('Connectors — Instances')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated user lacks the required permission for this organization.' })
 @Controller('organizations/:orgId/connectors')

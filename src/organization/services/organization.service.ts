@@ -64,7 +64,11 @@ export class OrganizationService {
     }
 
     if (query.search) {
-      qb.andWhere('(LOWER(o.name) LIKE :q OR LOWER(o.slug) LIKE :q)', { q: `%${query.search.toLowerCase()}%` });
+      // SECURITY (audit svc-M6): escape LIKE metacharacters so a `%` or `_`
+      // in user input can't broaden the match. Use `~` as the ESCAPE
+      // character to avoid backslash-quoting subtleties between JS and SQL.
+      const escaped = query.search.toLowerCase().replace(/[~%_]/g, '~$&');
+      qb.andWhere("(LOWER(o.name) LIKE :q ESCAPE '~' OR LOWER(o.slug) LIKE :q ESCAPE '~')", { q: `%${escaped}%` });
     }
 
     if (query.isActive === 'true') qb.andWhere('o.isActive = true');

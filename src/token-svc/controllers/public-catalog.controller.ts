@@ -1,6 +1,6 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiOkResponse,
   ApiOperation,
   ApiQuery,
@@ -16,7 +16,7 @@ import { PublicLlmDTO, PublicModelDTO } from '../dto';
  * since browsing the catalog has no per-org permission. Routes added by Plan 3 batch C.
  */
 @ApiTags('Token-svc — Catalog (public)')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @Controller('token-svc/catalog')
 @UseGuards(AccessTokenGuard)

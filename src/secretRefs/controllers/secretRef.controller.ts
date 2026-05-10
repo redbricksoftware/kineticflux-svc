@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, 
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
@@ -21,7 +21,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator'
 import { SecretRefService } from '../services/secretRef.service';
 
 @ApiTags('SecretRefs')
-@ApiCookieAuth('jwt')
+@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @ApiForbiddenResponse({ description: 'Authenticated user lacks the required permission for this organization.' })
 @Controller('organizations/:orgId/secret-refs')
