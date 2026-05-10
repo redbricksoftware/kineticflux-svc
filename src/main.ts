@@ -52,6 +52,19 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     logger: process.env.NODE_ENV === 'production' ? ['log', 'warn', 'error'] : ['log', 'warn', 'error', 'debug', 'verbose'],
   });
+  // SECURITY (audit I1): when svc runs behind a reverse proxy / load balancer
+  // in production, Express's default sees the LB's IP for every request. The
+  // global ThrottlerGuard would then key its rate-limit on the LB IP and
+  // either lump all clients into one bucket or starve them. `trust proxy`
+  // tells Express to honor X-Forwarded-For. Default 1 hop; override via
+  // TRUST_PROXY env (e.g. `2` for nested LBs, `false` to disable).
+  const trustProxyRaw = process.env.TRUST_PROXY;
+  if (process.env.NODE_ENV === 'production' && trustProxyRaw === undefined) {
+    // eslint-disable-next-line no-console
+    console.warn('[svc] WARNING: NODE_ENV=production but TRUST_PROXY is unset. Defaulting to 1 — set TRUST_PROXY explicitly to silence this warning.');
+  }
+  const trustProxy = trustProxyRaw === undefined ? 1 : trustProxyRaw === 'false' ? false : Number.isNaN(Number(trustProxyRaw)) ? trustProxyRaw : Number(trustProxyRaw);
+  app.getHttpAdapter().getInstance().set('trust proxy', trustProxy);
   logVaultAuthMethod();
   // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.
   // Wraps both DataSources (default writer + 'read' replica). Early-returns in
