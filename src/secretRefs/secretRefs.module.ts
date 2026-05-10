@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { FlowSecretBinding, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowSecretBinding, OrganizationVault, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { SecretRefController } from './controllers/secretRef.controller';
@@ -9,12 +9,17 @@ import { VaultClient } from './services/vault.client';
 import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider';
 import { SecretAccessLogService } from './services/secretAccessLog.service';
 import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule';
+import { KDerivedCacheService } from '../orgVault/services/kDerivedCache.service';
 
 const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
 
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog]), TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog], 'read')],
+  imports: [
+    AuthModule,
+    TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault]),
+    TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault], 'read'),
+  ],
   controllers: [SecretRefController],
   providers: [
     {
@@ -56,6 +61,12 @@ const VAULT_BASE_URL = 'VAULT_BASE_URL';
     },
     SecretRefService,
     KFEventEmitterV2,
+    // KDerivedCacheService is also provided by OrgVaultModule. Registering it
+    // here as well avoids a circular module dependency (OrgVaultModule already
+    // imports SecretRefsModule for VaultClient; if SecretRefsModule imported
+    // OrgVaultModule it would be circular). The service is stateless at the
+    // module level — it is pure in-memory — so dual-registration is safe.
+    KDerivedCacheService,
   ],
   exports: [SecretRefService, VaultClient],
 })
