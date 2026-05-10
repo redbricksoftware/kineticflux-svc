@@ -243,4 +243,32 @@ describe('OrganizationService', () => {
       organizationId: 'org-A',
     });
   });
+
+  it('update persists flowFailureContacts', async () => {
+    const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, flowFailureContacts: [] } as unknown as Organization;
+    const orgRepo = repoStub<Organization>([]);
+    const orgReadRepo = repoStub<Organization>([org]);
+    const membershipReadRepo = repoStub<RoleMembership>([]);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
+
+    await sut.update('org-A', { flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] });
+
+    expect(orgRepo.update).toHaveBeenCalledWith(
+      { organizationId: 'org-A' },
+      expect.objectContaining({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] }),
+    );
+  });
+
+  it('update does not include flowFailureContacts in patch when field is absent from dto', async () => {
+    const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, flowFailureContacts: ['existing@acme.com'] } as unknown as Organization;
+    const orgRepo = repoStub<Organization>([]);
+    const orgReadRepo = repoStub<Organization>([org]);
+    const membershipReadRepo = repoStub<RoleMembership>([]);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
+
+    await sut.update('org-A', { name: 'Renamed' });
+
+    const patchArg = (orgRepo.update as jest.Mock).mock.calls[0][1];
+    expect(patchArg).not.toHaveProperty('flowFailureContacts');
+  });
 });

@@ -130,10 +130,11 @@ export class OrganizationService {
         throw new ConflictException(`Organization slug already taken: ${dto.slug}`);
       }
     }
-    const patch: { name?: string; slug?: string; isActive?: boolean } = {};
+    const patch: { name?: string; slug?: string; isActive?: boolean; flowFailureContacts?: string[] } = {};
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.slug !== undefined) patch.slug = dto.slug;
     if (dto.isActive !== undefined) patch.isActive = dto.isActive;
+    if (dto.flowFailureContacts !== undefined) patch.flowFailureContacts = dto.flowFailureContacts;
     await this.orgRepo.update({ organizationId }, patch);
     return this.get(organizationId);
   }
