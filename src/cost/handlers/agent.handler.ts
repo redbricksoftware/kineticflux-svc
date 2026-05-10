@@ -3,10 +3,11 @@ import type { AgentHandlerInput, CostRangeStringified } from './types';
 
 export type { AgentHandlerInput, CostRangeStringified } from './types';
 
-// 1.25× safety multiplier on the high estimate covers tokenization variance
-// plus growth-factor variance — defensible for budgeting. See:
-//   meta/docs/superpowers/specs/2026-05-09-cost-estimator-design.md §6.4 / §2.2
-const SAFETY_MULTIPLIER_HIGH = 1.25;
+// Per spec 2026-05-10-cost-estimator-accuracy §5.7: with a real tokenizer
+// (js-tiktoken), the chars/4 inaccuracy that justified 1.25× is gone. Residual
+// variance covers tool-growth + Claude cl100k_base proxy approximation (~10%).
+// Reverting to 1.25 is a one-line change if estimates run too tight.
+const SAFETY_MULTIPLIER_HIGH = 1.10;
 
 export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringified {
   const pricing = input.modelId ? input.lookupPricing(input.modelId) : null;
@@ -19,13 +20,13 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
     };
   }
 
-  const safeBaseChars = Number.isFinite(input.baseChars) && input.baseChars >= 0 ? input.baseChars : 0;
+  const safeBaseTokens = Number.isFinite(input.baseTokens) && input.baseTokens >= 0 ? input.baseTokens : 0;
   const safeMaxOutTokens = Number.isFinite(input.maxOutTokens) && input.maxOutTokens >= 0 ? input.maxOutTokens : 0;
   const safeMaxIterations = Number.isFinite(input.maxIterations) && input.maxIterations >= 0 ? input.maxIterations : 0;
   const safeExpectedIters = Number.isFinite(input.contract.expectedIterations) && input.contract.expectedIterations >= 0 ? input.contract.expectedIterations : 0;
   const safeGrowth = Number.isFinite(input.contract.toolGrowthFactor) && input.contract.toolGrowthFactor >= 0 ? input.contract.toolGrowthFactor : 0;
 
-  const baseTokens = safeBaseChars / 4;
+  const baseTokens = safeBaseTokens;
   const maxOut = safeMaxOutTokens;
   const itersMax = Math.floor(safeMaxIterations);
   const itersExp = Math.min(safeExpectedIters, itersMax);

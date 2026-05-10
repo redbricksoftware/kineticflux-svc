@@ -8,6 +8,7 @@ import { propagateSizes, type SizePropagationResult } from './size-propagation';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers';
 import type { CostRangeStringified } from './handlers/types';
 import { PricingCacheService } from './pricing-cache.service';
+import { charsToTokens, countTokens } from './tokenizer';
 
 const DEFAULT_MAX_OUT_TOKENS = 4096;
 
@@ -43,9 +44,16 @@ function asInt(v: unknown, fallback: number): number {
   return fallback;
 }
 
-function computeBaseChars(agentNode: FlowNode, agentVertexId: string, contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>, flowData: FlowGraph, outputCharSize: Map<string, number>): number {
+/**
+ * Mixed-strategy tokenization (per spec §5.4):
+ *   - Literal-string inputs: tokenize directly via js-tiktoken (exact for OpenAI;
+ *     ~5-15% for Claude via cl100k_base proxy).
+ *   - Upstream-flowed inputs (sample-derived char counts): convert via the
+ *     encoding-aware chars/token ratio.
+ */
+function computeBaseTokens(agentNode: FlowNode, agentVertexId: string, contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>, flowData: FlowGraph, outputCharSize: Map<string, number>, modelId: string): number {
   const data = nodeData(agentNode);
-  let baseChars = 0;
+  let baseTokens = 0;
   const inboundByTargetHandle = new Map<string, string[]>();
   for (const e of flowData.edges ?? []) {
     if (e.target !== agentVertexId) continue;
@@ -57,18 +65,20 @@ function computeBaseChars(agentNode: FlowNode, agentVertexId: string, contract: 
   for (const inputName of contract.promptInputs) {
     const sources = inboundByTargetHandle.get(inputName) ?? [];
     if (sources.length > 0) {
-      for (const s of sources) baseChars += outputCharSize.get(s) ?? 0;
+      for (const s of sources) {
+        baseTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId);
+      }
     } else {
       const literal = data[inputName];
-      if (typeof literal === 'string') baseChars += literal.length;
+      if (typeof literal === 'string') baseTokens += countTokens(literal, modelId);
     }
   }
-  // tools contribution (each connected tool-emitting vertex × growth)
+  // tools contribution (each connected tool-emitting vertex × growth, in tokens).
   const toolSources = inboundByTargetHandle.get('tools') ?? [];
   for (const s of toolSources) {
-    baseChars += (outputCharSize.get(s) ?? 0) * contract.toolGrowthFactor;
+    baseTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId) * contract.toolGrowthFactor;
   }
-  return baseChars;
+  return baseTokens;
 }
 
 function add6(a: string, b: string): string {
@@ -143,24 +153,28 @@ export class CostEstimatorService {
 
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
           const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
-          const baseChars = computeBaseChars(node, node.id, contract, flowData, sizes.outputCharSize);
+          // Tokenize once for both the cost handler and the budget-check surface.
+          // Spec §5.5.a: cost-estimator.service computes tokens; the handler
+          // consumes baseTokens directly (no internal /4).
+          const baseTokens = resolvedModelId
+            ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId)
+            : 0;
 
           cost = estimateAgentCost({
             contract,
             modelId: resolvedModelId,
             maxOutTokens,
             maxIterations,
-            baseChars,
+            baseTokens,
             lookupPricing: (id) => this.pricingCache.lookup(id),
           });
           if (cost.warning) {
             warnings.push(`Agent vertex ${node.id}: ${cost.warning}`);
           }
-          // New: surface the inputs to the budget-check verdict the web/ CostEstimator
-          // widget needs. baseTokens mirrors estimateAgentCost's internal `baseChars / 4`
-          // approximation; web/ feeds these straight into <CostEstimator estimate={...} />.
+          // Surface the inputs to the budget-check verdict the web/ CostEstimator
+          // widget needs. inputTokens is the real tokenizer count (was chars/4).
           llmVendor = upstream.manifest.vendor ?? null;
-          inputTokens = String(Math.floor(baseChars / 4));
+          inputTokens = String(Math.floor(baseTokens));
           outputTokens = String(maxOutTokens);
           break;
         }

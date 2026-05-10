@@ -19,7 +19,8 @@ describe('estimateAgentCost', () => {
       modelId: 'claude-haiku-4-5',
       maxOutTokens: 1024,
       maxIterations: 5,
-      baseChars: 4000,
+      // 1000 tokens (was 4000 chars / 4 in the old chars-based contract).
+      baseTokens: 1000,
       lookupPricing,
       ...overrides,
     });
@@ -60,10 +61,10 @@ describe('estimateAgentCost', () => {
     expect(r.highUsd).toMatch(/^\d+\.\d{6}$/);
   });
 
-  it('includes the 1.25× safety multiplier on high', () => {
+  it('includes the 1.10× safety multiplier on high (reduced from 1.25 after tokenizer accuracy upgrade)', () => {
     const r = call({ maxIterations: 1 });
     const ratio = parseFloat(r.highUsd) / parseFloat(r.lowUsd);
-    expect(ratio).toBeCloseTo(1.25, 4);
+    expect(ratio).toBeCloseTo(1.10, 4);
   });
 
   it('returns zeros + warning when modelId is null', () => {
@@ -81,7 +82,7 @@ describe('estimateAgentCost', () => {
   });
 
   it('treats NaN / negative numeric inputs as zero (no NaN leakage to toFixed)', () => {
-    const r = call({ baseChars: NaN, maxOutTokens: -100 });
+    const r = call({ baseTokens: NaN, maxOutTokens: -100 });
     expect(r.lowUsd).toMatch(/^\d+\.\d{6}$/);
     expect(r.expectedUsd).toMatch(/^\d+\.\d{6}$/);
     expect(r.highUsd).toMatch(/^\d+\.\d{6}$/);

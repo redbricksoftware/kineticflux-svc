@@ -19,10 +19,12 @@ export interface AgentHandlerInput {
   /** Resolved maxIterations from the Agent vertex inputs. */
   maxIterations: number;
   /**
-   * Sum of upstream non-handle input sizes whose names ∈ promptInputs, plus
-   * literal-input lengths, plus tools × growth.
+   * Pre-tokenized sum of upstream non-handle input tokens whose names ∈
+   * promptInputs, plus literal-input tokens (counted via js-tiktoken), plus
+   * tools × growth (in tokens). Computed by `cost-estimator.service.ts` using
+   * the encoding for `modelId`.
    */
-  baseChars: number;
+  baseTokens: number;
   /**
    * Resolves a modelId to its pricing rates. Injected by the caller — the
    * production wiring uses `PricingCacheService.lookup`; tests pass a mock.
