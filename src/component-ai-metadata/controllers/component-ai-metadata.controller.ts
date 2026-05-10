@@ -6,6 +6,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { ComponentAIMetadataService } from '../services/component-ai-metadata.service';
+import { ParseComponentIdPipe } from '../pipes/parse-component-id.pipe';
 
 @ApiTags('Component AI Metadata')
 @ApiBearerAuth()
@@ -36,7 +37,7 @@ export class ComponentAIMetadataController {
   @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
   @ApiOkResponse({ type: ComponentAIMetadataRowDTO, description: 'Effective metadata row.' })
   @ApiNotFoundResponse({ description: 'No manifest entry and no DB row for this componentId.' })
-  get(@Param('componentId') componentId: string): Promise<ComponentAIMetadataRowDTO> {
+  get(@Param('componentId', ParseComponentIdPipe) componentId: string): Promise<ComponentAIMetadataRowDTO> {
     return this.service.get(componentId);
   }
 
@@ -51,7 +52,7 @@ export class ComponentAIMetadataController {
   @ApiBody({ type: UpsertComponentAIMetadataDTO })
   @ApiOkResponse({ type: ComponentAIMetadataRowDTO, description: 'Effective metadata after the upsert.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
-  upsert(@Param('componentId') componentId: string, @Body() body: UpsertComponentAIMetadataDTO, @CurrentUser() user: RequestUser): Promise<ComponentAIMetadataRowDTO> {
+  upsert(@Param('componentId', ParseComponentIdPipe) componentId: string, @Body() body: UpsertComponentAIMetadataDTO, @CurrentUser() user: RequestUser): Promise<ComponentAIMetadataRowDTO> {
     return this.service.upsert(componentId, body, user.sub);
   }
 
@@ -64,7 +65,7 @@ export class ComponentAIMetadataController {
   })
   @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
   @ApiNoContentResponse({ description: 'Override row removed (or never existed).' })
-  async remove(@Param('componentId') componentId: string, @CurrentUser() user: RequestUser): Promise<void> {
+  async remove(@Param('componentId', ParseComponentIdPipe) componentId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.service.remove(componentId, user.sub);
   }
 }
