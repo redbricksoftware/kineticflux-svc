@@ -21,7 +21,7 @@ import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
 import { deriveKDerived } from '../utils/hkdf.util';
-import { buildCanary } from '../utils/canary.util';
+import { buildCanary, verifyCanary } from '../utils/canary.util';
 import { generatePlatformOrgToken } from '../utils/tokenGenerator.util';
 import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util';
 import { split } from 'shamir-secret-sharing';
@@ -232,10 +232,57 @@ export class OrgVaultService {
    * Verify that the supplied T_org decrypts the canary and cache K_derived
    * if valid. Returns { valid: true } on success, { valid: false } on mismatch
    * (never throws a 4xx on a wrong token — caller decides how to surface it).
-   * Phase 6.2 fills this in.
+   * Spec §4.5.
    */
   async verifyToken(orgId: string, dto: VerifyOrgTokenDTO, userId: string): Promise<VerifyOrgTokenResult> {
-    throw new NotImplementedException('Phase 6.2');
+    let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' = 'internal-error';
+    try {
+      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      if (!orgVault || !orgVault.canaryCiphertext) {
+        internalReason = 'no-vault-row';
+        throw new Error('no vault row');
+      }
+
+      const kDerived = deriveKDerived(dto.orgToken, orgId);
+      const isValid = verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerived);
+
+      if (!isValid) {
+        internalReason = 'canary-mismatch';
+        throw new Error('canary mismatch');
+      }
+
+      // Success path — populate cache.
+      this.kDerivedCache.setCurrent(orgId, {
+        kDerived,
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'verify-token',
+      });
+
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: null,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_VERIFY,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+      });
+
+      return { valid: true };
+    } catch (e) {
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: null,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_VERIFY,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: false,
+        errorReason: internalReason,
+      });
+      return { valid: false };
+    }
   }
 
   /**

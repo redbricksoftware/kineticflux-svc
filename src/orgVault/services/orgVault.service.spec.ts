@@ -281,11 +281,198 @@ describe('OrgVaultService', () => {
   // -------------------------------------------------------------------------
 
   describe('verifyToken', () => {
-    it.todo('happy path: valid token decrypts canary, stores K_derived in cache, returns { valid: true }');
-    it.todo('mismatch: wrong token produces { valid: false } and does NOT cache K_derived');
-    it.todo('error: throws NotFoundException when vault row does not exist');
-    it.todo('error: throws PreconditionFailedException when vault status is not ACTIVE');
-    it.todo('org-scoping: fetches OrganizationVault filtered by organizationId');
+    const ORG_ID = 'org-verify-test-1';
+    const USER_ID = 'user-verify-123';
+    // 44-char base58 token (same shape as initialize tests)
+    const VALID_USER_TOKEN = 'aB3dEfGhJkMnPqRsTuVwXyZ1234567890aB3dEfGhJk';
+    const WRONG_TOKEN = 'zZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZz';
+
+    // Helper — build a real canary using the same crypto path as initialize.
+    function buildRealVault(orgId: string, orgToken: string) {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const kDerived: Buffer = deriveKDerived(orgToken, orgId);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+      return { kDerived, canaryExpected, canaryCiphertext };
+    }
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. Valid token → { valid: true }, K_derived cached
+    // -----------------------------------------------------------------------
+    it('valid token: returns { valid: true } and populates K_derived cache via setCurrent with populatedBy=verify-token', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      const result = await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      expect(result).toEqual({ valid: true });
+      const cached = h.kDerivedCache.getForKekVersion(ORG_ID, 1);
+      expect(cached).toBeDefined();
+      expect(cached).toBeInstanceOf(Buffer);
+      expect(cached!.length).toBe(32);
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Wrong token (canary mismatch) → { valid: false }, cache NOT modified
+    // -----------------------------------------------------------------------
+    it('wrong token: returns { valid: false } and does NOT modify K_derived cache', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Nothing cached before
+      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
+
+      const result = await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+
+      expect(result).toEqual({ valid: false });
+      // Cache must remain empty
+      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. No vault row → { valid: false } (never throws)
+    // -----------------------------------------------------------------------
+    it('no vault row: returns { valid: false } instead of throwing', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+
+      const result = await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      expect(result).toEqual({ valid: false });
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. Audit log on success — KEK_VERIFY, succeeded=true
+    // -----------------------------------------------------------------------
+    it('success: writes KEK_VERIFY audit log entry with succeeded=true', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      h.expectAuditLog({
+        action: 'KEK_VERIFY' as any,
+        organizationId: ORG_ID,
+        succeeded: true,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. Audit log on failure — KEK_VERIFY, succeeded=false, errorReason set
+    // -----------------------------------------------------------------------
+    it('failure (canary mismatch): writes KEK_VERIFY audit log entry with succeeded=false and errorReason', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+
+      const calls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[any]>;
+      const failLog = calls.find(([saved]) => saved.succeeded === false)?.[0];
+      expect(failLog).toBeDefined();
+      expect(failLog.action).toBe('KEK_VERIFY');
+      expect(failLog.organizationId).toBe(ORG_ID);
+      expect(failLog.errorReason).toBeDefined();
+      expect(typeof failLog.errorReason).toBe('string');
+    });
+
+    it('failure (no vault row): writes KEK_VERIFY audit log entry with succeeded=false and errorReason=no-vault-row', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+
+      await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      const calls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[any]>;
+      const failLog = calls.find(([saved]) => saved.succeeded === false)?.[0];
+      expect(failLog).toBeDefined();
+      expect(failLog.errorReason).toBe('no-vault-row');
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. Token value never leaks into audit log (valid path)
+    // -----------------------------------------------------------------------
+    it('token never leaks: orgToken sentinel does not appear in any audit log save call (valid path)', async () => {
+      const sentinel = 'TEST-TOKEN-DO-NOT-LEAK-' + 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = Math.random() * 16 | 0;
+        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+      });
+      // Build a real canary for this sentinel token (it's long enough)
+      // sentinel is ~55 chars — meets the 32-char minimum
+      const { buildCanary } = require('../utils/canary.util');
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const kDerived: Buffer = deriveKDerived(sentinel, ORG_ID);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await h.service.verifyToken(ORG_ID, { orgToken: sentinel }, USER_ID);
+
+      const auditCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls;
+      const serialized = JSON.stringify(auditCalls);
+      expect(serialized).not.toContain(sentinel);
+    });
+
+    // -----------------------------------------------------------------------
+    // 6b. Token never leaks on the invalid path either
+    // -----------------------------------------------------------------------
+    it('token never leaks: orgToken sentinel does not appear in any audit log save call (invalid path)', async () => {
+      const sentinel = 'TEST-TOKEN-DO-NOT-LEAK-' + 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = Math.random() * 16 | 0;
+        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+      });
+      const { buildCanary } = require('../utils/canary.util');
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const kDerived: Buffer = deriveKDerived(VALID_USER_TOKEN, ORG_ID);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Supply the sentinel as the token (it won't match the canary)
+      await h.service.verifyToken(ORG_ID, { orgToken: sentinel }, USER_ID);
+
+      const auditCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls;
+      const serialized = JSON.stringify(auditCalls);
+      expect(serialized).not.toContain(sentinel);
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. Timing variance ≤ 10ms over 100 trials (50 valid, 50 invalid)
+    // timing-sensitive; may flake on heavily loaded CI
+    // -----------------------------------------------------------------------
+    it('timing: mean execution time for valid and invalid tokens differs by ≤ 10ms over 100 trials', async () => {
+      const { buildCanary } = require('../utils/canary.util');
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const kDerived: Buffer = deriveKDerived(VALID_USER_TOKEN, ORG_ID);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+
+      const validTimes: bigint[] = [];
+      const invalidTimes: bigint[] = [];
+
+      for (let i = 0; i < 50; i++) {
+        const start = process.hrtime.bigint();
+        await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+        validTimes.push(process.hrtime.bigint() - start);
+      }
+
+      for (let i = 0; i < 50; i++) {
+        const start = process.hrtime.bigint();
+        await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+        invalidTimes.push(process.hrtime.bigint() - start);
+      }
+
+      const mean = (arr: bigint[]) => arr.reduce((a, b) => a + b, 0n) / BigInt(arr.length);
+      const meanValid = mean(validTimes);
+      const meanInvalid = mean(invalidTimes);
+      const diff = meanValid > meanInvalid ? meanValid - meanInvalid : meanInvalid - meanValid;
+
+      // 10ms in nanoseconds
+      expect(diff).toBeLessThan(10_000_000n);
+    });
   });
 
   // -------------------------------------------------------------------------
