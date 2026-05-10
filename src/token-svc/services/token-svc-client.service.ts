@@ -53,16 +53,18 @@ export class TokenSvcClientService {
     return this.run<T>('POST', path, { data: body, headers: this.orgHeaders(orgKey) });
   }
 
-  adminStream(path: string): Promise<AxiosResponse> {
-    return this.client
-      .request({
+  async adminStream(path: string): Promise<AxiosResponse> {
+    try {
+      return await this.client.request({
         method: 'GET',
         url: path,
         headers: this.adminHeaders(),
         responseType: 'stream',
         validateStatus: (status) => status >= 200 && status < 300,
-      })
-      .catch((err) => this.toHttp(err, path));
+      });
+    } catch (err) {
+      throw this.toHttp(err, path);
+    }
   }
 
   private adminHeaders(): Record<string, string> {

@@ -1,15 +1,61 @@
-import { Controller, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiCookieAuth,
+  ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import type { Response } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
+import {
+  AdminApiKeyRowDTO,
+  BillingExportRunRowDTO,
+  CreateLlmDTO,
+  CreateModelDTO,
+  CreateOrgApiKeyDTO,
+  CreateOrgDTO,
+  LlmRowDTO,
+  ModelPriceRowDTO,
+  ModelRowDTO,
+  OrgApiKeyIssuedDTO,
+  OrgBudgetConfigDTO,
+  OrgRowDTO,
+  OrgWebhooksDTO,
+  SetModelPriceDTO,
+  SystemEnvDTO,
+  UpdateOrgBudgetConfigDTO,
+  UpdateOrgDTO,
+  UpdateOrgWebhooksDTO,
+} from '../dto';
 
 /**
  * Admin proxy routes — gated by PLATFORM_ADMIN. Routes added by Plan 3 batch A.
@@ -28,4 +74,284 @@ export class AdminTokenSvcController {
     protected readonly events: KFEventEmitterV2,
     protected readonly config: ConfigService,
   ) {}
+
+  // ─── T10: Org CRUD ──────────────────────────────────────────────────
+
+  @Post('orgs')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a token-svc org' })
+  @ApiCreatedResponse({ type: OrgRowDTO })
+  async createOrg(@Body() body: CreateOrgDTO): Promise<OrgRowDTO> {
+    const row = await this.client.adminPost<OrgRowDTO>('/v1/admin/organizations', body);
+    this.events.emit('token_svc.org.created', { orgId: row.id, name: row.name });
+    return row;
+  }
+
+  @Get('orgs')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List token-svc orgs' })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiOkResponse({ description: 'Paginated list (passthrough envelope from token-svc).' })
+  async listOrgs(
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/organizations', { cursor, limit });
+  }
+
+  @Get('orgs/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Fetch one token-svc org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgRowDTO })
+  @ApiNotFoundResponse({ description: 'No such org in token_svc.' })
+  async getOrg(@Param('id', ParseUUIDPipe) id: string): Promise<OrgRowDTO> {
+    return this.client.adminGet<OrgRowDTO>(`/v1/admin/organizations/${id}`);
+  }
+
+  @Patch('orgs/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a token-svc org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgRowDTO })
+  async updateOrg(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateOrgDTO,
+  ): Promise<OrgRowDTO> {
+    const row = await this.client.adminPatch<OrgRowDTO>(`/v1/admin/organizations/${id}`, body);
+    this.events.emit('token_svc.org.updated', { orgId: id });
+    return row;
+  }
+
+  // ─── T11: API keys ───────────────────────────────────────────────────
+
+  @Post('orgs/:id/api-keys')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Issue an org API key (plaintext returned exactly once)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiCreatedResponse({ type: OrgApiKeyIssuedDTO })
+  async issueOrgApiKey(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: CreateOrgApiKeyDTO,
+  ): Promise<OrgApiKeyIssuedDTO> {
+    const row = await this.client.adminPost<OrgApiKeyIssuedDTO>(
+      `/v1/admin/organizations/${id}/api-keys`,
+      body,
+    );
+    // Plaintext is in the response — never log it. Emit only the metadata.
+    this.events.emit('token_svc.api_key.issued', { orgId: id, keyId: row.id, keyPrefix: row.keyPrefix });
+    return row;
+  }
+
+  @Delete('orgs/:id/api-keys/:keyId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Revoke an org API key' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'keyId', type: String, format: 'uuid' })
+  @ApiNoContentResponse({ description: 'Key revoked.' })
+  async revokeOrgApiKey(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('keyId', ParseUUIDPipe) keyId: string,
+  ): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/organizations/${id}/api-keys/${keyId}`);
+    this.events.emit('token_svc.api_key.revoked', { orgId: id, keyId });
+  }
+
+  // ─── T12: Budget config + webhooks ──────────────────────────────────
+
+  @Put('orgs/:id/budget-config')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Set the org budget configuration (yearly required, lower periods optional)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgBudgetConfigDTO })
+  async putBudgetConfig(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateOrgBudgetConfigDTO,
+  ): Promise<OrgBudgetConfigDTO> {
+    const row = await this.client.adminPut<OrgBudgetConfigDTO>(
+      `/v1/admin/organizations/${id}/budget-config`,
+      body,
+    );
+    this.events.emit('token_svc.budget_config.updated', { orgId: id });
+    return row;
+  }
+
+  @Put('orgs/:id/webhooks')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Set alert + billing webhook URLs/secrets and email recipients' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgWebhooksDTO })
+  async putWebhooks(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateOrgWebhooksDTO,
+  ): Promise<OrgWebhooksDTO> {
+    const row = await this.client.adminPut<OrgWebhooksDTO>(
+      `/v1/admin/organizations/${id}/webhooks`,
+      body,
+    );
+    this.events.emit('token_svc.webhooks.updated', { orgId: id });
+    return row;
+  }
+
+  // ─── T13: Catalog mutations ──────────────────────────────────────────
+
+  @Post('catalog/llms')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a new LLM in the catalog' })
+  @ApiCreatedResponse({ type: LlmRowDTO })
+  async createLlm(@Body() body: CreateLlmDTO): Promise<LlmRowDTO> {
+    const row = await this.client.adminPost<LlmRowDTO>('/v1/admin/catalog/llms', body);
+    this.events.emit('token_svc.llm.created', { llmId: row.id, slug: row.slug });
+    return row;
+  }
+
+  @Post('catalog/models')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a new model under an LLM' })
+  @ApiCreatedResponse({ type: ModelRowDTO })
+  async createModel(@Body() body: CreateModelDTO): Promise<ModelRowDTO> {
+    const row = await this.client.adminPost<ModelRowDTO>('/v1/admin/catalog/models', body);
+    this.events.emit('token_svc.model.created', { modelId: row.id, llmId: row.llmId, slug: row.slug });
+    return row;
+  }
+
+  @Post('catalog/models/:id/prices')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Insert a new effective-dated price (closes the prior price)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiCreatedResponse({ type: ModelPriceRowDTO })
+  async setModelPrice(
+    @Param('id') id: string,
+    @Body() body: SetModelPriceDTO,
+  ): Promise<ModelPriceRowDTO> {
+    const row = await this.client.adminPost<ModelPriceRowDTO>(
+      `/v1/admin/catalog/models/${id}/prices`,
+      body,
+    );
+    this.events.emit('token_svc.model_price.set', { modelId: id, priceId: row.id });
+    return row;
+  }
+
+  // ─── T14: Billing-export trigger ────────────────────────────────────
+
+  @Post('orgs/:id/billing-export/run')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Trigger a billing-export run for a YYYY-MM period (idempotent)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'period', required: true, type: String, example: '2026-04' })
+  @ApiCreatedResponse({ type: BillingExportRunRowDTO })
+  async triggerBillingExport(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('period') period: string,
+  ): Promise<BillingExportRunRowDTO> {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) {
+      throw new BadRequestException('period must be YYYY-MM');
+    }
+    const row = await this.client.adminPost<BillingExportRunRowDTO>(
+      `/v1/admin/organizations/${id}/billing-export/run?period=${period}`,
+    );
+    this.events.emit('token_svc.billing_export.triggered', { orgId: id, period, runId: row.id });
+    return row;
+  }
+
+  // ─── T15: Admin usage history ────────────────────────────────────────
+
+  @Get('orgs/:id/usage')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List paginated raw usage events for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: false, type: String })
+  @ApiQuery({ name: 'to', required: false, type: String })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  async adminListUsage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('cursor') cursor?: string,
+  ): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/usage`, { from, to, cursor });
+  }
+
+  // ─── T19: System env (synthesized) ──────────────────────────────────
+
+  @Get('system/env')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: "Read the proxy module's configured environment (no secrets)" })
+  @ApiOkResponse({ type: SystemEnvDTO })
+  async systemEnv(): Promise<SystemEnvDTO> {
+    return {
+      baseUrl: this.config.get<string>('TOKEN_SVC_BASE_URL') ?? '',
+      timeoutMs: Number(this.config.get<string>('TOKEN_SVC_TIMEOUT_MS') ?? '10000'),
+      perOrgKeysEnabled: (this.config.get<string>('TOKEN_SVC_USE_PER_ORG_KEYS') ?? 'false') === 'true',
+    };
+  }
+
+  // ─── T20: System admin-keys list ────────────────────────────────────
+
+  @Get('system/admin-keys')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List admin API keys (no plaintext)' })
+  @ApiOkResponse({ type: [AdminApiKeyRowDTO] })
+  async systemAdminKeys(): Promise<AdminApiKeyRowDTO[]> {
+    return this.client.adminGet<AdminApiKeyRowDTO[]>('/v1/admin/api-keys', { scope: 'ADMIN' });
+  }
+
+  // ─── T21: Cross-org billing-exports list ────────────────────────────
+
+  @Get('billing-exports')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List billing-export runs across all orgs' })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  async listBillingExports(
+    @Query('cursor') cursor?: string,
+    @Query('status') status?: string,
+  ): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/billing-exports', { cursor, status });
+  }
+
+  // ─── T22: Catalog price history ─────────────────────────────────────
+
+  @Get('catalog/models/:id/prices')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Price history for a model (newest first)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: [ModelPriceRowDTO] })
+  async modelPriceHistory(
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<ModelPriceRowDTO[]> {
+    return this.client.adminGet<ModelPriceRowDTO[]>(`/v1/admin/catalog/models/${id}/prices`);
+  }
+
+  // ─── CSV stream pass-through ─────────────────────────────────────────
+
+  @Get('orgs/:id/exports/:exportId.csv')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Stream the line-item CSV for a billing-export run' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'exportId', type: String, format: 'uuid' })
+  async exportCsv(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('exportId', ParseUUIDPipe) exportId: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const upstream = await this.client.adminStream(
+      `/v1/admin/organizations/${id}/exports/${exportId}.csv`,
+    );
+    const contentType = (upstream.headers['content-type'] as string | undefined) ?? 'text/csv';
+    const disposition = (upstream.headers['content-disposition'] as string | undefined)
+      ?? `attachment; filename="${exportId}.csv"`;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', disposition);
+    // Node Readable (axios responseType: 'stream') → express response.
+    upstream.data.pipe(res);
+  }
 }
