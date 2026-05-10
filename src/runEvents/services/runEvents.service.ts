@@ -8,8 +8,21 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
 
+// SECURITY (audit L5): 5-minute idle timeout (was 30 min). Aggressive enough
+// to reclaim connections from idle browsers without disrupting a long-running
+// flow execution (flows are expected to complete within this window for now).
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+
+// SECURITY (audit L5): per-org concurrent SSE connection cap. In-process only
+// (each svc pod enforces independently). Default 50; override via SSE_PER_ORG_LIMIT.
+const PER_ORG_CONCURRENT_LIMIT = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
+
 @Injectable()
 export class RunEventsService {
+  // Tracks the number of live SSE connections per org on this pod.
+  // In-process map; a second pod would have its own counter.
+  private readonly orgConnections = new Map<string, number>();
+
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly runs: Repository<FlowRun>,
@@ -31,52 +44,79 @@ export class RunEventsService {
     }
   }
 
-  async pipeStream(flowRunId: string, lastEventId: string | undefined, res: Response): Promise<void> {
-    // Per spec §4 (Option A migration step 2): all runs share one stream
-    // key. SSE filters per-connection by `parsed.runId === flowRunId`.
-    // Tradeoff: more entries scanned per connection vs simpler consumer
-    // model + no pattern subscribe. Worst-case scan is bounded by the
-    // shared stream's MAXLEN (default 100k entries).
-    const streamKey = SHARED_RUN_EVENTS_STREAM_KEY;
-    // Default cursor is '0' — start from the beginning of the shared stream
-    // and let the runId filter drop other runs' entries. The MAXLEN bound on
-    // the shared stream caps the worst-case scan; in steady state the
-    // filter is cheap. With a Last-Event-ID, we resume from that cursor.
-    let cursor = lastEventId ?? '0';
-    const startedAt = Date.now();
-    const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-
-    while (!res.writableEnded && Date.now() - startedAt < IDLE_TIMEOUT_MS) {
-      // XREAD BLOCK <ms> COUNT <n> STREAMS <stream> <cursor>
-      // ioredis's typed overloads don't model the BLOCK+COUNT variadic call.
-      const xread = this.redis.xread.bind(this.redis) as (...args: (string | number)[]) => Promise<null | Array<[string, Array<[string, string[]]>]>>;
-      const result = await xread('BLOCK', '30000', 'COUNT', '50', 'STREAMS', streamKey, cursor);
-
-      if (!result) continue;
-
-      const entries = result[0][1];
-      for (const [id, fields] of entries) {
-        cursor = id;
-        const eventIdx = fields.indexOf('event');
-        if (eventIdx === -1) continue;
-        const payload = fields[eventIdx + 1];
-        let parsed: RunEvent;
-        try {
-          parsed = JSON.parse(payload) as RunEvent;
-        } catch {
-          continue;
-        }
-        // Shared-stream filter: drop events for other runs.
-        if (parsed.runId !== flowRunId) continue;
-        res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${payload}\n\n`);
-        if (parsed.type === 'run-finished') {
-          res.end();
-          return;
-        }
-      }
+  async pipeStream(orgId: string, flowRunId: string, lastEventId: string | undefined, res: Response): Promise<void> {
+    // SECURITY (audit L5): enforce per-org concurrent connection cap before
+    // writing any SSE headers. If capped, return JSON 429 and exit early.
+    const current = this.orgConnections.get(orgId) ?? 0;
+    if (current >= PER_ORG_CONCURRENT_LIMIT) {
+      res.statusCode = 429;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'too_many_streams', limit: PER_ORG_CONCURRENT_LIMIT }));
+      return;
     }
+    this.orgConnections.set(orgId, current + 1);
 
-    res.end();
+    // Write SSE headers here (moved from controller so cap-rejection can
+    // return JSON instead of partially-committed text/event-stream headers).
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+
+    try {
+      // Per spec §4 (Option A migration step 2): all runs share one stream
+      // key. SSE filters per-connection by `parsed.runId === flowRunId`.
+      // Tradeoff: more entries scanned per connection vs simpler consumer
+      // model + no pattern subscribe. Worst-case scan is bounded by the
+      // shared stream's MAXLEN (default 100k entries).
+      const streamKey = SHARED_RUN_EVENTS_STREAM_KEY;
+      // Default cursor is '0' — start from the beginning of the shared stream
+      // and let the runId filter drop other runs' entries. The MAXLEN bound on
+      // the shared stream caps the worst-case scan; in steady state the
+      // filter is cheap. With a Last-Event-ID, we resume from that cursor.
+      let cursor = lastEventId ?? '0';
+      const startedAt = Date.now();
+
+      while (!res.writableEnded && Date.now() - startedAt < IDLE_TIMEOUT_MS) {
+        // XREAD BLOCK <ms> COUNT <n> STREAMS <stream> <cursor>
+        // ioredis's typed overloads don't model the BLOCK+COUNT variadic call.
+        const xread = this.redis.xread.bind(this.redis) as (...args: (string | number)[]) => Promise<null | Array<[string, Array<[string, string[]]>]>>;
+        const result = await xread('BLOCK', '30000', 'COUNT', '50', 'STREAMS', streamKey, cursor);
+
+        if (!result) continue;
+
+        const entries = result[0][1];
+        let done = false;
+        for (const [id, fields] of entries) {
+          cursor = id;
+          const eventIdx = fields.indexOf('event');
+          if (eventIdx === -1) continue;
+          const payload = fields[eventIdx + 1];
+          let parsed: RunEvent;
+          try {
+            parsed = JSON.parse(payload) as RunEvent;
+          } catch {
+            continue;
+          }
+          // Shared-stream filter: drop events for other runs.
+          if (parsed.runId !== flowRunId) continue;
+          res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${payload}\n\n`);
+          if (parsed.type === 'run-finished') {
+            res.end();
+            done = true;
+            break;
+          }
+        }
+        if (done) break;
+      }
+
+      if (!res.writableEnded) res.end();
+    } finally {
+      // Decrement the per-org connection counter regardless of how the stream ends.
+      const next = (this.orgConnections.get(orgId) ?? 1) - 1;
+      if (next <= 0) this.orgConnections.delete(orgId);
+      else this.orgConnections.set(orgId, next);
+    }
   }
 }
 

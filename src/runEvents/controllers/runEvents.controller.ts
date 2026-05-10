@@ -37,10 +37,8 @@ export class RunEventsController {
   @Get('events')
   async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): Promise<void> {
     await this.svc.assertOwnership(orgId, flowRunId);
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders();
-    await this.svc.pipeStream(flowRunId, lastEventId, res);
+    // SSE headers and per-org cap check are handled inside pipeStream so the
+    // 429 cap-rejection can return JSON (not a partially-flushed event stream).
+    await this.svc.pipeStream(orgId, flowRunId, lastEventId, res);
   }
 }

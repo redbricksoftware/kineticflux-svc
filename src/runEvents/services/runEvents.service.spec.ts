@@ -17,19 +17,25 @@ function makeRedis() {
   };
 }
 
-function makeRes(overrides: Record<string, jest.Mock> = {}) {
+function makeRes(overrides: Record<string, unknown> = {}) {
   const writes: string[] = [];
-  return {
+  const obj: Record<string, unknown> = {
     writes,
     writableEnded: false,
+    statusCode: 200,
     write: jest.fn((chunk: string) => {
       writes.push(chunk);
     }),
-    end: jest.fn(function (this: { writableEnded: boolean }) {
-      this.writableEnded = true;
-    }),
+    end: jest.fn(),
+    setHeader: jest.fn(),
+    flushHeaders: jest.fn(),
     ...overrides,
   };
+  // When end() is called, mark writableEnded = true on the object
+  (obj.end as jest.Mock).mockImplementation(() => {
+    obj.writableEnded = true;
+  });
+  return obj;
 }
 
 describe('RunEventsService', () => {
@@ -80,6 +86,7 @@ describe('RunEventsService', () => {
 
   describe('pipeStream', () => {
     it('reads from the shared kf:run-events stream and writes SSE-framed entries', async () => {
+      const orgId = 'org-1';
       const flowRunId = 'run-pipe-1';
       const res = makeRes();
 
@@ -93,7 +100,7 @@ describe('RunEventsService', () => {
       // XREAD returns: [[streamKey, [[entryId, [field, value, ...]]]]]
       redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-1', ['event', runFinishedPayload]]]]]);
 
-      await svc.pipeStream(flowRunId, undefined, res as never);
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
 
       // The shared stream key, not a per-run key. Default cursor is '0'
       // (start of stream) — see service comments for rationale.
@@ -103,6 +110,7 @@ describe('RunEventsService', () => {
     });
 
     it('starts from Last-Event-ID cursor when provided', async () => {
+      const orgId = 'org-1';
       const flowRunId = 'run-pipe-2';
       const lastEventId = '5-0';
       const res = makeRes();
@@ -115,7 +123,7 @@ describe('RunEventsService', () => {
       });
       redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['6-0', ['event', payload]]]]]);
 
-      await svc.pipeStream(flowRunId, lastEventId, res as never);
+      await svc.pipeStream(orgId, flowRunId, lastEventId, res as never);
 
       // Verify the cursor passed to XREAD was lastEventId, on the shared key
       expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, lastEventId);
@@ -123,6 +131,7 @@ describe('RunEventsService', () => {
     });
 
     it('terminates the loop on run-finished event', async () => {
+      const orgId = 'org-1';
       const flowRunId = 'run-pipe-3';
       const res = makeRes();
 
@@ -137,7 +146,7 @@ describe('RunEventsService', () => {
         ],
       ]);
 
-      await svc.pipeStream(flowRunId, undefined, res as never);
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
 
       // Should have written both events
       expect(res.write).toHaveBeenCalledTimes(2);
@@ -148,6 +157,7 @@ describe('RunEventsService', () => {
     });
 
     it('filters out events whose runId does not match the requested flowRunId (shared-stream filter)', async () => {
+      const orgId = 'org-1';
       const flowRunId = 'run-pipe-4';
       const otherRunId = 'run-other-99';
       const res = makeRes();
@@ -165,11 +175,112 @@ describe('RunEventsService', () => {
         ],
       ]);
 
-      await svc.pipeStream(flowRunId, undefined, res as never);
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
 
       // Only the run-finished for our run should have been written
       expect(res.write).toHaveBeenCalledTimes(1);
       expect(res.write).toHaveBeenCalledWith(expect.stringContaining(`runId":"${flowRunId}"`));
+    });
+
+    it('sets SSE headers before streaming (headers moved from controller into service)', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-pipe-headers';
+      const res = makeRes();
+
+      const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
+
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/event-stream');
+      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache, no-transform');
+      expect(res.setHeader).toHaveBeenCalledWith('Connection', 'keep-alive');
+      expect(res.flushHeaders).toHaveBeenCalled();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // per-org concurrent SSE cap
+  // ---------------------------------------------------------------------------
+
+  describe('per-org concurrent SSE cap', () => {
+    it('rejects the (limit+1)th concurrent connection from a single org with 429', async () => {
+      // Grab the env-configured limit (default 50) from the module
+      const limit = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
+      const orgId = 'org-cap-test';
+
+      // Directly pre-populate the internal orgConnections map to simulate `limit`
+      // open streams — avoids spawning real pending promises which OOM under Jest.
+      (svc as unknown as { orgConnections: Map<string, number> }).orgConnections.set(orgId, limit);
+
+      // The next connection (limit + 1) should be rejected with 429
+      const cap429Res = makeRes();
+      await svc.pipeStream(orgId, 'run-cap-over', undefined, cap429Res as never);
+
+      expect(cap429Res.statusCode).toBe(429);
+      expect(cap429Res.end).toHaveBeenCalled();
+    });
+
+    it('decrements the org counter when a stream ends, allowing new connections', async () => {
+      const orgId = 'org-decrement-test';
+
+      // Open one stream that completes immediately (run-finished)
+      const payload = JSON.stringify({ type: 'run-finished', runId: 'run-decrement-1', ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      const res1 = makeRes();
+      await svc.pipeStream(orgId, 'run-decrement-1', undefined, res1 as never);
+
+      // After stream ends, counter should be back to 0
+      const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
+      expect(connections.get(orgId)).toBeUndefined();
+
+      // A new connection should work fine
+      const payload2 = JSON.stringify({ type: 'run-finished', runId: 'run-decrement-2', ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', payload2]]]]]);
+      const res2 = makeRes();
+      await svc.pipeStream(orgId, 'run-decrement-2', undefined, res2 as never);
+
+      expect(res2.end).toHaveBeenCalled();
+      // Should not have received a 429
+      expect(res2.statusCode).not.toBe(429);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // SSE idle timeout
+  // ---------------------------------------------------------------------------
+
+  describe('SSE idle timeout', () => {
+    it('closes the response after 5 minutes of no events (IDLE_TIMEOUT_MS = 5min)', async () => {
+      jest.useFakeTimers();
+
+      const orgId = 'org-timeout-test';
+      const flowRunId = 'run-timeout-1';
+      const res = makeRes();
+
+      // Simulate XREAD returning null (block window expired, no messages).
+      // The while loop will re-enter and check the time condition.
+      // With fake timers, Date.now() advances when we call advanceTimersByTime,
+      // so we need xread to return null (not a pending promise) so the loop
+      // iterates and re-checks the condition.
+      // We advance time before each xread call by returning null synchronously.
+      let callCount = 0;
+      redis.xread.mockImplementation(() => {
+        callCount++;
+        if (callCount === 1) {
+          // Advance the fake clock past the 5-minute idle window on first call
+          jest.advanceTimersByTime(5 * 60 * 1000 + 100);
+        }
+        return Promise.resolve(null);
+      });
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
+
+      expect(res.end).toHaveBeenCalled();
+      // xread was called at least once (the loop ran at least one iteration)
+      expect(redis.xread).toHaveBeenCalled();
+
+      jest.useRealTimers();
     });
   });
 });
