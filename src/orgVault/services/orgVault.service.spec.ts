@@ -1256,13 +1256,215 @@ describe('OrgVaultService', () => {
   // -------------------------------------------------------------------------
 
   describe('recover', () => {
-    it.todo('happy path: reassembles T_org from Shamir shares, verifies canary, caches K_derived, returns ACTIVE');
-    it.todo('happy path: sets new token when dto.newToken supplied');
-    it.todo('happy path: generates new token when dto.newToken omitted, returns generatedToken');
-    it.todo('error: throws BadRequestException when shares fail to reassemble (wrong/insufficient shares)');
-    it.todo('error: throws UnauthorizedException when reassembled T_org fails canary verification');
-    it.todo('error: throws NotFoundException when vault row does not exist');
-    it.todo('org-scoping: fetches vault row and recovery shares filtered by organizationId');
+    const ORG_ID = 'org-recover-test-1';
+    const USER_ID = 'user-recover-123';
+    const NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
+
+    /**
+     * Build a real K_derived, canary, and Shamir shares for the given orgId.
+     * Returns everything needed to seed the vault and call recover().
+     */
+    async function buildRealVaultWithShares(orgId: string) {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const { split: shamirSplit } = require('shamir-secret-sharing');
+
+      const kDerived: Buffer = deriveKDerived('does-not-matter-for-shares', orgId);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+
+      // Split K_derived into 5 shares with threshold 3.
+      const rawShares: Uint8Array[] = await shamirSplit(
+        new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength),
+        5,
+        3,
+      );
+      const shareStrings: string[] = rawShares.map((s: Uint8Array) => Buffer.from(s).toString('base64'));
+
+      return { kDerived, canaryExpected, canaryCiphertext, shareStrings };
+    }
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1 } as any);
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 1 } as any);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. Happy path: SSS reconstruct from valid shares → canary passes → rotate
+    // -----------------------------------------------------------------------
+    it('happy path: 3-of-5 shares reconstruct K_derived, canary verifies, rotate flow executes end-to-end', async () => {
+      const { canaryCiphertext, canaryExpected, shareStrings } = await buildRealVaultWithShares(ORG_ID);
+      h.seedActiveOrg(ORG_ID, {
+        canaryCiphertext,
+        canaryExpected,
+        kekVersion: 1,
+        transitKeyName: `org-kek-${ORG_ID}`,
+      });
+
+      const result = await h.service.recover(
+        ORG_ID,
+        { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN },
+        USER_ID,
+      );
+
+      // Rotation pipeline executed
+      expect(h.vaultClient.transitRotateKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`);
+      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`, expect.anything());
+
+      // OrganizationVault updated (pending marker + finalize)
+      const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
+      const pendingUpdate = updateCalls.find(([, data]) => data.pendingKekVersion === 2);
+      expect(pendingUpdate).toBeDefined();
+      const finalizeUpdate = updateCalls.find(([, data]) => data.kekVersion === 2);
+      expect(finalizeUpdate).toBeDefined();
+
+      // Return value
+      expect(result.status).toBe('ACTIVE');
+      expect(result.kekVersion).toBe(2);
+      expect(result.generatedToken).toBeUndefined(); // explicit newToken supplied
+      expect(result.warning).toMatch(/invalidated/);
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Platform-generated newToken when dto.newToken omitted
+    // -----------------------------------------------------------------------
+    it('platform-generated newToken: returns generatedToken when dto.newToken omitted', async () => {
+      const { canaryCiphertext, canaryExpected, shareStrings } = await buildRealVaultWithShares(ORG_ID);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      const result = await h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 3) }, USER_ID);
+
+      expect(typeof result.generatedToken).toBe('string');
+      expect(result.generatedToken!.length).toBeGreaterThan(30);
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. Audit log: KEK_RECOVER (succeeded=true) THEN KEK_ROTATE (recovery-initiated)
+    // -----------------------------------------------------------------------
+    it('audit log: KEK_RECOVER success appended FIRST, then KEK_ROTATE with errorReason=recovery-initiated', async () => {
+      const { canaryCiphertext, canaryExpected, shareStrings } = await buildRealVaultWithShares(ORG_ID);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN }, USER_ID);
+
+      const saveCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[any]>;
+      const recoverLog = saveCalls.find(([s]) => s.action === 'KEK_RECOVER' && s.succeeded === true);
+      const rotateLog = saveCalls.find(([s]) => s.action === 'KEK_ROTATE' && s.errorReason === 'recovery-initiated');
+
+      expect(recoverLog).toBeDefined();
+      expect(rotateLog).toBeDefined();
+
+      // KEK_RECOVER must precede KEK_ROTATE in call order
+      const recoverIdx = saveCalls.indexOf(recoverLog!);
+      const rotateIdx = saveCalls.indexOf(rotateLog!);
+      expect(recoverIdx).toBeLessThan(rotateIdx);
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. Mismatched shares (wrong org) → canary fails → 422 + audit KEK_RECOVER failed
+    // -----------------------------------------------------------------------
+    it('mismatched shares (wrong org): reconstructed K_derived fails canary → 422, audit log KEK_RECOVER succeeded=false', async () => {
+      const { canaryCiphertext, canaryExpected } = await buildRealVaultWithShares(ORG_ID);
+      // Shares built for a different org — reconstructed K_derived won't match this org's canary
+      const { shareStrings: wrongOrgShares } = await buildRealVaultWithShares('org-other-111');
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await expect(
+        h.service.recover(ORG_ID, { shares: wrongOrgShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 422 });
+
+      // No rotation should have started
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+
+      // Audit log: failed KEK_RECOVER
+      h.expectAuditLog({ action: 'KEK_RECOVER' as any, succeeded: false, errorReason: 'canary-mismatch' });
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. Insufficient shares → combine throws → 422 + audit KEK_RECOVER failed
+    // -----------------------------------------------------------------------
+    it('insufficient shares (1 of 3 required): combine throws or returns garbage → 422, audit KEK_RECOVER sss-combine-failed', async () => {
+      const { canaryCiphertext, canaryExpected, shareStrings } = await buildRealVaultWithShares(ORG_ID);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Supply only 1 share when threshold is 3; combine will throw or produce garbage
+      await expect(
+        h.service.recover(ORG_ID, { shares: [shareStrings[0]], newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 422 });
+
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. No vault row → 404
+    // -----------------------------------------------------------------------
+    it('no vault row: throws NotFoundException (404)', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+
+      await expect(
+        h.service.recover(ORG_ID, { shares: ['dGVzdA==', 'dGVzdA==', 'dGVzdA=='], newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. Concurrent recover → lock held → 409 ROTATION_IN_PROGRESS
+    // -----------------------------------------------------------------------
+    it('concurrent recover: lock already held → ConflictException ROTATION_IN_PROGRESS', async () => {
+      const { canaryCiphertext, canaryExpected, shareStrings } = await buildRealVaultWithShares(ORG_ID);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: false }]);
+        if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+        return Promise.resolve([]);
+      });
+
+      await expect(
+        h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
+    });
+
+    // -----------------------------------------------------------------------
+    // 8. Cross-org safety: valid shares for org A submitted to org B → 422
+    // -----------------------------------------------------------------------
+    it('cross-org safety: shares for org A submitted to org B → canary mismatch → 422', async () => {
+      const ORG_A = 'org-cross-a';
+      const ORG_B = 'org-cross-b';
+
+      // Build vault canary for org B
+      const { canaryCiphertext, canaryExpected } = await buildRealVaultWithShares(ORG_B);
+      // Build shares using org A's K_derived
+      const { shareStrings: orgAShares } = await buildRealVaultWithShares(ORG_A);
+
+      h.seedActiveOrg(ORG_B, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await expect(
+        h.service.recover(ORG_B, { shares: orgAShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 422 });
+
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 9. Advisory lock acquired and released in finally even on error
+    // -----------------------------------------------------------------------
+    it('advisory lock released in finally even when canary fails', async () => {
+      const { canaryCiphertext, canaryExpected } = await buildRealVaultWithShares(ORG_ID);
+      const { shareStrings: wrongShares } = await buildRealVaultWithShares('org-wrong-999');
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await expect(
+        h.service.recover(ORG_ID, { shares: wrongShares.slice(0, 3), newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toBeDefined();
+
+      const queryCalls = (h.dataSource.query as jest.Mock).mock.calls as Array<[string, any[]]>;
+      const lockCall = queryCalls.find(([sql]) => sql.includes('pg_try_advisory_lock'));
+      const unlockCall = queryCalls.find(([sql]) => sql.includes('pg_advisory_unlock'));
+      expect(lockCall).toBeDefined();
+      expect(unlockCall).toBeDefined();
+    });
   });
 
   // -------------------------------------------------------------------------

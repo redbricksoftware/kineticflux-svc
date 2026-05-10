@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  NotFoundException,
   NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -33,7 +34,7 @@ import { buildCanary, verifyCanary } from '../utils/canary.util';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../utils/aesGcm.util';
 import { generatePlatformOrgToken } from '../utils/tokenGenerator.util';
 import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util';
-import { split } from 'shamir-secret-sharing';
+import { split, combine } from 'shamir-secret-sharing';
 
 export interface InitOrgVaultResult {
   orgVaultId: string;
@@ -76,8 +77,11 @@ export interface RecoverOrgVaultResult {
   orgVaultId: string;
   organizationId: string;
   status: OrgVaultStatusENUM;
+  kekVersion: number;
   /** Generated token returned once when caller did not supply newToken. Undefined otherwise. */
   generatedToken?: string;
+  /** Warning about invalidated shares and cache state after recovery. */
+  warning?: string;
 }
 
 @Injectable()
@@ -532,12 +536,146 @@ export class OrgVaultService {
   }
 
   /**
-   * Recover the org vault using Shamir shares: reassemble T_org, verify the
-   * canary, re-derive K_derived, optionally set a new token.
-   * Phase 6.6 fills this in.
+   * Recover the org vault using Shamir shares: reassemble K_derived, verify the
+   * canary, and immediately rotate to a new token (spec §7.3).
+   * Phase 6.6.
    */
   async recover(orgId: string, dto: RecoverOrgVaultDTO, userId: string): Promise<RecoverOrgVaultResult> {
-    throw new NotImplementedException('Phase 6.6');
+    // Step 1 — Load OrganizationVault.
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (!orgVault || !orgVault.canaryCiphertext) {
+      throw new NotFoundException('No vault for this org');
+    }
+
+    // Step 2 — Acquire rotation lock so the recover→rotate flow is atomic.
+    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
+    const lockResult = await this.dataSource.query(
+      'SELECT pg_try_advisory_lock($1) AS acquired',
+      [lockKey],
+    );
+    if (!lockResult[0]?.acquired) {
+      throw new ConflictException('ROTATION_IN_PROGRESS');
+    }
+
+    try {
+      // Step 3 — SSS reconstruct K_derived_old from the supplied shares.
+      let kDerivedOld: Buffer;
+      try {
+        const shareBufs = dto.shares.map((s) => new Uint8Array(Buffer.from(s, 'base64')));
+        const reconstructed = await combine(shareBufs);
+        kDerivedOld = Buffer.from(reconstructed);
+      } catch {
+        await this.secretAccessLogWrite.save({
+          organizationId: orgId,
+          secretRefId: null,
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: userId,
+          action: SecretAccessActionENUM.KEK_RECOVER,
+          source: SecretAccessSourceENUM.SVC,
+          succeeded: false,
+          errorReason: 'sss-combine-failed',
+        });
+        throw new UnprocessableEntityException('SSS_COMBINE_FAILED');
+      }
+
+      // Step 4 — Verify reconstructed K_derived against canary.
+      if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerivedOld)) {
+        await this.secretAccessLogWrite.save({
+          organizationId: orgId,
+          secretRefId: null,
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: userId,
+          action: SecretAccessActionENUM.KEK_RECOVER,
+          source: SecretAccessSourceENUM.SVC,
+          succeeded: false,
+          errorReason: 'canary-mismatch',
+        });
+        throw new UnprocessableEntityException('CANARY_MISMATCH');
+      }
+
+      // Step 5 — Append KEK_RECOVER success audit log FIRST.
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: null,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_RECOVER,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+      });
+
+      // Step 6 — Resolve newToken.
+      let newToken: string;
+      let generatedToken: string | undefined;
+      if (dto.newToken) {
+        assertOrgTokenEntropy(dto.newToken);
+        newToken = dto.newToken;
+      } else {
+        newToken = generatePlatformOrgToken();
+        generatedToken = newToken;
+      }
+      const kDerivedNew = deriveKDerived(newToken, orgId);
+
+      // Step 6a — Transit rotate key.
+      await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
+      const newKekVersion = orgVault.kekVersion + 1;
+
+      // Step 6b — Persist pending rotation marker before rewrap loop.
+      const pendingCanaryCiphertext = buildCanary(kDerivedNew, orgVault.canaryExpected);
+      await this.orgVaultWrite.update(
+        { organizationId: orgId },
+        { pendingKekVersion: newKekVersion, pendingCanaryCiphertext },
+      );
+      // Reflect on in-memory snapshot so finalizeRotation can read it.
+      orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
+      orgVault.pendingKekVersion = newKekVersion;
+
+      // Step 6c — Populate dual-version cache (setCurrent first, then setPrevious).
+      this.kDerivedCache.setCurrent(orgId, {
+        kDerived: kDerivedNew,
+        kekVersion: newKekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'recover',
+      });
+      this.kDerivedCache.setPrevious(orgId, {
+        kDerived: kDerivedOld,
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'recover',
+      });
+
+      // Step 6d — Rewrap PHASE2 refs using extracted helper.
+      // Re-read vault row to have the latest persisted state (pendingCanaryCiphertext written above).
+      const refreshed = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      await this.rewrapPhase2Refs(orgId, refreshed ?? orgVault, kDerivedOld, kDerivedNew, newKekVersion);
+
+      // Step 6e — Finalize rotation (promotes pending canary, bumps kekVersion, drops previous cache).
+      await this.finalizeRotation(orgId, refreshed ?? orgVault, newKekVersion);
+
+      // Step 7 — Append KEK_ROTATE with recovery-initiated reason.
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: null,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_ROTATE,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+        errorReason: 'recovery-initiated',
+      });
+
+      return {
+        orgVaultId: orgVault.orgVaultId,
+        organizationId: orgId,
+        status: OrgVaultStatusENUM.ACTIVE,
+        kekVersion: newKekVersion,
+        generatedToken,
+        warning:
+          'Recovery completed. The previous T_org is invalidated; recovery shares (if any) must be re-issued.',
+      };
+    } finally {
+      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+    }
   }
 
   /**
