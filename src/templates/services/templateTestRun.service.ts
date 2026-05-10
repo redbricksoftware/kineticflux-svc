@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -143,6 +143,19 @@ export class TemplateTestRunService {
     if (!flow || !flow.isEphemeralTestRun) return;
 
     await this.deleteEphemeralFlow(flow.flowId);
+  }
+
+  /**
+   * Looks up a Flow by flowId. Throws NotFoundException if it doesn't exist.
+   * Used by the ephemeral DELETE route to verify existence before checking
+   * the isEphemeralTestRun flag.
+   */
+  async findFlowOrThrow(flowId: string): Promise<Flow> {
+    const flow = await this.flowRead.findOne({ where: { flowId } });
+    if (!flow) {
+      throw new NotFoundException(`Flow ${flowId} not found`);
+    }
+    return flow;
   }
 
   /**

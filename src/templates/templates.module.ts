@@ -8,6 +8,7 @@ import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { OrgTemplateController } from './controllers/orgTemplate.controller';
 import { PlatformTemplateController } from './controllers/platformTemplate.controller';
 import { PlatformTemplateReadController } from './controllers/platformTemplateRead.controller';
+import { TemplateTestRunController } from './controllers/templateTestRun.controller';
 import { TemplateService } from './services/template.service';
 import { TemplateTestRunService } from './services/templateTestRun.service';
 import { TemplateEventsController } from './eventControllers/template.events.controller';
@@ -16,7 +17,7 @@ const ENTITIES = [Template, Category, Flow, FlowVersion, FlowRun];
 
 @Module({
   imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule],
-  controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController],
+  controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController, TemplateTestRunController],
   providers: [TemplateService, TemplateTestRunService, KFEventEmitterV2, TemplateEventsController],
   exports: [TemplateService, TemplateTestRunService],
 })
