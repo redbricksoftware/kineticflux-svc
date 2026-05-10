@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Post,
@@ -54,6 +55,7 @@ export class OrgTokenSvcController {
   }
 
   @Post('budget/check')
+  @HttpCode(200)
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({ summary: 'Pre-flight budget check for a planned LLM call' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })

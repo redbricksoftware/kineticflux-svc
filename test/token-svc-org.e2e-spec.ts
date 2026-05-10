@@ -1,0 +1,103 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import nock from 'nock';
+import request from 'supertest';
+import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { GlobalExceptionFilter } from '../src/exception.filter';
+import { OrgKeyResolverService } from '../src/token-svc/services/org-key-resolver.service';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
+import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock';
+
+describe('Token-svc proxy — org-self routes (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let orgAId: string;
+  let memberA: BootstrappedUser;
+
+  beforeAll(async () => {
+    disableUpstreamNet();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalFilters(new GlobalExceptionFilter());
+    await app.init();
+    ds = moduleRef.get(DataSource);
+    jwt = moduleRef.get(JwtService);
+    const fixture = await seedOrgAndFlow(ds);
+    orgAId = fixture.org.organizationId;
+    memberA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
+  });
+
+  afterAll(async () => {
+    nock.cleanAll();
+    nock.enableNetConnect();
+    await deleteBootstrappedUser(ds, memberA);
+    await deleteSeededOrg(ds, orgAId);
+    await app.close();
+  });
+
+  beforeEach(() => {
+    const resolver = app.get(OrgKeyResolverService);
+    resolver.resetCache();
+  });
+  afterEach(() => nock.cleanAll());
+
+  it('POST /organizations/:orgId/token-svc/budget/check returns the verdict', async () => {
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
+    tokenSvcAdminNock()
+      .post(`/v1/admin/organizations/${orgAId}/budget/check`)
+      .reply(200, {
+        canProceed: true, warningTriggered: false, blockedBy: null,
+        currency: 'USD', estimatedCostCents: '0',
+        remaining: { day: null, week: null, month: null, year: '10000000' },
+      });
+    const res = await request(app.getHttpServer())
+      .post(`/organizations/${orgAId}/token-svc/budget/check`)
+      .set('Authorization', `Bearer ${memberA.accessToken}`)
+      .send({ llm: 'anthropic', model: 'claude-sonnet-4-6' })
+      .expect(200);
+    expect(res.body.canProceed).toBe(true);
+  });
+
+  it('GET /organizations/:orgId/token-svc/balances derives from no-estimate check', async () => {
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
+    tokenSvcAdminNock()
+      .post(`/v1/admin/organizations/${orgAId}/budget/check`, {})
+      .reply(200, {
+        canProceed: true, warningTriggered: false, blockedBy: null,
+        currency: 'USD', estimatedCostCents: '0',
+        remaining: { day: '100', week: '700', month: '3000', year: '10000000' },
+      });
+    const res = await request(app.getHttpServer())
+      .get(`/organizations/${orgAId}/token-svc/balances`)
+      .set('Authorization', `Bearer ${memberA.accessToken}`)
+      .expect(200);
+    expect(res.body).toEqual({ day: '100', week: '700', month: '3000', year: '10000000' });
+  });
+
+  it('GET /organizations/:orgId/token-svc/usage forwards pagination', async () => {
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
+    tokenSvcAdminNock()
+      .get(`/v1/admin/organizations/${orgAId}/usage`)
+      .query({ cursor: 'c1' })
+      .reply(200, { items: [], nextCursor: null });
+    await request(app.getHttpServer())
+      .get(`/organizations/${orgAId}/token-svc/usage?cursor=c1`)
+      .set('Authorization', `Bearer ${memberA.accessToken}`)
+      .expect(200);
+  });
+
+  it('returns 403 when verifyOrgKnown reports the org is unknown', async () => {
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
+    await request(app.getHttpServer())
+      .post(`/organizations/${orgAId}/token-svc/budget/check`)
+      .set('Authorization', `Bearer ${memberA.accessToken}`)
+      .send({ llm: 'anthropic', model: 'claude-sonnet-4-6' })
+      .expect(403);
+  });
+});
