@@ -55,7 +55,9 @@ export interface OrgVaultStatusResult {
   status: OrgVaultStatusENUM;
   kekVersion: number | null;
   cacheState: 'cached' | 'locked';
-  migrationPending: boolean;
+  migrationPending: boolean;        // backward-compat boolean
+  migrationPendingCount: number;    // NEW
+  pendingKekVersion: number | null; // NEW
 }
 
 export interface RecoverOrgVaultResult {
@@ -464,6 +466,8 @@ export class OrgVaultService {
         kekVersion: null,
         cacheState: 'locked',
         migrationPending: false,
+        migrationPendingCount: 0,
+        pendingKekVersion: null,
       };
     }
     const cacheBuf = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion);
@@ -476,6 +480,8 @@ export class OrgVaultService {
       kekVersion: orgVault.kekVersion,
       cacheState,
       migrationPending: migrationPendingCount > 0,
+      migrationPendingCount,
+      pendingKekVersion: orgVault.pendingKekVersion ?? null,
     };
   }
 

@@ -1222,6 +1222,22 @@ describe('OrgVaultService', () => {
       expect(calls.length).toBeGreaterThan(0);
       expect(calls[0][0]).toMatchObject({ where: { organizationId: ORG_ID } });
     });
+
+    // -----------------------------------------------------------------------
+    // 10. returns migrationPendingCount and pendingKekVersion
+    // -----------------------------------------------------------------------
+    it('returns migrationPendingCount and pendingKekVersion', async () => {
+      // Arrange: an ACTIVE org with kekVersion=2, pendingKekVersion=3, and 7
+      // Phase-1 SecretRefs (simulated via count mock returning 7).
+      h.seedActiveOrg(ORG_ID, { kekVersion: 2, pendingKekVersion: 3 } as any);
+      h.repos.secretRefRead.count.mockResolvedValue(7);
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.migrationPendingCount).toBe(7);
+      expect(result.migrationPending).toBe(true);
+      expect(result.pendingKekVersion).toBe(3);
+    });
   });
 
   // -------------------------------------------------------------------------
