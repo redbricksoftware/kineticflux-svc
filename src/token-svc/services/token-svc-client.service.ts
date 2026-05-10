@@ -1,0 +1,121 @@
+import {
+  BadGatewayException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  GatewayTimeoutException,
+  HttpException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
+
+@Injectable()
+export class TokenSvcClientService {
+  private readonly logger = new Logger(TokenSvcClientService.name);
+  private readonly client: AxiosInstance;
+
+  constructor(private readonly config: ConfigService) {
+    const baseURL = this.config.get<string>('TOKEN_SVC_BASE_URL');
+    if (!baseURL) throw new Error('TOKEN_SVC_BASE_URL is required');
+    const timeoutRaw = this.config.get<string>('TOKEN_SVC_TIMEOUT_MS') ?? '10000';
+    this.client = axios.create({
+      baseURL,
+      timeout: Number(timeoutRaw),
+      validateStatus: (status) => status >= 200 && status < 500,
+    });
+  }
+
+  adminGet<T = unknown>(path: string, params?: Record<string, unknown>): Promise<T> {
+    return this.run<T>('GET', path, { params, headers: this.adminHeaders() });
+  }
+  adminPost<T = unknown>(path: string, body?: unknown): Promise<T> {
+    return this.run<T>('POST', path, { data: body, headers: this.adminHeaders() });
+  }
+  adminPatch<T = unknown>(path: string, body?: unknown): Promise<T> {
+    return this.run<T>('PATCH', path, { data: body, headers: this.adminHeaders() });
+  }
+  adminPut<T = unknown>(path: string, body?: unknown): Promise<T> {
+    return this.run<T>('PUT', path, { data: body, headers: this.adminHeaders() });
+  }
+  adminDelete<T = unknown>(path: string): Promise<T> {
+    return this.run<T>('DELETE', path, { headers: this.adminHeaders() });
+  }
+
+  orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
+    return this.run<T>('GET', path, { params, headers: this.orgHeaders(orgKey) });
+  }
+  orgPost<T = unknown>(path: string, orgKey: string, body?: unknown): Promise<T> {
+    return this.run<T>('POST', path, { data: body, headers: this.orgHeaders(orgKey) });
+  }
+
+  adminStream(path: string): Promise<AxiosResponse> {
+    return this.client
+      .request({
+        method: 'GET',
+        url: path,
+        headers: this.adminHeaders(),
+        responseType: 'stream',
+        validateStatus: (status) => status >= 200 && status < 300,
+      })
+      .catch((err) => this.toHttp(err, path));
+  }
+
+  private adminHeaders(): Record<string, string> {
+    const key = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
+    if (!key) throw new Error('TOKEN_SVC_ADMIN_KEY is required');
+    return { 'X-Admin-Key': key };
+  }
+
+  private orgHeaders(orgKey: string): Record<string, string> {
+    if (!orgKey) throw new Error('orgKey is required');
+    return { Authorization: `Bearer ${orgKey}` };
+  }
+
+  private async run<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    path: string,
+    cfg: { data?: unknown; params?: Record<string, unknown>; headers: Record<string, string> },
+  ): Promise<T> {
+    try {
+      const res = await this.client.request<T>({ method, url: path, ...cfg });
+      if (res.status >= 400) throw this.fromUpstream(res, path);
+      return res.data;
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw this.toHttp(err, path);
+    }
+  }
+
+  private fromUpstream(res: AxiosResponse, path: string): HttpException {
+    const body = (res.data ?? {}) as { code?: string; message?: string };
+    const message = body.message ?? `token-svc ${res.status} on ${path}`;
+    const detail = { ...body, upstreamStatus: res.status, upstreamPath: path };
+    switch (res.status) {
+      case 400: return new BadRequestException(detail, message);
+      case 401: return new UnauthorizedException(detail, message);
+      case 403: return new ForbiddenException(detail, message);
+      case 404: return new NotFoundException(detail, message);
+      case 409: return new ConflictException(detail, message);
+      default:  return new BadGatewayException(detail, message);
+    }
+  }
+
+  private toHttp(err: unknown, path: string): HttpException {
+    if (err instanceof AxiosError) {
+      if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
+        this.logger.warn(`token-svc timeout on ${path}`);
+        return new GatewayTimeoutException({ upstreamPath: path }, 'token-svc timeout');
+      }
+      if (err.response) return this.fromUpstream(err.response, path);
+      this.logger.warn(`token-svc network error on ${path}: ${err.message}`);
+      return new BadGatewayException({ upstreamPath: path }, 'token-svc unreachable');
+    }
+    this.logger.error(err);
+    return new InternalServerErrorException();
+  }
+}

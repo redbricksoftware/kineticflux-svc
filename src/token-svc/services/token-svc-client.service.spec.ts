@@ -1,0 +1,90 @@
+import { ConfigService } from '@nestjs/config';
+import {
+  BadGatewayException,
+  ForbiddenException,
+  GatewayTimeoutException,
+  NotFoundException,
+} from '@nestjs/common';
+import nock from 'nock';
+import { TokenSvcClientService } from './token-svc-client.service';
+
+describe('TokenSvcClientService', () => {
+  const baseUrl = 'http://token-svc.test';
+  const adminKey = 'admin-test-key';
+  let svc: TokenSvcClientService;
+
+  beforeAll(() => {
+    nock.disableNetConnect();
+  });
+  afterAll(() => {
+    nock.enableNetConnect();
+    nock.cleanAll();
+  });
+  beforeEach(() => {
+    const config = {
+      get: (k: string) => {
+        if (k === 'TOKEN_SVC_BASE_URL') return baseUrl;
+        if (k === 'TOKEN_SVC_ADMIN_KEY') return adminKey;
+        if (k === 'TOKEN_SVC_TIMEOUT_MS') return '10000';
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    svc = new TokenSvcClientService(config);
+  });
+  afterEach(() => nock.cleanAll());
+
+  it('attaches X-Admin-Key on adminGet', async () => {
+    nock(baseUrl)
+      .get('/v1/admin/organizations')
+      .matchHeader('x-admin-key', adminKey)
+      .reply(200, { items: [] });
+
+    const data = await svc.adminGet('/v1/admin/organizations');
+    expect(data).toEqual({ items: [] });
+  });
+
+  it('attaches Authorization: Bearer on orgGet', async () => {
+    nock(baseUrl)
+      .get('/v1/balances')
+      .matchHeader('authorization', 'Bearer tok_live_x')
+      .reply(200, { year: '0' });
+
+    const data = await svc.orgGet('/v1/balances', 'tok_live_x');
+    expect(data).toEqual({ year: '0' });
+  });
+
+  it('maps upstream 404 to NotFoundException with upstream body', async () => {
+    nock(baseUrl)
+      .get('/v1/admin/organizations/missing')
+      .reply(404, { code: 'ORG_NOT_FOUND', message: 'no such org' });
+
+    await expect(svc.adminGet('/v1/admin/organizations/missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('maps upstream 403 to ForbiddenException', async () => {
+    nock(baseUrl)
+      .post('/v1/admin/organizations', { name: 'x' })
+      .reply(403, { code: 'FORBIDDEN', message: 'nope' });
+
+    await expect(svc.adminPost('/v1/admin/organizations', { name: 'x' })).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('maps network 5xx to BadGatewayException', async () => {
+    nock(baseUrl).get('/v1/admin/organizations').reply(500, { message: 'boom' });
+    await expect(svc.adminGet('/v1/admin/organizations')).rejects.toBeInstanceOf(BadGatewayException);
+  });
+
+  it('maps timeout to GatewayTimeoutException', async () => {
+    nock(baseUrl).get('/v1/admin/organizations').delayConnection(200).reply(200, {});
+    const fastConfig = {
+      get: (k: string) => {
+        if (k === 'TOKEN_SVC_BASE_URL') return baseUrl;
+        if (k === 'TOKEN_SVC_ADMIN_KEY') return adminKey;
+        if (k === 'TOKEN_SVC_TIMEOUT_MS') return '5';
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const fast = new TokenSvcClientService(fastConfig);
+    await expect(fast.adminGet('/v1/admin/organizations')).rejects.toBeInstanceOf(GatewayTimeoutException);
+  });
+});
