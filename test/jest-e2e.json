@@ -8,5 +8,6 @@
   },
   "testTimeout": 90000,
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
-  "transformIgnorePatterns": ["node_modules/(?!@kineticflux/runner)"]
+  "transformIgnorePatterns": ["node_modules/(?!@kineticflux/runner)"],
+  "forceExit": true
 }
