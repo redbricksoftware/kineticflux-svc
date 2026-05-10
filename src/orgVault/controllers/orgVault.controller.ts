@@ -1,0 +1,184 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import type { Request } from 'express';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { OrgVaultService } from '../services/orgVault.service';
+import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
+import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto';
+import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
+import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
+import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
+import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto';
+
+@ApiTags('OrgVault')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
+@ApiForbiddenResponse({ description: 'Authenticated user lacks the required permission for this organization.' })
+@Controller('organizations/:orgId/vault')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+export class OrgVaultController {
+  constructor(private readonly orgVaultService: OrgVaultService) {}
+
+  @Post('initialize')
+  @HttpCode(201)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Initialize org vault',
+    description:
+      'Creates the per-org Transit key in Vault, derives K_derived from the supplied (or generated) T_org, ' +
+      'encrypts the canary, and optionally splits T_org into Shamir recovery shares. ' +
+      'Idempotent if vault is already ACTIVE — returns 409 instead. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiCreatedResponse({ description: 'Vault initialized. generatedToken present only when no orgToken was supplied.' })
+  async initialize(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() dto: InitOrgVaultDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.initialize(orgId, dto, userId);
+  }
+
+  @Post('rotate')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Rotate org vault token',
+    description:
+      'Rotates the org token: rotates the Transit key, re-derives K_derived_new, and begins the background ' +
+      'sweep to re-encrypt all SecretRefs. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'Rotation started. generatedToken present only when no newToken was supplied.' })
+  async rotate(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() dto: RotateOrgVaultDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.rotate(orgId, dto, userId);
+  }
+
+  @Post('resume-rotation')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Resume an in-progress vault rotation',
+    description:
+      'Resumes a rotation that was interrupted mid-sweep. Both currentToken and newToken are required so the ' +
+      'service can verify K_derived matches the pending canary. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'Rotation resumed.' })
+  async resumeRotation(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() dto: ResumeRotateOrgVaultDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.resumeRotation(orgId, dto, userId);
+  }
+
+  @Post('verify-token')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Verify org token and warm K_derived cache',
+    description:
+      'Checks that the supplied T_org decrypts the stored canary. If valid, caches K_derived in-process for the ' +
+      'lifetime of this pod. Always returns { valid: boolean } — never a 4xx on a wrong token. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: '{ valid: boolean }' })
+  async verifyToken(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() dto: VerifyOrgTokenDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.verifyToken(orgId, dto, userId);
+  }
+
+  @Get('status')
+  @RequirePermissions(PermissionENUM.VIEW_ORG_VAULT_STATUS)
+  @ApiOperation({
+    summary: 'Get org vault status',
+    description:
+      'Returns current vault lifecycle status (UNINITIALIZED / ACTIVE / LOCKED), KEK version, and whether a ' +
+      'rotation is in progress. No secrets are returned. Requires VIEW_ORG_VAULT_STATUS.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'Vault status summary.' })
+  async getStatus(@Param('orgId', ParseUUIDPipe) orgId: string) {
+    return this.orgVaultService.getStatus(orgId);
+  }
+
+  @Post('lock')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Lock the org vault',
+    description:
+      'Evicts K_derived from the in-process cache so the vault cannot be used to decrypt secrets until ' +
+      '/verify-token is called again. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: '{ locked: true }' })
+  async lock(@Param('orgId', ParseUUIDPipe) orgId: string, @Req() req: Request) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.lock(orgId, userId);
+  }
+
+  @Post('recover')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Recover org vault via Shamir shares',
+    description:
+      'Reassembles T_org from the provided shares, verifies the canary, re-derives K_derived, and optionally ' +
+      'sets a new token. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'Recovery successful. generatedToken present only when no newToken was supplied.' })
+  async recover(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() dto: RecoverOrgVaultDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.recover(orgId, dto, userId);
+  }
+
+  @Post('migrate')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Trigger vault migration for the org',
+    description:
+      'Queues re-encryption of all SecretRefs that pre-date per-org vault isolation. Idempotent — ' +
+      'safe to call multiple times. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: '{ queued: boolean }' })
+  async migrate(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() _dto: MigrateOrgVaultDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.migrate(orgId, userId);
+  }
+}
