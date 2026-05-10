@@ -1,4 +1,6 @@
 import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { FlowRun } from '@kineticflux/shared-dto';
 import { RunArtifactsInternalController } from './run-artifacts-internal.controller';
 import { RunArtifactService } from '../services/run-artifact.service';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard';
@@ -17,6 +19,13 @@ describe('RunArtifactsInternalController — guard wiring', () => {
           provide: RunArtifactService,
           useValue: {
             createBatch: jest.fn().mockResolvedValue([]),
+          },
+        },
+        {
+          // Read replica injected for org-id resolution (audit svc-H2).
+          provide: getRepositoryToken(FlowRun, 'read'),
+          useValue: {
+            findOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
           },
         },
       ],

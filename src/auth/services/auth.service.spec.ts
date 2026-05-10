@@ -1,8 +1,13 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
+import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
 import { AuthService } from './auth.service';
+
+// Mirror auth.service.ts's hashJti — sha256 hex of the JTI used as the
+// indexed lookup key for refresh sessions.
+const hashJti = (jti: string) => createHash('sha256').update(jti).digest('hex');
 
 const TEST_PWHASH = '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10)
 
@@ -35,7 +40,12 @@ function repoStub<T>(rows: T[]): Repository<T> & {
   deleteQueryBuilder: { execute: jest.Mock; where: jest.Mock };
 } {
   const out: any = { rows };
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null);
+  // Match top-level fields with strict equality and one level of nested
+  // object fields with shallow equality, mirroring TypeORM's `where`
+  // semantics for relation predicates like `{ user: { userId } }`.
+  const matches = (row: any, where: any): boolean =>
+    Object.entries(where).every(([k, v]) => (v !== null && typeof v === 'object' ? Object.entries(v).every(([k2, v2]) => row[k]?.[k2] === v2) : row[k] === v));
+  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matches(r, opts.where)) ?? null);
   out.find = jest.fn(async () => rows);
   out.save = jest.fn(async (entity: any) => {
     rows.push(entity);
@@ -175,8 +185,8 @@ describe('AuthService.refresh', () => {
   it('rotates session when jti matches a stored hash', async () => {
     const session = {
       refreshTokenSessionId: 's1',
-      userId: 'u1',
-      refreshTokenHash: 'bc(theJti)',
+      jtiSha256: hashJti('theJti'),
+      user: { userId: 'u1' },
     } as RefreshTokenSession;
     const { sut, sessionRepo } = build([session]);
 
@@ -192,8 +202,8 @@ describe('AuthService.refresh', () => {
   it('throws Unauthorized when no session matches', async () => {
     const session = {
       refreshTokenSessionId: 's1',
-      userId: 'u1',
-      refreshTokenHash: 'bc(otherJti)',
+      jtiSha256: hashJti('otherJti'),
+      user: { userId: 'u1' },
     } as RefreshTokenSession;
     const { sut } = build([session]);
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
@@ -233,8 +243,8 @@ describe('AuthService.logout', () => {
   it('deletes the matched session row', async () => {
     const session = {
       refreshTokenSessionId: 's1',
-      userId: 'u1',
-      refreshTokenHash: 'bc(theJti)',
+      jtiSha256: hashJti('theJti'),
+      user: { userId: 'u1' },
     } as RefreshTokenSession;
     const sessionRepo = repoStub<RefreshTokenSession>([session]);
     const sut = new AuthService(
@@ -261,8 +271,8 @@ describe('AuthService.logout', () => {
   it('is a no-op when no session matches (idempotent)', async () => {
     const session = {
       refreshTokenSessionId: 's1',
-      userId: 'u1',
-      refreshTokenHash: 'bc(other)',
+      jtiSha256: hashJti('other'),
+      user: { userId: 'u1' },
     } as RefreshTokenSession;
     const sessionRepo = repoStub<RefreshTokenSession>([session]);
     const sut = new AuthService(

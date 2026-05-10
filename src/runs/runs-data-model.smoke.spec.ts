@@ -4,9 +4,12 @@ loadEnv();
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User } from '@kineticflux/shared-dto';
+import { Category, Flow, FlowRun, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, Template, User } from '@kineticflux/shared-dto';
 
-const ENTITIES = [Flow, FlowRun, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
+// Flow has @ManyToOne relations to Template + FlowVersion; Template has
+// @ManyToMany to Category. TypeORM refuses to build metadata if any
+// referenced entity is absent from the connection.
+const ENTITIES = [Category, Flow, FlowRun, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, Template, User];
 
 describe('runs data model — smoke', () => {
   let moduleRef: TestingModule;

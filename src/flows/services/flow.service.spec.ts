@@ -135,10 +135,11 @@ describe('FlowService.create', () => {
     await sut.create(ORG, { name: 'Test' }, ACTOR);
 
     expect(flowVersionService.createNewVersion).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ overrideVersionNumber: 1 }));
-    // Both pointers wired to the v1 version
+    // Both pointers wired to the v1 version. WHERE includes organizationId
+    // for tenant-scoped UPDATE (see f72c42b).
     expect(em.update).toHaveBeenCalledWith(
       Flow,
-      { flowId: FLOW_ID },
+      { flowId: FLOW_ID, organizationId: ORG },
       expect.objectContaining({
         publishedVersionId: 'new-version-id',
         draftVersionId: 'new-version-id',
@@ -287,7 +288,8 @@ describe('FlowService.publish', () => {
 
     const result = await sut.publish(ORG, FLOW_ID, ACTOR);
 
-    expect(em.update).toHaveBeenCalledWith(Flow, { flowId: FLOW_ID }, { publishedVersionId: newDraftVersionId });
+    expect(em.update).toHaveBeenCalledWith(Flow, { flowId: FLOW_ID, organizationId: ORG }, { publishedVersionId: newDraftVersionId });
+    expect(em.update).toHaveBeenCalledWith(FlowVersion, { flowVersionId: newDraftVersionId }, expect.objectContaining({ publishedAt: expect.any(Date) }));
     expect(result.publishedVersionId).toBe(newDraftVersionId);
     expect(result.publishedVersionNumber).toBe(2);
   });
@@ -332,7 +334,8 @@ describe('FlowService.revert', () => {
 
     const result = await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
 
-    expect(em.update).toHaveBeenCalledWith(Flow, { flowId: FLOW_ID }, { publishedVersionId: targetVersionId });
+    expect(em.update).toHaveBeenCalledWith(Flow, { flowId: FLOW_ID, organizationId: ORG }, { publishedVersionId: targetVersionId });
+    expect(em.update).toHaveBeenCalledWith(FlowVersion, { flowVersionId: targetVersionId }, expect.objectContaining({ publishedAt: expect.any(Date) }));
     // draft pointer NOT touched
     const draftCalls = (em.update as jest.Mock).mock.calls.filter((c) => c[2]?.draftVersionId !== undefined);
     expect(draftCalls).toHaveLength(0);
