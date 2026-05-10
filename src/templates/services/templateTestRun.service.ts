@@ -91,7 +91,7 @@ export class TemplateTestRunService {
       const kickoffInput: KickoffTransactionInput = {
         organizationId: orgId,
         flowId: flow.flowId,
-        triggeredBy: RunTriggerENUM.MANUAL_UI,
+        triggeredBy: RunTriggerENUM.TEMPLATE_TEST,
         actorUserId: caller.userId,
         priorityTier: RunPriorityTierENUM.DEFAULT,
         maxRetries: 0,

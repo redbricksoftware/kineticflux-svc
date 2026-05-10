@@ -115,7 +115,7 @@ describe('TemplateTestRunService', () => {
         expect.anything(), // em
         expect.objectContaining({
           organizationId: ORG_ID,
-          triggeredBy: RunTriggerENUM.MANUAL_UI,
+          triggeredBy: RunTriggerENUM.TEMPLATE_TEST,
           flowSnapshot: expect.any(Object),
         }),
       );
