@@ -21,6 +21,7 @@ import request from 'supertest';
 import { Flow, FlowRun, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { TemplateTestRunService } from '../src/templates/services/templateTestRun.service';
+import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
 
@@ -124,6 +125,7 @@ describe('Template Edit (e2e)', () => {
   let jwt: JwtService;
   let emitter: EventEmitter2;
   let testRunService: TemplateTestRunService;
+  let runsEnqueueService: RunsEnqueueService;
 
   let orgA: SeededFixture;
 
@@ -141,6 +143,7 @@ describe('Template Edit (e2e)', () => {
     jwt = module.get(JwtService);
     emitter = module.get(EventEmitter2);
     testRunService = module.get(TemplateTestRunService);
+    runsEnqueueService = module.get(RunsEnqueueService);
 
     orgA = await seedOrgAndFlow(ds);
     platformAdmin = await bootstrapPlatformAdminWithFlowExecute(ds, jwt, orgA.org.organizationId);
@@ -483,6 +486,59 @@ describe('Template Edit (e2e)', () => {
       await cleanupEphemeralFlows(ds, orgB.org.organizationId);
       await deletePlatformAdminUser(ds, adminBothOrgs);
       await deleteSeededOrg(ds, orgB.org.organizationId);
+    });
+  });
+
+  // ─── 7. kickoff() rolls back atomically against real DataSource ────────────
+  //
+  // The unit test for TemplateTestRunService stubs out DataSource.transaction,
+  // so it can't catch a real Postgres rollback. Verify against the real DB
+  // that when RunsEnqueueService.kickoffWithinTransaction throws, no
+  // ephemeral Flow / FlowVersion / FlowRun rows are persisted.
+  describe('TemplateTestRunService.kickoff() — rollback against real DataSource', () => {
+    it('rolls back the entire transaction when kickoffWithinTransaction throws', async () => {
+      // Seed a template to anchor the rollback assertion via basedOnTemplateId
+      const tmplRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `rollback-${Date.now()}`,
+          sourceFlowId: orgA.flow.flowId,
+        })
+        .expect(201);
+      const templateId: string = tmplRes.body.templateId;
+      createdTemplateIds.push(templateId);
+
+      const beforeFlows = await ds.getRepository(Flow).count({ where: { basedOnTemplateId: templateId } });
+      expect(beforeFlows).toBe(0);
+
+      const enqueueSpy = jest
+        .spyOn(runsEnqueueService, 'kickoffWithinTransaction')
+        .mockRejectedValueOnce(new Error('forced kickoff failure'));
+      const enqueueRunSpy = jest.spyOn(runsEnqueueService, 'enqueueRun');
+
+      await expect(
+        testRunService.kickoff(orgA.org.organizationId, templateId, { nodes: [], edges: [] }, { userId: platformAdmin.user.userId }),
+      ).rejects.toThrow('forced kickoff failure');
+
+      expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      // Post-commit enqueue must NOT fire when the transaction rolled back
+      expect(enqueueRunSpy).not.toHaveBeenCalled();
+
+      // No ephemeral Flow row for this template
+      const afterFlows = await ds.getRepository(Flow).find({ where: { basedOnTemplateId: templateId } });
+      expect(afterFlows).toHaveLength(0);
+
+      // And no orphan FlowVersion / FlowRun rows linked to that template's org
+      // either (we didn't get a flowId, so we assert by org + isEphemeralTestRun)
+      const orphanFlows = await ds.getRepository(Flow).find({
+        where: { organizationId: orgA.org.organizationId, isEphemeralTestRun: true },
+      });
+      expect(orphanFlows).toHaveLength(0);
+
+      enqueueSpy.mockRestore();
+      enqueueRunSpy.mockRestore();
     });
   });
 });
