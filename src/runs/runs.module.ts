@@ -5,8 +5,10 @@ import { Flow, FlowRun, FlowVersion, Organization } from '@kineticflux/shared-dt
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { ArtifactsModule } from '../artifacts/artifacts.module';
+import { InternalRunnerGuard } from '../artifacts/guards/internal-runner.guard';
 import { FlowExecutionController } from './controllers/flowExecution.controller';
 import { FlowPartialRunController } from './controllers/flowPartialRun.controller';
+import { InternalRunTerminalController } from './controllers/internalRunTerminal.controller';
 import { RunInspectorController } from './controllers/runInspector.controller';
 import { RunsController } from './controllers/runs.controller';
 import { RunInspectorService } from './services/runInspector.service';
@@ -20,8 +22,8 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
 
 @Module({
   imports: [AuthModule, ArtifactsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
-  providers: [KFEventEmitterV2, RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
+  providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
   exports: [RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
-  controllers: [FlowExecutionController, FlowPartialRunController, RunsController, RunInspectorController],
+  controllers: [FlowExecutionController, FlowPartialRunController, InternalRunTerminalController, RunsController, RunInspectorController],
 })
 export class RunsModule {}

@@ -1,0 +1,127 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { Repository } from 'typeorm';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { InternalRunTerminalController } from './internalRunTerminal.controller';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+
+describe('InternalRunTerminalController', () => {
+  let controller: InternalRunTerminalController;
+  let emitter: { sendMessage: jest.Mock };
+  let runsRead: { findOne: jest.Mock };
+
+  beforeEach(async () => {
+    emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    runsRead = { findOne: jest.fn() };
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      controllers: [InternalRunTerminalController],
+      providers: [
+        { provide: KFEventEmitterV2, useValue: emitter },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsRead },
+      ],
+    })
+      .overrideGuard(InternalRunnerGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+
+    controller = moduleRef.get(InternalRunTerminalController);
+  });
+
+  it('InternalRunnerGuard is applied via @UseGuards', () => {
+    const guards = Reflect.getMetadata('__guards__', InternalRunTerminalController) ?? [];
+    expect(guards).toContain(InternalRunnerGuard);
+  });
+
+  const flowRunId = '33333333-3333-3333-3333-333333333333';
+  const organizationId = '11111111-1111-1111-1111-111111111111';
+  const flowId = '22222222-2222-2222-2222-222222222222';
+
+  function row(overrides: Partial<FlowRun> = {}): FlowRun {
+    return {
+      flowRunId,
+      organizationId,
+      flowId,
+      status: RunStatusENUM.FAILED,
+      ...overrides,
+    } as FlowRun;
+  }
+
+  function body(status: string = 'FAILED') {
+    return {
+      organizationId,
+      flowId,
+      flowName: 'My Flow',
+      status: status as 'FAILED' | 'SUCCEEDED' | 'TIMED_OUT' | 'CANCELLED',
+      errorType: 'COMPONENT_ERROR',
+      errorMessage: 'boom',
+      finishedAt: '2026-05-10T12:34:56.000Z',
+    };
+  }
+
+  it('emits run.failed for status FAILED', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('FAILED'));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', {
+      organizationId,
+      flowId,
+      flowName: 'My Flow',
+      flowRunId,
+      errorType: 'COMPONENT_ERROR',
+      errorMessage: 'boom',
+    });
+  });
+
+  it('emits run.completed for status SUCCEEDED', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('SUCCEEDED'));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
+  });
+
+  it('emits run.timedOut for status TIMED_OUT', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('TIMED_OUT'));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.timedOut', expect.any(Object));
+  });
+
+  it('emits run.cancelled for status CANCELLED', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('CANCELLED'));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
+  });
+
+  it('returns 404 when the FlowRun does not exist', async () => {
+    runsRead.findOne.mockResolvedValueOnce(null);
+    await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(emitter.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when payload organizationId does not match the row', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row({ organizationId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' as unknown as string }));
+    await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(emitter.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('forwards optional fields as null when omitted', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, {
+      organizationId,
+      flowId,
+      status: 'FAILED',
+      finishedAt: '2026-05-10T12:34:56.000Z',
+    });
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', {
+      organizationId,
+      flowId,
+      flowName: null,
+      flowRunId,
+      errorType: null,
+      errorMessage: null,
+    });
+  });
+});
