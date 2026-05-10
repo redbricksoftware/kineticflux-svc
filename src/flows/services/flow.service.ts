@@ -71,7 +71,7 @@ export class FlowService {
 
       await em.update(
         Flow,
-        { flowId: created.flowId },
+        { flowId: created.flowId, organizationId },
         {
           publishedVersionId: v1.flowVersionId,
           draftVersionId: v1.flowVersionId,
@@ -286,7 +286,7 @@ export class FlowService {
         };
       }
 
-      await em.update(Flow, { flowId }, { publishedVersionId: flow.draftVersionId });
+      await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flow.draftVersionId });
       const now = new Date();
       await em.update(FlowVersion, { flowVersionId: flow.draftVersionId }, { publishedAt: now });
 
@@ -326,7 +326,7 @@ export class FlowService {
 
       const fromVersionId = flow.publishedVersionId;
 
-      await em.update(Flow, { flowId }, { publishedVersionId: flowVersionId });
+      await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flowVersionId });
       const now = new Date();
       await em.update(FlowVersion, { flowVersionId }, { publishedAt: now });
 
