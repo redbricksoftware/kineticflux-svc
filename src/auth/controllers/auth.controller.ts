@@ -8,6 +8,13 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+
+// SECURITY (audit C2): tight rate limit on credential-handling routes.
+// 10 requests / minute / IP across login, refresh, password-reset. The
+// global ThrottlerModule registration in AppModule ships a 300/min default
+// for everything else. This is IP-based; a per-username layer is a follow-up.
+const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
 import type { CookieOptions, Response } from 'express';
 import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../decorators/user.decorator';
@@ -42,6 +49,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('login')
+  @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Log in with email and password',
@@ -58,6 +66,7 @@ export class AuthController {
   }
 
   @Post('refresh_token')
+  @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @UseGuards(RefreshTokenGuard)
   @ApiCookieAuth('jwt')
@@ -114,6 +123,7 @@ export class AuthController {
   }
 
   @Post('password-reset/request')
+  @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Request a password-reset email',
@@ -127,6 +137,7 @@ export class AuthController {
   }
 
   @Post('password-reset/confirm')
+  @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Confirm a password reset using the emailed token',

@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
@@ -58,6 +59,32 @@ async function bootstrap() {
   installMissingOrgFilterGuard(dsDefault);
   const dsRead = app.get<DataSource>(getDataSourceToken('read'));
   installMissingOrgFilterGuard(dsRead);
+  // SECURITY (audit C1): set HTTP security headers (X-Frame-Options,
+  // X-Content-Type-Options, Strict-Transport-Security, Referrer-Policy,
+  // and a restrictive CSP). The svc is a JSON API — no inline scripts,
+  // no cross-origin iframe embedding. Configure CSP for an API server
+  // (no script-src needed for actual page rendering since /api/docs
+  // serves the only HTML and Swagger needs its own inline scripts).
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: true,
+        directives: {
+          defaultSrc: ["'self'"],
+          // Swagger UI needs inline scripts and styles to render. Only
+          // /api/docs serves HTML; everything else is JSON, where CSP
+          // is moot but still defensive.
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:'],
+          frameAncestors: ["'none'"],
+          objectSrc: ["'none'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
   app.use(cookieParser());
   // Capture raw body for webhook ingress (HMAC verifies over bytes, not the
   // parsed JSON). The framework still parses JSON for other routes; this
