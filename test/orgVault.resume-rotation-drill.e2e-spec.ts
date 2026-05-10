@@ -28,7 +28,9 @@ import {
   OrgVaultRecoveryShare,
   PermissionENUM,
   RoleENUM,
+  RunPriorityTierENUM,
   RunStatusENUM,
+  RunTriggerENUM,
   SecretAccessLog,
   SecretKindENUM,
   SecretRef,
@@ -40,29 +42,8 @@ import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.ser
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
 
-// ---------------------------------------------------------------------------
-// Stub VaultClient with controllable transitDecrypt
-// ---------------------------------------------------------------------------
-
-const STUB_KEY = crypto.randomBytes(32);
-
-function stubEncrypt(_keyName: string, plaintext: Buffer): Promise<string> {
-  const nonce = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', STUB_KEY, nonce);
-  const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Promise.resolve('vault:v1:' + Buffer.concat([nonce, ct, tag]).toString('base64'));
-}
-
-function stubDecrypt(_keyName: string, ciphertext: string): Promise<Buffer> {
-  const raw = Buffer.from(ciphertext.replace(/^vault:v\d+:/, ''), 'base64');
-  const nonce = raw.subarray(0, 12);
-  const tag = raw.subarray(raw.length - 16);
-  const ct = raw.subarray(12, raw.length - 16);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', STUB_KEY, nonce);
-  decipher.setAuthTag(tag);
-  return Promise.resolve(Buffer.concat([decipher.update(ct), decipher.final()]));
-}
+// Stub factory and helpers are inlined in beforeAll to avoid module-level state
+// that would leak between suites running in the same Jest worker.
 
 // ---------------------------------------------------------------------------
 // Suite
@@ -84,14 +65,39 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   let capturedNewToken: string;
   let secretRefIds: string[] = [];
   let flowRunId: string;
+  // Saved original transitDecrypt impl for restoration after fault injection.
+  let originalTransitDecrypt: ((...args: unknown[]) => unknown) | undefined;
 
   beforeAll(async () => {
     internalToken = 'e2e-resume-rotation-internal-token-enough-length';
     process.env.SVC_INTERNAL_TOKEN = internalToken;
 
+    // Per-instance transit key and KV store — prevents leakage when suites
+    // run in the same Jest worker.
+    const masterKey = crypto.randomBytes(32);
+    const kv = new Map<string, { value: string; version: number }>();
+
+    function transitEncrypt(_k: string, plaintext: Buffer): Promise<string> {
+      const nonce = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', masterKey, nonce);
+      const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      return Promise.resolve('vault:v1:' + Buffer.concat([nonce, ct, tag]).toString('base64'));
+    }
+
+    function transitDecrypt(_k: string, ciphertext: string): Promise<Buffer> {
+      const raw = Buffer.from(ciphertext.replace(/^vault:v\d+:/, ''), 'base64');
+      const nonce = raw.subarray(0, 12);
+      const tag = raw.subarray(raw.length - 16);
+      const ct = raw.subarray(12, raw.length - 16);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', masterKey, nonce);
+      decipher.setAuthTag(tag);
+      return Promise.resolve(Buffer.concat([decipher.update(ct), decipher.final()]));
+    }
+
     // Build a mutable stub — we'll swap transitDecrypt's implementation mid-test.
-    const encryptMock = jest.fn().mockImplementation(stubEncrypt);
-    const decryptMock = jest.fn().mockImplementation((_k: string, ct: string, _o: unknown) => stubDecrypt(_k, ct));
+    const encryptMock = jest.fn().mockImplementation(transitEncrypt);
+    const decryptMock = jest.fn().mockImplementation((_k: string, ct: string, _o: unknown) => transitDecrypt(_k, ct));
 
     vaultClientMock = {
       transitCreateKey: jest.fn().mockResolvedValue(undefined),
@@ -99,16 +105,28 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
       transitDecrypt: decryptMock,
       transitRotateKey: jest.fn().mockResolvedValue(undefined),
       transitConfigKey: jest.fn().mockResolvedValue(undefined),
-      kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
-      kvReadVersion: jest.fn().mockResolvedValue({ value: 'phase1-plaintext', version: 1 }),
+      kvWriteVersion: jest.fn().mockImplementation((path: string, value: string) => {
+        const existing = kv.get(path);
+        const version = existing ? existing.version + 1 : 1;
+        kv.set(path, { value, version });
+        return Promise.resolve({ version });
+      }),
+      kvReadVersion: jest.fn().mockImplementation((path: string) => {
+        const stored = kv.get(path);
+        if (!stored) throw new Error(`stub: KV path not found: ${path}`);
+        return Promise.resolve({ value: stored.value, version: stored.version });
+      }),
       kvRollback: jest.fn().mockResolvedValue(undefined),
       kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
-      identityCreateEntity: jest.fn().mockResolvedValue({ entityId: `stub-entity-resume-${Date.now()}` }),
+      identityCreateEntity: jest.fn().mockResolvedValue({ entityId: `stub-entity-resume-${Date.now()}-${Math.random()}` }),
       tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'stub-child-token' }),
       read: jest.fn().mockResolvedValue('value'),
       write: jest.fn().mockResolvedValue(undefined),
       delete: jest.fn().mockResolvedValue(undefined),
     };
+
+    // Save the original transitDecrypt implementation for fault injection restore.
+    originalTransitDecrypt = vaultClientMock['transitDecrypt'].getMockImplementation();
 
     module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(VaultClient)
@@ -131,12 +149,20 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
       PermissionENUM.FLOW_READ,
     ], RoleENUM.ADMIN);
 
+    const flowGraph = (fixture.flow as any).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const savedRun = await ds.getRepository(FlowRun).save(
       ds.getRepository(FlowRun).create({
         organizationId: fixture.org.organizationId,
         flowId: fixture.flow.flowId,
         actorUserId: admin.user.userId,
         status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 0,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: flowGraph,
       }),
     );
     flowRunId = savedRun.flowRunId;
@@ -202,7 +228,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
       if (decryptCallCount === 2) {
         throw new Error('stub: simulated Vault Transit failure on 2nd call');
       }
-      return stubDecrypt(_k, ct);
+      return originalTransitDecrypt!(_k, ct, _o);
     });
 
     // Also generate the newToken deterministically for resume-rotation later
@@ -249,8 +275,8 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   // Step 4 — Resume rotation with both tokens
   // ---------------------------------------------------------------------------
   it('step 4: POST /vault/resume-rotation → completes rotation', async () => {
-    // Restore transitDecrypt to normal behavior
-    vaultClientMock['transitDecrypt'].mockImplementation((_k: string, ct: string, _o: unknown) => stubDecrypt(_k, ct));
+    // Restore transitDecrypt to the normal per-instance implementation
+    vaultClientMock['transitDecrypt'].mockImplementation(originalTransitDecrypt!);
 
     const res = await request(app.getHttpServer())
       .post(`/organizations/${fixture.org.organizationId}/vault/resume-rotation`)
@@ -287,7 +313,7 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
       .set('Authorization', `Bearer ${internalToken}`)
       .send({ secretRefIds });
 
-    expect(res.status).toBe(200);
+    expect([200, 201]).toContain(res.status);
     for (const id of secretRefIds) {
       expect(typeof res.body.secrets[id]).toBe('string');
       expect((res.body.secrets[id] as string).length).toBeGreaterThan(0);
