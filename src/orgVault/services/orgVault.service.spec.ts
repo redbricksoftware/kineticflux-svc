@@ -480,13 +480,329 @@ describe('OrgVaultService', () => {
   // -------------------------------------------------------------------------
 
   describe('rotate', () => {
-    it.todo('happy path: rotates transit key, re-encrypts canary with new KEK, bumps kekVersion, returns result');
-    it.todo('happy path: generates newToken when dto.newToken is omitted, returns generatedToken');
-    it.todo('happy path: accepts caller-supplied newToken, returns no generatedToken');
-    it.todo('error: throws UnauthorizedException when currentToken is wrong (canary mismatch)');
-    it.todo('error: throws PreconditionFailedException when vault is LOCKED');
-    it.todo('error: calls secretAccessLogWrite.save with succeeded=false on Vault error during re-encrypt');
-    it.todo('org-scoping: reads OrganizationVault filtered by organizationId');
+    // Constants used across tests
+    const ORG_ID = 'org-rotate-test-1';
+    const USER_ID = 'user-rotate-123';
+    // 44-char base58 tokens with sufficient entropy
+    const CURRENT_TOKEN = 'aB3dEfGhJkMnPqRsTuVwXyZ1234567890aB3dEfGhJk';
+    const NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
+
+    function buildRealVaultForRotate(orgId: string, token: string) {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const kDerived: Buffer = deriveKDerived(token, orgId);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+      return { kDerived, canaryExpected, canaryCiphertext };
+    }
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1 } as any);
+      h.repos.orgVaultWrite.save.mockImplementation(async (entity: any) => entity);
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 1 } as any);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. Canary validation precedes any rotation
+    // -----------------------------------------------------------------------
+    it('wrong currentToken: does not call transitRotateKey or transitEncrypt, no DB writes to OrganizationVault', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      const WRONG_TOKEN = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1111';
+      await expect(
+        h.service.rotate(ORG_ID, { currentToken: WRONG_TOKEN, newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 422 });
+
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+      expect(h.vaultClient.transitEncrypt).not.toHaveBeenCalled();
+      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Rotation lock acquired + released in finally
+    // -----------------------------------------------------------------------
+    it('happy path: acquires pg_try_advisory_lock and releases pg_advisory_unlock in finally', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any); // no refs to rewrap
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      const queryCalls = (h.dataSource.query as jest.Mock).mock.calls as Array<[string, any[]]>;
+      const lockCall = queryCalls.find(([sql]) => sql.includes('pg_try_advisory_lock'));
+      const unlockCall = queryCalls.find(([sql]) => sql.includes('pg_advisory_unlock'));
+      expect(lockCall).toBeDefined();
+      expect(unlockCall).toBeDefined();
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. Concurrent rotation rejected → ConflictException ROTATION_IN_PROGRESS
+    // -----------------------------------------------------------------------
+    it('concurrent rotation rejected: lock returns false → ConflictException with ROTATION_IN_PROGRESS', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Override: lock already held
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: false }]);
+        if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+        return Promise.resolve([]);
+      });
+
+      await expect(
+        h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('ROTATION_IN_PROGRESS') });
+
+      // No further work should be performed
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. Cache enters dual-version state before rewrap; dropPrevious after
+    // -----------------------------------------------------------------------
+    it('sets setCurrent (new K_derived) then setPrevious (old K_derived) before rewrap; dropPrevious after', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      const setCurrent = jest.spyOn(h.kDerivedCache, 'setCurrent');
+      const setPrevious = jest.spyOn(h.kDerivedCache, 'setPrevious');
+      const dropPrevious = jest.spyOn(h.kDerivedCache, 'dropPrevious');
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      expect(setCurrent).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ kekVersion: 2 }));
+      expect(setPrevious).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ kekVersion: 1 }));
+      expect(dropPrevious).toHaveBeenCalledWith(ORG_ID);
+
+      // Verify order: setCurrent must have been called before setPrevious
+      const setCurrentOrder = setCurrent.mock.invocationCallOrder[0];
+      const setPreviousOrder = setPrevious.mock.invocationCallOrder[0];
+      expect(setCurrentOrder).toBeLessThan(setPreviousOrder);
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. PHASE2 refs are rewrapped
+    // -----------------------------------------------------------------------
+    it('rewraps 3 PHASE2 refs: updates each with new wrappedDek and kekVersion=2', async () => {
+      const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, transitKeyName: `org-kek-${ORG_ID}` });
+
+      // Build 3 PHASE2 refs
+      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
+      const fakeDek = Buffer.alloc(32, 0x42);
+      const innerBlob = packAesGcm(aesGcmEncrypt(fakeDek, kOld));
+
+      const refs = [1, 2, 3].map((i) =>
+        h.seedSecretRef(ORG_ID, {
+          secretRefId: `ref-phase2-${i}`,
+          migrationState: 'PHASE2' as any,
+          kekVersion: 1,
+          wrappedDek: `vault:v1:OLD_WRAPPED_${i}`,
+        }),
+      );
+
+      // transitDecrypt returns the inner blob (as if decrypting each ref's wrappedDek)
+      h.vaultClient.transitDecrypt.mockResolvedValue(Buffer.from(innerBlob, 'utf8'));
+      // transitEncrypt returns a new wrappedDek
+      h.vaultClient.transitEncrypt.mockResolvedValue('vault:v2:NEW_WRAPPED');
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      // Each ref should have been updated with new wrappedDek and kekVersion=2
+      const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
+      expect(updateCalls.length).toBe(3);
+      for (const [where, data] of updateCalls) {
+        const refId = where.secretRefId ?? Object.values(where)[0];
+        expect(refs.some((r) => r.secretRefId === refId)).toBe(true);
+        expect(data.wrappedDek).toBe('vault:v2:NEW_WRAPPED');
+        expect(data.kekVersion).toBe(2);
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. PHASE1 refs NOT touched
+    // -----------------------------------------------------------------------
+    it('PHASE1 refs not touched: wrappedDek and kekVersion remain null after rotation', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // One PHASE1 ref (wrappedDek=null, kekVersion=null)
+      const phase1Ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase1-1',
+        migrationState: 'PHASE1' as any,
+        kekVersion: undefined,
+        wrappedDek: undefined,
+      });
+
+      // Make secretRefRead.find only return PHASE2 refs (none here)
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      // secretRefWrite.update should NOT have been called for the PHASE1 ref
+      const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
+      const updatedPhase1 = updateCalls.find(([where]) => where.secretRefId === phase1Ref.secretRefId);
+      expect(updatedPhase1).toBeUndefined();
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. Pending canary persisted at start (step 6a)
+    // -----------------------------------------------------------------------
+    it('step 6a: persists pendingKekVersion=2 and pendingCanaryCiphertext before the rewrap loop', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      // Track call order: transitRotateKey (step 6) fires before update (step 6a)
+      // and update fires before secretRefRead.find (step 8)
+      const updateOrder: string[] = [];
+      h.repos.orgVaultWrite.update.mockImplementation(async (where: any, data: any) => {
+        updateOrder.push(JSON.stringify({ where, data }));
+        return { affected: 1 };
+      });
+      h.repos.secretRefRead.find.mockImplementation(async () => {
+        updateOrder.push('secretRefRead.find');
+        return [];
+      });
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
+      // First update call should set pendingKekVersion and pendingCanaryCiphertext
+      const pendingUpdate = updateCalls.find(([, data]) => data.pendingKekVersion === 2);
+      expect(pendingUpdate).toBeDefined();
+      expect(pendingUpdate![1].pendingCanaryCiphertext).toBeDefined();
+      expect(typeof pendingUpdate![1].pendingCanaryCiphertext).toBe('string');
+
+      // Pending update must have fired BEFORE secretRefRead.find
+      const pendingUpdateIdx = updateOrder.findIndex((entry) => entry.includes('pendingKekVersion'));
+      const findIdx = updateOrder.indexOf('secretRefRead.find');
+      expect(pendingUpdateIdx).toBeLessThan(findIdx);
+    });
+
+    // -----------------------------------------------------------------------
+    // 8. min_decryption_version set after rewrap
+    // -----------------------------------------------------------------------
+    it('calls transitConfigKey with minDecryptionVersion=2 after rewrap completes', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, transitKeyName: `org-kek-${ORG_ID}` });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(
+        `org-kek-${ORG_ID}`,
+        expect.objectContaining({ minDecryptionVersion: 2 }),
+      );
+    });
+
+    // -----------------------------------------------------------------------
+    // 9. Pending canary promoted on completion
+    // -----------------------------------------------------------------------
+    it('promotes pending canary on completion: final update sets canaryCiphertext, nulls pending fields, sets kekVersion=2', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      // Capture the pendingCanaryCiphertext set in step 6a
+      let capturedPendingCiphertext: string | undefined;
+      h.repos.orgVaultWrite.update.mockImplementation(async (where: any, data: any) => {
+        if (data.pendingKekVersion === 2) {
+          capturedPendingCiphertext = data.pendingCanaryCiphertext;
+        }
+        return { affected: 1 };
+      });
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
+      // Final finalize update should promote the canary and clear pending fields
+      const finalUpdate = updateCalls.find(
+        ([, data]) => data.kekVersion === 2 && data.pendingKekVersion === null,
+      );
+      expect(finalUpdate).toBeDefined();
+      expect(finalUpdate![1].canaryCiphertext).toBe(capturedPendingCiphertext);
+      expect(finalUpdate![1].pendingCanaryCiphertext).toBeNull();
+      expect(finalUpdate![1].pendingKekVersion).toBeNull();
+      expect(finalUpdate![1].rotatedAt).toBeInstanceOf(Date);
+    });
+
+    // -----------------------------------------------------------------------
+    // 10. Audit log: KEK_ROTATE, succeeded=true
+    // -----------------------------------------------------------------------
+    it('appends KEK_ROTATE audit log entry with succeeded=true', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      h.expectAuditLog({
+        action: 'KEK_ROTATE' as any,
+        organizationId: ORG_ID,
+        succeeded: true,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 11a. Platform-generated newToken (dto.newToken omitted)
+    // -----------------------------------------------------------------------
+    it('omitted newToken: response includes generatedToken (44-char base58) and kekVersion=2', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID);
+
+      expect(result.kekVersion).toBe(2);
+      expect(typeof result.generatedToken).toBe('string');
+      expect(result.generatedToken!.length).toBeGreaterThanOrEqual(40);
+    });
+
+    // -----------------------------------------------------------------------
+    // 11b. User-supplied newToken: no generatedToken in response
+    // -----------------------------------------------------------------------
+    it('user-supplied newToken: response omits generatedToken', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      expect(result.kekVersion).toBe(2);
+      expect(result.generatedToken).toBeUndefined();
+    });
+
+    // -----------------------------------------------------------------------
+    // 12. Vault is LOCKED → should throw (not ACTIVE)
+    // -----------------------------------------------------------------------
+    it('throws when vault is LOCKED (not ACTIVE)', async () => {
+      h.seedLockedOrg(ORG_ID);
+
+      await expect(
+        h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID),
+      ).rejects.toBeDefined();
+
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 13. Org-scoping: reads OrganizationVault filtered by organizationId
+    // -----------------------------------------------------------------------
+    it('org-scoping: passes organizationId in where clause to orgVaultRead.findOne', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      const findOneCalls = (h.repos.orgVaultRead.findOne as jest.Mock).mock.calls as Array<[any]>;
+      expect(findOneCalls.length).toBeGreaterThan(0);
+      expect(findOneCalls[0][0]).toMatchObject({ where: { organizationId: ORG_ID } });
+    });
   });
 
   // -------------------------------------------------------------------------

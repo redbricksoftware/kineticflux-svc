@@ -1,6 +1,13 @@
-import { ConflictException, Injectable, NotImplementedException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotImplementedException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, LessThan, Repository } from 'typeorm';
+import { InjectDataSource } from '@nestjs/typeorm';
+import * as crypto from 'crypto';
 import {
   OrganizationVault,
   OrgVaultRecoveryShare,
@@ -13,6 +20,7 @@ import {
   SecretAccessActorTypeENUM,
   SecretAccessSourceENUM,
 } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
+import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
@@ -22,6 +30,7 @@ import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
 import { deriveKDerived } from '../utils/hkdf.util';
 import { buildCanary, verifyCanary } from '../utils/canary.util';
+import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../utils/aesGcm.util';
 import { generatePlatformOrgToken } from '../utils/tokenGenerator.util';
 import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util';
 import { split } from 'shamir-secret-sharing';
@@ -48,6 +57,8 @@ export interface RotateOrgVaultResult {
   rotatedAt: Date;
   /** Generated token returned once when caller did not supply newToken. Undefined otherwise. */
   generatedToken?: string;
+  /** Warning that old recovery shares are invalidated after rotation. */
+  warning?: string;
 }
 
 export interface VerifyOrgTokenResult {
@@ -89,11 +100,17 @@ export class OrgVaultService {
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
 
+    @InjectRepository(SecretRef)
+    private readonly secretRefWrite: Repository<SecretRef>,
+
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
 
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly vaultClient: VaultClient,
+
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
   ) {}
 
   /**
@@ -214,10 +231,165 @@ export class OrgVaultService {
   /**
    * Rotate the org token: re-derive K_derived_new, begin re-encrypting all
    * SecretRefs from the old KEK version to the new one.
-   * Phase 6.3 fills this in.
+   * Spec §4.4.
    */
   async rotate(orgId: string, dto: RotateOrgVaultDTO, userId: string): Promise<RotateOrgVaultResult> {
-    throw new NotImplementedException('Phase 6.3');
+    // Step 1 — Acquire per-org advisory lock.
+    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
+    const lockResult = await this.dataSource.query(
+      'SELECT pg_try_advisory_lock($1) AS acquired',
+      [lockKey],
+    );
+    if (!lockResult[0].acquired) {
+      throw new ConflictException('ROTATION_IN_PROGRESS');
+    }
+
+    try {
+      // Step 2 — Load OrganizationVault. Throw if not ACTIVE.
+      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+        throw new ConflictException(
+          `Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`,
+        );
+      }
+
+      // Step 3 — Derive K_derived_old.
+      const kOld = deriveKDerived(dto.currentToken, orgId);
+
+      // Step 4 — Verify canary against K_derived_old.
+      const canaryValid = verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld);
+      if (!canaryValid) {
+        throw new UnprocessableEntityException('TOKEN_INVALID');
+      }
+
+      // Step 5 — Resolve newToken (platform-generate if omitted).
+      let newToken: string;
+      let generatedToken: string | undefined;
+      if (dto.newToken) {
+        assertOrgTokenEntropy(dto.newToken);
+        newToken = dto.newToken;
+      } else {
+        generatedToken = generatePlatformOrgToken();
+        newToken = generatedToken;
+      }
+
+      // Step 6 — Derive K_derived_new and rotate the Vault Transit key.
+      const kNew = deriveKDerived(newToken, orgId);
+      await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
+
+      // New version is old + 1 (Vault enforces strict monotonic increment).
+      const oldKekVersion = orgVault.kekVersion;
+      const newKekVersion = oldKekVersion + 1;
+
+      // Step 6a — Persist rotation marker before rewrap loop.
+      const pendingCanaryCiphertext = buildCanary(kNew, orgVault.canaryExpected);
+      await this.orgVaultWrite.update(
+        { organizationId: orgId },
+        { pendingKekVersion: newKekVersion, pendingCanaryCiphertext },
+      );
+
+      // Step 7 — Set cache to dual-version state.
+      // setCurrent FIRST (setPrevious requires current to exist).
+      this.kDerivedCache.setCurrent(orgId, {
+        kDerived: kNew,
+        kekVersion: newKekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotate',
+      });
+      this.kDerivedCache.setPrevious(orgId, {
+        kDerived: kOld,
+        kekVersion: oldKekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotate',
+      });
+
+      // Step 8 — Rewrap loop: PHASE2 refs with kekVersion < newKekVersion.
+      const refs = await this.secretRefRead.find({
+        where: {
+          organizationId: orgId,
+          migrationState: SecretRefMigrationStateENUM.PHASE2,
+          kekVersion: LessThan(newKekVersion),
+        },
+      });
+
+      for (const batch of this.chunks(refs, 10)) {
+        await Promise.all(
+          batch.map(async (ref) => {
+            // Create a short-lived child token for entity-templated Transit decrypt.
+            const childTokenResult = await this.vaultClient.tokenCreate({
+              policies: ['svc-org-vault-decrypt'],
+              metadata: { org_id: orgId },
+              ttlSeconds: 60,
+            });
+            // Transit-decrypt wrappedDek → innerBlob (base64 string from Vault).
+            const innerBlobRaw = await this.vaultClient.transitDecrypt(
+              orgVault.transitKeyName,
+              ref.wrappedDek!,
+              { childToken: childTokenResult.clientToken },
+            );
+            // innerBlobRaw is a Buffer whose UTF-8 content is the packAesGcm wire format.
+            const innerBlobOldB64 = innerBlobRaw.toString('utf8');
+            const innerBlobOld = unpackAesGcm(innerBlobOldB64);
+            // AES-GCM-decrypt DEK with K_derived_old.
+            const dek = aesGcmDecrypt(innerBlobOld, kOld);
+            // AES-GCM-encrypt DEK with K_derived_new.
+            const innerBlobNew = aesGcmEncrypt(dek, kNew);
+            const innerBlobNewB64 = packAesGcm(innerBlobNew);
+            // Transit-encrypt inner blob with the new Transit key version.
+            const wrappedDekNew = await this.vaultClient.transitEncrypt(
+              orgVault.transitKeyName,
+              Buffer.from(innerBlobNewB64, 'utf8'),
+            );
+            // Update SecretRef row.
+            await this.secretRefWrite.update(
+              { secretRefId: ref.secretRefId },
+              { wrappedDek: wrappedDekNew, kekVersion: newKekVersion },
+            );
+          }),
+        );
+      }
+
+      // Step 9 — Finalize.
+      await this.vaultClient.transitConfigKey(orgVault.transitKeyName, {
+        minDecryptionVersion: newKekVersion,
+      });
+      const rotatedAt = new Date();
+      await this.orgVaultWrite.update(
+        { organizationId: orgId },
+        {
+          kekVersion: newKekVersion,
+          canaryCiphertext: pendingCanaryCiphertext,
+          pendingCanaryCiphertext: null,
+          pendingKekVersion: null,
+          rotatedAt,
+        },
+      );
+      this.kDerivedCache.dropPrevious(orgId);
+
+      // Step 10 — Audit log.
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: null,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_ROTATE,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+      });
+
+      // Step 11 — Build response.
+      return {
+        orgVaultId: orgVault.orgVaultId,
+        organizationId: orgId,
+        kekVersion: newKekVersion,
+        rotatedAt,
+        generatedToken,
+        warning: 'If recovery shares were configured, they are now invalidated and must be re-issued.',
+      };
+    } finally {
+      // Always release the advisory lock.
+      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+    }
   }
 
   /**
@@ -331,5 +503,35 @@ export class OrgVaultService {
     runner: { boundOrganizationId?: string | null },
   ): Promise<{ secrets: Record<string, string> }> {
     throw new NotImplementedException('Phase 8');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Private helpers
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Computes a stable 64-bit advisory lock key for Postgres pg_try_advisory_lock.
+   * Uses SHA-256 of the concatenated orgId and scope string, truncated to 8 bytes
+   * and interpreted as a signed bigint (Postgres advisory lock key is int8).
+   */
+  private computeAdvisoryLockKey(orgId: string, scope: string): string {
+    const hash = crypto.createHash('sha256').update(`${orgId}:${scope}`).digest();
+    // Take first 8 bytes as a BigInt; interpret as signed int64.
+    const unsigned = BigInt('0x' + hash.subarray(0, 8).toString('hex'));
+    // Postgres advisory lock keys are signed int8 (range: -2^63..2^63-1).
+    const max64 = BigInt('0x8000000000000000');
+    const signed = unsigned >= max64 ? unsigned - BigInt('0x10000000000000000') : unsigned;
+    return signed.toString();
+  }
+
+  /**
+   * Splits an array into chunks of at most `size` items.
+   */
+  private chunks<T>(arr: T[], size: number): T[][] {
+    const result: T[][] = [];
+    for (let i = 0; i < arr.length; i += size) {
+      result.push(arr.slice(i, i + size));
+    }
+    return result;
   }
 }

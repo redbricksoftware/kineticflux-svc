@@ -11,8 +11,8 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
-import { ObjectLiteral, Repository } from 'typeorm';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 import {
   OrganizationVault,
   OrgVaultRecoveryShare,
@@ -105,11 +105,20 @@ export interface OrgVaultTestHarness {
     recoveryShareWrite: RepoMock<OrgVaultRecoveryShare>;
     recoveryShareRead: RepoMock<OrgVaultRecoveryShare>;
     secretRefRead: RepoMock<SecretRef>;
+    secretRefWrite: RepoMock<SecretRef>;
     secretAccessLogWrite: RepoMock<SecretAccessLog>;
   };
 
   /** VaultClient mock. */
   vaultClient: VaultClientMock;
+
+  /**
+   * DataSource mock — used by rotate for Postgres advisory locking.
+   * By default, pg_try_advisory_lock returns [{ acquired: true }] and
+   * pg_advisory_unlock returns [{}].
+   * Override dataSource.query for specific tests.
+   */
+  dataSource: { query: jest.MockedFunction<DataSource['query']> };
 
   // -------------------------------------------------------------------------
   // Fixture helpers
@@ -159,9 +168,20 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const recoveryShareWrite = makeRepoMock<OrgVaultRecoveryShare>();
   const recoveryShareRead = makeRepoMock<OrgVaultRecoveryShare>();
   const secretRefRead = makeRepoMock<SecretRef>();
+  const secretRefWrite = makeRepoMock<SecretRef>();
   const secretAccessLogWrite = makeRepoMock<SecretAccessLog>();
 
   const vaultClient = makeVaultClientMock();
+
+  // DataSource mock for Postgres advisory locks used in rotate().
+  // Default: lock acquisition succeeds; unlock is a no-op.
+  const dataSource = {
+    query: jest.fn().mockImplementation((sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
+      if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+      return Promise.resolve([]);
+    }),
+  };
 
   const mod: TestingModule = await Test.createTestingModule({
     providers: [
@@ -173,7 +193,9 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: getRepositoryToken(OrgVaultRecoveryShare), useValue: recoveryShareWrite },
       { provide: getRepositoryToken(OrgVaultRecoveryShare, 'read'), useValue: recoveryShareRead },
       { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
+      { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
+      { provide: getDataSourceToken(), useValue: dataSource },
     ],
   }).compile();
 
@@ -277,9 +299,11 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       recoveryShareWrite,
       recoveryShareRead,
       secretRefRead,
+      secretRefWrite,
       secretAccessLogWrite,
     },
     vaultClient,
+    dataSource,
     seedActiveOrg,
     seedLockedOrg,
     seedUninitializedOrg,
