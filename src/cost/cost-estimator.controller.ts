@@ -83,7 +83,7 @@ export class CostEstimatorController {
     await this.assertFlowInOrg(orgId, flowId);
     const lastRun = await this.runRepo.findOne({
       where: { flowId, organizationId: orgId, status: RunStatusENUM.SUCCEEDED },
-      order: { createdAt: 'DESC' },
+      order: { standardFields: { createdDate: 'DESC' } },
     });
     if (!lastRun) return { sampleSizesByVertexId: {}, sourcedFromRunId: null };
 

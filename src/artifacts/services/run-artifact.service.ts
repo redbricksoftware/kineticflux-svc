@@ -52,7 +52,6 @@ export class RunArtifactService {
     orgId: string,
     flowRunId: string,
     records: CreateRunArtifactDTO[],
-    actorUserId = 'runner',
   ): Promise<RunArtifact[]> {
     const now = new Date();
     const rows: Partial<RunArtifact>[] = records.map((dto) => {
@@ -103,7 +102,6 @@ export class RunArtifactService {
         checksum: dto.checksum,
         expiresAt,
         metadataJson,
-        standardFields: { createdDate: now, updatedDate: now, modifiedByUser: actorUserId },
       };
     });
 

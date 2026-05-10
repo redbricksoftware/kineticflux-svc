@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type Redis from 'ioredis';
 import { Inject } from '@nestjs/common';
-import type { RateLimiter, RateLimitReading } from '@kineticflux/shared-dto/dist/rateLimits/RateLimiter';
+import type { RateLimiter } from '@kineticflux/shared-dto/dist/rateLimits/RateLimiter';
+import type { RateLimitReading } from '@kineticflux/shared-dto/dist/rateLimits/RateLimitReading';
 import { SLIDING_WINDOW_LUA_SCRIPT, SLIDING_WINDOW_READ_LUA_SCRIPT } from '@kineticflux/shared-dto/dist/rateLimits/sliding-window.lua';
 import { ConnectorRateLimit } from '@kineticflux/shared-dto/dist/rateLimits/ConnectorRateLimit.entity';
 
@@ -159,14 +160,14 @@ export class SvcRedisRateLimiter implements RateLimiter {
 
   private async getConsumeSha(): Promise<string> {
     if (!this.consumeSha) {
-      this.consumeSha = await this.redis.script('load', SLIDING_WINDOW_LUA_SCRIPT) as string;
+      this.consumeSha = String(await this.redis.script('LOAD', SLIDING_WINDOW_LUA_SCRIPT));
     }
     return this.consumeSha;
   }
 
   private async getReadSha(): Promise<string> {
     if (!this.readSha) {
-      this.readSha = await this.redis.script('load', SLIDING_WINDOW_READ_LUA_SCRIPT) as string;
+      this.readSha = String(await this.redis.script('LOAD', SLIDING_WINDOW_READ_LUA_SCRIPT));
     }
     return this.readSha;
   }
