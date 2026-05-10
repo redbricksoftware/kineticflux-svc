@@ -1,17 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AdminUserDetailDTO, CreateUserDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
@@ -29,8 +17,7 @@ export class AdminUserController {
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
   @ApiOperation({
     summary: 'List users (admin)',
-    description:
-      'Returns a paged list of users across the platform. Supports search, status, and platform-role filters. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
+    description: 'Returns a paged list of users across the platform. Supports search, status, and platform-role filters. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiOkResponse({ type: ListUsersResponseDTO, description: 'Page of users matching the filters.' })
   @ApiBadRequestResponse({ description: 'Validation failure on a query parameter.' })
@@ -59,8 +46,7 @@ export class AdminUserController {
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
   @ApiOperation({
     summary: 'Create a user (admin)',
-    description:
-      'Creates a new user with a temporary password the admin must distribute out-of-band. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
+    description: 'Creates a new user with a temporary password the admin must distribute out-of-band. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiCreatedResponse({ type: UserSummaryDTO, description: 'The newly created user.' })
   @ApiBadRequestResponse({ description: 'Validation failure or email already in use.' })
@@ -74,7 +60,7 @@ export class AdminUserController {
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
   @ApiOperation({
     summary: 'Update a user (admin)',
-    description: 'Updates a user\'s display name or active state. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
+    description: "Updates a user's display name or active state. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.",
   })
   @ApiParam({ name: 'userId', type: String, format: 'uuid', description: 'UUID of the user to update.' })
   @ApiOkResponse({ type: UserSummaryDTO, description: 'The updated user summary.' })
@@ -90,8 +76,7 @@ export class AdminUserController {
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
   @ApiOperation({
     summary: 'Grant a platform-level role to a user',
-    description:
-      'Creates a platform-scoped (organizationId = null) role membership. Body must specify PLATFORM_ADMIN or SUPER_ADMIN. Requires SUPER_ADMIN_SUPER_ADMIN.',
+    description: 'Creates a platform-scoped (organizationId = null) role membership. Body must specify PLATFORM_ADMIN or SUPER_ADMIN. Requires SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiParam({ name: 'userId', type: String, format: 'uuid', description: 'UUID of the user receiving the grant.' })
   @ApiCreatedResponse({ type: RoleMembership, description: 'The newly created platform-role membership.' })

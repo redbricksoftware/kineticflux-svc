@@ -22,11 +22,7 @@ function isHandleOutput(manifest: ComponentManifestDTO, sourceHandle: string | n
   return !!out && out.type === 'HANDLE';
 }
 
-export function propagateSizes(
-  flowData: FlowGraph,
-  manifestById: Record<string, ComponentManifestDTO>,
-  sampleSizesByVertexId: Record<string, number>,
-): SizePropagationResult {
+export function propagateSizes(flowData: FlowGraph, manifestById: Record<string, ComponentManifestDTO>, sampleSizesByVertexId: Record<string, number>): SizePropagationResult {
   const order = topoSortVertices(flowData);
   const outputCharSize = new Map<string, number>();
   const missing: string[] = [];

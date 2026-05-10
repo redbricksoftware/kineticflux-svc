@@ -3,26 +3,16 @@ import { Injectable, Optional } from '@nestjs/common';
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/dist/runs/flow.entity';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
-import type {
-  CostEstimateRequestDTO,
-  CostEstimateResponseDTO,
-  CostEstimateVertexDTO,
-} from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
+import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
 import { propagateSizes, type SizePropagationResult } from './size-propagation';
-import {
-  estimateAgentCost,
-  estimateLlmHandleCost,
-  estimateToolCost,
-  estimatePassthroughCost,
-  estimateApiCallCost,
-} from './handlers';
+import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers';
 import type { CostRangeStringified } from './handlers/types';
 import { PricingCacheService } from './pricing-cache.service';
 
 const DEFAULT_MAX_OUT_TOKENS = 4096;
 
 function nodeData(n: FlowNode): Record<string, unknown> {
-  return (n.data as Record<string, unknown>) ?? {};
+  return n.data ?? {};
 }
 
 function getComponentId(node: FlowNode): string | null {
@@ -30,11 +20,7 @@ function getComponentId(node: FlowNode): string | null {
   return typeof v === 'string' ? v : null;
 }
 
-function findUpstreamLlm(
-  agentVertexId: string,
-  flowData: FlowGraph,
-  manifestById: Record<string, ComponentManifestDTO>,
-): { node: FlowNode; manifest: ComponentManifestDTO } | null {
+function findUpstreamLlm(agentVertexId: string, flowData: FlowGraph, manifestById: Record<string, ComponentManifestDTO>): { node: FlowNode; manifest: ComponentManifestDTO } | null {
   for (const e of flowData.edges ?? []) {
     if (e.target !== agentVertexId) continue;
     if ((e.targetHandle ?? null) !== 'llm') continue;
@@ -57,13 +43,7 @@ function asInt(v: unknown, fallback: number): number {
   return fallback;
 }
 
-function computeBaseChars(
-  agentNode: FlowNode,
-  agentVertexId: string,
-  contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>,
-  flowData: FlowGraph,
-  outputCharSize: Map<string, number>,
-): number {
+function computeBaseChars(agentNode: FlowNode, agentVertexId: string, contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>, flowData: FlowGraph, outputCharSize: Map<string, number>): number {
   const data = nodeData(agentNode);
   let baseChars = 0;
   const inboundByTargetHandle = new Map<string, string[]>();
@@ -110,10 +90,7 @@ export class CostEstimatorService {
     this.manifestById = manifestById;
   }
 
-  computeMissingSampleVertexIds(
-    flowData: FlowGraph,
-    sampleSizesByVertexId: Record<string, number>,
-  ): string[] {
+  computeMissingSampleVertexIds(flowData: FlowGraph, sampleSizesByVertexId: Record<string, number>): string[] {
     return this.propagate(flowData, sampleSizesByVertexId).missingSampleVertexIds;
   }
 
@@ -121,10 +98,7 @@ export class CostEstimatorService {
    *  AND the per-vertex char sizes (for `estimate`) should call this and pass
    *  the result into `estimate(..., sizes)` to avoid recomputing the same
    *  topo walk twice. */
-  propagate(
-    flowData: FlowGraph,
-    sampleSizesByVertexId: Record<string, number>,
-  ): SizePropagationResult {
+  propagate(flowData: FlowGraph, sampleSizesByVertexId: Record<string, number>): SizePropagationResult {
     return propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
   }
 
@@ -138,9 +112,7 @@ export class CostEstimatorService {
     // Loop warning: if any vertex's componentId is core.loop, emit one global warning.
     const hasLoop = (flowData.nodes ?? []).some((n) => getComponentId(n) === 'core.loop');
     if (hasLoop) {
-      warnings.push(
-        'Flow contains Loop components; cost shown is per single iteration. Multiply by your expected iteration count.',
-      );
+      warnings.push('Flow contains Loop components; cost shown is per single iteration. Multiply by your expected iteration count.');
     }
 
     for (const node of flowData.nodes ?? []) {
@@ -165,10 +137,7 @@ export class CostEstimatorService {
             break;
           }
           const upstreamData = nodeData(upstream.node);
-          const llmContract = upstream.manifest.costContract as Extract<
-            ComponentCostContractDTO,
-            { kind: 'llmHandle' }
-          >;
+          const llmContract = upstream.manifest.costContract as Extract<ComponentCostContractDTO, { kind: 'llmHandle' }>;
           const modelIdRaw = upstreamData[llmContract.modelFrom];
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
 

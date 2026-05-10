@@ -24,10 +24,7 @@ describe('ArtifactValidationService — LocalFS flow-save validation', () => {
     const runnerReadRepo = { findOne: jest.fn() };
 
     const module = await Test.createTestingModule({
-      providers: [
-        ArtifactValidationService,
-        { provide: getRepositoryToken(Runner, 'read'), useValue: runnerReadRepo },
-      ],
+      providers: [ArtifactValidationService, { provide: getRepositoryToken(Runner, 'read'), useValue: runnerReadRepo }],
     }).compile();
 
     service = module.get(ArtifactValidationService);
@@ -58,7 +55,7 @@ describe('ArtifactValidationService — LocalFS flow-save validation', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
 
-    const result = await service.validateForSave(graph as never);
+    const result = await service.validateForSave(graph);
     expect(result.errors).toHaveLength(0);
   });
 

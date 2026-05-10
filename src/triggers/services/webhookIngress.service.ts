@@ -1,27 +1,6 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  GoneException,
-  HttpException,
-  Injectable,
-  InternalServerErrorException,
-  Logger,
-  NotFoundException,
-  PayloadTooLargeException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-  RunTriggerENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-  SecretRef,
-  SignatureStrategyENUM,
-  Trigger,
-  WebhookDeliveryResultENUM,
-  type WebhookTriggerConfig,
-} from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -86,9 +65,7 @@ export class WebhookIngressService {
   async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult> {
     const startedAt = Date.now();
     const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
-    const sigHeaderRaw = args.headers[
-      (DEFAULT_WEBHOOK_TRIGGER_CONFIG.signatureHeader.toLowerCase())
-    ];
+    const sigHeaderRaw = args.headers[DEFAULT_WEBHOOK_TRIGGER_CONFIG.signatureHeader.toLowerCase()];
 
     const trigger = await this.triggersRead.findOne({
       where: { triggerId: args.triggerId, flowId: args.flowId },
@@ -212,10 +189,7 @@ export class WebhookIngressService {
         signatureHeader: cfg.signatureHeader,
       });
       if (!verifyResult.ok) {
-        const result =
-          verifyResult.reason === 'REPLAY_WINDOW_EXPIRED'
-            ? WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED
-            : WebhookDeliveryResultENUM.SIGNATURE_INVALID;
+        const result = verifyResult.reason === 'REPLAY_WINDOW_EXPIRED' ? WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED : WebhookDeliveryResultENUM.SIGNATURE_INVALID;
         await this.recordReject({
           organizationId: trigger.organizationId,
           triggerId: trigger.triggerId,
@@ -227,10 +201,7 @@ export class WebhookIngressService {
           bodyHash,
           sourceIp: args.sourceIp,
           userAgent: args.userAgent,
-          errorMessage:
-            verifyResult.reason === 'REPLAY_WINDOW_EXPIRED'
-              ? 'Timestamp outside replay window.'
-              : 'Signature did not verify.',
+          errorMessage: verifyResult.reason === 'REPLAY_WINDOW_EXPIRED' ? 'Timestamp outside replay window.' : 'Signature did not verify.',
         });
         // Generic 401 body — never leak which sub-case failed.
         throw new UnauthorizedException({ error: 'unauthorized' });

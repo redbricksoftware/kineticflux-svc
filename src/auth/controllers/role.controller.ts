@@ -1,17 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { BulkSetRolePermissionsDTO, CreateRoleDTO, PermissionENUM, Role, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
@@ -70,7 +58,7 @@ export class RoleController {
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
   @ApiOperation({
     summary: 'Update a role',
-    description: 'Updates a role\'s name or description. Requires SUPER_ADMIN_SUPER_ADMIN.',
+    description: "Updates a role's name or description. Requires SUPER_ADMIN_SUPER_ADMIN.",
   })
   @ApiParam({ name: 'roleId', type: String, format: 'uuid', description: 'UUID of the role to update.' })
   @ApiOkResponse({ type: Role, description: 'The updated role.' })
@@ -103,7 +91,7 @@ export class RoleController {
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
   @ApiOperation({
-    summary: 'Replace a role\'s permissions',
+    summary: "Replace a role's permissions",
     description: 'Replaces the entire set of permissions on a role with the supplied list. Requires SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiParam({ name: 'roleId', type: String, format: 'uuid', description: 'UUID of the role whose permissions to set.' })

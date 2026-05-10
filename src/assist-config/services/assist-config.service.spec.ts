@@ -8,10 +8,7 @@ describe('AssistConfigService.validateModeTransition', () => {
   beforeEach(() => {
     // Construct with nulls for deps we don't exercise here. The dispatch table
     // for transitions is pure — no repos, vault, or events touched.
-    svc = new AssistConfigService(
-      null as never, null as never, null as never, null as never,
-      null as never, null as never, null as never,
-    );
+    svc = new AssistConfigService(null as never, null as never, null as never, null as never, null as never, null as never, null as never);
   });
 
   const orgPerms = [PermissionENUM.ASSIST_ORG_CONFIGURE];
@@ -54,26 +51,24 @@ describe('AssistConfigService.resolveForOrg', () => {
   const orgId = '00000000-0000-0000-0000-000000000001';
 
   function build({
-    mode, platform, org,
+    mode,
+    platform,
+    org,
     vaultRead = jest.fn().mockResolvedValue('plaintext-key'),
     secretRefById = jest.fn().mockResolvedValue({ vaultPath: 'secret/data/foo' }),
   }: {
-    mode: AssistModeENUM,
-    platform: { apiKeyVaultPath: string | null, provider: AssistProviderENUM, modelId: string } | null,
-    org: { apiKeySecretRefId: string | null, provider: AssistProviderENUM, modelId: string } | null,
-    vaultRead?: jest.Mock,
-    secretRefById?: jest.Mock,
+    mode: AssistModeENUM;
+    platform: { apiKeyVaultPath: string | null; provider: AssistProviderENUM; modelId: string } | null;
+    org: { apiKeySecretRefId: string | null; provider: AssistProviderENUM; modelId: string } | null;
+    vaultRead?: jest.Mock;
+    secretRefById?: jest.Mock;
   }) {
     const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as never;
     const platformRepoRead = { findOne: jest.fn().mockResolvedValue(platform) } as never;
     const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(org) } as never;
     const secretRepoRead = { findOne: secretRefById } as never;
     const vault = { read: vaultRead } as never;
-    const svc = new AssistConfigService(
-      null as never, platformRepoRead,
-      null as never, orgConfigRepoRead,
-      orgRepoRead, null as never, vault,
-    );
+    const svc = new AssistConfigService(null as never, platformRepoRead, null as never, orgConfigRepoRead, orgRepoRead, null as never, vault);
     (svc as never as { secretRefRepoRead: unknown }).secretRefRepoRead = secretRepoRead;
     return svc;
   }
@@ -105,7 +100,8 @@ describe('AssistConfigService.resolveForOrg', () => {
 
   it('returns OK when ORG_KEY and key set', async () => {
     const svc = build({
-      mode: AssistModeENUM.ORG_KEY, platform: null,
+      mode: AssistModeENUM.ORG_KEY,
+      platform: null,
       org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
     });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null });
@@ -129,11 +125,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       read: jest.fn().mockResolvedValue('plaintext-key'),
     } as never;
     return {
-      svc: new AssistConfigService(
-        platformRepo, platformRepoRead,
-        null as never, null as never,
-        null as never, events, vault,
-      ),
+      svc: new AssistConfigService(platformRepo, platformRepoRead, null as never, null as never, null as never, events, vault),
       events,
       vault,
       platformRepo,
@@ -181,13 +173,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
   const orgId = 'org-1';
   const actorUserId = 'user-1';
 
-  function buildSvc({
-    currentMode, existingOrgConfig, existingSecretRef,
-  }: {
-    currentMode: AssistModeENUM,
-    existingOrgConfig: AssistOrgConfig | null,
-    existingSecretRef: { secretRefId: string; vaultPath: string } | null,
-  }) {
+  function buildSvc({ currentMode, existingOrgConfig, existingSecretRef }: { currentMode: AssistModeENUM; existingOrgConfig: AssistOrgConfig | null; existingSecretRef: { secretRefId: string; vaultPath: string } | null }) {
     const organizationRepo = {
       findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode }),
       save: jest.fn().mockImplementation(async (e: unknown) => e),
@@ -204,12 +190,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     const vault = {
       write: jest.fn().mockResolvedValue('secret/data/assist/org/x'),
     } as never;
-    const svc = new AssistConfigService(
-      null as never, null as never,
-      orgConfigRepo, null as never,
-      null as never, events, vault,
-      null as never,
-    );
+    const svc = new AssistConfigService(null as never, null as never, orgConfigRepo, null as never, null as never, events, vault, null as never);
     (svc as never as { secretRefRepo: unknown }).secretRefRepo = secretRepo;
     (svc as never as { organizationRepo: unknown }).organizationRepo = organizationRepo;
     return { svc, events, vault, orgConfigRepo, secretRepo, organizationRepo };
@@ -235,7 +216,10 @@ describe('AssistConfigService.updateOrgConfig', () => {
   it('first-time ORG_KEY: creates SecretRef + AssistOrgConfig row', async () => {
     const { svc, vault, secretRepo, orgConfigRepo } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
-      mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1',
+      mode: AssistModeENUM.ORG_KEY,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-ant-1',
     });
     expect(vault.write).toHaveBeenCalledWith(expect.stringContaining('secret/data/assist/org/'), 'sk-ant-1', expect.any(Object));
     expect(secretRepo.save).toHaveBeenCalled();
@@ -256,22 +240,14 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
   const orgId = '00000000-0000-0000-0000-000000000001';
 
   function buildOllama(mode: AssistModeENUM, path: 'platform' | 'org') {
-    const ollamaPlatform = path === 'platform'
-      ? { apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }
-      : null;
-    const ollamaOrg = path === 'org'
-      ? { apiKeySecretRefId: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }
-      : null;
+    const ollamaPlatform = path === 'platform' ? { apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' } : null;
+    const ollamaOrg = path === 'org' ? { apiKeySecretRefId: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' } : null;
     const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as never;
     const platformRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaPlatform) } as never;
     const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaOrg) } as never;
     const vault = { read: jest.fn() } as never;
-    const svc = new AssistConfigService(
-      null as never, platformRepoRead,
-      null as never, orgConfigRepoRead,
-      orgRepoRead, null as never, vault,
-    );
-    (svc as never as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() } as never;
+    const svc = new AssistConfigService(null as never, platformRepoRead, null as never, orgConfigRepoRead, orgRepoRead, null as never, vault);
+    (svc as never as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() };
     return { svc, vault };
   }
 
@@ -338,9 +314,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       baseUrl: 'http://localhost:11434',
     });
     expect(vault.write).not.toHaveBeenCalled();
-    expect(platformRepo.save).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }),
-    );
+    expect(platformRepo.save).toHaveBeenCalledWith(expect.objectContaining({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }));
   });
 });
 

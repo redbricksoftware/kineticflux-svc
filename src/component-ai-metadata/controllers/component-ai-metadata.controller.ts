@@ -1,17 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Put, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ComponentAIMetadataRowDTO, PermissionENUM, UpsertComponentAIMetadataDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -32,8 +20,7 @@ export class ComponentAIMetadataController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({
     summary: 'List effective AI metadata for every registered component',
-    description:
-      'Joins the runner manifest with the DB-stored AI metadata table; returns one row per known componentId plus orphan rows for DB entries whose componentId is no longer registered. Requires PLATFORM_ADMIN.',
+    description: 'Joins the runner manifest with the DB-stored AI metadata table; returns one row per known componentId plus orphan rows for DB entries whose componentId is no longer registered. Requires PLATFORM_ADMIN.',
   })
   @ApiOkResponse({ type: [ComponentAIMetadataRowDTO], description: 'Array of effective metadata rows.' })
   list(): Promise<ComponentAIMetadataRowDTO[]> {
@@ -73,8 +60,7 @@ export class ComponentAIMetadataController {
   @HttpCode(204)
   @ApiOperation({
     summary: 'Remove the AI metadata override for a component',
-    description:
-      'Deletes the DB row, falling back to manifest values for both fields. Requires PLATFORM_ADMIN. Emits `componentAIMetadata.removed`.',
+    description: 'Deletes the DB row, falling back to manifest values for both fields. Requires PLATFORM_ADMIN. Emits `componentAIMetadata.removed`.',
   })
   @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
   @ApiNoContentResponse({ description: 'Override row removed (or never existed).' })

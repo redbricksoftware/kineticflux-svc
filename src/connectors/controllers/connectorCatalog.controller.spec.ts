@@ -16,7 +16,7 @@ function buildConnector(): Connector {
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
     standardFields: {} as any,
-  } as Connector;
+  };
 }
 
 function build() {
@@ -47,7 +47,7 @@ describe('ConnectorCatalogController', () => {
       const { ctrl } = build();
       const result = await ctrl.list();
       expect(result).toHaveLength(1);
-      expect((result as Connector[])[0].vendor).toBe('adp');
+      expect(result[0].vendor).toBe('adp');
     });
   });
 

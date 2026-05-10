@@ -17,26 +17,9 @@ import { PublicCatalogController } from './controllers/public-catalog.controller
 const ENTITIES = [TokenWebhookConfig];
 
 @Module({
-  imports: [
-    AuthModule,
-    AlertsModule,
-    ConfigModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
-  controllers: [
-    TokenWebhookController,
-    AdminTokenSvcController,
-    OrgTokenSvcController,
-    PublicCatalogController,
-  ],
-  providers: [
-    KFEventEmitterV2,
-    TokenSvcProvisioningService,
-    TokenSvcClientService,
-    OrgKeyResolverService,
-    TokenWebhookSignatureGuard,
-  ],
+  imports: [AuthModule, AlertsModule, ConfigModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController],
+  providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService, TokenWebhookSignatureGuard],
   exports: [TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService],
 })
 export class TokenSvcModule {}

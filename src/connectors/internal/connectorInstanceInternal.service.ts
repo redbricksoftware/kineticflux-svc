@@ -81,18 +81,12 @@ export class ConnectorInstanceInternalService {
     // Safety gate: only hand out S3 credentials via this endpoint
     const vendor = instance.connector?.vendor;
     if (vendor !== 's3') {
-      this.logger.warn(
-        `ConnectorInstanceInternalService: refused credential resolution for non-S3 vendor='${vendor}' connectorInstanceId=${connectorInstanceId}`,
-      );
-      throw new BadRequestException(
-        `Credential resolution is only supported for S3 connector instances (vendor='${vendor}')`,
-      );
+      this.logger.warn(`ConnectorInstanceInternalService: refused credential resolution for non-S3 vendor='${vendor}' connectorInstanceId=${connectorInstanceId}`);
+      throw new BadRequestException(`Credential resolution is only supported for S3 connector instances (vendor='${vendor}')`);
     }
 
     if (!instance.secretRefId) {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve S3 credentials`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve S3 credentials`);
     }
 
     // Resolve the SecretRef
@@ -100,9 +94,7 @@ export class ConnectorInstanceInternalService {
       where: { secretRefId: instance.secretRefId },
     });
     if (!secretRef) {
-      throw new NotFoundException(
-        `SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`,
-      );
+      throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
     }
 
     // Decrypt from Vault
@@ -116,9 +108,7 @@ export class ConnectorInstanceInternalService {
         source: SecretAccessSourceENUM.RUNNER,
       });
     } catch (err) {
-      this.logger.error(
-        `Failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`,
-      );
+      this.logger.error(`Failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);
       throw err;
     }
 
@@ -127,30 +117,22 @@ export class ConnectorInstanceInternalService {
     try {
       parsed = JSON.parse(rawValue) as S3VaultSecret;
     } catch {
-      throw new BadRequestException(
-        `Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`,
-      );
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
     }
 
     if (typeof parsed.accessKeyId !== 'string' || typeof parsed.secretAccessKey !== 'string') {
-      throw new BadRequestException(
-        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId or secretAccessKey`,
-      );
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId or secretAccessKey`);
     }
 
     // Pull non-secret config from metadata jsonb
     const meta = (instance.metadata ?? {}) as S3ConnectorMetadata;
 
     if (typeof meta.region !== 'string' || !meta.region) {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
     }
 
     if (typeof meta.bucket !== 'string' || !meta.bucket) {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId} metadata.bucket is missing or not a string`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.bucket is missing or not a string`);
     }
 
     const result: ResolvedS3Credentials = {

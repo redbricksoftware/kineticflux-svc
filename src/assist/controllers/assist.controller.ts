@@ -1,19 +1,5 @@
 import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiConflictResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiProduces,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { AssistConversationDTO, AssistMessageDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -68,8 +54,7 @@ export class AssistController {
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
     summary: 'Reset (archive + recreate) the Assist conversation.',
-    description:
-      'Archives the current active conversation and creates a fresh empty one. Re-enables the proactive greeting. Old messages are retained for audit but no longer surface in GET conversation. Requires FLOW_EDIT in the route org.',
+    description: 'Archives the current active conversation and creates a fresh empty one. Re-enables the proactive greeting. Old messages are retained for audit but no longer surface in GET conversation. Requires FLOW_EDIT in the route org.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id.' })
@@ -82,24 +67,23 @@ export class AssistController {
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
     summary: 'Send a user turn (SSE stream).',
-    description:
-      [
-        'Append a user turn to the active conversation and stream the assistant response over Server-Sent Events.',
-        '',
-        'Each SSE frame is an `AssistStreamEvent` JSON object emitted as `data: <json>\\n\\n`. The `type` field discriminates the variant; clients dispatch on it. Variants:',
-        '- `text-delta` — incremental assistant text chunks (token-stream).',
-        '- `tool-call` — tool invocation (toolName + args).',
-        '- `tool-result` — tool result for a prior callId.',
-        '- `flow-snapshot` — full in-memory FlowGraph after a successful mutation tool (add_node / add_edge / set_field_value / apply_template).',
-        '- `form-prompt` — Assist requests inline form input from the user; client renders the form and posts back via formSubmission.',
-        '- `form-submission` — echo of the submitted form values for transcript continuity.',
-        '- `usage` — token + cost accounting at end of an assistant turn.',
-        '- `error` — terminal error (`messageId` may be `\'\'` for catch-all errors fired before any assistant row was allocated).',
-        '- `done` — terminal success marker; stream closes after.',
-        '',
-        'Body INVARIANT: exactly one of `text` or `formSubmission` must be provided. Both-empty / both-set returns 400.',
-        'Requires FLOW_EDIT in the route org. Org-scoped by `orgId`.',
-      ].join('\n'),
+    description: [
+      'Append a user turn to the active conversation and stream the assistant response over Server-Sent Events.',
+      '',
+      'Each SSE frame is an `AssistStreamEvent` JSON object emitted as `data: <json>\\n\\n`. The `type` field discriminates the variant; clients dispatch on it. Variants:',
+      '- `text-delta` — incremental assistant text chunks (token-stream).',
+      '- `tool-call` — tool invocation (toolName + args).',
+      '- `tool-result` — tool result for a prior callId.',
+      '- `flow-snapshot` — full in-memory FlowGraph after a successful mutation tool (add_node / add_edge / set_field_value / apply_template).',
+      '- `form-prompt` — Assist requests inline form input from the user; client renders the form and posts back via formSubmission.',
+      '- `form-submission` — echo of the submitted form values for transcript continuity.',
+      '- `usage` — token + cost accounting at end of an assistant turn.',
+      "- `error` — terminal error (`messageId` may be `''` for catch-all errors fired before any assistant row was allocated).",
+      '- `done` — terminal success marker; stream closes after.',
+      '',
+      'Body INVARIANT: exactly one of `text` or `formSubmission` must be provided. Both-empty / both-set returns 400.',
+      'Requires FLOW_EDIT in the route org. Org-scoped by `orgId`.',
+    ].join('\n'),
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id.' })
@@ -132,9 +116,7 @@ export class AssistController {
       // fire before any assistant message is allocated use an empty string.
       const err = e instanceof Error ? e : new Error(String(e));
       const response = (e as { response?: { code?: string; errors?: unknown; message?: unknown } })?.response;
-      const code = response?.code
-        ?? (e as { code?: string })?.code
-        ?? 'dispatch_error';
+      const code = response?.code ?? (e as { code?: string })?.code ?? 'dispatch_error';
       // UnprocessableEntityException from FlowGraphValidator attaches the
       // structured error list at response.errors. Surface it explicitly so
       // dispatch failures aren't reduced to a bare "Flow graph invalid".

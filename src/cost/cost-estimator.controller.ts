@@ -1,31 +1,10 @@
 // svc/src/cost/cost-estimator.controller.ts
-import {
-  Body,
-  Controller,
-  Get,
-  HttpException,
-  HttpStatus,
-  NotFoundException,
-  Param,
-  Post,
-  UseGuards,
-  Version,
-} from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, NotFoundException, Param, Post, UseGuards, Version } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  Flow,
-  FlowRun,
-  FlowRunVertexResult,
-  PermissionENUM,
-  RunStatusENUM,
-} from '@kineticflux/shared-dto';
-import {
-  CostEstimateRequestDTO,
-  CostEstimateResponseDTO,
-  CostEstimateSampleSizesDTO,
-} from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
+import { Flow, FlowRun, FlowRunVertexResult, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
@@ -51,21 +30,14 @@ export class CostEstimatorController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Version('1')
   @Post()
-  async estimate(
-    @Param('orgId') orgId: string,
-    @Param('flowId') flowId: string,
-    @Body() body: CostEstimateRequestDTO,
-  ): Promise<CostEstimateResponseDTO> {
+  async estimate(@Param('orgId') orgId: string, @Param('flowId') flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
     // Run propagateSizes once and reuse: missing-sample check feeds 422 here,
     // and the same SizePropagationResult feeds estimate() to skip a duplicate
     // topo walk.
     const sizes = this.svc.propagate(body.flowData, body.sampleSizesByVertexId);
     if (sizes.missingSampleVertexIds.length > 0) {
-      throw new HttpException(
-        { statusCode: 422, message: 'sample data required', missingSampleVertexIds: sizes.missingSampleVertexIds },
-        HttpStatus.UNPROCESSABLE_ENTITY,
-      );
+      throw new HttpException({ statusCode: 422, message: 'sample data required', missingSampleVertexIds: sizes.missingSampleVertexIds }, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     return this.svc.estimate(body, sizes);
   }
@@ -76,10 +48,7 @@ export class CostEstimatorController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Version('1')
   @Get('sample-sizes')
-  async getSampleSizes(
-    @Param('orgId') orgId: string,
-    @Param('flowId') flowId: string,
-  ): Promise<CostEstimateSampleSizesDTO> {
+  async getSampleSizes(@Param('orgId') orgId: string, @Param('flowId') flowId: string): Promise<CostEstimateSampleSizesDTO> {
     await this.assertFlowInOrg(orgId, flowId);
     const lastRun = await this.runRepo.findOne({
       where: { flowId, organizationId: orgId, status: RunStatusENUM.SUCCEEDED },

@@ -28,10 +28,7 @@ function buildSut(versionReadOverrides: Partial<ReturnType<typeof makeVersionRep
   const versionWriteRepo = makeVersionRepo();
   const versionReadRepo = { ...makeVersionRepo(), ...versionReadOverrides };
 
-  const sut = new FlowVersionService(
-    versionWriteRepo as never,
-    versionReadRepo as never,
-  );
+  const sut = new FlowVersionService(versionWriteRepo as never, versionReadRepo as never);
 
   return { sut, versionWriteRepo, versionReadRepo };
 }
@@ -71,10 +68,7 @@ describe('FlowVersionService.createNewVersion', () => {
       data: EMPTY_GRAPH,
     });
 
-    expect(em.query).toHaveBeenCalledWith(
-      expect.stringContaining('COALESCE(MAX'),
-      [FLOW_ID],
-    );
+    expect(em.query).toHaveBeenCalledWith(expect.stringContaining('COALESCE(MAX'), [FLOW_ID]);
     expect(em.save).toHaveBeenCalled();
     expect(result.versionNumber).toBe(2);
   });
@@ -124,9 +118,7 @@ describe('FlowVersionService.findOneScoped', () => {
 
     expect(result).toBeNull();
     // Org-scoping is enforced by the where clause
-    expect(versionReadRepo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ organizationId: 'other-org' }) }),
-    );
+    expect(versionReadRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'other-org' }) }));
   });
 });
 
@@ -180,9 +172,7 @@ describe('FlowVersionService.listForFlow', () => {
 
   it('sets hasMore=true when more items exist beyond limit', async () => {
     // Simulate 3 results for limit=2 (we fetch limit+1)
-    const versions = [3, 2, 1].map((n) =>
-      buildVersion({ flowVersionId: `v${n}`, versionNumber: n }),
-    );
+    const versions = [3, 2, 1].map((n) => buildVersion({ flowVersionId: `v${n}`, versionNumber: n }));
 
     const mockQb = {
       where: jest.fn().mockReturnThis(),

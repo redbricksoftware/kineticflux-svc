@@ -1,18 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiConflictResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateMembershipDTO, PermissionENUM, RoleMembership, UpdateMembershipDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -30,8 +17,7 @@ export class MembershipController {
   @Get()
   @ApiOperation({
     summary: 'List memberships for an organization',
-    description:
-      'Returns all role memberships in the org with the joined user (id/email/name/active) and role (id/name/enum). Requires MEMBERSHIP_MANAGE scoped to the orgId.',
+    description: 'Returns all role memberships in the org with the joined user (id/email/name/active) and role (id/name/enum). Requires MEMBERSHIP_MANAGE scoped to the orgId.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiOkResponse({
@@ -78,8 +64,7 @@ export class MembershipController {
   @Post()
   @ApiOperation({
     summary: 'Add a member to the organization',
-    description:
-      'Creates a role membership granting the supplied user the supplied org-scoped role within this org. Platform-level roles are rejected. Requires MEMBERSHIP_MANAGE scoped to the orgId.',
+    description: 'Creates a role membership granting the supplied user the supplied org-scoped role within this org. Platform-level roles are rejected. Requires MEMBERSHIP_MANAGE scoped to the orgId.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiCreatedResponse({ type: RoleMembership, description: 'The newly created membership.' })

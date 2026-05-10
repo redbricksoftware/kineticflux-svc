@@ -1,15 +1,7 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  FlowRun,
-  FlowRunVertexResult,
-  PermissionENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  VertexResultStatusENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
@@ -34,15 +26,7 @@ async function seedFlowRun(ds: DataSource, orgId: string, flowId: string): Promi
   );
 }
 
-async function seedVertexResult(
-  ds: DataSource,
-  orgId: string,
-  flowRunId: string,
-  vertexId: string,
-  componentId: string,
-  status: VertexResultStatusENUM,
-  eventSeq: string,
-): Promise<void> {
+async function seedVertexResult(ds: DataSource, orgId: string, flowRunId: string, vertexId: string, componentId: string, status: VertexResultStatusENUM, eventSeq: string): Promise<void> {
   // Use raw SQL because the entity's bigint eventSeq round-trip via TypeORM
   // would coerce through the bigint→string serializer; the test wants to
   // pin specific eventSeq values for ORDER BY assertions.
@@ -82,9 +66,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
 
   describe('GET /organizations/:orgId/runs/:flowRunId/vertex-results', () => {
     it('returns 401 without auth', async () => {
-      await request(app.getHttpServer())
-        .get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/vertex-results')
-        .expect(401);
+      await request(app.getHttpServer()).get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/vertex-results').expect(401);
     });
 
     it('returns 403 with auth but no FLOW_READ permission', async () => {
@@ -92,10 +74,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
       const run = await seedFlowRun(ds, org.organizationId, flow.flowId);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []);
       try {
-        await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(403);
+        await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await ds.getRepository(FlowRunVertexResult).delete({ flowRunId: run.flowRunId });
         await deleteSeededOrg(ds, org.organizationId);
@@ -110,10 +89,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
       try {
-        await request(app.getHttpServer())
-          .get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/vertex-results`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(403);
+        await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await ds.getRepository(FlowRunVertexResult).delete({ flowRunId: runB.flowRunId });
         await deleteSeededOrg(ds, orgA.organizationId);
@@ -133,10 +109,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
 
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
       try {
-        const res = await request(app.getHttpServer())
-          .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`)
-          .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-          .expect(200);
+        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(200);
 
         const body = res.body as Array<{ vertexId: string; componentId: string; vendor: string | null; status: VertexResultStatusENUM; eventSeq: string }>;
         expect(body).toHaveLength(3);

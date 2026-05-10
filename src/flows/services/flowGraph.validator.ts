@@ -29,9 +29,7 @@ export class FlowGraphValidator {
       const componentId = (node.data as ComponentNodeData)?.componentId;
       const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
       if (!manifest) return node;
-      const secretInputNames = manifest.inputs
-        .filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE)
-        .map((i) => i.name);
+      const secretInputNames = manifest.inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name);
       if (secretInputNames.length === 0) return node;
       const data = { ...(node.data as Record<string, unknown>) };
       for (const name of secretInputNames) {

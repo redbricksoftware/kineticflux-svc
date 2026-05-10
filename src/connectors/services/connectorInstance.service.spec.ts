@@ -24,7 +24,7 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     deprecationNote: null,
     standardFields: {} as any,
     ...overrides,
-  } as Connector;
+  };
 }
 
 function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
@@ -45,9 +45,7 @@ function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorIns
 
 function build(instances: ConnectorInstance[] = [buildInstance()], connectors: Connector[] = [buildConnector()]) {
   const instanceRead = {
-    find: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) =>
-      Promise.resolve(instances.filter((i) => i.organizationId === where.organizationId)),
-    ),
+    find: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve(instances.filter((i) => i.organizationId === where.organizationId))),
     findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
       const match = instances.find((i) => {
         let ok = true;
@@ -77,9 +75,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   } as any;
 
   const connectorRead = {
-    findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) =>
-      Promise.resolve(connectors.find((c) => c.connectorId === where.connectorId) ?? null),
-    ),
+    findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve(connectors.find((c) => c.connectorId === where.connectorId) ?? null)),
   } as any;
 
   const secretRefRead = {} as any;

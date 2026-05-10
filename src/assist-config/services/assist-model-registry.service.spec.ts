@@ -3,9 +3,9 @@ import { AssistModelRegistryService } from './assist-model-registry.service';
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
-    'claude-opus-4-7':   { inputPerMtok: 5.0,  outputPerMtok: 25.0 },
-    'claude-sonnet-4-6': { inputPerMtok: 3.0,  outputPerMtok: 15.0 },
-    'claude-haiku-4-5':  { inputPerMtok: 1.0,  outputPerMtok:  5.0 },
+    'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
+    'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
+    'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
   };
   return {
     lookup: jest.fn((id: string) => table[id] ?? null),

@@ -1,15 +1,5 @@
 import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -36,8 +26,7 @@ export class ComponentController {
 
   @ApiOperation({
     summary: 'List all available components',
-    description:
-      'Returns the manifest of every registered component visible to this org (filtered by org-scoped allow/deny lists when configured). Cached for 5 minutes via Cache-Control. Requires FLOW_READ on the org.',
+    description: 'Returns the manifest of every registered component visible to this org (filtered by org-scoped allow/deny lists when configured). Cached for 5 minutes via Cache-Control. Requires FLOW_READ on the org.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({
@@ -97,12 +86,7 @@ export class ComponentController {
   @Post(':componentName/inputs/:inputName/options')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @Version('1')
-  async invokeLoadOptions(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('componentName') componentName: string,
-    @Param('inputName') inputName: string,
-    @Body() body: InvokeLoadOptionsBody,
-  ): Promise<{ options: LoadedOption[] }> {
+  async invokeLoadOptions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('componentName') componentName: string, @Param('inputName') inputName: string, @Body() body: InvokeLoadOptionsBody): Promise<{ options: LoadedOption[] }> {
     return this.loadOptionsService.invoke(organizationId, componentName, inputName, body.inputs ?? {});
   }
 }

@@ -15,13 +15,7 @@ import { FlowVersionService } from './services/flowVersion.service';
 const ENTITIES = [Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef];
 
 @Module({
-  imports: [
-    AuthModule,
-    ComponentsModule,
-    ArtifactsModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, ComponentsModule, ArtifactsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowController, FlowVersionController],
   providers: [FlowService, FlowVersionService, FlowLockService, FlowGraphValidator, KFEventEmitterV2],
   exports: [FlowService, FlowVersionService],

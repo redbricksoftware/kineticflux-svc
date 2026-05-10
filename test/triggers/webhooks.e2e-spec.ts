@@ -1,18 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import {
-  FlowRun,
-  PermissionENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  SecretRef,
-  SignatureStrategyENUM,
-  Trigger,
-  TriggerKindENUM,
-  WebhookDelivery,
-  WebhookDeliveryResultENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerKindENUM, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { signHmacSha256 } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import express from 'express';
@@ -70,11 +59,7 @@ describe('Webhook ingress (e2e)', () => {
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
     org = await seedOrgAndFlow(ds);
-    userEdit = await bootstrapTestUser(ds, org.org.organizationId, jwt, [
-      PermissionENUM.FLOW_EDIT,
-      PermissionENUM.FLOW_READ,
-      PermissionENUM.SECRET_MANAGE,
-    ]);
+    userEdit = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.SECRET_MANAGE]);
 
     // The seeded flow's vertex `v1` is what triggers will reference.
   }, 60_000);
@@ -91,9 +76,7 @@ describe('Webhook ingress (e2e)', () => {
     await app.close();
   });
 
-  async function createTrigger(
-    overrides?: Partial<{ enabled: boolean; replayWindowSeconds: number; maxBodyBytes: number; timestampHeader: string | null }>,
-  ): Promise<{ triggerId: string; vertexId: string; signingSecret: string }> {
+  async function createTrigger(overrides?: Partial<{ enabled: boolean; replayWindowSeconds: number; maxBodyBytes: number; timestampHeader: string | null }>): Promise<{ triggerId: string; vertexId: string; signingSecret: string }> {
     const vertexId = `v-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const res = await request(app.getHttpServer())
       .post(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers`)
@@ -127,12 +110,7 @@ describe('Webhook ingress (e2e)', () => {
     const body = JSON.stringify({ hello: 'world' });
     const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
 
-    const res = await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sig)
-      .send(body)
-      .expect(202);
+    const res = await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(202);
 
     expect(res.body.flowRunId).toMatch(/^[0-9a-f-]{36}$/);
     expect(res.body.organizationId).toBe(org.org.organizationId);
@@ -156,24 +134,14 @@ describe('Webhook ingress (e2e)', () => {
     const t = await createTrigger();
     const body = '{}';
     const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
-    const res = await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sig)
-      .send(body)
-      .expect(202);
+    const res = await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(202);
     expect(res.body.flowRunId).toMatch(/^[0-9a-f-]{36}$/);
   });
 
   it('bad signature returns 401 with generic body and writes SIGNATURE_INVALID delivery', async () => {
     const t = await createTrigger();
     const body = JSON.stringify({ x: 1 });
-    const res = await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', 'sha256=deadbeef')
-      .send(body)
-      .expect(401);
+    const res = await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', 'sha256=deadbeef').send(body).expect(401);
     expect(res.body.error).toBe('unauthorized');
     // Generic 401 — must not leak the specific reason.
     expect(JSON.stringify(res.body).toLowerCase()).not.toContain('signature_invalid');
@@ -202,9 +170,7 @@ describe('Webhook ingress (e2e)', () => {
       .expect(404);
     expect(res.body.error).toBe('not_found');
 
-    const deliveries = await ds
-      .getRepository(WebhookDelivery)
-      .find({ where: { result: WebhookDeliveryResultENUM.NOT_FOUND } });
+    const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { result: WebhookDeliveryResultENUM.NOT_FOUND } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -212,17 +178,10 @@ describe('Webhook ingress (e2e)', () => {
     const t = await createTrigger({ enabled: false });
     const body = JSON.stringify({ hello: 'world' });
     const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
-    const res = await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sig)
-      .send(body)
-      .expect(410);
+    const res = await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(410);
     expect(res.body.error).toBe('trigger_disabled');
 
-    const deliveries = await ds
-      .getRepository(WebhookDelivery)
-      .find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.TRIGGER_DISABLED } });
+    const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.TRIGGER_DISABLED } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -230,17 +189,10 @@ describe('Webhook ingress (e2e)', () => {
     const t = await createTrigger({ maxBodyBytes: 100 });
     const body = JSON.stringify({ huge: 'x'.repeat(500) });
     const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
-    const res = await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sig)
-      .send(body)
-      .expect(413);
+    const res = await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(413);
     expect(res.body.error).toBe('payload_too_large');
 
-    const deliveries = await ds
-      .getRepository(WebhookDelivery)
-      .find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE } });
+    const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -251,18 +203,10 @@ describe('Webhook ingress (e2e)', () => {
     const ts = new Date(Date.now() - 600_000).toISOString();
     const signed = Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), Buffer.from(body, 'utf8')]);
     const sig = signHmacSha256({ secret: t.signingSecret, body: signed });
-    const res = await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sig)
-      .set('X-Kf-Timestamp', ts)
-      .send(body)
-      .expect(401);
+    const res = await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).set('X-Kf-Timestamp', ts).send(body).expect(401);
     expect(res.body.error).toBe('unauthorized');
 
-    const deliveries = await ds
-      .getRepository(WebhookDelivery)
-      .find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED } });
+    const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
 });

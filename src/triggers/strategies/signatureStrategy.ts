@@ -1,9 +1,7 @@
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 
 /** Sub-result of `verify()` carrying enough detail for the audit log. */
-export type VerifyResult =
-  | { ok: true }
-  | { ok: false; reason: 'SIGNATURE_INVALID' | 'REPLAY_WINDOW_EXPIRED' };
+export type VerifyResult = { ok: true } | { ok: false; reason: 'SIGNATURE_INVALID' | 'REPLAY_WINDOW_EXPIRED' };
 
 export interface VerifyArgs {
   /** Plaintext signing secret resolved from Vault. May be empty for `NONE`. */

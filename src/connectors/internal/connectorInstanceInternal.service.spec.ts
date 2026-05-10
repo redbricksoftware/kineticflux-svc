@@ -37,18 +37,15 @@ function buildSecretRef(overrides: Partial<SecretRef> = {}): SecretRef {
   } as SecretRef;
 }
 
-function build(opts: {
-  instance?: ConnectorInstance | null;
-  secretRef?: SecretRef | null;
-  vaultValue?: string;
-  vaultError?: Error;
-} = {}) {
-  const {
-    instance = buildInstance(),
-    secretRef = buildSecretRef(),
-    vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }),
-    vaultError,
-  } = opts;
+function build(
+  opts: {
+    instance?: ConnectorInstance | null;
+    secretRef?: SecretRef | null;
+    vaultValue?: string;
+    vaultError?: Error;
+  } = {},
+) {
+  const { instance = buildInstance(), secretRef = buildSecretRef(), vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }), vaultError } = opts;
 
   const instanceRead = {
     findOne: jest.fn().mockResolvedValue(instance),
@@ -59,9 +56,7 @@ function build(opts: {
   } as any;
 
   const vault = {
-    read: vaultError
-      ? jest.fn().mockRejectedValue(vaultError)
-      : jest.fn().mockResolvedValue(vaultValue),
+    read: vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue),
   } as unknown as VaultClient;
 
   const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault);
@@ -97,18 +92,14 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, instanceRead } = build();
       await svc.resolveS3Credentials(INSTANCE_ID);
 
-      expect(instanceRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }),
-      );
+      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }));
     });
 
     it('uses the read replica for secretRef lookup', async () => {
       const { svc, secretRefRead } = build();
       await svc.resolveS3Credentials(INSTANCE_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }),
-      );
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }));
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {

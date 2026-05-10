@@ -1,9 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  MethodNotAllowedException,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, Repository } from 'typeorm';
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
@@ -48,11 +43,7 @@ export class RunArtifactService {
    * Batch-insert artifact rows from the runner's POST /internal/runs/:id/artifacts.
    * Computes expiresAt from Destination.expirySeconds if present.
    */
-  async createBatch(
-    orgId: string,
-    flowRunId: string,
-    records: CreateRunArtifactDTO[],
-  ): Promise<RunArtifact[]> {
+  async createBatch(orgId: string, flowRunId: string, records: CreateRunArtifactDTO[]): Promise<RunArtifact[]> {
     const now = new Date();
     const rows: Partial<RunArtifact>[] = records.map((dto) => {
       // Enforce metadata 8 KB cap
@@ -60,9 +51,7 @@ export class RunArtifactService {
       if (dto.metadata) {
         const raw = JSON.stringify(dto.metadata);
         if (raw.length > MAX_METADATA_BYTES) {
-          this.logger.warn(
-            `Artifact metadata for vertex ${dto.vertexId} exceeds 8 KB cap — truncating`,
-          );
+          this.logger.warn(`Artifact metadata for vertex ${dto.vertexId} exceeds 8 KB cap — truncating`);
         } else {
           metadataJson = dto.metadata;
         }
@@ -75,8 +64,7 @@ export class RunArtifactService {
       } else if (dto.destinationKind === DestinationKindENUM.S3) {
         const ref = dto.destinationRef as { expirySeconds?: number } | undefined;
         const dest = dto.destination as { expirySeconds?: number } | undefined;
-        const expirySecs =
-          ref?.expirySeconds ?? dest?.expirySeconds ?? DEFAULT_EXPIRY_SECONDS;
+        const expirySecs = ref?.expirySeconds ?? dest?.expirySeconds ?? DEFAULT_EXPIRY_SECONDS;
         expiresAt = new Date(now.getTime() + expirySecs * 1000);
       }
 
@@ -85,9 +73,7 @@ export class RunArtifactService {
       const dest = dto.destination as { connectorInstanceId?: string } | undefined;
       const enrichedDestRef: Record<string, unknown> = {
         ...dto.destinationRef,
-        ...(dest?.connectorInstanceId
-          ? { connectorInstanceId: dest.connectorInstanceId }
-          : {}),
+        ...(dest?.connectorInstanceId ? { connectorInstanceId: dest.connectorInstanceId } : {}),
       };
 
       return {
@@ -163,25 +149,17 @@ export class RunArtifactService {
     }
 
     if (row.destinationKind !== DestinationKindENUM.S3) {
-      throw new MethodNotAllowedException(
-        `Cannot delete ${row.destinationKind} artifacts via the platform — ` +
-          `this destination is customer-owned. Delete the file at source and ` +
-          `this metadata row will be cleaned up by the retention sweep.`,
-      );
+      throw new MethodNotAllowedException(`Cannot delete ${row.destinationKind} artifacts via the platform — ` + `this destination is customer-owned. Delete the file at source and ` + `this metadata row will be cleaned up by the retention sweep.`);
     }
 
     // Delete S3 object (404 is fine — object may already be gone)
     try {
       const result = await this.signedUrl.deleteObject(orgId, row);
       if (result === 'creds_failed') {
-        this.logger.warn(
-          `Could not resolve S3 creds to delete artifact ${runArtifactId} — deleting row only`,
-        );
+        this.logger.warn(`Could not resolve S3 creds to delete artifact ${runArtifactId} — deleting row only`);
       }
     } catch (err) {
-      this.logger.error(
-        `S3 DeleteObject failed for artifact ${runArtifactId}: ${(err as Error).message} — proceeding with row delete`,
-      );
+      this.logger.error(`S3 DeleteObject failed for artifact ${runArtifactId}: ${(err as Error).message} — proceeding with row delete`);
     }
 
     await this.artifactWrite.delete({ runArtifactId, organizationId: orgId });
@@ -224,9 +202,7 @@ export class RunArtifactService {
       try {
         const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact);
         if (result === 'creds_failed') {
-          this.logger.warn(
-            `sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`,
-          );
+          this.logger.warn(`sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`);
           this.events.emit('artifact.sweep_failed', {
             runArtifactId: artifact.runArtifactId,
             organizationId: artifact.organizationId,
@@ -236,9 +212,7 @@ export class RunArtifactService {
         }
         // deleted or not_found — both mean the bytes are gone (or never were)
       } catch (err) {
-        this.logger.warn(
-          `sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`,
-        );
+        this.logger.warn(`sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`);
         this.events.emit('artifact.sweep_failed', {
           runArtifactId: artifact.runArtifactId,
           organizationId: artifact.organizationId,

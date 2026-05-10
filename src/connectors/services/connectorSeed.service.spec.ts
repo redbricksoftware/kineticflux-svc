@@ -14,7 +14,7 @@ function buildConnectorRow(vendor: string): Connector {
     docsUrl: null,
     deprecationNote: null,
     standardFields: {} as any,
-  } as Connector;
+  };
 }
 
 function build(existingVendors: string[] = []) {
@@ -28,7 +28,7 @@ function build(existingVendors: string[] = []) {
     }),
     create: jest.fn().mockImplementation((data: Partial<Connector>) => {
       const row = { ...buildConnectorRow(data.vendor ?? ''), ...data };
-      createdRows.push(row as Connector);
+      createdRows.push(row);
       return row;
     }),
     save: jest.fn().mockImplementation((row: Connector) => {

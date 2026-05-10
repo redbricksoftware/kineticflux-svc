@@ -38,10 +38,7 @@ export class InternalRunnerGuard implements CanActivate {
     const token = rawHeader.slice('Bearer '.length).trim();
     const tokenBuf = Buffer.from(token);
     const expectedBuf = Buffer.from(expectedToken as string);
-    if (
-      tokenBuf.length !== expectedBuf.length ||
-      !timingSafeEqual(tokenBuf, expectedBuf)
-    ) {
+    if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
       this.logger.warn(`InternalRunnerGuard: invalid token from runner`);
       throw new UnauthorizedException('Invalid internal token');
     }

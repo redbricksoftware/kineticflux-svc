@@ -1,13 +1,5 @@
 import { Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiProperty,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
@@ -30,8 +22,7 @@ export class PricingCacheAdminController {
 
   @ApiOperation({
     summary: 'Force-refresh the pricing cache from token-svc.',
-    description:
-      'Triggers an out-of-band refresh of the in-process pricing snapshot. On success the live snapshot is replaced; on failure the previous snapshot is preserved (fail-stale). Requires PLATFORM_ADMIN.',
+    description: 'Triggers an out-of-band refresh of the in-process pricing snapshot. On success the live snapshot is replaced; on failure the previous snapshot is preserved (fail-stale). Requires PLATFORM_ADMIN.',
   })
   @ApiOkResponse({ type: PricingCacheRefreshResponseDTO, description: 'Refreshed snapshot summary.' })
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)

@@ -4,8 +4,7 @@ import { BOOTSTRAP_PRICING } from '../pricing-table';
 describe('estimateAgentCost', () => {
   const haikuRate = BOOTSTRAP_PRICING['claude-haiku-4-5'];
 
-  const lookupPricing = (id: string) =>
-    (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null;
+  const lookupPricing = (id: string) => (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null;
 
   function call(overrides: Partial<Parameters<typeof estimateAgentCost>[0]> = {}) {
     return estimateAgentCost({
@@ -28,8 +27,7 @@ describe('estimateAgentCost', () => {
 
   it('low = single iteration, no growth', () => {
     const r = call();
-    const expected =
-      (1000 * haikuRate.inputPerMtok) / 1e6 + (1024 * haikuRate.outputPerMtok) / 1e6;
+    const expected = (1000 * haikuRate.inputPerMtok) / 1e6 + (1024 * haikuRate.outputPerMtok) / 1e6;
     expect(parseFloat(r.lowUsd)).toBeCloseTo(expected, 8);
   });
 
@@ -41,9 +39,17 @@ describe('estimateAgentCost', () => {
 
   it('clamps expectedIterations to maxIterations when expected > max', () => {
     const r = call({ maxIterations: 2 });
-    const r2 = call({ maxIterations: 2, contract: {
-      kind: 'agent', modelFrom: { handleInput: 'llm' }, promptInputs: [], iterationsFrom: 'n', expectedIterations: 2, toolGrowthFactor: 0.5,
-    } });
+    const r2 = call({
+      maxIterations: 2,
+      contract: {
+        kind: 'agent',
+        modelFrom: { handleInput: 'llm' },
+        promptInputs: [],
+        iterationsFrom: 'n',
+        expectedIterations: 2,
+        toolGrowthFactor: 0.5,
+      },
+    });
     expect(r.expectedUsd).toEqual(r2.expectedUsd);
   });
 

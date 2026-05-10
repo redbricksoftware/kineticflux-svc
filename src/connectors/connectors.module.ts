@@ -15,12 +15,7 @@ import { ConnectorSeedService } from './services/connectorSeed.service';
 const ENTITIES = [Connector, ConnectorInstance, SecretRef];
 
 @Module({
-  imports: [
-    AuthModule,
-    SecretRefsModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController],
   providers: [ConnectorCatalogService, ConnectorInstanceService, ConnectorSeedService, ConnectorInstanceInternalService, KFEventEmitterV2],
   exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService],

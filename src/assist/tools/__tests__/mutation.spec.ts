@@ -47,7 +47,7 @@ function pushNode(ctx: AssistToolContext, id: string, componentId: string, extra
     type: 'component',
     position: { x: 0, y: 0 },
     data: { componentId, ...extra },
-  } as FlowNode);
+  });
 }
 
 describe('mutation tools', () => {
@@ -56,7 +56,7 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       const r = (await addNodeTool.handler({ componentId: 'http.request', position: { x: 100, y: 200 } }, ctx)) as { vertexId: string };
       expect(ctx.workingFlowData.nodes).toHaveLength(1);
-      const n = ctx.workingFlowData.nodes[0] as FlowNode;
+      const n = ctx.workingFlowData.nodes[0];
       expect(n.id).toBe(r.vertexId);
       expect(n.type).toBe('component');
       expect(n.position).toEqual({ x: 100, y: 200 });
@@ -66,11 +66,8 @@ describe('mutation tools', () => {
 
     it('flattens initialConfig keys onto data alongside componentId', async () => {
       const ctx = buildCtx();
-      await addNodeTool.handler(
-        { componentId: 'http.request', position: { x: 0, y: 0 }, initialConfig: { url: 'https://example.com', method: 'POST' } },
-        ctx,
-      );
-      const n = ctx.workingFlowData.nodes[0] as FlowNode;
+      await addNodeTool.handler({ componentId: 'http.request', position: { x: 0, y: 0 }, initialConfig: { url: 'https://example.com', method: 'POST' } }, ctx);
+      const n = ctx.workingFlowData.nodes[0];
       const data = n.data as Record<string, unknown>;
       expect(data.componentId).toBe('http.request');
       expect(data.url).toBe('https://example.com');
@@ -92,7 +89,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-2', 'http.request');
       const r = (await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)) as { edgeId: string };
       expect(ctx.workingFlowData.edges).toHaveLength(1);
-      const e = ctx.workingFlowData.edges[0] as FlowEdge;
+      const e = ctx.workingFlowData.edges[0];
       expect(e.id).toBe(r.edgeId);
       expect(e.source).toBe('v-1');
       expect(e.sourceHandle).toBe('body');
@@ -137,7 +134,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
-      const n = ctx.workingFlowData.nodes[0] as FlowNode;
+      const n = ctx.workingFlowData.nodes[0];
       const data = n.data as Record<string, unknown>;
       expect(data.url).toBe('https://example.com');
       // No data.config wrapper.
@@ -149,7 +146,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_apiKey_abc' } }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
-      const n = ctx.workingFlowData.nodes[0] as FlowNode;
+      const n = ctx.workingFlowData.nodes[0];
       expect((n.data as Record<string, unknown>).apiKey).toEqual({ variableName: 'KF_VAR_apiKey_abc' });
     });
 

@@ -1,14 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Res, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBearerAuth,
-  ApiCookieAuth,
-  ApiNoContentResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiCookieAuth, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 
 // SECURITY (audit C2): tight rate limit on credential-handling routes.
@@ -100,8 +91,7 @@ export class AuthController {
   @ApiCookieAuth('kf_refresh')
   @ApiOperation({
     summary: 'Log out the current refresh-token session',
-    description:
-      'Revokes the refresh-token session matching the cookie and clears the cookie. Access tokens already issued remain valid until their TTL expires.',
+    description: 'Revokes the refresh-token session matching the cookie and clears the cookie. Access tokens already issued remain valid until their TTL expires.',
   })
   @ApiNoContentResponse({ description: 'Session revoked and cookie cleared.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid refresh token.' })
@@ -117,8 +107,7 @@ export class AuthController {
   @ApiBearerAuth()
   @ApiOperation({
     summary: "Change the current user's password",
-    description:
-      'Verifies the supplied old password and updates to the new one. Bumps tokenVersion which invalidates all other sessions.',
+    description: 'Verifies the supplied old password and updates to the new one. Bumps tokenVersion which invalidates all other sessions.',
   })
   @ApiNoContentResponse({ description: 'Password changed; other sessions invalidated.' })
   @ApiBadRequestResponse({ description: 'Validation failure or old password mismatch.' })
@@ -132,8 +121,7 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Request a password-reset email',
-    description:
-      'Public — no auth. Always returns 204 to avoid leaking whether the email is registered. Sends a reset link if the address matches an account.',
+    description: 'Public — no auth. Always returns 204 to avoid leaking whether the email is registered. Sends a reset link if the address matches an account.',
   })
   @ApiNoContentResponse({ description: 'Request accepted (regardless of whether the address exists).' })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
@@ -186,8 +174,7 @@ export class AuthController {
   @ApiBearerAuth()
   @ApiOperation({
     summary: "Get the current user's effective permissions, grouped by scope",
-    description:
-      'Returns one entry per scope (platform + each organization the user belongs to), each with the list of granted PermissionENUM codes. Used by the web UI to gate routes and actions.',
+    description: 'Returns one entry per scope (platform + each organization the user belongs to), each with the list of granted PermissionENUM codes. Used by the web UI to gate routes and actions.',
   })
   @ApiOkResponse({ type: UserAccessResponseDTO, description: 'Permission matrix for the current user.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })

@@ -36,13 +36,7 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     // inputs. TODO: revisit if runner cardinality rules are tightened — see
     // docs/superpowers/plans/2026-05-04-security-audit-followups.md.
     const edges = ctx.workingFlowData.edges;
-    const isDuplicateQuad = edges.some(
-      (e: FlowEdge) =>
-        e.source === args.sourceVertexId &&
-        e.sourceHandle === args.sourceOutput &&
-        e.target === args.targetVertexId &&
-        e.targetHandle === args.targetInput,
-    );
+    const isDuplicateQuad = edges.some((e: FlowEdge) => e.source === args.sourceVertexId && e.sourceHandle === args.sourceOutput && e.target === args.targetVertexId && e.targetHandle === args.targetInput);
     if (isDuplicateQuad) {
       throw new Error(`duplicate edge rejected: an edge from ${args.sourceVertexId}[${args.sourceOutput}] to ${args.targetVertexId}[${args.targetInput}] already exists`);
     }

@@ -49,9 +49,7 @@ export class ArtifactValidationService {
     const result: ValidationResult = { warnings: [], errors: [] };
 
     const destinations = this.walkFlowGraphForDestinations(flowGraph);
-    const localFsDestinations = destinations.filter(
-      (d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS,
-    );
+    const localFsDestinations = destinations.filter((d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS);
 
     if (localFsDestinations.length === 0) {
       return result; // Phase 1: always the case since IsDestination blocks LOCAL_FS
@@ -60,9 +58,7 @@ export class ArtifactValidationService {
     // Phase 3 will add: check flow.executionTargetAgentId and runner.selfHosted
     // For now, emit a warning skeleton (unreachable in Phase 1)
     for (const d of localFsDestinations) {
-      result.warnings.push(
-        `Vertex ${d.vertexId} uses LOCAL_FS destination — requires a self-hosted on-prem runner (Phase 3)`,
-      );
+      result.warnings.push(`Vertex ${d.vertexId} uses LOCAL_FS destination — requires a self-hosted on-prem runner (Phase 3)`);
     }
 
     return result;
@@ -78,22 +74,23 @@ export class ArtifactValidationService {
    */
   async validateForEnqueue(flowGraph: FlowGraph, runner: Runner | null): Promise<{ errors: string[] }> {
     const destinations = this.walkFlowGraphForDestinations(flowGraph);
-    const localFsDestinations = destinations.filter(
-      (d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS,
-    );
+    const localFsDestinations = destinations.filter((d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS);
 
     if (localFsDestinations.length === 0) {
       return { errors: [] }; // Phase 1: always the case
     }
 
     // Phase 3 logic (unreachable in Phase 1)
-    if (!runner || !runner.selfHosted || !runner.capabilitiesJson?.includes(DestinationKindENUM.LOCAL_FS as unknown as typeof runner.capabilitiesJson[0])) {
+    if (!runner || !runner.selfHosted || !runner.capabilitiesJson?.includes(DestinationKindENUM.LOCAL_FS as unknown as (typeof runner.capabilitiesJson)[0])) {
       return {
-        errors: localFsDestinations.map((d) => ({
-          type: 'destination_capability_missing',
-          vertexId: d.vertexId,
-          kind: DestinationKindENUM.LOCAL_FS,
-        }) as unknown as string),
+        errors: localFsDestinations.map(
+          (d) =>
+            ({
+              type: 'destination_capability_missing',
+              vertexId: d.vertexId,
+              kind: DestinationKindENUM.LOCAL_FS,
+            }) as unknown as string,
+        ),
       };
     }
 
@@ -111,9 +108,7 @@ export class ArtifactValidationService {
    * The walker is intentionally forward-compatible — once File Exporter ships,
    * it will pick up its destination inputs automatically.
    */
-  private walkFlowGraphForDestinations(
-    flowGraph: FlowGraph,
-  ): Array<{ vertexId: string; destination: { kind: string } | null }> {
+  private walkFlowGraphForDestinations(flowGraph: FlowGraph): Array<{ vertexId: string; destination: { kind: string } | null }> {
     const results: Array<{ vertexId: string; destination: { kind: string } | null }> = [];
 
     if (!flowGraph?.nodes) {

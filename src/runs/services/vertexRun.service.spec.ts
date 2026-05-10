@@ -37,11 +37,7 @@ describe('VertexRunService', () => {
     flowVersionReadRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [
-        VertexRunService,
-        { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
-        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionReadRepo },
-      ],
+      providers: [VertexRunService, { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo }, { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionReadRepo }],
     }).compile();
 
     service = moduleRef.get(VertexRunService);
@@ -49,9 +45,7 @@ describe('VertexRunService', () => {
 
   it('runs the named vertex via Executor.runVertex and returns its output', async () => {
     const data: FlowGraph = {
-      nodes: [
-        { id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'echo' } },
-      ],
+      nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'echo' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -61,13 +55,13 @@ describe('VertexRunService', () => {
       isActive: true,
       draftVersionId: 'v-1',
       publishedVersionId: 'v-1',
-    } as never);
+    });
     flowVersionReadRepo.findOne.mockResolvedValueOnce({
       flowVersionId: 'v-1',
       flowId: 'flow-1',
       versionNumber: 1,
       data,
-    } as never);
+    });
 
     const out = await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
     expect(out).toEqual({ vertexId: 'v1', output: { value: 'hi' } });

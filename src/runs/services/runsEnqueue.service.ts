@@ -140,9 +140,7 @@ export class RunsEnqueueService {
     if (!targetVersionId) {
       throw new ConflictException({
         code: mode === 'test' ? 'FLOW_HAS_NO_DRAFT' : 'FLOW_NOT_PUBLISHED',
-        message: mode === 'test'
-          ? 'Flow has no draft version to test-run.'
-          : 'Flow has no published version. Publish before running.',
+        message: mode === 'test' ? 'Flow has no draft version to test-run.' : 'Flow has no published version. Publish before running.',
       });
     }
 
@@ -206,10 +204,7 @@ export class RunsEnqueueService {
    * opens its own transaction to atomically create ephemeral Flow + FlowVersion
    * + FlowRun, then calls enqueueRun() post-commit.
    */
-  async kickoffWithinTransaction(
-    em: EntityManager,
-    input: KickoffTransactionInput,
-  ): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
+  async kickoffWithinTransaction(em: EntityManager, input: KickoffTransactionInput): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
     const enqueueNonce = randomUUID();
     const run = await em.save(
       FlowRun,
@@ -246,17 +241,11 @@ export class RunsEnqueueService {
    */
   async enqueueRun(descriptor: QueueDescriptor): Promise<void> {
     const queue = this.queueForTier(descriptor.tier);
-    await queue.add(
-      'run',
-      { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce },
-      { ...JOB_OPTS, jobId: descriptor.flowRunId },
-    );
+    await queue.add('run', { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {
-    this.log.log(
-      `enqueuePartial start org=${input.organizationId} flow=${input.flowId} target=${input.targetVertexId} reuse=${input.reuseStrategy ?? 'none'} actor=${input.actorUserId ?? '-'}`,
-    );
+    this.log.log(`enqueuePartial start org=${input.organizationId} flow=${input.flowId} target=${input.targetVertexId} reuse=${input.reuseStrategy ?? 'none'} actor=${input.actorUserId ?? '-'}`);
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
     });
@@ -342,14 +331,8 @@ export class RunsEnqueueService {
     );
 
     const queue = this.queueForTier(tier);
-    await queue.add(
-      'run',
-      { flowRunId: run.flowRunId, enqueueNonce },
-      { ...JOB_OPTS, jobId: run.flowRunId },
-    );
-    this.log.log(
-      `enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`,
-    );
+    await queue.add('run', { flowRunId: run.flowRunId, enqueueNonce }, { ...JOB_OPTS, jobId: run.flowRunId });
+    this.log.log(`enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`);
 
     await this.events.sendMessage('run.partial_enqueued', {
       flowRunId: run.flowRunId,

@@ -52,15 +52,14 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     tokenSvcAdminNock()
       .post(`/v1/admin/organizations/${orgAId}/budget/check`)
       .reply(200, {
-        canProceed: true, warningTriggered: false, blockedBy: null,
-        currency: 'USD', estimatedCostCents: '0',
+        canProceed: true,
+        warningTriggered: false,
+        blockedBy: null,
+        currency: 'USD',
+        estimatedCostCents: '0',
         remaining: { day: null, week: null, month: null, year: '10000000' },
       });
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgAId}/token-svc/budget/check`)
-      .set('Authorization', `Bearer ${memberA.accessToken}`)
-      .send({ llm: 'anthropic', model: 'claude-sonnet-4-6' })
-      .expect(200);
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(200);
     expect(res.body.canProceed).toBe(true);
   });
 
@@ -69,35 +68,25 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     tokenSvcAdminNock()
       .post(`/v1/admin/organizations/${orgAId}/budget/check`, {})
       .reply(200, {
-        canProceed: true, warningTriggered: false, blockedBy: null,
-        currency: 'USD', estimatedCostCents: '0',
+        canProceed: true,
+        warningTriggered: false,
+        blockedBy: null,
+        currency: 'USD',
+        estimatedCostCents: '0',
         remaining: { day: '100', week: '700', month: '3000', year: '10000000' },
       });
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgAId}/token-svc/balances`)
-      .set('Authorization', `Bearer ${memberA.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/organizations/${orgAId}/token-svc/balances`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
     expect(res.body).toEqual({ day: '100', week: '700', month: '3000', year: '10000000' });
   });
 
   it('GET /organizations/:orgId/token-svc/usage forwards pagination', async () => {
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
-    tokenSvcAdminNock()
-      .get(`/v1/admin/organizations/${orgAId}/usage`)
-      .query({ cursor: 'c1' })
-      .reply(200, { items: [], nextCursor: null });
-    await request(app.getHttpServer())
-      .get(`/organizations/${orgAId}/token-svc/usage?cursor=c1`)
-      .set('Authorization', `Bearer ${memberA.accessToken}`)
-      .expect(200);
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}/usage`).query({ cursor: 'c1' }).reply(200, { items: [], nextCursor: null });
+    await request(app.getHttpServer()).get(`/organizations/${orgAId}/token-svc/usage?cursor=c1`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
   });
 
   it('returns 403 when verifyOrgKnown reports the org is unknown', async () => {
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
-    await request(app.getHttpServer())
-      .post(`/organizations/${orgAId}/token-svc/budget/check`)
-      .set('Authorization', `Bearer ${memberA.accessToken}`)
-      .send({ llm: 'anthropic', model: 'claude-sonnet-4-6' })
-      .expect(403);
+    await request(app.getHttpServer()).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(403);
   });
 });

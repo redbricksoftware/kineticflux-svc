@@ -37,10 +37,7 @@ export class FlowVersionService {
     } else {
       // Compute next number inside the transaction to leverage row-level locking
       // that the caller has already acquired (SELECT ... FOR UPDATE on the flow row).
-      const result = await em.query(
-        `SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`,
-        [input.flowId],
-      );
+      const result = await em.query(`SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`, [input.flowId]);
       versionNumber = Number(result[0]?.next ?? 1);
     }
 
@@ -60,11 +57,7 @@ export class FlowVersionService {
    * Returns a single version, scoped to org+flow. Returns null if not found.
    * Use this for any read that must verify org membership.
    */
-  async findOneScoped(
-    organizationId: string,
-    flowId: string,
-    flowVersionId: string,
-  ): Promise<FlowVersion | null> {
+  async findOneScoped(organizationId: string, flowId: string, flowVersionId: string): Promise<FlowVersion | null> {
     return this.versionRead.findOne({
       where: { flowVersionId, flowId, organizationId },
     });
@@ -74,12 +67,7 @@ export class FlowVersionService {
    * Lists versions for a flow in descending versionNumber order.
    * Uses keyset pagination via `before` (a flowVersionId cursor).
    */
-  async listForFlow(
-    organizationId: string,
-    flowId: string,
-    limit: number = DEFAULT_LIMIT,
-    before?: string,
-  ): Promise<{ items: FlowVersionRowDTO[]; hasMore: boolean }> {
+  async listForFlow(organizationId: string, flowId: string, limit: number = DEFAULT_LIMIT, before?: string): Promise<{ items: FlowVersionRowDTO[]; hasMore: boolean }> {
     const clampedLimit = Math.min(limit, MAX_LIMIT);
 
     let beforeVersionNumber: number | undefined;
@@ -96,7 +84,8 @@ export class FlowVersionService {
       }
     }
 
-    const qb = this.versionRead.createQueryBuilder('v')
+    const qb = this.versionRead
+      .createQueryBuilder('v')
       .where('v."flowId" = :flowId', { flowId })
       .andWhere('v."organizationId" = :organizationId', { organizationId })
       .orderBy('v."versionNumber"', 'DESC')
@@ -117,11 +106,7 @@ export class FlowVersionService {
    * Returns a version with its full graph payload, scoped to org+flow.
    * Throws NotFoundException if not found (org-scoped; never differentiate "wrong org" from "not found").
    */
-  async findDetailScoped(
-    organizationId: string,
-    flowId: string,
-    flowVersionId: string,
-  ): Promise<FlowVersionDetailDTO> {
+  async findDetailScoped(organizationId: string, flowId: string, flowVersionId: string): Promise<FlowVersionDetailDTO> {
     const v = await this.versionRead.findOne({
       where: { flowVersionId, flowId, organizationId },
     });

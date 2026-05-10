@@ -93,9 +93,9 @@ const DEFAULT_MAX_BYTES = 1_048_576; // 1 MB
  * appear in any allowlist.
  */
 const ALWAYS_BLOCKED_HOSTNAMES = new Set([
-  'metadata.google.internal',      // GCP instance metadata
-  'metadata.internal',             // GCP alias used by some SDKs
-  'instance-data',                 // AWS legacy alias
+  'metadata.google.internal', // GCP instance metadata
+  'metadata.internal', // GCP alias used by some SDKs
+  'instance-data', // AWS legacy alias
 ]);
 
 // ---------------------------------------------------------------------------
@@ -126,8 +126,7 @@ function isBlockedIp(ip: string, allowedHosts: string[]): boolean {
 
   // Loopback 127.0.0.0/8 — allowed only when explicitly in the allowlist
   if (ip.startsWith('127.')) {
-    const loopbackAllowed =
-      allowedHosts.includes('127.0.0.1') || allowedHosts.includes('localhost');
+    const loopbackAllowed = allowedHosts.includes('127.0.0.1') || allowedHosts.includes('localhost');
     return !loopbackAllowed;
   }
 
@@ -205,9 +204,7 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
   // URL.hostname for IPv6 literals includes brackets: '[::1]'.
   // Normalize to bracket-free form for all downstream comparisons.
   const rawHostname = parsed.hostname;
-  const hostname = rawHostname.startsWith('[') && rawHostname.endsWith(']')
-    ? rawHostname.slice(1, -1)
-    : rawHostname;
+  const hostname = rawHostname.startsWith('[') && rawHostname.endsWith(']') ? rawHostname.slice(1, -1) : rawHostname;
 
   // Rule 4: Always-blocked hostnames (before allowlist so they can never be added)
   if (ALWAYS_BLOCKED_HOSTNAMES.has(hostname)) {
@@ -248,10 +245,7 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
   // We use 'redirect: manual' instead — the browser returns an opaque redirect
   // response; Node's undici returns a real Response with the 3xx status.
   const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(),
-    opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-  );
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const fetchImpl = opts.fetchImpl ?? fetch;
 
   try {
@@ -261,7 +255,7 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
       body: opts.body,
       signal: controller.signal,
       redirect: 'manual', // Rule 7: never follow redirects automatically
-    } as RequestInit);
+    });
 
     // Stream the body with a size cap.
     const reader = res.body?.getReader();

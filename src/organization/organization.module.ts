@@ -11,12 +11,7 @@ import { OrganizationService } from './services/organization.service';
 const ENTITIES = [Organization, RoleMembership, Role, User];
 
 @Module({
-  imports: [
-    AuthModule,
-    TokenSvcModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, TokenSvcModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   providers: [OrganizationService, MembershipService],
   controllers: [OrganizationController, MembershipController],
 })

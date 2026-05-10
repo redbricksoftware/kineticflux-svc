@@ -19,7 +19,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
         }
       }
       throw new Error(`unexpected fetch: ${url}`);
-    }) as unknown as typeof fetch;
+    });
   }
 
   it('fetches LLMs, then models per LLM, and converts microCentsPerToken to USD/Mtok', async () => {
@@ -84,7 +84,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
   });
 
   it('throws when token-svc returns non-2xx', async () => {
-    globalThis.fetch = jest.fn(async () => new Response('forbidden', { status: 403 })) as unknown as typeof fetch;
+    globalThis.fetch = jest.fn(async () => new Response('forbidden', { status: 403 }));
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', timeoutMs: 5000 });
     await expect(client.fetchCatalogSnapshot()).rejects.toThrow('returned 403');
   });

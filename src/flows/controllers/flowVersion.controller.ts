@@ -1,32 +1,5 @@
-import {
-  Body,
-  Controller,
-  DefaultValuePipe,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseIntPipe,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBearerAuth,
-  ApiConflictResponse,
-  ApiForbiddenResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiProperty,
-  ApiPropertyOptional,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { Body, Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Param, ParseIntPipe, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Flow, FlowVersionDetailDTO, FlowVersionRowDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -38,7 +11,7 @@ import { FlowLockService } from '../services/flowLock.service';
 
 class UnlockBodyDTO {
   @ApiPropertyOptional({
-    description: 'When true, an admin can break another user\'s lock. When false (default), unlock only succeeds for the lock holder.',
+    description: "When true, an admin can break another user's lock. When false (default), unlock only succeeds for the lock holder.",
     example: false,
     type: Boolean,
   })
@@ -83,12 +56,7 @@ export class FlowVersionController {
   @ApiOkResponse({ type: [FlowVersionRowDTO], description: 'List of flow-version rows.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  async listVersions(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
-    @Query('before') before?: string,
-  ) {
+  async listVersions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number, @Query('before') before?: string) {
     return this.flowVersionService.listForFlow(organizationId, flowId, limit, before);
   }
 
@@ -103,11 +71,7 @@ export class FlowVersionController {
   @ApiOkResponse({ type: FlowVersionDetailDTO, description: 'The flow version including graph payload.' })
   @ApiNotFoundResponse({ description: 'Flow or version not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  async getVersion(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('versionId', ParseUUIDPipe) versionId: string,
-  ) {
+  async getVersion(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('versionId', ParseUUIDPipe) versionId: string) {
     return this.flowVersionService.findDetailScoped(organizationId, flowId, versionId);
   }
 
@@ -125,11 +89,7 @@ export class FlowVersionController {
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({ description: 'No draft to publish or flow is in a state that disallows publishing.' })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
-  async publish(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async publish(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.flowService.publish(organizationId, flowId, user.sub);
   }
 
@@ -137,7 +97,7 @@ export class FlowVersionController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Revert the flow to a prior published version',
-    description: 'Repoints publishedVersionId at the given version and replaces the working draft with that version\'s graph. Emits flow.reverted. Requires FLOW_PUBLISH.',
+    description: "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Emits flow.reverted. Requires FLOW_PUBLISH.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
@@ -145,12 +105,7 @@ export class FlowVersionController {
   @ApiOkResponse({ type: Flow, description: 'The flow with the updated publishedVersionId pointer.' })
   @ApiNotFoundResponse({ description: 'Flow or version not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
-  async revert(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('flowVersionId', ParseUUIDPipe) flowVersionId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async revert(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('flowVersionId', ParseUUIDPipe) flowVersionId: string, @CurrentUser() user: RequestUser) {
     return this.flowService.revert(organizationId, flowId, flowVersionId, user.sub);
   }
 
@@ -168,11 +123,7 @@ export class FlowVersionController {
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({ description: 'Flow is already locked by another user.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async lock(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async lock(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.flowLockService.lock(organizationId, flowId, user.sub);
   }
 
@@ -180,7 +131,7 @@ export class FlowVersionController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Release the editor lock for a flow',
-    description: 'Releases the editor lock. Pass force=true (admin only) to break another user\'s lock. Emits flow.unlocked. Requires FLOW_EDIT.',
+    description: "Releases the editor lock. Pass force=true (admin only) to break another user's lock. Emits flow.unlocked. Requires FLOW_EDIT.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
@@ -189,12 +140,7 @@ export class FlowVersionController {
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({ description: 'Lock is held by another user and force=false.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async unlock(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: UnlockBodyDTO,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async unlock(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UnlockBodyDTO, @CurrentUser() user: RequestUser) {
     return this.flowLockService.unlock(organizationId, flowId, user.sub, body.force ?? false);
   }
 }

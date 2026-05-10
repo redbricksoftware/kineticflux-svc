@@ -6,63 +6,79 @@ import type { PricingCacheService } from './pricing-cache.service';
 
 function makeCache(): PricingCacheService {
   return {
-    lookup: (id: string) =>
-      (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null,
+    lookup: (id: string) => (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null,
   } as unknown as PricingCacheService;
 }
 
 function manifest(componentId: string, costContract: any, extra: Partial<ComponentManifestDTO> = {}): ComponentManifestDTO {
   const [vendor, name] = componentId.split('.');
   return {
-    componentId, vendor, name, displayName: name, description: '', icon: '',
-    category: 'LOGIC' as any, kind: 'ACTION' as any, version: 1,
-    inputs: [], outputs: [], costContract,
+    componentId,
+    vendor,
+    name,
+    displayName: name,
+    description: '',
+    icon: '',
+    category: 'LOGIC' as any,
+    kind: 'ACTION' as any,
+    version: 1,
+    inputs: [],
+    outputs: [],
+    costContract,
     ...extra,
   };
 }
 
 const baseManifests: Record<string, ComponentManifestDTO> = {
-  'kineticflux.agent': manifest('kineticflux.agent', {
-    kind: 'agent', modelFrom: { handleInput: 'llm' },
-    promptInputs: ['input'], iterationsFrom: 'maxIterations',
-    expectedIterations: 3, toolGrowthFactor: 0.5,
-  }, {
-    inputs: [
-      { kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' } as any,
-      { kind: 'multilineString', name: 'input', displayName: 'Input' } as any,
-      { kind: 'integer', name: 'maxIterations', displayName: 'Max Iterations', value: 5 } as any,
-    ],
-    outputs: [{ type: 'DATA', name: 'response', displayName: 'Response' } as any],
-  }),
-  'kineticflux.llm': manifest('kineticflux.llm',
-    { kind: 'llmHandle', modelFrom: 'model' },
+  'kineticflux.agent': manifest(
+    'kineticflux.agent',
+    {
+      kind: 'agent',
+      modelFrom: { handleInput: 'llm' },
+      promptInputs: ['input'],
+      iterationsFrom: 'maxIterations',
+      expectedIterations: 3,
+      toolGrowthFactor: 0.5,
+    },
     {
       inputs: [
-        { kind: 'dropdown', name: 'model', displayName: 'Model', value: 'claude-haiku-4-5' } as any,
-        { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 } as any,
+        { kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' } as any,
+        { kind: 'multilineString', name: 'input', displayName: 'Input' } as any,
+        { kind: 'integer', name: 'maxIterations', displayName: 'Max Iterations', value: 5 } as any,
       ],
+      outputs: [{ type: 'DATA', name: 'response', displayName: 'Response' } as any],
+    },
+  ),
+  'kineticflux.llm': manifest(
+    'kineticflux.llm',
+    { kind: 'llmHandle', modelFrom: 'model' },
+    {
+      inputs: [{ kind: 'dropdown', name: 'model', displayName: 'Model', value: 'claude-haiku-4-5' } as any, { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 } as any],
       outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' } as any],
-    }),
+    },
+  ),
 };
 
 function flowAgentLlm(maxIterations: number, inputText: string, modelId: string = 'claude-haiku-4-5'): FlowGraph {
   return {
     nodes: [
-      { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: modelId, maxTokens: 1024 } as any } as any,
-      { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: inputText, maxIterations } as any } as any,
+      { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: modelId, maxTokens: 1024 } },
+      { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: inputText, maxIterations } },
     ],
-    edges: [{ id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' } as any],
+    edges: [{ id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' }],
     viewport: { x: 0, y: 0, zoom: 1 },
-  } as FlowGraph;
+  };
 }
 
 describe('CostEstimatorService', () => {
   let svc: CostEstimatorService;
-  beforeEach(() => { svc = new CostEstimatorService(makeCache(), baseManifests); });
+  beforeEach(() => {
+    svc = new CostEstimatorService(makeCache(), baseManifests);
+  });
 
   it('returns total of zero for an empty flow', () => {
     const r = svc.estimate({
-      flowData: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as any,
+      flowData: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
       sampleSizesByVertexId: {},
     });
     expect(r.total).toEqual({ lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' });
@@ -72,8 +88,9 @@ describe('CostEstimatorService', () => {
 
   it('returns total of zero for an Llm-only flow', () => {
     const flowData = {
-      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } as any } as any],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
     } as FlowGraph;
     const r = svc.estimate({ flowData, sampleSizesByVertexId: {} });
     expect(r.total.expectedUsd).toBe('0.000000');
@@ -93,9 +110,10 @@ describe('CostEstimatorService', () => {
 
   it('emits warning when Agent has no upstream Llm', () => {
     const flowData: FlowGraph = {
-      nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } as any } as any],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
-    } as FlowGraph;
+      nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
     const r = svc.estimate({ flowData, sampleSizesByVertexId: {} });
     expect(r.warnings.length).toBeGreaterThan(0);
     expect(r.total.expectedUsd).toBe('0.000000');
@@ -106,15 +124,16 @@ describe('CostEstimatorService', () => {
       flowData: flowAgentLlm(5, 'a'.repeat(100), 'claude-foo'),
       sampleSizesByVertexId: {},
     });
-    expect(r.warnings.some((w) => w.includes("unknown model 'claude-foo'") || w.includes("claude-foo"))).toBe(true);
+    expect(r.warnings.some((w) => w.includes("unknown model 'claude-foo'") || w.includes('claude-foo'))).toBe(true);
     expect(r.total.expectedUsd).toBe('0.000000');
   });
 
   it('reports missing samples via computeMissingSampleVertexIds', () => {
     const flowData: FlowGraph = {
-      nodes: [{ id: 'trigger', position: { x: 0, y: 0 }, data: { componentId: 'webhook.trigger' } as any } as any],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
-    } as FlowGraph;
+      nodes: [{ id: 'trigger', position: { x: 0, y: 0 }, data: { componentId: 'webhook.trigger' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
     const svc2 = new CostEstimatorService(makeCache(), {
       'webhook.trigger': manifest('webhook.trigger', { kind: 'apiCall', pricePerCallUsd: 0, outputSize: { kind: 'unknown' } }),
     });
@@ -123,11 +142,10 @@ describe('CostEstimatorService', () => {
 
   it('emits Loop warning when flow contains a Loop component', () => {
     const flowData: FlowGraph = {
-      nodes: [
-        { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop' } as any } as any,
-      ],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
-    } as FlowGraph;
+      nodes: [{ id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
     const svc2 = new CostEstimatorService(makeCache(), {
       'core.loop': manifest('core.loop', undefined as any),
     });
@@ -158,12 +176,12 @@ describe('CostEstimatorService', () => {
     // back to DEFAULT_MAX_OUT_TOKENS (4096).
     const flowData: FlowGraph = {
       nodes: [
-        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } as any } as any,
-        { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'a'.repeat(4000), maxIterations: 5 } as any } as any,
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } },
+        { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'a'.repeat(4000), maxIterations: 5 } },
       ],
-      edges: [{ id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' } as any],
+      edges: [{ id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' }],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as FlowGraph;
+    };
     const r = svc2.estimate({ flowData, sampleSizesByVertexId: {} });
     const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
     expect(agentRow?.llmVendor).toBe('anthropic');
@@ -173,9 +191,10 @@ describe('CostEstimatorService', () => {
 
   it('leaves llmVendor/inputTokens/outputTokens null for Agent vertices with no upstream LLM', () => {
     const flowData: FlowGraph = {
-      nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } as any } as any],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
-    } as FlowGraph;
+      nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
     const r = svc.estimate({ flowData, sampleSizesByVertexId: {} });
     const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
     expect(agentRow?.llmVendor).toBeNull();
@@ -185,8 +204,9 @@ describe('CostEstimatorService', () => {
 
   it('omits llmVendor/inputTokens/outputTokens for non-Agent vertices', () => {
     const flowData = {
-      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } as any } as any],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
     } as FlowGraph;
     const r = svc.estimate({ flowData, sampleSizesByVertexId: {} });
     const llmRow = r.perVertex.find((p) => p.vertexId === 'llm');

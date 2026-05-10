@@ -1,26 +1,5 @@
-import {
-  Controller,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Req,
-} from '@nestjs/common';
-import {
-  ApiAcceptedResponse,
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiForbiddenResponse,
-  ApiGoneResponse,
-  ApiHeader,
-  ApiNotFoundResponse,
-  ApiOperation,
-  ApiParam,
-  ApiPayloadTooLargeResponse,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiNotFoundResponse, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { WebhookIngressService } from '../services/webhookIngress.service';
 
@@ -71,20 +50,17 @@ export class WebhooksController {
   @ApiHeader({
     name: 'X-Kf-Signature',
     required: true,
-    description:
-      'Signature value over the raw request body. Default header for HMAC_SHA256; vendor-specific configurations may use a different header name (e.g. `X-Adp-Signature` for ADP_SHARED_SECRET).',
+    description: 'Signature value over the raw request body. Default header for HMAC_SHA256; vendor-specific configurations may use a different header name (e.g. `X-Adp-Signature` for ADP_SHARED_SECRET).',
     schema: { type: 'string', example: 'sha256=4f1a3b2c1d0e9f8a7b6c5d4e3f2a1b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6' },
   })
   @ApiHeader({
     name: 'X-Kf-Timestamp',
     required: false,
-    description:
-      'Request timestamp in seconds since epoch; required for HMAC_SHA256 strategy and used for replay-window enforcement. May be omitted when the trigger config disables timestamp validation.',
+    description: 'Request timestamp in seconds since epoch; required for HMAC_SHA256 strategy and used for replay-window enforcement. May be omitted when the trigger config disables timestamp validation.',
     schema: { type: 'string', example: '1717689600' },
   })
   @ApiBody({
-    description:
-      'Raw request body. Treated as opaque bytes for signature verification; parsed as JSON only after the signature passes. Maximum size is configured per-trigger (default 1 MB).',
+    description: 'Raw request body. Treated as opaque bytes for signature verification; parsed as JSON only after the signature passes. Maximum size is configured per-trigger (default 1 MB).',
     schema: { type: 'object', additionalProperties: true },
   })
   @ApiAcceptedResponse({

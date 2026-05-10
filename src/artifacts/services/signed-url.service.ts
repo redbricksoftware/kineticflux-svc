@@ -68,9 +68,7 @@ export class SignedUrlService {
     // TTL = min(15 min, time-until-expiresAt) per §7.2
     let ttlSeconds = MAX_SIGNED_URL_TTL_SECONDS;
     if (artifact.expiresAt) {
-      const secondsUntilExpiry = Math.floor(
-        (artifact.expiresAt.getTime() - Date.now()) / 1000,
-      );
+      const secondsUntilExpiry = Math.floor((artifact.expiresAt.getTime() - Date.now()) / 1000);
       ttlSeconds = Math.min(ttlSeconds, Math.max(1, secondsUntilExpiry));
     }
 
@@ -78,9 +76,7 @@ export class SignedUrlService {
       const command = new GetObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey });
       return await getSignedUrl(ctx.s3, command, { expiresIn: ttlSeconds });
     } catch (err) {
-      this.logger.error(
-        `Failed to mint signed URL for artifact ${artifact.runArtifactId}: ${(err as Error).message}`,
-      );
+      this.logger.error(`Failed to mint signed URL for artifact ${artifact.runArtifactId}: ${(err as Error).message}`);
       return null;
     }
   }
@@ -118,17 +114,12 @@ export class SignedUrlService {
       if (code === 'NoSuchKey' || code === 'NotFound') {
         return 'not_found';
       }
-      this.logger.warn(
-        `DeleteObject failed for artifact ${artifact.runArtifactId}: ${(err as Error).message}`,
-      );
+      this.logger.warn(`DeleteObject failed for artifact ${artifact.runArtifactId}: ${(err as Error).message}`);
       throw err;
     }
   }
 
-  private async resolveS3Context(
-    orgId: string,
-    artifact: RunArtifact,
-  ): Promise<S3ClientContext | null> {
+  private async resolveS3Context(orgId: string, artifact: RunArtifact): Promise<S3ClientContext | null> {
     const ref = artifact.destinationRef as {
       bucketKey?: string;
       bucket?: string;
@@ -139,9 +130,7 @@ export class SignedUrlService {
 
     const { bucketKey, bucket, region } = ref;
     if (!bucketKey || !bucket || !region) {
-      this.logger.warn(
-        `run_artifact ${artifact.runArtifactId} missing bucket/region/bucketKey in destinationRef`,
-      );
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} missing bucket/region/bucketKey in destinationRef`);
       return null;
     }
 
@@ -159,10 +148,7 @@ export class SignedUrlService {
     return { s3, bucket, bucketKey };
   }
 
-  private async resolveS3Creds(
-    orgId: string,
-    ref: { connectorInstanceId?: string },
-  ): Promise<{ accessKeyId: string; secretAccessKey: string } | null> {
+  private async resolveS3Creds(orgId: string, ref: { connectorInstanceId?: string }): Promise<{ accessKeyId: string; secretAccessKey: string } | null> {
     const { connectorInstanceId } = ref;
 
     if (!connectorInstanceId) {
@@ -180,16 +166,12 @@ export class SignedUrlService {
       where: { connectorInstanceId, organizationId: orgId },
     });
     if (!instance) {
-      this.logger.warn(
-        `ConnectorInstance ${connectorInstanceId} not found for org ${orgId}`,
-      );
+      this.logger.warn(`ConnectorInstance ${connectorInstanceId} not found for org ${orgId}`);
       return null;
     }
 
     if (!instance.secretRefId) {
-      this.logger.warn(
-        `ConnectorInstance ${connectorInstanceId} has no secretRefId`,
-      );
+      this.logger.warn(`ConnectorInstance ${connectorInstanceId} has no secretRefId`);
       return null;
     }
 
@@ -214,19 +196,15 @@ export class SignedUrlService {
       const parsed = JSON.parse(rawValue) as Record<string, unknown>;
       if (typeof parsed['accessKeyId'] === 'string' && typeof parsed['secretAccessKey'] === 'string') {
         return {
-          accessKeyId: parsed['accessKeyId'] as string,
-          secretAccessKey: parsed['secretAccessKey'] as string,
+          accessKeyId: parsed['accessKeyId'],
+          secretAccessKey: parsed['secretAccessKey'],
         };
       }
 
-      this.logger.warn(
-        `Secret at ${secretRef.vaultPath} does not contain expected accessKeyId/secretAccessKey fields`,
-      );
+      this.logger.warn(`Secret at ${secretRef.vaultPath} does not contain expected accessKeyId/secretAccessKey fields`);
       return null;
     } catch (err) {
-      this.logger.error(
-        `Failed to read S3 credentials from vault for artifact org=${orgId}: ${(err as Error).message}`,
-      );
+      this.logger.error(`Failed to read S3 credentials from vault for artifact org=${orgId}: ${(err as Error).message}`);
       return null;
     }
   }

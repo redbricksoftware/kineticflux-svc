@@ -1,26 +1,6 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-  PayloadTooLargeException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  type ComponentManifestDTO,
-  type ComponentNodeData,
-  COMPONENT_NODE_TYPE,
-  CreateFlowDTO,
-  Flow,
-  FlowVersion,
-  type FlowGraph,
-  FlowRowDTO,
-  FlowSecretBinding,
-  InputTypeENUM,
-  PermissionENUM,
-  UpdateFlowDTO,
-} from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
@@ -61,9 +41,7 @@ export class FlowService {
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
     const flow = await this.dataSource.transaction(async (em) => {
-      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId
-        ? this.validator.sanitizeForTemplate(dto.data)
-        : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
       await this.validateGraph(graphData, organizationId, em);
 
@@ -91,10 +69,14 @@ export class FlowService {
         overrideVersionNumber: 1,
       });
 
-      await em.update(Flow, { flowId: created.flowId }, {
-        publishedVersionId: v1.flowVersionId,
-        draftVersionId: v1.flowVersionId,
-      });
+      await em.update(
+        Flow,
+        { flowId: created.flowId },
+        {
+          publishedVersionId: v1.flowVersionId,
+          draftVersionId: v1.flowVersionId,
+        },
+      );
 
       created.publishedVersionId = v1.flowVersionId;
       created.draftVersionId = v1.flowVersionId;
@@ -131,8 +113,8 @@ export class FlowService {
    */
   async getById(organizationId: string, flowId: string): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
     const flow = await this.findOne(organizationId, flowId);
-    const draftData = (flow.draftVersion as unknown as FlowVersion | null)?.data;
-    const publishedData = (flow.publishedVersion as unknown as FlowVersion | null)?.data;
+    const draftData = (flow.draftVersion as FlowVersion | null)?.data;
+    const publishedData = (flow.publishedVersion as FlowVersion | null)?.data;
     return {
       id: flow.flowId,
       data: draftData ?? publishedData ?? null,
@@ -170,9 +152,7 @@ export class FlowService {
     });
 
     // Gather draft version IDs to fetch component data
-    const draftVersionIds = rows
-      .map((f) => f.draftVersionId)
-      .filter((id): id is string => id != null);
+    const draftVersionIds = rows.map((f) => f.draftVersionId).filter((id): id is string => id != null);
 
     const versionMap = new Map<string, FlowVersion>();
     if (draftVersionIds.length > 0) {
@@ -205,12 +185,7 @@ export class FlowService {
    * programmatic updates (e.g. AssistService). The lock check is skipped for
    * 'system' caller.
    */
-  async update(
-    organizationId: string,
-    flowId: string,
-    patch: UpdateFlowDTO,
-    actorUserId?: string,
-  ): Promise<Flow> {
+  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -271,11 +246,7 @@ export class FlowService {
     });
   }
 
-  async publish(
-    organizationId: string,
-    flowId: string,
-    actorUserId: string,
-  ): Promise<PublishResult> {
+  async publish(organizationId: string, flowId: string, actorUserId: string): Promise<PublishResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -325,12 +296,7 @@ export class FlowService {
     });
   }
 
-  async revert(
-    organizationId: string,
-    flowId: string,
-    flowVersionId: string,
-    actorUserId: string,
-  ): Promise<RevertResult> {
+  async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },

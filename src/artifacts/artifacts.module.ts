@@ -28,22 +28,9 @@ const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §13
  */
 @Module({
-  imports: [
-    AuthModule,
-    SecretRefsModule,
-    ScheduleModule.forRoot(),
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, SecretRefsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [RunArtifactsController, RunArtifactsInternalController],
-  providers: [
-    KFEventEmitterV2,
-    RunArtifactService,
-    SignedUrlService,
-    ArtifactValidationService,
-    ArtifactRetentionScheduler,
-    ArtifactAuditEventController,
-  ],
+  providers: [KFEventEmitterV2, RunArtifactService, SignedUrlService, ArtifactValidationService, ArtifactRetentionScheduler, ArtifactAuditEventController],
   exports: [RunArtifactService, ArtifactValidationService],
 })
 export class ArtifactsModule {}

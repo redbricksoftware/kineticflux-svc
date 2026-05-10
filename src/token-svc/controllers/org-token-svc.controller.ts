@@ -1,36 +1,12 @@
-import {
-  Body,
-  Controller,
-  ForbiddenException,
-  Get,
-  HttpCode,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
-import {
-  BudgetCheckDTO,
-  BudgetVerdictDTO,
-  UsageBalancesDTO,
-} from '../dto';
+import { BudgetCheckDTO, BudgetVerdictDTO, UsageBalancesDTO } from '../dto';
 
 /**
  * Org-self proxy routes — gated by per-org membership scoped via :orgId.
@@ -60,17 +36,11 @@ export class OrgTokenSvcController {
   @ApiOperation({ summary: 'Pre-flight budget check for a planned LLM call' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ type: BudgetVerdictDTO })
-  async budgetCheck(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: BudgetCheckDTO,
-  ): Promise<BudgetVerdictDTO> {
+  async budgetCheck(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: BudgetCheckDTO): Promise<BudgetVerdictDTO> {
     await this.assertOrgKnown(orgId);
     // Per spec §5.3: in v1 (perOrgKeys=false) all org-self calls use the admin key.
     // The admin path includes the orgId in the URL, which scopes the answer.
-    return this.client.adminPost<BudgetVerdictDTO>(
-      `/v1/admin/organizations/${orgId}/budget/check`,
-      body,
-    );
+    return this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, body);
   }
 
   @Get('balances')
@@ -83,10 +53,7 @@ export class OrgTokenSvcController {
     // Derive balances from a budget-check with no estimate — token-svc returns
     // remaining + period boundaries; we only return the balances slice the
     // library needs.
-    const verdict = await this.client.adminPost<BudgetVerdictDTO>(
-      `/v1/admin/organizations/${orgId}/budget/check`,
-      {},
-    );
+    const verdict = await this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
     return {
       day: verdict.remaining.day,
       week: verdict.remaining.week,
@@ -102,12 +69,7 @@ export class OrgTokenSvcController {
   @ApiQuery({ name: 'from', required: false, type: String })
   @ApiQuery({ name: 'to', required: false, type: String })
   @ApiQuery({ name: 'cursor', required: false, type: String })
-  async usage(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('from') from?: string,
-    @Query('to') to?: string,
-    @Query('cursor') cursor?: string,
-  ): Promise<unknown> {
+  async usage(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from?: string, @Query('to') to?: string, @Query('cursor') cursor?: string): Promise<unknown> {
     await this.assertOrgKnown(orgId);
     return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor });
   }

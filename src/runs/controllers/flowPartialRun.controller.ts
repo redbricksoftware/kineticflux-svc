@@ -1,18 +1,5 @@
 import { Body, Controller, HttpCode, Logger, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiConflictResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiProperty,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreatePartialRunDTO, FlowRun, FlowRunKindENUM, PartialRunPreviewRequestDTO, PartialRunPreviewResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
@@ -54,9 +41,7 @@ export class FlowPartialRunController {
   @Version('1')
   @Post('partial')
   async createPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreatePartialRunDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; kind: string }> {
-    this.log.log(
-      `POST partial-run org=${orgId} flow=${flowId} target=${body.targetVertexId} reuse=${body.reuseStrategy ?? 'none'} user=${user?.sub ?? '-'}`,
-    );
+    this.log.log(`POST partial-run org=${orgId} flow=${flowId} target=${body.targetVertexId} reuse=${body.reuseStrategy ?? 'none'} user=${user?.sub ?? '-'}`);
     const run: FlowRun = await this.enqueue.enqueuePartial({
       organizationId: orgId,
       flowId,
@@ -69,7 +54,7 @@ export class FlowPartialRunController {
 
   @ApiOperation({
     summary: 'Preview which upstream vertices can be reused for a partial run',
-    description: 'Computes the reuse plan for a partial run rooted at targetVertexId without enqueuing anything. Returns the partition of {reusable, mustReExecute} plus the contributing run\'s enqueuedAt. Requires both FLOW_EXECUTE and FLOW_EDIT.',
+    description: "Computes the reuse plan for a partial run rooted at targetVertexId without enqueuing anything. Returns the partition of {reusable, mustReExecute} plus the contributing run's enqueuedAt. Requires both FLOW_EXECUTE and FLOW_EDIT.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })

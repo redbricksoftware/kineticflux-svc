@@ -10,9 +10,9 @@ import { PricingCacheService } from '../../cost/pricing-cache.service';
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
-    'claude-opus-4-7':   { inputPerMtok: 5.0,  outputPerMtok: 25.0 },
-    'claude-sonnet-4-6': { inputPerMtok: 3.0,  outputPerMtok: 15.0 },
-    'claude-haiku-4-5':  { inputPerMtok: 1.0,  outputPerMtok:  5.0 },
+    'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
+    'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
+    'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
   };
   return {
     lookup: jest.fn((id: string) => table[id] ?? null),
@@ -400,7 +400,7 @@ describe('AssistService — sendUserMessage', () => {
       defaultOkResolver, // AssistConfigService
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
-    jest.spyOn(svc as unknown as { buildClient: (apiKey: string) => unknown }, 'buildClient').mockReturnValue(anthropicMock);
+    jest.spyOn(svc, 'buildClient').mockReturnValue(anthropicMock);
   });
 
   it('runs a simple user message through to a final assistant text', async () => {
@@ -789,7 +789,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
           ),
       },
     };
-    jest.spyOn(localSvc as unknown as { buildClient: (apiKey: string) => unknown }, 'buildClient').mockReturnValue(anthropicMock2);
+    jest.spyOn(localSvc, 'buildClient').mockReturnValue(anthropicMock2);
 
     const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
     const sink = {
@@ -861,21 +861,16 @@ describe('AssistService — config resolver gates', () => {
   it('sendUserMessage throws 503 when platform key not set', async () => {
     service.setAssistConfigForTest(fakeResolver({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }));
     const sink = { emit: jest.fn(), close: jest.fn() } as never;
-    await expect(service.sendUserMessage(orgId, flowId, userId, { text: 'hi' } as never, sink)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('uses the resolved modelId on the Anthropic stream call', async () => {
-
-    service.setAssistConfigForTest(
-      fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null }),
-    );
-    const streamSpy = jest.fn(() =>
-      asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]),
-    );
+    service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null }));
+    const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
     const mockAnthropicInstance = { messages: { stream: streamSpy } };
-    jest.spyOn(service as unknown as { buildClient: (apiKey: string) => unknown }, 'buildClient').mockReturnValue(mockAnthropicInstance);
+    jest.spyOn(service, 'buildClient').mockReturnValue(mockAnthropicInstance);
     const sink = { emit: jest.fn(), close: jest.fn() } as never;
-    await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' } as never, sink);
+    await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
     expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
   });
 });
@@ -900,7 +895,7 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
         baseUrl: 'http://localhost:11434',
       }),
     };
-    svc.setAssistConfigForTest(fakeCfgSvc as never);
+    svc.setAssistConfigForTest(fakeCfgSvc);
     const result = await (svc as never as { resolveOrThrow: (id: string) => Promise<unknown> }).resolveOrThrow('org-1');
     expect(result).toMatchObject({ provider: 'OLLAMA', baseUrl: 'http://localhost:11434' });
   });

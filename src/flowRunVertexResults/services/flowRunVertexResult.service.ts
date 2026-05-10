@@ -47,12 +47,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, organizat
   // Only per-vertex events produce a row. Loop-iteration markers carry a
   // loopVertexId rather than a vertexId and are surfaced via the run viewer
   // directly — they don't have their own per-vertex result row.
-  if (
-    event.type === 'run-started' ||
-    event.type === 'run-finished' ||
-    event.type === 'loop-iteration-started' ||
-    event.type === 'loop-iteration-finished'
-  ) {
+  if (event.type === 'run-started' || event.type === 'run-finished' || event.type === 'loop-iteration-started' || event.type === 'loop-iteration-finished') {
     return null;
   }
 
@@ -304,12 +299,7 @@ export class FlowRunVertexResultService {
    * non-vertex events like `run-started`).
    */
   async upsertFromEvent(event: RunEvent, eventSeq: string): Promise<boolean> {
-    if (
-      event.type === 'run-started' ||
-      event.type === 'run-finished' ||
-      event.type === 'loop-iteration-started' ||
-      event.type === 'loop-iteration-finished'
-    ) {
+    if (event.type === 'run-started' || event.type === 'run-finished' || event.type === 'loop-iteration-started' || event.type === 'loop-iteration-finished') {
       return false;
     }
     const componentId = await this.snapshotCache.getComponentId(event.runId, event.vertexId);

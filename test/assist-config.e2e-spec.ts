@@ -3,21 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  AssistModeENUM,
-  AssistOrgConfig,
-  AssistPlatformConfig,
-  AssistProviderENUM,
-  Organization,
-  Permission,
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  RolePermission,
-  SecretRef,
-  User,
-} from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, SecretRef, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { VaultClient } from '../src/secretRefs/services/vault.client';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
@@ -235,11 +221,7 @@ describe('Assist Config (e2e)', () => {
 
       vaultMock.write.mockClear();
 
-      const rotateRes = await request(app.getHttpServer())
-        .patch('/admin/assist-config')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ apiKey: 'sk-ant-e2e-rotated' })
-        .expect(200);
+      const rotateRes = await request(app.getHttpServer()).patch('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ apiKey: 'sk-ant-e2e-rotated' }).expect(200);
 
       expect(rotateRes.body.hasApiKey).toBe(true);
 
@@ -283,11 +265,7 @@ describe('Assist Config (e2e)', () => {
     });
 
     it('ORG_KEY → DISABLED: downward transition succeeds (200)', async () => {
-      const res = await request(app.getHttpServer())
-        .patch(`/organizations/${orgAId}/assist-config`)
-        .set('Authorization', `Bearer ${ownerA.accessToken}`)
-        .send({ mode: AssistModeENUM.DISABLED })
-        .expect(200);
+      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.DISABLED }).expect(200);
 
       expect(res.body.mode).toBe(AssistModeENUM.DISABLED);
     });
@@ -299,19 +277,11 @@ describe('Assist Config (e2e)', () => {
     // At this point orgA is in DISABLED mode (from test 4).
 
     it('DISABLED → ORG_KEY returns 403 for org OWNER', async () => {
-      await request(app.getHttpServer())
-        .patch(`/organizations/${orgAId}/assist-config`)
-        .set('Authorization', `Bearer ${ownerA.accessToken}`)
-        .send({ mode: AssistModeENUM.ORG_KEY })
-        .expect(403);
+      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.ORG_KEY }).expect(403);
     });
 
     it('DISABLED → PLATFORM_KEY returns 403 for org OWNER', async () => {
-      await request(app.getHttpServer())
-        .patch(`/organizations/${orgAId}/assist-config`)
-        .set('Authorization', `Bearer ${ownerA.accessToken}`)
-        .send({ mode: AssistModeENUM.PLATFORM_KEY })
-        .expect(403);
+      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.PLATFORM_KEY }).expect(403);
     });
   });
 
@@ -325,11 +295,7 @@ describe('Assist Config (e2e)', () => {
       // Platform admin needs org-scoped token entry to pass PermissionsRESTGuard
       // (guard filters by organizationId === null OR === orgId). The platform
       // admin token has organizationId: null so it applies globally.
-      const res = await request(app.getHttpServer())
-        .patch(`/organizations/${orgAId}/assist-config`)
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({ mode: AssistModeENUM.PLATFORM_KEY })
-        .expect(200);
+      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ mode: AssistModeENUM.PLATFORM_KEY }).expect(200);
 
       expect(res.body.mode).toBe(AssistModeENUM.PLATFORM_KEY);
     });
@@ -339,10 +305,7 @@ describe('Assist Config (e2e)', () => {
 
   describe('cross-org isolation', () => {
     it('org A owner gets 404 reading org B assist-config', async () => {
-      await request(app.getHttpServer())
-        .get(`/organizations/${orgBId}/assist-config`)
-        .set('Authorization', `Bearer ${ownerA.accessToken}`)
-        .expect(404);
+      await request(app.getHttpServer()).get(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).expect(404);
     });
   });
 
@@ -350,10 +313,7 @@ describe('Assist Config (e2e)', () => {
 
   describe('permission gating', () => {
     it('org MEMBER gets 403 reading own org assist-config', async () => {
-      await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/assist-config`)
-        .set('Authorization', `Bearer ${memberA.accessToken}`)
-        .expect(403);
+      await request(app.getHttpServer()).get(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
     });
   });
 
@@ -362,11 +322,7 @@ describe('Assist Config (e2e)', () => {
   describe('DTO validation: apiKey rejected when mode is not ORG_KEY', () => {
     it('returns 400 when apiKey sent alongside mode: DISABLED', async () => {
       // First ensure orgB is in PLATFORM_KEY (its default) so ownerB can PATCH
-      const res = await request(app.getHttpServer())
-        .patch(`/organizations/${orgBId}/assist-config`)
-        .set('Authorization', `Bearer ${ownerB.accessToken}`)
-        .send({ mode: AssistModeENUM.DISABLED, apiKey: 'should-be-rejected' })
-        .expect(400);
+      const res = await request(app.getHttpServer()).patch(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerB.accessToken}`).send({ mode: AssistModeENUM.DISABLED, apiKey: 'should-be-rejected' }).expect(400);
 
       expect(res.body.message).toContain('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
     });

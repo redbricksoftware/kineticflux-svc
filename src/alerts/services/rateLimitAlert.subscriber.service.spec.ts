@@ -13,10 +13,7 @@
  */
 
 import { Logger } from '@nestjs/common';
-import {
-  RateLimitAlertSubscriberService,
-  RATE_LIMIT_ALERT_CHANNEL,
-} from './rateLimitAlert.subscriber.service';
+import { RateLimitAlertSubscriberService, RATE_LIMIT_ALERT_CHANNEL } from './rateLimitAlert.subscriber.service';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 
 // ---------------------------------------------------------------------------
@@ -75,7 +72,9 @@ describe('RateLimitAlertSubscriberService — handleMessage', () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
   });
-  afterAll(() => { jest.restoreAllMocks(); });
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
 
   beforeEach(() => {
     alertService = buildAlertServiceMock();
@@ -102,9 +101,9 @@ describe('RateLimitAlertSubscriberService — handleMessage', () => {
     expect(call['severity']).toBe(AlertSeverityENUM.WARNING);
     expect(call['source']).toBe(AlertSourceENUM.CONNECTOR);
     expect(call['sourceId']).toBe('adp');
-    expect((call['title'] as string)).toContain('85%');
-    expect((call['title'] as string)).toContain('adp');
-    expect((call['title'] as string)).toContain('core');
+    expect(call['title']).toContain('85%');
+    expect(call['title']).toContain('adp');
+    expect(call['title']).toContain('core');
   });
 
   it('drops malformed JSON with a WARN log', async () => {
@@ -149,7 +148,9 @@ describe('RateLimitAlertSubscriberService — onModuleInit idempotency', () => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
   });
-  afterAll(() => { jest.restoreAllMocks(); });
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
 
   beforeEach(() => {
     alertService = buildAlertServiceMock();

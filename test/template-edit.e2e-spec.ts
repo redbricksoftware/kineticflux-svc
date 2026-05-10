@@ -513,14 +513,10 @@ describe('Template Edit (e2e)', () => {
       const beforeFlows = await ds.getRepository(Flow).count({ where: { basedOnTemplateId: templateId } });
       expect(beforeFlows).toBe(0);
 
-      const enqueueSpy = jest
-        .spyOn(runsEnqueueService, 'kickoffWithinTransaction')
-        .mockRejectedValueOnce(new Error('forced kickoff failure'));
+      const enqueueSpy = jest.spyOn(runsEnqueueService, 'kickoffWithinTransaction').mockRejectedValueOnce(new Error('forced kickoff failure'));
       const enqueueRunSpy = jest.spyOn(runsEnqueueService, 'enqueueRun');
 
-      await expect(
-        testRunService.kickoff(orgA.org.organizationId, templateId, { nodes: [], edges: [] }, { userId: platformAdmin.user.userId }),
-      ).rejects.toThrow('forced kickoff failure');
+      await expect(testRunService.kickoff(orgA.org.organizationId, templateId, { nodes: [], edges: [] }, { userId: platformAdmin.user.userId })).rejects.toThrow('forced kickoff failure');
 
       expect(enqueueSpy).toHaveBeenCalledTimes(1);
       // Post-commit enqueue must NOT fire when the transaction rolled back

@@ -1,37 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
-import {
-  CreateTriggerDTO,
-  PermissionENUM,
-  Trigger,
-  TriggerWithSecretDTO,
-  UpdateTriggerDTO,
-} from '@kineticflux/shared-dto';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { CreateTriggerDTO, PermissionENUM, Trigger, TriggerWithSecretDTO, UpdateTriggerDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -59,8 +28,7 @@ export class TriggersAdminController {
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
     summary: 'Create a Trigger',
-    description:
-      'Creates a Trigger row for the given flow vertex. For WEBHOOK kind, generates a 32-byte signing secret server-side, persists it to a SecretRef, and returns the plaintext **once** in the response. Requires FLOW_EDIT on the org.',
+    description: 'Creates a Trigger row for the given flow vertex. For WEBHOOK kind, generates a 32-byte signing secret server-side, persists it to a SecretRef, and returns the plaintext **once** in the response. Requires FLOW_EDIT on the org.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
@@ -68,12 +36,7 @@ export class TriggersAdminController {
   @ApiCreatedResponse({ type: TriggerWithSecretDTO, description: 'Trigger created. `signingSecret` is plaintext and is returned ONCE.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this org, or vertex id missing.' })
-  async create(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: CreateTriggerDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<TriggerWithSecretDTO> {
+  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreateTriggerDTO, @CurrentUser() user: RequestUser): Promise<TriggerWithSecretDTO> {
     return this.crud.create(organizationId, flowId, body, user.sub);
   }
 
@@ -87,10 +50,7 @@ export class TriggersAdminController {
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
   @ApiOkResponse({ type: [Trigger], description: 'Array of Trigger rows. `signingSecret` is never returned on read.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this org.' })
-  async list(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-  ): Promise<Trigger[]> {
+  async list(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<Trigger[]> {
     return this.crud.list(organizationId, flowId);
   }
 
@@ -105,11 +65,7 @@ export class TriggersAdminController {
   @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
   @ApiOkResponse({ type: Trigger, description: 'Trigger row.' })
   @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
-  async findOne(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('triggerId', ParseUUIDPipe) triggerId: string,
-  ): Promise<Trigger> {
+  async findOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string): Promise<Trigger> {
     return this.crud.findOne(organizationId, flowId, triggerId);
   }
 
@@ -149,11 +105,7 @@ export class TriggersAdminController {
   @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
   @ApiNoContentResponse({ description: 'Trigger soft-deleted.' })
   @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
-  async softDelete(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('triggerId', ParseUUIDPipe) triggerId: string,
-  ): Promise<void> {
+  async softDelete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string): Promise<void> {
     return this.crud.softDelete(organizationId, flowId, triggerId);
   }
 }

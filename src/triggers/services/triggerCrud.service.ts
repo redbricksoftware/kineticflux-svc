@@ -1,23 +1,6 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  CreateTriggerDTO,
-  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-  Flow,
-  SecretKindENUM,
-  SignatureStrategyENUM,
-  Trigger,
-  TriggerKindENUM,
-  TriggerWithSecretDTO,
-  UpdateTriggerDTO,
-  type WebhookTriggerConfig,
-} from '@kineticflux/shared-dto';
+import { CreateTriggerDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { randomBytes } from 'crypto';
 import { DataSource, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -49,12 +32,7 @@ export class TriggerCrudService {
     private readonly dataSource: DataSource,
   ) {}
 
-  async create(
-    organizationId: string,
-    flowId: string,
-    dto: CreateTriggerDTO,
-    actorUserId: string,
-  ): Promise<TriggerWithSecretDTO> {
+  async create(organizationId: string, flowId: string, dto: CreateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
     if (dto.kind !== TriggerKindENUM.WEBHOOK) {
       throw new BadRequestException({
         code: 'UNSUPPORTED_TRIGGER_KIND',
@@ -80,7 +58,7 @@ export class TriggerCrudService {
     const config: WebhookTriggerConfig = {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
       ...(dto.config ?? {}),
-    } as WebhookTriggerConfig;
+    };
 
     let signingSecretRefId: string | null = null;
     let plaintext: string | null = null;
@@ -135,13 +113,7 @@ export class TriggerCrudService {
     return row;
   }
 
-  async update(
-    organizationId: string,
-    flowId: string,
-    triggerId: string,
-    dto: UpdateTriggerDTO,
-    actorUserId: string,
-  ): Promise<TriggerWithSecretDTO> {
+  async update(organizationId: string, flowId: string, triggerId: string, dto: UpdateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
     const row = await this.triggers.findOne({
       where: { triggerId, organizationId, flowId },
     });
@@ -154,7 +126,7 @@ export class TriggerCrudService {
         ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
         ...row.config,
         ...dto.config,
-      } as Record<string, unknown>;
+      };
     }
 
     let plaintext: string | null = null;
@@ -184,9 +156,7 @@ export class TriggerCrudService {
         try {
           await this.secretRefs.softDelete(organizationId, oldRefId, actorUserId);
         } catch (err) {
-          this.logger.warn(
-            `Failed to soft-delete rotated SecretRef ${oldRefId}: ${(err as Error).message}`,
-          );
+          this.logger.warn(`Failed to soft-delete rotated SecretRef ${oldRefId}: ${(err as Error).message}`);
         }
       }
     }

@@ -3,7 +3,20 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { AssistConversationDTO, AssistFormDescriptor, AssistFormSubmissionValues, AssistMessageBlock, AssistMessageDTO, AssistMessageRoleENUM, AssistProviderENUM, AssistStreamEvent, AssistToolNameENUM, FlowGraph, StartAssistMessageDTO, uuidv7 } from '@kineticflux/shared-dto';
+import {
+  AssistConversationDTO,
+  AssistFormDescriptor,
+  AssistFormSubmissionValues,
+  AssistMessageBlock,
+  AssistMessageDTO,
+  AssistMessageRoleENUM,
+  AssistProviderENUM,
+  AssistStreamEvent,
+  AssistToolNameENUM,
+  FlowGraph,
+  StartAssistMessageDTO,
+  uuidv7,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { AssistConversation } from '../entities/assist-conversation.entity';
 import { AssistMessage } from '../entities/assist-message.entity';
@@ -249,10 +262,7 @@ export class AssistService {
     let pendingMessages = this.toAnthropicMessages(allMsgs);
     for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
       this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
-      const systemContent =
-        resolved.provider === AssistProviderENUM.OLLAMA
-          ? ([{ type: 'text', text: systemPrompt }] as never)
-          : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
+      const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
       const stream = anthropic.messages.stream({
         model: resolved.modelId,
         max_tokens: 4096,
@@ -300,12 +310,14 @@ export class AssistService {
               this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, input);
             }
           } else if (ev.type === 'message_stop') {
-            const usage = ev.usage as {
-              input_tokens: number;
-              output_tokens: number;
-              cache_creation_input_tokens?: number;
-              cache_read_input_tokens?: number;
-            } | undefined;
+            const usage = ev.usage as
+              | {
+                  input_tokens: number;
+                  output_tokens: number;
+                  cache_creation_input_tokens?: number;
+                  cache_read_input_tokens?: number;
+                }
+              | undefined;
             if (usage) {
               totalInputTokens += usage.input_tokens;
               totalOutputTokens += usage.output_tokens;
@@ -329,10 +341,7 @@ export class AssistService {
         throw err;
       }
 
-      this.logger.log(
-        `sendUserMessage: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` +
-          (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''),
-      );
+      this.logger.log(`sendUserMessage: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
       if (currentText) blocks.push({ kind: 'text', text: currentText });
       for (const tu of toolUsesThisLoop) {
         blocks.push({
@@ -463,9 +472,7 @@ export class AssistService {
       // Log the full graph payload on validation failure so the validator's
       // per-node/per-edge error list can be matched against the offending data.
       const response = (e as { response?: { errors?: unknown } })?.response;
-      this.logger.error(
-        `sendUserMessage: updateData failed errors=${JSON.stringify(response?.errors)} graph=${JSON.stringify(workingFlowData).slice(0, 4000)}`,
-      );
+      this.logger.error(`sendUserMessage: updateData failed errors=${JSON.stringify(response?.errors)} graph=${JSON.stringify(workingFlowData).slice(0, 4000)}`);
       throw e;
     }
     this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
@@ -548,17 +555,7 @@ export class AssistService {
 
   // ─── sendUserMessage helpers ─────────────────────────────────────────────────
 
-  private async finalizeAssistantMessage(
-    messageId: string,
-    orgId: string,
-    blocks: AssistMessageBlock[],
-    inputTokens: number,
-    outputTokens: number,
-    cacheCreationTokens: number,
-    cacheReadTokens: number,
-    modelId: string,
-    sink: SseSink,
-  ): Promise<void> {
+  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, modelId: string, sink: SseSink): Promise<void> {
     const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate(modelId, inputTokens, outputTokens) : { costUsd: '0.000000' };
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts
     // the UPDATE. Direct UpdateQueryBuilder calls (unlike `save()`) bypass

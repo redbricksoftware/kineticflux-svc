@@ -87,7 +87,11 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
 
   async onApplicationShutdown(): Promise<void> {
     if (this.subscriber) {
-      try { await this.subscriber.quit(); } catch { /* ignore */ }
+      try {
+        await this.subscriber.quit();
+      } catch {
+        /* ignore */
+      }
       this.subscriber = null;
     }
   }
@@ -139,14 +143,9 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
         // The runner's 15-min Redis debounce is the primary gate.
         debounceMs: 5 * 60 * 1000,
       });
-      this.log.log(
-        `RATE_LIMIT_HIGH alert persisted — org=${payload.organizationId} vendor=${payload.vendor} limitName=${payload.limitName} utilization=${payload.utilizationPct}%`,
-      );
+      this.log.log(`RATE_LIMIT_HIGH alert persisted — org=${payload.organizationId} vendor=${payload.vendor} limitName=${payload.limitName} utilization=${payload.utilizationPct}%`);
     } catch (err) {
-      this.log.warn(
-        { err: (err as Error).message, organizationId: payload.organizationId, vendor: payload.vendor },
-        'rateLimit.alertHigh: AlertService.create failed; dropping',
-      );
+      this.log.warn({ err: (err as Error).message, organizationId: payload.organizationId, vendor: payload.vendor }, 'rateLimit.alertHigh: AlertService.create failed; dropping');
     }
   }
 }

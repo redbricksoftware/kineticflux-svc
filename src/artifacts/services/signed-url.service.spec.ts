@@ -64,12 +64,7 @@ describe('SignedUrlService', () => {
     vault = { read: jest.fn() };
 
     const module = await Test.createTestingModule({
-      providers: [
-        SignedUrlService,
-        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead },
-        { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
-        { provide: VaultClient, useValue: vault },
-      ],
+      providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: VaultClient, useValue: vault }],
     }).compile();
 
     service = module.get(SignedUrlService);
@@ -79,17 +74,15 @@ describe('SignedUrlService', () => {
       connectorInstanceId: CONNECTOR_INSTANCE_ID,
       organizationId: ORG_ID,
       secretRefId: SECRET_REF_ID,
-    } as Partial<ConnectorInstance>);
+    });
 
     secretRefRead.findOne.mockResolvedValue({
       secretRefId: SECRET_REF_ID,
       organizationId: ORG_ID,
       vaultPath: 'kv/org/ci-0001/s3',
-    } as Partial<SecretRef>);
+    });
 
-    vault.read.mockResolvedValue(
-      JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }),
-    );
+    vault.read.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }));
 
     getSignedUrl.mockClear();
   });

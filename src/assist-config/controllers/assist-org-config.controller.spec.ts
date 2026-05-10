@@ -36,9 +36,7 @@ describe('AssistOrgConfigController', () => {
     svc.getOrgConfigView.mockResolvedValue({ mode: AssistModeENUM.PLATFORM_KEY, provider: null, modelId: null, hasApiKey: false, updatedAt: null });
     const user = {
       sub: 'platform-admin',
-      userPermissions: [
-        { organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] },
-      ],
+      userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] }],
     };
     await ctrl.patch('org-1', user as never, { mode: AssistModeENUM.PLATFORM_KEY });
     expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'platform-admin', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { mode: AssistModeENUM.PLATFORM_KEY });

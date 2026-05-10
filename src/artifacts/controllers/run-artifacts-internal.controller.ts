@@ -1,21 +1,5 @@
-import {
-  Body,
-  Controller,
-  HttpCode,
-  NotFoundException,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-  ApiCreatedResponse,
-  ApiBearerAuth,
-} from '@nestjs/swagger';
+import { Body, Controller, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiCreatedResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
@@ -74,17 +58,11 @@ export class RunArtifactsInternalController {
   @HttpCode(201)
   @ApiOperation({
     summary: 'Batch-create artifact rows (runner only)',
-    description:
-      'Called by the runner after artifact bytes are written to the destination. ' +
-      'Returns the real runArtifactId values for each record so the runner can ' +
-      'substitute placeholder UUIDs in vertex outputs.',
+    description: 'Called by the runner after artifact bytes are written to the destination. ' + 'Returns the real runArtifactId values for each record so the runner can ' + 'substitute placeholder UUIDs in vertex outputs.',
   })
   @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow run id' })
   @ApiCreatedResponse({ type: BatchCreateArtifactsResponse, description: 'Created artifact rows.' })
-  async batchCreate(
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Body() body: BatchCreateArtifactsBody,
-  ): Promise<BatchCreateArtifactsResponse> {
+  async batchCreate(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: BatchCreateArtifactsBody): Promise<BatchCreateArtifactsResponse> {
     // SECURITY (audit svc-H2): resolve orgId server-side from the FlowRun
     // FK rather than trusting any field in the request body. A compromised
     // runner / leaked SVC_INTERNAL_TOKEN must not be able to forge artifact
@@ -98,11 +76,7 @@ export class RunArtifactsInternalController {
     }
     const orgId = run.organizationId;
 
-    const artifacts = await this.artifactService.createBatch(
-      orgId,
-      flowRunId,
-      body.records,
-    );
+    const artifacts = await this.artifactService.createBatch(orgId, flowRunId, body.records);
     return { artifacts };
   }
 }

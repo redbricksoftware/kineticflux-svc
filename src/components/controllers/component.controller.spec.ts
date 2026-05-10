@@ -14,11 +14,7 @@ describe('ComponentController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ComponentController],
-      providers: [
-        { provide: ComponentService, useValue: componentService },
-        { provide: LoadOptionsService, useValue: loadOptions },
-        Reflector,
-      ],
+      providers: [{ provide: ComponentService, useValue: componentService }, { provide: LoadOptionsService, useValue: loadOptions }, Reflector],
     }).compile();
 
     controller = module.get(ComponentController);

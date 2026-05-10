@@ -5,11 +5,7 @@ import { NoneStrategy } from '../strategies/none.strategy';
 import { TriggerSignatureService } from './triggerSignature.service';
 
 describe('TriggerSignatureService', () => {
-  const svc = new TriggerSignatureService(
-    new HmacSha256Strategy(),
-    new AdpSharedSecretStrategy(),
-    new NoneStrategy(),
-  );
+  const svc = new TriggerSignatureService(new HmacSha256Strategy(), new AdpSharedSecretStrategy(), new NoneStrategy());
   const baseArgs = {
     secret: 'x',
     rawBody: Buffer.from(''),
@@ -34,8 +30,6 @@ describe('TriggerSignatureService', () => {
   });
 
   it('throws on unknown strategy', () => {
-    expect(() =>
-      svc.verify('UNKNOWN' as SignatureStrategyENUM, baseArgs),
-    ).toThrow();
+    expect(() => svc.verify('UNKNOWN' as SignatureStrategyENUM, baseArgs)).toThrow();
   });
 });

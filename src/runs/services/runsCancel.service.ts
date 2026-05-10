@@ -6,12 +6,7 @@ import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
-const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([
-  RunStatusENUM.SUCCEEDED,
-  RunStatusENUM.FAILED,
-  RunStatusENUM.TIMED_OUT,
-  RunStatusENUM.CANCELLED,
-]);
+const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 @Injectable()
 export class RunsCancelService {

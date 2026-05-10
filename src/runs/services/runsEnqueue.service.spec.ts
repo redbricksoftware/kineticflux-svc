@@ -142,8 +142,8 @@ describe('RunsEnqueueService', () => {
     // Default transaction em — proxies save/create with flowRunId='fr-1'.
     // The kickoffWithinTransaction tests override this with their own em.
     mockTransactionEm = {
-      save: jest.fn(async (_entity: unknown, data: unknown) => ({ ...(data as object), flowRunId: 'fr-1' })) as unknown as DataSource['manager']['save'],
-      create: jest.fn((_entity: unknown, data: unknown) => data) as unknown as DataSource['manager']['create'],
+      save: jest.fn(async (_entity: unknown, data: unknown) => ({ ...(data as object), flowRunId: 'fr-1' })),
+      create: jest.fn((_entity: unknown, data: unknown) => data),
     };
     mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
@@ -216,10 +216,12 @@ describe('RunsEnqueueService', () => {
 
   it('resolves flowSnapshot from draftVersion when mode=test', async () => {
     const draftData = { nodes: [{ id: 'draft-node' } as any], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
-    flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({
-      flowVersionId: DRAFT_VERSION_ID,
-      data: draftData,
-    }));
+    flowVersionReadRepo.findOne.mockResolvedValueOnce(
+      buildVersion({
+        flowVersionId: DRAFT_VERSION_ID,
+        data: draftData,
+      }),
+    );
 
     await service.enqueue({
       organizationId: 'org-1',
@@ -238,9 +240,7 @@ describe('RunsEnqueueService', () => {
   it('throws 409 FLOW_NOT_PUBLISHED when no publishedVersionId (mode=prod)', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ publishedVersionId: null }));
 
-    await expect(
-      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
-    ).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_NOT_PUBLISHED' } });
+    await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_NOT_PUBLISHED' } });
 
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
@@ -248,9 +248,7 @@ describe('RunsEnqueueService', () => {
   it('throws 409 FLOW_HAS_NO_DRAFT when no draftVersionId (mode=test)', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ draftVersionId: null }));
 
-    await expect(
-      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI, mode: 'test' }),
-    ).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_HAS_NO_DRAFT' } });
+    await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI, mode: 'test' })).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_HAS_NO_DRAFT' } });
 
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
@@ -303,25 +301,19 @@ describe('RunsEnqueueService', () => {
 
   it('throws NotFoundException when the org does not exist', async () => {
     orgReadRepo.findOne.mockResolvedValueOnce(null);
-    await expect(
-      service.enqueue({ organizationId: 'org-x', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
-    ).rejects.toThrow(/Organization/);
+    await expect(service.enqueue({ organizationId: 'org-x', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(/Organization/);
   });
 
   it('throws NotFoundException when the flow does not exist', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(null);
-    await expect(
-      service.enqueue({ organizationId: 'org-1', flowId: 'flow-x', triggeredBy: RunTriggerENUM.API }),
-    ).rejects.toThrow(/Flow/);
+    await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-x', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(/Flow/);
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
 
   it('rejects enqueue with 409 FLOW_DISABLED when flow.isActive is false', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ isActive: false }));
 
-    await expect(
-      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
-    ).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_DISABLED' } });
+    await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_DISABLED' } });
 
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
@@ -348,9 +340,7 @@ describe('RunsEnqueueService', () => {
       const graphData = makeGraphWithVertex('vertex-A');
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
 
-      await expect(
-        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-NOPE' }),
-      ).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-NOPE' })).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
 
       expect(runsRepo.save).not.toHaveBeenCalled();
     });
@@ -359,17 +349,13 @@ describe('RunsEnqueueService', () => {
       const graphData = makeGraphWithTriggerVertex('trigger-A');
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
 
-      await expect(
-        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'trigger-A' }),
-      ).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'trigger-A' })).rejects.toMatchObject({ response: { code: 'INVALID_PARTIAL_TARGET' } });
     });
 
     it('throws Conflict when flow is disabled', async () => {
       flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ isActive: false }));
 
-      await expect(
-        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' }),
-      ).rejects.toMatchObject({ response: { code: 'FLOW_DISABLED' } });
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' })).rejects.toMatchObject({ response: { code: 'FLOW_DISABLED' } });
     });
   });
 
@@ -454,7 +440,7 @@ describe('RunsEnqueueService', () => {
         organizationId: 'org-1',
         flowId: 'flow-1',
         triggeredBy: RunTriggerENUM.API,
-        flowSnapshot: SAMPLE_FLOW_DATA as any,
+        flowSnapshot: SAMPLE_FLOW_DATA,
         priorityTier: RunPriorityTierENUM.DEFAULT,
         maxRetries: 3,
       });
@@ -485,11 +471,7 @@ describe('RunsEnqueueService', () => {
         tier: RunPriorityTierENUM.DEFAULT,
       });
 
-      expect(queues['runs-default'].add).toHaveBeenCalledWith(
-        'run',
-        { flowRunId: 'fr-enqueue-1' },
-        expect.objectContaining({ jobId: 'fr-enqueue-1' }),
-      );
+      expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: 'fr-enqueue-1' }, expect.objectContaining({ jobId: 'fr-enqueue-1' }));
     });
 
     it('enqueueRun routes HIGH tier to runs-high queue', async () => {

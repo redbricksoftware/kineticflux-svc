@@ -1,14 +1,5 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Connector } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { ConnectorCatalogService } from '../services/connectorCatalog.service';
@@ -32,8 +23,7 @@ export class ConnectorCatalogController {
   @Get()
   @ApiOperation({
     summary: 'List catalog connectors',
-    description:
-      'Returns all connectors in the global catalog. By default, DEPRECATED entries are filtered out; pass includeDeprecated=true to include them. Auth required but no per-org permission — any authenticated user may browse the catalog.',
+    description: 'Returns all connectors in the global catalog. By default, DEPRECATED entries are filtered out; pass includeDeprecated=true to include them. Auth required but no per-org permission — any authenticated user may browse the catalog.',
   })
   @ApiQuery({
     name: 'includeDeprecated',
@@ -51,8 +41,7 @@ export class ConnectorCatalogController {
   @Get(':connectorId')
   @ApiOperation({
     summary: 'Fetch a single catalog connector',
-    description:
-      'Returns one catalog Connector by id. 404 when no row matches. Auth required but no per-org permission.',
+    description: 'Returns one catalog Connector by id. 404 when no row matches. Auth required but no per-org permission.',
   })
   @ApiParam({ name: 'connectorId', type: String, format: 'uuid', description: 'Catalog connector id.' })
   @ApiOkResponse({ type: Connector, description: 'The requested catalog connector.' })

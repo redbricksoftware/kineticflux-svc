@@ -138,9 +138,7 @@ describe('RateLimits (e2e)', () => {
 
   describe('GET /organizations/:orgId/rate-limits', () => {
     it('returns 200 with CurrentRateLimitDTO[] for an admin user', async () => {
-      const { body, status } = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/rate-limits`)
-        .set('Cookie', `access_token=${adminA.accessToken}`);
+      const { body, status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Cookie', `access_token=${adminA.accessToken}`);
 
       expect(status).toBe(200);
       expect(Array.isArray(body)).toBe(true);
@@ -157,17 +155,13 @@ describe('RateLimits (e2e)', () => {
     });
 
     it('returns 200 with CurrentRateLimitDTO[] for a VIEWER user (FLOW_READ)', async () => {
-      const { status } = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/rate-limits`)
-        .set('Cookie', `access_token=${viewerA.accessToken}`);
+      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Cookie', `access_token=${viewerA.accessToken}`);
 
       expect(status).toBe(200);
     });
 
     it('returns results sorted by utilizationPct DESC NULLS LAST', async () => {
-      const { body, status } = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/rate-limits`)
-        .set('Cookie', `access_token=${adminA.accessToken}`);
+      const { body, status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Cookie', `access_token=${adminA.accessToken}`);
 
       expect(status).toBe(200);
       const rows = body as Array<{ utilizationPct: number | null }>;
@@ -197,17 +191,13 @@ describe('RateLimits (e2e)', () => {
     });
 
     it('returns 403 for a user without any permissions', async () => {
-      const { status } = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/rate-limits`)
-        .set('Cookie', `access_token=${noPermA.accessToken}`);
+      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Cookie', `access_token=${noPermA.accessToken}`);
 
       expect(status).toBe(403);
     });
 
     it('returns 403 when org B user tries to read org A rate limits', async () => {
-      const { status } = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/rate-limits`)
-        .set('Cookie', `access_token=${adminB.accessToken}`);
+      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Cookie', `access_token=${adminB.accessToken}`);
 
       expect(status).toBe(403);
     });

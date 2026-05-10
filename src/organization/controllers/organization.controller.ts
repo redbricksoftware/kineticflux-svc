@@ -1,18 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiConflictResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
@@ -40,8 +27,7 @@ export class OrganizationController {
   @Get()
   @ApiOperation({
     summary: 'List organizations the user can see',
-    description:
-      'Returns a paged list of organizations. Platform admins see all orgs; regular users see only the orgs they belong to. Supports search, isActive, and paging.',
+    description: 'Returns a paged list of organizations. Platform admins see all orgs; regular users see only the orgs they belong to. Supports search, isActive, and paging.',
   })
   @ApiOkResponse({ type: ListOrgsResponseDTO, description: 'Page of organizations matching the filters.' })
   @ApiBadRequestResponse({ description: 'Validation failure on a query parameter.' })

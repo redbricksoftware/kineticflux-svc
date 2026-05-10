@@ -85,10 +85,7 @@ export class SvcRedisRateLimiter implements RateLimiter {
 
       return this.buildReading(count, catalogRow, nowMs);
     } catch (err) {
-      this.logger.warn(
-        { err, vendor: args.vendor, limitName: args.limitName, orgId: args.organizationId },
-        'SvcRedisRateLimiter.consume failed — returning unknown reading',
-      );
+      this.logger.warn({ err, vendor: args.vendor, limitName: args.limitName, orgId: args.organizationId }, 'SvcRedisRateLimiter.consume failed — returning unknown reading');
       return { ...UNKNOWN_READING, observedAt: Date.now() };
     }
   }
@@ -109,10 +106,7 @@ export class SvcRedisRateLimiter implements RateLimiter {
 
       return this.buildReading(count, catalogRow, nowMs);
     } catch (err) {
-      this.logger.warn(
-        { err, vendor: args.vendor, limitName: args.limitName, orgId: args.organizationId },
-        'SvcRedisRateLimiter.read failed — returning unknown reading',
-      );
+      this.logger.warn({ err, vendor: args.vendor, limitName: args.limitName, orgId: args.organizationId }, 'SvcRedisRateLimiter.read failed — returning unknown reading');
       return { ...UNKNOWN_READING, observedAt: Date.now() };
     }
   }
@@ -173,6 +167,8 @@ export class SvcRedisRateLimiter implements RateLimiter {
   }
 
   private randomSuffix(): string {
-    return Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
+    return Math.floor(Math.random() * 0xffffffff)
+      .toString(16)
+      .padStart(8, '0');
   }
 }

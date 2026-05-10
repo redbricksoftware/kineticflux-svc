@@ -165,7 +165,19 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // model that opens template authorship to org users. See §7 of the template spec.
   [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW],
-  [RoleENUM.ADMIN]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH, PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.SECRET_MANAGE, PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.DASHBOARD_VIEW],
+  [RoleENUM.ADMIN]: [
+    PermissionENUM.ORGANIZATION_READ,
+    PermissionENUM.ORGANIZATION_UPDATE,
+    PermissionENUM.FLOW_READ,
+    PermissionENUM.FLOW_EDIT,
+    PermissionENUM.FLOW_EXECUTE,
+    PermissionENUM.FLOW_PUBLISH,
+    PermissionENUM.MEMBERSHIP_MANAGE,
+    PermissionENUM.SECRET_MANAGE,
+    PermissionENUM.CONNECTOR_MANAGE,
+    PermissionENUM.ASSIST_ORG_CONFIGURE,
+    PermissionENUM.DASHBOARD_VIEW,
+  ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,

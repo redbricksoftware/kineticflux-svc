@@ -1,18 +1,5 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiConflictResponse,
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateSecretRefDTO, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -33,8 +20,7 @@ export class SecretRefController {
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
     summary: 'List secret refs for an organization',
-    description:
-      'Returns active SecretRefs scoped to :orgId, optionally filtered by kind. The plaintext value is never returned — only the metadata (id, name, kind, vault path, isActive). Requires FLOW_EDIT.',
+    description: 'Returns active SecretRefs scoped to :orgId, optionally filtered by kind. The plaintext value is never returned — only the metadata (id, name, kind, vault path, isActive). Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiQuery({
@@ -112,8 +98,7 @@ export class SecretRefController {
   @RequirePermissions(PermissionENUM.SECRET_MANAGE)
   @ApiOperation({
     summary: 'Soft-delete a secret ref',
-    description:
-      'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. Audit-logged via SecretAccessLog. Requires SECRET_MANAGE.',
+    description: 'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. Audit-logged via SecretAccessLog. Requires SECRET_MANAGE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id to delete.' })

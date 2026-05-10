@@ -112,7 +112,7 @@ describe('RunArtifactService', () => {
       const saved = [makeArtifact()];
       (writeRepo.save as jest.Mock).mockResolvedValue(saved);
 
-      const result = await service.createBatch(ORG_A, RUN_ID, [dto as never]);
+      const result = await service.createBatch(ORG_A, RUN_ID, [dto]);
 
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
       const savedRow = (writeRepo.save as jest.Mock).mock.calls[0][0][0] as Partial<RunArtifact>;
@@ -120,10 +120,13 @@ describe('RunArtifactService', () => {
       expect(savedRow.flowRunId).toBe(RUN_ID);
 
       expect(events.emit).toHaveBeenCalledTimes(1);
-      expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({
-        runArtifactId: ARTIFACT_ID,
-        organizationId: ORG_A,
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'artifact.created',
+        expect.objectContaining({
+          runArtifactId: ARTIFACT_ID,
+          organizationId: ORG_A,
+        }),
+      );
 
       expect(result).toBe(saved);
     });
@@ -235,36 +238,29 @@ describe('RunArtifactService', () => {
 
       expect(signedUrlService.deleteObject).toHaveBeenCalledWith(ORG_A, artifact);
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
-      expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.objectContaining({
-        runArtifactId: ARTIFACT_ID,
-        actorUserId: 'user-1',
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'artifact.deleted',
+        expect.objectContaining({
+          runArtifactId: ARTIFACT_ID,
+          actorUserId: 'user-1',
+        }),
+      );
     });
 
     it('SFTP path: throws 405 MethodNotAllowedException', async () => {
-      (readRepo.findOne as jest.Mock).mockResolvedValue(
-        makeArtifact({ destinationKind: DestinationKindENUM.SFTP }),
-      );
-      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(
-        MethodNotAllowedException,
-      );
+      (readRepo.findOne as jest.Mock).mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.SFTP }));
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(MethodNotAllowedException);
       expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
     });
 
     it('LOCAL_FS path: throws 405 MethodNotAllowedException', async () => {
-      (readRepo.findOne as jest.Mock).mockResolvedValue(
-        makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS }),
-      );
-      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(
-        MethodNotAllowedException,
-      );
+      (readRepo.findOne as jest.Mock).mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS }));
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(MethodNotAllowedException);
     });
 
     it('throws 404 when artifact not found', async () => {
       (readRepo.findOne as jest.Mock).mockResolvedValue(null);
-      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(NotFoundException);
     });
   });
 
@@ -276,8 +272,8 @@ describe('RunArtifactService', () => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
       (readRepo.find as jest.Mock)
         .mockResolvedValueOnce([s3Artifact]) // S3 sweep
-        .mockResolvedValueOnce([])           // SFTP sweep
-        .mockResolvedValueOnce([]);          // LOCAL_FS sweep
+        .mockResolvedValueOnce([]) // SFTP sweep
+        .mockResolvedValueOnce([]); // LOCAL_FS sweep
 
       (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('deleted');
       (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
@@ -292,20 +288,20 @@ describe('RunArtifactService', () => {
 
     it('leaves S3 row in place when creds fail, emits sweep_failed', async () => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
-      (readRepo.find as jest.Mock)
-        .mockResolvedValueOnce([s3Artifact])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([]);
+      (readRepo.find as jest.Mock).mockResolvedValueOnce([s3Artifact]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
 
       (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('creds_failed');
 
       const result = await service.sweepExpired();
 
       expect(writeRepo.delete).not.toHaveBeenCalled();
-      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_failed', expect.objectContaining({
-        runArtifactId: ARTIFACT_ID,
-        reason: 'creds_failed',
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'artifact.sweep_failed',
+        expect.objectContaining({
+          runArtifactId: ARTIFACT_ID,
+          reason: 'creds_failed',
+        }),
+      );
       expect(result.deletedCount).toBe(0);
     });
 

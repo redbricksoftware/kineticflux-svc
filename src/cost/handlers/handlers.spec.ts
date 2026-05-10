@@ -14,7 +14,9 @@ describe('zero-cost handlers', () => {
 describe('estimateApiCallCost', () => {
   it('returns pricePerCallUsd in all three positions', () => {
     expect(estimateApiCallCost({ pricePerCallUsd: 0.01 })).toEqual({
-      lowUsd: '0.010000', expectedUsd: '0.010000', highUsd: '0.010000',
+      lowUsd: '0.010000',
+      expectedUsd: '0.010000',
+      highUsd: '0.010000',
     });
   });
 

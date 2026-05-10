@@ -17,11 +17,7 @@ export class ConnectorCatalogService {
     const where: FindOptionsWhere<Connector> = {};
     // When not including deprecated, filter them out via a query
     if (!includeDeprecated) {
-      return this.connectorRead
-        .createQueryBuilder('c')
-        .where('c.status != :status', { status: ConnectorStatusENUM.DEPRECATED })
-        .orderBy('c.displayName', 'ASC')
-        .getMany();
+      return this.connectorRead.createQueryBuilder('c').where('c.status != :status', { status: ConnectorStatusENUM.DEPRECATED }).orderBy('c.displayName', 'ASC').getMany();
     }
     return this.connectorRead.find({ order: { displayName: 'ASC' } });
   }

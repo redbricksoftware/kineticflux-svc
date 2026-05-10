@@ -59,12 +59,7 @@ export class FlowLockService {
     });
   }
 
-  async unlock(
-    organizationId: string,
-    flowId: string,
-    actorUserId: string,
-    force: boolean,
-  ): Promise<LockResult> {
+  async unlock(organizationId: string, flowId: string, actorUserId: string, force: boolean): Promise<LockResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -87,11 +82,7 @@ export class FlowLockService {
         }
 
         // Force-unlock requires MEMBERSHIP_MANAGE (proxy for org admin).
-        const hasMembershipManage = await this.actorHasPermission(
-          organizationId,
-          actorUserId,
-          PermissionENUM.MEMBERSHIP_MANAGE,
-        );
+        const hasMembershipManage = await this.actorHasPermission(organizationId, actorUserId, PermissionENUM.MEMBERSHIP_MANAGE);
         if (!hasMembershipManage) {
           throw new ForbiddenException({
             code: 'FORCE_UNLOCK_REQUIRES_ADMIN',
@@ -123,12 +114,9 @@ export class FlowLockService {
    * RoleMembership rows and the permissions granted to those roles.
    * Uses a direct DB join rather than importing auth infrastructure.
    */
-  private async actorHasPermission(
-    organizationId: string,
-    userId: string,
-    permission: PermissionENUM,
-  ): Promise<boolean> {
-    const rows = await this.membershipRead.createQueryBuilder('rm')
+  private async actorHasPermission(organizationId: string, userId: string, permission: PermissionENUM): Promise<boolean> {
+    const rows = await this.membershipRead
+      .createQueryBuilder('rm')
       .innerJoin('rm.role', 'r')
       .innerJoin('r.rolePermissions', 'rp')
       .innerJoin('rp.permission', 'p')

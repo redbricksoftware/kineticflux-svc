@@ -85,10 +85,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(202);
+      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
 
       expect(res.body).toEqual({ flowRunId: run.flowRunId, status: RunStatusENUM.CANCELLED });
 
@@ -107,10 +104,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(202);
+      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
 
       expect(res.body).toEqual({ flowRunId: run.flowRunId, status: RunStatusENUM.RUNNING });
 
@@ -128,10 +122,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .expect(409);
+      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(409);
 
       expect(res.body.code).toBe('RUN_NOT_CANCELLABLE');
     } finally {

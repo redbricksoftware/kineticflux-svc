@@ -13,7 +13,7 @@ describe('OrgKeyResolverService', () => {
 
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date('2026-05-09T00:00:00Z') });
-    client = { adminGet: jest.fn() } as unknown as jest.Mocked<TokenSvcClientService>;
+    client = { adminGet: jest.fn() };
     resolver = new OrgKeyResolverService(config, client);
   });
   afterEach(() => jest.useRealTimers());

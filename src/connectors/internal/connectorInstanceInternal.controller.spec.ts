@@ -63,9 +63,7 @@ describe('ConnectorInstanceInternalController', () => {
         {
           provide: ConnectorInstanceInternalService,
           useValue: {
-            resolveS3Credentials: jest.fn().mockRejectedValue(
-              new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`),
-            ),
+            resolveS3Credentials: jest.fn().mockRejectedValue(new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`)),
           },
         },
       ],
@@ -82,9 +80,7 @@ describe('ConnectorInstanceInternalController', () => {
         {
           provide: ConnectorInstanceInternalService,
           useValue: {
-            resolveS3Credentials: jest.fn().mockRejectedValue(
-              new BadRequestException(`Credential resolution is only supported for S3 connector instances`),
-            ),
+            resolveS3Credentials: jest.fn().mockRejectedValue(new BadRequestException(`Credential resolution is only supported for S3 connector instances`)),
           },
         },
       ],

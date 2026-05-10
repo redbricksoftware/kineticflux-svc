@@ -39,8 +39,8 @@ describe('RunsCancelService', () => {
   const redisClient = { publish: jest.fn() };
   const queues = {
     'runs-default': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-default' },
-    'runs-high':    { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-high' },
-    'runs-low':     { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-low' },
+    'runs-high': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-high' },
+    'runs-low': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-low' },
   };
   const events = { sendMessage: jest.fn() };
 
@@ -51,7 +51,7 @@ describe('RunsCancelService', () => {
     queues['runs-low'].remove.mockReset();
     events.sendMessage.mockReset();
 
-    runsRepo = { update: jest.fn(async () => ({ affected: 1 } as never)) };
+    runsRepo = { update: jest.fn(async () => ({ affected: 1 }) as never) };
     runsReadRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -60,8 +60,8 @@ describe('RunsCancelService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
         { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
-        { provide: getQueueToken('runs-high'),    useValue: queues['runs-high'] },
-        { provide: getQueueToken('runs-low'),     useValue: queues['runs-low'] },
+        { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
+        { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
@@ -79,18 +79,15 @@ describe('RunsCancelService', () => {
     expect(events.sendMessage).not.toHaveBeenCalled();
   });
 
-  it.each([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED])(
-    'throws ConflictException when run is in terminal status %s',
-    async (status) => {
-      runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status }));
+  it.each([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED])('throws ConflictException when run is in terminal status %s', async (status) => {
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status }));
 
-      await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ConflictException);
+    await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ConflictException);
 
-      expect(redisClient.publish).not.toHaveBeenCalled();
-      expect(runsRepo.update).not.toHaveBeenCalled();
-      expect(events.sendMessage).not.toHaveBeenCalled();
-    },
-  );
+    expect(redisClient.publish).not.toHaveBeenCalled();
+    expect(runsRepo.update).not.toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalled();
+  });
 
   it('cancels a QUEUED run: writes CANCELLED + finishedAt, removes job, publishes, emits event', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));

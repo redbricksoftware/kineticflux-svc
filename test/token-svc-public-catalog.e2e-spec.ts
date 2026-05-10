@@ -47,27 +47,16 @@ describe('Token-svc proxy — public catalog (e2e)', () => {
     tokenSvcAdminNock()
       .get('/v1/catalog/llms')
       .reply(200, [{ slug: 'anthropic', displayName: 'Anthropic' }]);
-    const res = await request(app.getHttpServer())
-      .get('/token-svc/catalog/llms')
-      .set('Authorization', `Bearer ${memberA.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get('/token-svc/catalog/llms').set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
     expect(res.body[0].slug).toBe('anthropic');
   });
 
   it('GET /token-svc/catalog/models forwards llm filter', async () => {
-    tokenSvcAdminNock()
-      .get('/v1/catalog/models')
-      .query({ llm: 'anthropic' })
-      .reply(200, []);
-    await request(app.getHttpServer())
-      .get('/token-svc/catalog/models?llm=anthropic')
-      .set('Authorization', `Bearer ${memberA.accessToken}`)
-      .expect(200);
+    tokenSvcAdminNock().get('/v1/catalog/models').query({ llm: 'anthropic' }).reply(200, []);
+    await request(app.getHttpServer()).get('/token-svc/catalog/models?llm=anthropic').set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
   });
 
   it('GET /token-svc/catalog/llms returns 401 when no JWT', async () => {
-    await request(app.getHttpServer())
-      .get('/token-svc/catalog/llms')
-      .expect(401);
+    await request(app.getHttpServer()).get('/token-svc/catalog/llms').expect(401);
   });
 });

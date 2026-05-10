@@ -18,24 +18,9 @@ import { NoneStrategy } from './strategies/none.strategy';
 const ENTITIES = [Trigger, WebhookDelivery, Flow, SecretRef];
 
 @Module({
-  imports: [
-    AuthModule,
-    RunsModule,
-    SecretRefsModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [TriggersAdminController, WebhooksController],
-  providers: [
-    HmacSha256Strategy,
-    AdpSharedSecretStrategy,
-    NoneStrategy,
-    TriggerSignatureService,
-    WebhookDeliveryService,
-    WebhookIngressService,
-    TriggerCrudService,
-    KFEventEmitterV2,
-  ],
+  providers: [HmacSha256Strategy, AdpSharedSecretStrategy, NoneStrategy, TriggerSignatureService, WebhookDeliveryService, WebhookIngressService, TriggerCrudService, KFEventEmitterV2],
   exports: [TriggerCrudService, WebhookIngressService],
 })
 export class TriggersModule {}

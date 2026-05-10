@@ -3,14 +3,10 @@ import { ssrfFetch, AllowedHostsViolationError, BlockedIpError } from './ssrfGua
 describe('ssrfGuard', () => {
   describe('scheme validation', () => {
     it('rejects file:// urls', async () => {
-      await expect(
-        ssrfFetch('file:///etc/passwd', { allowedHosts: ['localhost'] }),
-      ).rejects.toThrow(/scheme/i);
+      await expect(ssrfFetch('file:///etc/passwd', { allowedHosts: ['localhost'] })).rejects.toThrow(/scheme/i);
     });
     it('rejects gopher:// urls', async () => {
-      await expect(
-        ssrfFetch('gopher://x', { allowedHosts: ['localhost'] }),
-      ).rejects.toThrow(/scheme/i);
+      await expect(ssrfFetch('gopher://x', { allowedHosts: ['localhost'] })).rejects.toThrow(/scheme/i);
     });
     it('accepts http and https', async () => {
       const fakeFetch = jest.fn().mockResolvedValue(new Response('ok'));
@@ -25,9 +21,7 @@ describe('ssrfGuard', () => {
 
   describe('hostname allowlist', () => {
     it('rejects hosts not in the allowlist', async () => {
-      await expect(
-        ssrfFetch('https://evil.com/', { allowedHosts: ['api.example.com'] }),
-      ).rejects.toThrow(AllowedHostsViolationError);
+      await expect(ssrfFetch('https://evil.com/', { allowedHosts: ['api.example.com'] })).rejects.toThrow(AllowedHostsViolationError);
     });
     it('matches subdomain wildcards', async () => {
       const fakeFetch = jest.fn().mockResolvedValue(new Response('ok'));
@@ -39,27 +33,19 @@ describe('ssrfGuard', () => {
       expect(fakeFetch).toHaveBeenCalled();
     });
     it('does not match wildcard against the bare apex', async () => {
-      await expect(
-        ssrfFetch('https://example.com/', { allowedHosts: ['*.example.com'] }),
-      ).rejects.toThrow(AllowedHostsViolationError);
+      await expect(ssrfFetch('https://example.com/', { allowedHosts: ['*.example.com'] })).rejects.toThrow(AllowedHostsViolationError);
     });
   });
 
   describe('private-IP denylist (rule 5 — supersedes allowlist)', () => {
     it('rejects 10.0.0.1 even when "10.0.0.1" is in the allowlist', async () => {
-      await expect(
-        ssrfFetch('https://10.0.0.1/', { allowedHosts: ['10.0.0.1'] }),
-      ).rejects.toThrow(BlockedIpError);
+      await expect(ssrfFetch('https://10.0.0.1/', { allowedHosts: ['10.0.0.1'] })).rejects.toThrow(BlockedIpError);
     });
     it('rejects 169.254.169.254 (cloud metadata) regardless of allowlist', async () => {
-      await expect(
-        ssrfFetch('https://169.254.169.254/latest/', { allowedHosts: ['169.254.169.254'] }),
-      ).rejects.toThrow(BlockedIpError);
+      await expect(ssrfFetch('https://169.254.169.254/latest/', { allowedHosts: ['169.254.169.254'] })).rejects.toThrow(BlockedIpError);
     });
     it('rejects 192.168.1.1 even when allowlist contains it', async () => {
-      await expect(
-        ssrfFetch('https://192.168.1.1/', { allowedHosts: ['192.168.1.1'] }),
-      ).rejects.toThrow(BlockedIpError);
+      await expect(ssrfFetch('https://192.168.1.1/', { allowedHosts: ['192.168.1.1'] })).rejects.toThrow(BlockedIpError);
     });
     it('allows 127.0.0.1 when allowlist explicitly contains "127.0.0.1"', async () => {
       const fakeFetch = jest.fn().mockResolvedValue(new Response('ok'));
@@ -125,37 +111,27 @@ describe('ssrfGuard', () => {
 
   describe('IPv6 loopback denylist', () => {
     it('rejects [::1] (IPv6 loopback) even when allowlist contains "::1"', async () => {
-      await expect(
-        ssrfFetch('http://[::1]:11434/', { allowedHosts: ['::1'] }),
-      ).rejects.toThrow(BlockedIpError);
+      await expect(ssrfFetch('http://[::1]:11434/', { allowedHosts: ['::1'] })).rejects.toThrow(BlockedIpError);
     });
   });
 
   describe('RFC 6598 / shared address space denylist (100.64.0.0/10)', () => {
     it('rejects 100.64.0.1 (AWS NAT hairpin range) even when allowlisted', async () => {
-      await expect(
-        ssrfFetch('https://100.64.0.1/', { allowedHosts: ['100.64.0.1'] }),
-      ).rejects.toThrow(BlockedIpError);
+      await expect(ssrfFetch('https://100.64.0.1/', { allowedHosts: ['100.64.0.1'] })).rejects.toThrow(BlockedIpError);
     });
     it('rejects 100.127.255.255 (top of shared range) even when allowlisted', async () => {
-      await expect(
-        ssrfFetch('https://100.127.255.255/', { allowedHosts: ['100.127.255.255'] }),
-      ).rejects.toThrow(BlockedIpError);
+      await expect(ssrfFetch('https://100.127.255.255/', { allowedHosts: ['100.127.255.255'] })).rejects.toThrow(BlockedIpError);
     });
     it('does NOT block 100.128.0.1 (just outside shared range)', async () => {
       // This IP is a public unicast address; the test should fail at the allowlist
       // stage (not in the IP denylist), so the error type is AllowedHostsViolationError.
-      await expect(
-        ssrfFetch('https://100.128.0.1/', { allowedHosts: [] }),
-      ).rejects.toThrow(AllowedHostsViolationError);
+      await expect(ssrfFetch('https://100.128.0.1/', { allowedHosts: [] })).rejects.toThrow(AllowedHostsViolationError);
     });
   });
 
   describe('redirect-following is disabled', () => {
     it('does not follow HTTP redirects (redirect: manual)', async () => {
-      const redirectFetch = jest.fn().mockResolvedValue(
-        new Response(null, { status: 302, headers: { Location: 'http://evil.internal/' } }),
-      );
+      const redirectFetch = jest.fn().mockResolvedValue(new Response(null, { status: 302, headers: { Location: 'http://evil.internal/' } }));
       // The response is returned as-is; it is NOT followed. The caller receives the 302.
       const res = await ssrfFetch('https://api.example.com/', {
         allowedHosts: ['api.example.com'],

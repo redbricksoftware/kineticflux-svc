@@ -14,7 +14,9 @@ function makeClient(snapshot: Record<string, { inputPerMtok: number; outputPerMt
 }
 
 describe('PricingCacheService', () => {
-  beforeAll(() => { Logger.overrideLogger([]); });
+  beforeAll(() => {
+    Logger.overrideLogger([]);
+  });
 
   it('on boot, populates from token-svc and serves lookups against the live snapshot', async () => {
     const client = makeClient({
@@ -44,7 +46,7 @@ describe('PricingCacheService', () => {
 
   it('refreshes on the configured TTL interval', async () => {
     jest.useFakeTimers();
-    let payload: Record<string, { inputPerMtok: number; outputPerMtok: number }> = { 'm1': { inputPerMtok: 1, outputPerMtok: 1 } };
+    let payload: Record<string, { inputPerMtok: number; outputPerMtok: number }> = { m1: { inputPerMtok: 1, outputPerMtok: 1 } };
     const client = {
       isConfigured: () => true,
       fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: payload })),
@@ -54,7 +56,7 @@ describe('PricingCacheService', () => {
     await cache.onModuleInit();
     expect(cache.lookup('m1')).toEqual({ inputPerMtok: 1, outputPerMtok: 1 });
 
-    payload = { 'm1': { inputPerMtok: 2, outputPerMtok: 2 } };
+    payload = { m1: { inputPerMtok: 2, outputPerMtok: 2 } };
 
     await jest.advanceTimersByTimeAsync(1000);
     expect(cache.lookup('m1')).toEqual({ inputPerMtok: 2, outputPerMtok: 2 });
@@ -73,7 +75,7 @@ describe('PricingCacheService', () => {
       isConfigured: () => true,
       fetchCatalogSnapshot: jest.fn(async () => {
         if (mode === 'fail') throw new Error('network down');
-        return { modelsBySlug: { 'm1': { inputPerMtok: 7, outputPerMtok: 7 } } };
+        return { modelsBySlug: { m1: { inputPerMtok: 7, outputPerMtok: 7 } } };
       }),
     } as unknown as TokenSvcClient;
 

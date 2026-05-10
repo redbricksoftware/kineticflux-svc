@@ -1,33 +1,5 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  Put,
-  Query,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
@@ -94,10 +66,7 @@ export class AdminTokenSvcController {
   @ApiQuery({ name: 'cursor', required: false, type: String })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiOkResponse({ description: 'Paginated list (passthrough envelope from token-svc).' })
-  async listOrgs(
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string,
-  ): Promise<unknown> {
+  async listOrgs(@Query('cursor') cursor?: string, @Query('limit') limit?: string): Promise<unknown> {
     return this.client.adminGet('/v1/admin/organizations', { cursor, limit });
   }
 
@@ -116,10 +85,7 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Update a token-svc org' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgRowDTO })
-  async updateOrg(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: UpdateOrgDTO,
-  ): Promise<OrgRowDTO> {
+  async updateOrg(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgDTO): Promise<OrgRowDTO> {
     const row = await this.client.adminPatch<OrgRowDTO>(`/v1/admin/organizations/${id}`, body);
     this.events.emit('token_svc.org.updated', { orgId: id });
     return row;
@@ -133,14 +99,8 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Issue an org API key (plaintext returned exactly once)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: OrgApiKeyIssuedDTO })
-  async issueOrgApiKey(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: CreateOrgApiKeyDTO,
-  ): Promise<OrgApiKeyIssuedDTO> {
-    const row = await this.client.adminPost<OrgApiKeyIssuedDTO>(
-      `/v1/admin/organizations/${id}/api-keys`,
-      body,
-    );
+  async issueOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Body() body: CreateOrgApiKeyDTO): Promise<OrgApiKeyIssuedDTO> {
+    const row = await this.client.adminPost<OrgApiKeyIssuedDTO>(`/v1/admin/organizations/${id}/api-keys`, body);
     // Plaintext is in the response — never log it. Emit only the metadata.
     this.events.emit('token_svc.api_key.issued', { orgId: id, keyId: row.id, keyPrefix: row.keyPrefix });
     return row;
@@ -153,10 +113,7 @@ export class AdminTokenSvcController {
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiParam({ name: 'keyId', type: String, format: 'uuid' })
   @ApiNoContentResponse({ description: 'Key revoked.' })
-  async revokeOrgApiKey(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('keyId', ParseUUIDPipe) keyId: string,
-  ): Promise<void> {
+  async revokeOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Param('keyId', ParseUUIDPipe) keyId: string): Promise<void> {
     await this.client.adminDelete(`/v1/admin/organizations/${id}/api-keys/${keyId}`);
     this.events.emit('token_svc.api_key.revoked', { orgId: id, keyId });
   }
@@ -168,14 +125,8 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Set the org budget configuration (yearly required, lower periods optional)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgBudgetConfigDTO })
-  async putBudgetConfig(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: UpdateOrgBudgetConfigDTO,
-  ): Promise<OrgBudgetConfigDTO> {
-    const row = await this.client.adminPut<OrgBudgetConfigDTO>(
-      `/v1/admin/organizations/${id}/budget-config`,
-      body,
-    );
+  async putBudgetConfig(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgBudgetConfigDTO): Promise<OrgBudgetConfigDTO> {
+    const row = await this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${id}/budget-config`, body);
     this.events.emit('token_svc.budget_config.updated', { orgId: id });
     return row;
   }
@@ -185,14 +136,8 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Set alert + billing webhook URLs/secrets and email recipients' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgWebhooksDTO })
-  async putWebhooks(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: UpdateOrgWebhooksDTO,
-  ): Promise<OrgWebhooksDTO> {
-    const row = await this.client.adminPut<OrgWebhooksDTO>(
-      `/v1/admin/organizations/${id}/webhooks`,
-      body,
-    );
+  async putWebhooks(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgWebhooksDTO): Promise<OrgWebhooksDTO> {
+    const row = await this.client.adminPut<OrgWebhooksDTO>(`/v1/admin/organizations/${id}/webhooks`, body);
     this.events.emit('token_svc.webhooks.updated', { orgId: id });
     return row;
   }
@@ -227,14 +172,8 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Insert a new effective-dated price (closes the prior price)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: ModelPriceRowDTO })
-  async setModelPrice(
-    @Param('id') id: string,
-    @Body() body: SetModelPriceDTO,
-  ): Promise<ModelPriceRowDTO> {
-    const row = await this.client.adminPost<ModelPriceRowDTO>(
-      `/v1/admin/catalog/models/${id}/prices`,
-      body,
-    );
+  async setModelPrice(@Param('id') id: string, @Body() body: SetModelPriceDTO): Promise<ModelPriceRowDTO> {
+    const row = await this.client.adminPost<ModelPriceRowDTO>(`/v1/admin/catalog/models/${id}/prices`, body);
     this.events.emit('token_svc.model_price.set', { modelId: id, priceId: row.id });
     return row;
   }
@@ -248,16 +187,11 @@ export class AdminTokenSvcController {
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiQuery({ name: 'period', required: true, type: String, example: '2026-04' })
   @ApiCreatedResponse({ type: BillingExportRunRowDTO })
-  async triggerBillingExport(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Query('period') period: string,
-  ): Promise<BillingExportRunRowDTO> {
+  async triggerBillingExport(@Param('id', ParseUUIDPipe) id: string, @Query('period') period: string): Promise<BillingExportRunRowDTO> {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) {
       throw new BadRequestException('period must be YYYY-MM');
     }
-    const row = await this.client.adminPost<BillingExportRunRowDTO>(
-      `/v1/admin/organizations/${id}/billing-export/run?period=${period}`,
-    );
+    const row = await this.client.adminPost<BillingExportRunRowDTO>(`/v1/admin/organizations/${id}/billing-export/run?period=${period}`);
     this.events.emit('token_svc.billing_export.triggered', { orgId: id, period, runId: row.id });
     return row;
   }
@@ -271,12 +205,7 @@ export class AdminTokenSvcController {
   @ApiQuery({ name: 'from', required: false, type: String })
   @ApiQuery({ name: 'to', required: false, type: String })
   @ApiQuery({ name: 'cursor', required: false, type: String })
-  async adminListUsage(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Query('from') from?: string,
-    @Query('to') to?: string,
-    @Query('cursor') cursor?: string,
-  ): Promise<unknown> {
+  async adminListUsage(@Param('id', ParseUUIDPipe) id: string, @Query('from') from?: string, @Query('to') to?: string, @Query('cursor') cursor?: string): Promise<unknown> {
     return this.client.adminGet(`/v1/admin/organizations/${id}/usage`, { from, to, cursor });
   }
 
@@ -311,10 +240,7 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'List billing-export runs across all orgs' })
   @ApiQuery({ name: 'cursor', required: false, type: String })
   @ApiQuery({ name: 'status', required: false, type: String })
-  async listBillingExports(
-    @Query('cursor') cursor?: string,
-    @Query('status') status?: string,
-  ): Promise<unknown> {
+  async listBillingExports(@Query('cursor') cursor?: string, @Query('status') status?: string): Promise<unknown> {
     return this.client.adminGet('/v1/admin/billing-exports', { cursor, status });
   }
 
@@ -325,9 +251,7 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Price history for a model (newest first)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: [ModelPriceRowDTO] })
-  async modelPriceHistory(
-    @Param('id', ParseUUIDPipe) id: string,
-  ): Promise<ModelPriceRowDTO[]> {
+  async modelPriceHistory(@Param('id', ParseUUIDPipe) id: string): Promise<ModelPriceRowDTO[]> {
     return this.client.adminGet<ModelPriceRowDTO[]>(`/v1/admin/catalog/models/${id}/prices`);
   }
 
@@ -338,17 +262,10 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Stream the line-item CSV for a billing-export run' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiParam({ name: 'exportId', type: String, format: 'uuid' })
-  async exportCsv(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('exportId', ParseUUIDPipe) exportId: string,
-    @Res() res: Response,
-  ): Promise<void> {
-    const upstream = await this.client.adminStream(
-      `/v1/admin/organizations/${id}/exports/${exportId}.csv`,
-    );
+  async exportCsv(@Param('id', ParseUUIDPipe) id: string, @Param('exportId', ParseUUIDPipe) exportId: string, @Res() res: Response): Promise<void> {
+    const upstream = await this.client.adminStream(`/v1/admin/organizations/${id}/exports/${exportId}.csv`);
     const contentType = (upstream.headers['content-type'] as string | undefined) ?? 'text/csv';
-    const disposition = (upstream.headers['content-disposition'] as string | undefined)
-      ?? `attachment; filename="${exportId}.csv"`;
+    const disposition = (upstream.headers['content-disposition'] as string | undefined) ?? `attachment; filename="${exportId}.csv"`;
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', disposition);
     // Node Readable (axios responseType: 'stream') → express response.

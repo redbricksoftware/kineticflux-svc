@@ -25,7 +25,7 @@ function buildCatalogRow(overrides: Partial<ConnectorRateLimit> = {}): Connector
     organizationId: null,
     standardFields: { updatedDate: new Date('2026-05-08'), createdDate: new Date('2026-05-08') } as any,
     ...overrides,
-  } as ConnectorRateLimit;
+  };
 }
 
 function buildReading(overrides: Partial<RateLimitReading> = {}): RateLimitReading {

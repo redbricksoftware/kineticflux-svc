@@ -15,17 +15,15 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
       lowUsd: '0.000000',
       expectedUsd: '0.000000',
       highUsd: '0.000000',
-      warning: input.modelId
-        ? `unknown model '${input.modelId}'; cost not estimated`
-        : 'no LlmComponent connected; cost not estimated',
+      warning: input.modelId ? `unknown model '${input.modelId}'; cost not estimated` : 'no LlmComponent connected; cost not estimated',
     };
   }
 
-  const safeBaseChars     = Number.isFinite(input.baseChars)     && input.baseChars     >= 0 ? input.baseChars     : 0;
-  const safeMaxOutTokens  = Number.isFinite(input.maxOutTokens)  && input.maxOutTokens  >= 0 ? input.maxOutTokens  : 0;
+  const safeBaseChars = Number.isFinite(input.baseChars) && input.baseChars >= 0 ? input.baseChars : 0;
+  const safeMaxOutTokens = Number.isFinite(input.maxOutTokens) && input.maxOutTokens >= 0 ? input.maxOutTokens : 0;
   const safeMaxIterations = Number.isFinite(input.maxIterations) && input.maxIterations >= 0 ? input.maxIterations : 0;
   const safeExpectedIters = Number.isFinite(input.contract.expectedIterations) && input.contract.expectedIterations >= 0 ? input.contract.expectedIterations : 0;
-  const safeGrowth        = Number.isFinite(input.contract.toolGrowthFactor) && input.contract.toolGrowthFactor >= 0 ? input.contract.toolGrowthFactor : 0;
+  const safeGrowth = Number.isFinite(input.contract.toolGrowthFactor) && input.contract.toolGrowthFactor >= 0 ? input.contract.toolGrowthFactor : 0;
 
   const baseTokens = safeBaseChars / 4;
   const maxOut = safeMaxOutTokens;

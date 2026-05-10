@@ -77,16 +77,12 @@ export class TokenSvcProvisioningService {
 
       if (!response.ok) {
         const body = await response.text().catch(() => '');
-        this.log.error(
-          `provisionOrg: token-svc PUT /webhooks returned ${response.status} for org=${orgId}: ${body}`,
-        );
+        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${response.status} for org=${orgId}: ${body}`);
       } else {
         this.log.log(`provisionOrg: registered webhooks with token-svc for org=${orgId}`);
       }
     } catch (err) {
-      this.log.error(
-        `provisionOrg: failed to provision token-svc for org=${orgId}: ${(err as Error).message}`,
-      );
+      this.log.error(`provisionOrg: failed to provision token-svc for org=${orgId}: ${(err as Error).message}`);
     }
   }
 }

@@ -36,14 +36,9 @@ interface ComponentManifestLike {
  * This lets the model trivially map natural-language references like
  * "resource id" → `resource_id` without having to parse JSON.
  */
-function renderSchemaForAI(
-  inputs: ComponentManifestLike['inputs'],
-  outputs: ComponentManifestLike['outputs'],
-): string {
+function renderSchemaForAI(inputs: ComponentManifestLike['inputs'], outputs: ComponentManifestLike['outputs']): string {
   const inputLines = inputs.map((i) => {
-    const optionsPart = Array.isArray((i as { options?: string[] }).options) && (i as { options?: string[] }).options!.length
-      ? ` [${(i as { options?: string[] }).options!.join(' | ')}]`
-      : '';
+    const optionsPart = Array.isArray((i as { options?: string[] }).options) && (i as { options?: string[] }).options!.length ? ` [${(i as { options?: string[] }).options!.join(' | ')}]` : '';
     const infoPart = i.info ? ` — ${i.info}` : '';
     const hintPart = i.aiHint ? ` (AI note: ${i.aiHint})` : '';
     const required = (i as { required?: boolean }).required ? ' *required*' : '';
@@ -155,8 +150,8 @@ export class ComponentAssistService {
     });
 
     // 7. Resolve org-level Assist config (DISABLED/NOT_CONFIGURED → throws
-     // before headers are flushed so the controller surfaces a proper HTTP
-     // status, matching the panel surface).
+    // before headers are flushed so the controller surfaces a proper HTTP
+    // status, matching the panel surface).
     const resolved = await this.resolveOrThrow(orgId);
     const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl);
     this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} prompt="${userPrompt.slice(0, 200)}"`);
@@ -251,7 +246,9 @@ export class ComponentAssistService {
           if (d.stop_reason) stopReason = d.stop_reason;
         }
       }
-      this.logger.debug(`turn complete stop_reason=${stopReason || '(none)'} text="${textForLog.slice(0, 200)}" toolUseId=${toolUseId || '(none)'} patch=${proposedPatch ? JSON.stringify(proposedPatch).slice(0, 300) : '(none)'} rationale="${proposedRationale.slice(0, 200)}"`);
+      this.logger.debug(
+        `turn complete stop_reason=${stopReason || '(none)'} text="${textForLog.slice(0, 200)}" toolUseId=${toolUseId || '(none)'} patch=${proposedPatch ? JSON.stringify(proposedPatch).slice(0, 300) : '(none)'} rationale="${proposedRationale.slice(0, 200)}"`,
+      );
 
       if (!proposedPatch) {
         lastError = 'No proposal returned. Call propose_config_update.';

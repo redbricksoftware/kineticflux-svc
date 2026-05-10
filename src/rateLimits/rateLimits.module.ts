@@ -26,11 +26,7 @@ import { SvcRedisRateLimiter, SVC_REDIS_CLIENT } from './services/svcRedisRateLi
  * Spec: meta/docs/superpowers/specs/2026-05-08-rate-limit-instrumentation-design.md §11
  */
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature([ConnectorRateLimit]),
-    TypeOrmModule.forFeature([ConnectorRateLimit], 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature([ConnectorRateLimit]), TypeOrmModule.forFeature([ConnectorRateLimit], 'read')],
   controllers: [RateLimitsController],
   providers: [
     RateLimitsService,

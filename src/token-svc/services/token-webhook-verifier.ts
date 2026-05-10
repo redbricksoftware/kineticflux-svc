@@ -15,11 +15,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * @param headerValue The full value of the X-Token-Signature header, e.g. "sha256=abc...".
  * @returns true if and only if the signature is valid.
  */
-export function verifyWebhookSignature(
-  secret: string,
-  rawBody: string,
-  headerValue: string,
-): boolean {
+export function verifyWebhookSignature(secret: string, rawBody: string, headerValue: string): boolean {
   if (!headerValue) return false;
   const expected = 'sha256=' + createHmac('sha256', secret).update(rawBody).digest('hex');
   const a = Buffer.from(expected);

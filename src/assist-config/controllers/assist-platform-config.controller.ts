@@ -1,16 +1,5 @@
 import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiProperty,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AssistPlatformConfigViewDTO, PermissionENUM, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -65,8 +54,7 @@ export class AssistPlatformConfigController {
 
   @ApiOperation({
     summary: 'Get the platform-level Assist configuration.',
-    description:
-      'Returns the redacted platform Assist config view (provider, modelId, hasApiKey flag, baseUrl, updatedAt). The API key itself is NEVER echoed. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
+    description: 'Returns the redacted platform Assist config view (provider, modelId, hasApiKey flag, baseUrl, updatedAt). The API key itself is NEVER echoed. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
   })
   @ApiOkResponse({ type: AssistPlatformConfigViewDTO, description: 'Redacted platform Assist config.' })
   @Get()
@@ -85,23 +73,17 @@ export class AssistPlatformConfigController {
   @ApiBadRequestResponse({ description: 'Validation failed (invalid provider, modelId too long, etc.).' })
   @Patch()
   @RequirePermissions(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)
-  async patch(
-    @CurrentUser() user: RequestUser,
-    @Body() body: UpdateAssistPlatformConfigDTO,
-  ): Promise<AssistPlatformConfigViewDTO> {
+  async patch(@CurrentUser() user: RequestUser, @Body() body: UpdateAssistPlatformConfigDTO): Promise<AssistPlatformConfigViewDTO> {
     // Flatten platform-scoped permissions (organizationId === null) from the JWT into a
     // single PermissionENUM[] for the service's internal authz check.
-    const flatPermissions: PermissionENUM[] = (user.userPermissions ?? [])
-      .filter((entry) => entry.organizationId === null)
-      .flatMap((entry) => entry.permissions ?? []);
+    const flatPermissions: PermissionENUM[] = (user.userPermissions ?? []).filter((entry) => entry.organizationId === null).flatMap((entry) => entry.permissions ?? []);
     await this.svc.updatePlatformConfig(user.sub, flatPermissions, body);
     return this.svc.getPlatformConfigView();
   }
 
   @ApiOperation({
     summary: 'List supported Assist models with pricing.',
-    description:
-      'Returns the curated registry of provider/model entries with per-million-token pricing. Used to populate the model dropdowns in the platform admin UI. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
+    description: 'Returns the curated registry of provider/model entries with per-million-token pricing. Used to populate the model dropdowns in the platform admin UI. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
   })
   @ApiOkResponse({ type: [AssistModelEntryDTO], description: 'Curated model registry entries.' })
   @Get('models')
@@ -112,8 +94,7 @@ export class AssistPlatformConfigController {
 
   @ApiOperation({
     summary: 'Probe an Ollama instance for available models.',
-    description:
-      'Performs a server-to-server GET against `<baseUrl>/api/tags` and returns the list of model names the Ollama server reports. Useful while configuring the OLLAMA provider. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
+    description: 'Performs a server-to-server GET against `<baseUrl>/api/tags` and returns the list of model names the Ollama server reports. Useful while configuring the OLLAMA provider. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
   })
   @ApiQuery({
     name: 'baseUrl',

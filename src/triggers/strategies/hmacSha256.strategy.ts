@@ -36,10 +36,7 @@ export class HmacSha256Strategy implements SignatureStrategy {
       if (driftSec > args.replayWindowSeconds) {
         return { ok: false, reason: 'REPLAY_WINDOW_EXPIRED' };
       }
-      signedPayload = Buffer.concat([
-        Buffer.from(`${tsRaw}.`, 'utf8'),
-        args.rawBody,
-      ]);
+      signedPayload = Buffer.concat([Buffer.from(`${tsRaw}.`, 'utf8'), args.rawBody]);
     }
 
     const ok = verifyHmacSignature({

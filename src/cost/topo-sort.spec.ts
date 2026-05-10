@@ -6,12 +6,20 @@ function graph(nodes: string[], edges: Array<[string, string]>): FlowGraph {
     nodes: nodes.map((id) => ({ id, position: { x: 0, y: 0 }, data: {} as any })),
     edges: edges.map(([s, t], i) => ({ id: `e${i}`, source: s, target: t })),
     viewport: { x: 0, y: 0, zoom: 1 },
-  } as FlowGraph;
+  };
 }
 
 describe('topoSortVertices', () => {
   it('sorts a linear chain', () => {
-    const out = topoSortVertices(graph(['a', 'b', 'c'], [['a', 'b'], ['b', 'c']]));
+    const out = topoSortVertices(
+      graph(
+        ['a', 'b', 'c'],
+        [
+          ['a', 'b'],
+          ['b', 'c'],
+        ],
+      ),
+    );
     expect(out).toEqual(['a', 'b', 'c']);
   });
 
@@ -22,7 +30,17 @@ describe('topoSortVertices', () => {
   });
 
   it('handles a diamond', () => {
-    const out = topoSortVertices(graph(['a', 'b', 'c', 'd'], [['a', 'b'], ['a', 'c'], ['b', 'd'], ['c', 'd']]));
+    const out = topoSortVertices(
+      graph(
+        ['a', 'b', 'c', 'd'],
+        [
+          ['a', 'b'],
+          ['a', 'c'],
+          ['b', 'd'],
+          ['c', 'd'],
+        ],
+      ),
+    );
     expect(out.indexOf('a')).toBeLessThan(out.indexOf('b'));
     expect(out.indexOf('a')).toBeLessThan(out.indexOf('c'));
     expect(out.indexOf('b')).toBeLessThan(out.indexOf('d'));
@@ -31,7 +49,15 @@ describe('topoSortVertices', () => {
 
   it('throws GraphCycleError on a cycle', () => {
     expect(() =>
-      topoSortVertices(graph(['a', 'b'], [['a', 'b'], ['b', 'a']])),
+      topoSortVertices(
+        graph(
+          ['a', 'b'],
+          [
+            ['a', 'b'],
+            ['b', 'a'],
+          ],
+        ),
+      ),
     ).toThrow(GraphCycleError);
   });
 
@@ -49,19 +75,28 @@ describe('topoSortVertices', () => {
 
   it('skips dangling edges (source or target not in nodes)', () => {
     const out = topoSortVertices({
-      nodes: [{ id: 'a', position: { x: 0, y: 0 }, data: {} as any }],
+      nodes: [{ id: 'a', position: { x: 0, y: 0 }, data: {} }],
       edges: [
-        { id: 'e1', source: 'a', target: 'b' } as any,  // target b not in nodes
-        { id: 'e2', source: 'c', target: 'a' } as any,  // source c not in nodes
+        { id: 'e1', source: 'a', target: 'b' }, // target b not in nodes
+        { id: 'e2', source: 'c', target: 'a' }, // source c not in nodes
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as any);
+    });
     expect(out).toEqual(['a']);
   });
 
   it('GraphCycleError carries the unprocessed vertex ids', () => {
     try {
-      topoSortVertices(graph(['a', 'b', 'c'], [['a', 'b'], ['b', 'c'], ['c', 'a']]));
+      topoSortVertices(
+        graph(
+          ['a', 'b', 'c'],
+          [
+            ['a', 'b'],
+            ['b', 'c'],
+            ['c', 'a'],
+          ],
+        ),
+      );
       throw new Error('should have thrown');
     } catch (e) {
       expect(e).toBeInstanceOf(GraphCycleError);

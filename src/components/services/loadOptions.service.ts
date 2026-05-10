@@ -36,12 +36,7 @@ export class LoadOptionsService {
     this.componentClassRegistry = opts.componentClassRegistry;
   }
 
-  async invoke(
-    organizationId: string,
-    componentName: string,
-    inputName: string,
-    inputs: Record<string, unknown>,
-  ): Promise<{ options: LoadedOption[] }> {
+  async invoke(organizationId: string, componentName: string, inputName: string, inputs: Record<string, unknown>): Promise<{ options: LoadedOption[] }> {
     const manifest = this.manifestsByName.get(componentName);
     if (!manifest) throw new Error(`Unknown component: ${componentName}`);
 
@@ -50,7 +45,7 @@ export class LoadOptionsService {
     if (inputDef.type !== InputTypeENUM.DROPDOWN) {
       throw new Error(`Input ${componentName}.${inputName} is not a dropdown`);
     }
-    const decl: LoadOptionsDeclaration | undefined = (inputDef as DropdownInputDTO).loadOptions;
+    const decl: LoadOptionsDeclaration | undefined = inputDef.loadOptions;
     if (!decl) throw new Error(`Input ${componentName}.${inputName} is not loadable (no loadOptions declared)`);
 
     if (decl.activeWhen) {
@@ -64,8 +59,7 @@ export class LoadOptionsService {
     const klass = this.componentClassRegistry.get(manifest.componentId);
     if (!klass) throw new Error(`Component class not registered: ${manifest.componentId}`);
 
-    const fetchFn = (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) =>
-      ssrfFetch(url, { allowedHosts: decl.allowedHosts, ...init });
+    const fetchFn = (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => ssrfFetch(url, { allowedHosts: decl.allowedHosts, ...init });
 
     try {
       const options = await klass.loadOptions(inputName, inputs, { organizationId, fetch: fetchFn });

@@ -41,13 +41,9 @@ class FakeLlmComponentClass {
   });
 }
 
-const componentClassRegistry = new Map<string, typeof FakeLlmComponentClass>([
-  ['kineticflux.llm', FakeLlmComponentClass],
-]);
+const componentClassRegistry = new Map<string, typeof FakeLlmComponentClass>([['kineticflux.llm', FakeLlmComponentClass]]);
 
-const manifestsByName = new Map<string, ComponentManifestDTO>([
-  ['llm', llmManifest],
-]);
+const manifestsByName = new Map<string, ComponentManifestDTO>([['llm', llmManifest]]);
 
 const opts: LoadOptionsServiceOptions = {
   manifestsByName,
@@ -59,32 +55,22 @@ describe('LoadOptionsService', () => {
     const svc = new LoadOptionsService(opts);
     const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama', baseUrl: 'http://localhost:11434' });
     expect(out.options).toEqual([{ value: 'llama3.2:latest' }, { value: 'qwen2.5-coder:7b' }]);
-    expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith(
-      'model',
-      { provider: 'ollama', baseUrl: 'http://localhost:11434' },
-      expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) }),
-    );
+    expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama', baseUrl: 'http://localhost:11434' }, expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) }));
   });
 
   it('throws ACTIVE_WHEN_MISMATCH when activeWhen does not match the snapshot', async () => {
     const svc = new LoadOptionsService(opts);
-    await expect(
-      svc.invoke('org-1', 'llm', 'model', { provider: 'anthropic' }),
-    ).rejects.toThrow(/activeWhen/i);
+    await expect(svc.invoke('org-1', 'llm', 'model', { provider: 'anthropic' })).rejects.toThrow(/activeWhen/i);
   });
 
   it('throws when the named input is not declared loadable', async () => {
     const svc = new LoadOptionsService(opts);
-    await expect(
-      svc.invoke('org-1', 'llm', 'provider', { provider: 'ollama' }),
-    ).rejects.toThrow(/not loadable/i);
+    await expect(svc.invoke('org-1', 'llm', 'provider', { provider: 'ollama' })).rejects.toThrow(/not loadable/i);
   });
 
   it('throws when the component is unknown', async () => {
     const svc = new LoadOptionsService(opts);
-    await expect(
-      svc.invoke('org-1', 'unknown', 'model', { provider: 'ollama' }),
-    ).rejects.toThrow(/unknown component/i);
+    await expect(svc.invoke('org-1', 'unknown', 'model', { provider: 'ollama' })).rejects.toThrow(/unknown component/i);
   });
 
   it('strips secret-keyed values from error messages', async () => {

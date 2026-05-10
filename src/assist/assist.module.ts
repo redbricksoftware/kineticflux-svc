@@ -26,7 +26,18 @@ import { FlowTemplateContextService } from './services/flow-template-context.ser
 import { SecretFromFormService } from './services/secret-from-form.service';
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, TemplatesModule, SecretRefsModule, TypeOrmModule.forFeature([AssistConversation, AssistMessage]), TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'), forwardRef(() => AssistConfigModule), CostModule],
+  imports: [
+    AuthModule,
+    ComponentsModule,
+    ComponentAIMetadataModule,
+    FlowsModule,
+    TemplatesModule,
+    SecretRefsModule,
+    TypeOrmModule.forFeature([AssistConversation, AssistMessage]),
+    TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
+    forwardRef(() => AssistConfigModule),
+    CostModule,
+  ],
   controllers: [AssistController, SecretsFromFormController],
   providers: [
     KFEventEmitterV2,

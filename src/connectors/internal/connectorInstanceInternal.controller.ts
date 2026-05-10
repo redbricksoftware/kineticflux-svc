@@ -1,14 +1,5 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-  ApiBadRequestResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiBadRequestResponse } from '@nestjs/swagger';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
 import { ConnectorInstanceInternalService, type ResolvedS3Credentials } from './connectorInstanceInternal.service';
@@ -56,9 +47,7 @@ class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/connector-instances')
 export class ConnectorInstanceInternalController {
-  constructor(
-    private readonly service: ConnectorInstanceInternalService,
-  ) {}
+  constructor(private readonly service: ConnectorInstanceInternalService) {}
 
   @Get(':id/resolved-credentials')
   @ApiOperation({
@@ -76,9 +65,7 @@ export class ConnectorInstanceInternalController {
   })
   @ApiNotFoundResponse({ description: 'ConnectorInstance or its SecretRef not found.' })
   @ApiBadRequestResponse({ description: 'Vendor is not S3, or secret is malformed.' })
-  async resolveCredentials(
-    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
-  ): Promise<ResolvedS3CredentialsResponse> {
+  async resolveCredentials(@Param('id', ParseUUIDPipe) connectorInstanceId: string): Promise<ResolvedS3CredentialsResponse> {
     return this.service.resolveS3Credentials(connectorInstanceId);
   }
 }

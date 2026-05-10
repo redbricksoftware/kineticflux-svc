@@ -1,16 +1,4 @@
-import {
-  BadGatewayException,
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  GatewayTimeoutException,
-  HttpException,
-  Injectable,
-  InternalServerErrorException,
-  Logger,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 
@@ -78,11 +66,7 @@ export class TokenSvcClientService {
     return { Authorization: `Bearer ${orgKey}` };
   }
 
-  private async run<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
-    path: string,
-    cfg: { data?: unknown; params?: Record<string, unknown>; headers: Record<string, string> },
-  ): Promise<T> {
+  private async run<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, cfg: { data?: unknown; params?: Record<string, unknown>; headers: Record<string, string> }): Promise<T> {
     try {
       const res = await this.client.request<T>({ method, url: path, ...cfg });
       if (res.status >= 400) throw this.fromUpstream(res, path);
@@ -98,12 +82,18 @@ export class TokenSvcClientService {
     const message = body.message ?? `token-svc ${res.status} on ${path}`;
     const detail = { ...body, upstreamStatus: res.status, upstreamPath: path };
     switch (res.status) {
-      case 400: return new BadRequestException(detail, message);
-      case 401: return new UnauthorizedException(detail, message);
-      case 403: return new ForbiddenException(detail, message);
-      case 404: return new NotFoundException(detail, message);
-      case 409: return new ConflictException(detail, message);
-      default:  return new BadGatewayException(detail, message);
+      case 400:
+        return new BadRequestException(detail, message);
+      case 401:
+        return new UnauthorizedException(detail, message);
+      case 403:
+        return new ForbiddenException(detail, message);
+      case 404:
+        return new NotFoundException(detail, message);
+      case 409:
+        return new ConflictException(detail, message);
+      default:
+        return new BadGatewayException(detail, message);
     }
   }
 

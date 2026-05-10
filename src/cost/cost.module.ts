@@ -14,9 +14,7 @@ const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
 const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Flow, FlowRun, FlowRunVertexResult], 'read'),
-  ],
+  imports: [TypeOrmModule.forFeature([Flow, FlowRun, FlowRunVertexResult], 'read')],
   providers: [
     {
       provide: TOKEN_SVC_CLIENT_CONFIG,
@@ -40,8 +38,7 @@ const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
     {
       provide: PricingCacheService,
       inject: [TokenSvcClient, PRICING_CACHE_CONFIG],
-      useFactory: (client: TokenSvcClient, cfg: PricingCacheConfig) =>
-        new PricingCacheService(client, cfg),
+      useFactory: (client: TokenSvcClient, cfg: PricingCacheConfig) => new PricingCacheService(client, cfg),
     },
     CostEstimatorService,
   ],

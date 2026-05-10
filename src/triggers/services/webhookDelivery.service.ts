@@ -31,15 +31,11 @@ export interface RecordDeliveryArgs {
 export class WebhookDeliveryService {
   private readonly logger = new Logger(WebhookDeliveryService.name);
 
-  constructor(
-    @InjectRepository(WebhookDelivery) private readonly repo: Repository<WebhookDelivery>,
-  ) {}
+  constructor(@InjectRepository(WebhookDelivery) private readonly repo: Repository<WebhookDelivery>) {}
 
   async record(args: RecordDeliveryArgs): Promise<void> {
     try {
-      const errorMessage = args.errorMessage
-        ? args.errorMessage.slice(0, ERROR_MESSAGE_MAX)
-        : null;
+      const errorMessage = args.errorMessage ? args.errorMessage.slice(0, ERROR_MESSAGE_MAX) : null;
       await this.repo.save(
         this.repo.create({
           organizationId: args.organizationId,
@@ -57,9 +53,7 @@ export class WebhookDeliveryService {
         }),
       );
     } catch (err) {
-      this.logger.error(
-        `Failed to write WebhookDelivery row (result=${args.result}, status=${args.status}): ${(err as Error).message}`,
-      );
+      this.logger.error(`Failed to write WebhookDelivery row (result=${args.result}, status=${args.status}): ${(err as Error).message}`);
     }
   }
 }

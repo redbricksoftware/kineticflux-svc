@@ -45,25 +45,18 @@ describe('CostEstimatorController', () => {
       // Dedup: controller should run propagate exactly once and pass it to estimate.
       expect(svc.propagate).toHaveBeenCalledTimes(1);
       expect(svc.estimate).toHaveBeenCalledTimes(1);
-      expect(svc.estimate).toHaveBeenCalledWith(
-        { flowData, sampleSizesByVertexId: {} },
-        { outputCharSize: expect.any(Map), missingSampleVertexIds: [] },
-      );
+      expect(svc.estimate).toHaveBeenCalledWith({ flowData, sampleSizesByVertexId: {} }, { outputCharSize: expect.any(Map), missingSampleVertexIds: [] });
     });
 
     it('throws NotFound for cross-org flow', async () => {
       flowRepo.findOne.mockResolvedValue(null);
-      await expect(
-        ctrl.estimate('other-org', 'f1', { flowData, sampleSizesByVertexId: {} }),
-      ).rejects.toThrow(NotFoundException);
+      await expect(ctrl.estimate('other-org', 'f1', { flowData, sampleSizesByVertexId: {} })).rejects.toThrow(NotFoundException);
     });
 
     it('throws 422-shaped exception when sample sizes are missing', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
       svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: ['v1'] });
-      await expect(
-        ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: {} }),
-      ).rejects.toThrow(HttpException);
+      await expect(ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: {} })).rejects.toThrow(HttpException);
       // estimate should NOT be called when sample sizes are missing.
       expect(svc.estimate).not.toHaveBeenCalled();
     });

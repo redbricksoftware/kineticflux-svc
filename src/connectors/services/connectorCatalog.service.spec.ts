@@ -19,7 +19,7 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     deprecationNote: null,
     standardFields: {} as any,
     ...overrides,
-  } as Connector;
+  };
 }
 
 function makeQueryBuilder(results: Connector[]) {

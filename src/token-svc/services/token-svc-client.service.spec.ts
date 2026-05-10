@@ -1,10 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import {
-  BadGatewayException,
-  ForbiddenException,
-  GatewayTimeoutException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException } from '@nestjs/common';
 import nock from 'nock';
 import { TokenSvcClientService } from './token-svc-client.service';
 
@@ -34,37 +29,27 @@ describe('TokenSvcClientService', () => {
   afterEach(() => nock.cleanAll());
 
   it('attaches X-Admin-Key on adminGet', async () => {
-    nock(baseUrl)
-      .get('/v1/admin/organizations')
-      .matchHeader('x-admin-key', adminKey)
-      .reply(200, { items: [] });
+    nock(baseUrl).get('/v1/admin/organizations').matchHeader('x-admin-key', adminKey).reply(200, { items: [] });
 
     const data = await svc.adminGet('/v1/admin/organizations');
     expect(data).toEqual({ items: [] });
   });
 
   it('attaches Authorization: Bearer on orgGet', async () => {
-    nock(baseUrl)
-      .get('/v1/balances')
-      .matchHeader('authorization', 'Bearer tok_live_x')
-      .reply(200, { year: '0' });
+    nock(baseUrl).get('/v1/balances').matchHeader('authorization', 'Bearer tok_live_x').reply(200, { year: '0' });
 
     const data = await svc.orgGet('/v1/balances', 'tok_live_x');
     expect(data).toEqual({ year: '0' });
   });
 
   it('maps upstream 404 to NotFoundException with upstream body', async () => {
-    nock(baseUrl)
-      .get('/v1/admin/organizations/missing')
-      .reply(404, { code: 'ORG_NOT_FOUND', message: 'no such org' });
+    nock(baseUrl).get('/v1/admin/organizations/missing').reply(404, { code: 'ORG_NOT_FOUND', message: 'no such org' });
 
     await expect(svc.adminGet('/v1/admin/organizations/missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('maps upstream 403 to ForbiddenException', async () => {
-    nock(baseUrl)
-      .post('/v1/admin/organizations', { name: 'x' })
-      .reply(403, { code: 'FORBIDDEN', message: 'nope' });
+    nock(baseUrl).post('/v1/admin/organizations', { name: 'x' }).reply(403, { code: 'FORBIDDEN', message: 'nope' });
 
     await expect(svc.adminPost('/v1/admin/organizations', { name: 'x' })).rejects.toBeInstanceOf(ForbiddenException);
   });

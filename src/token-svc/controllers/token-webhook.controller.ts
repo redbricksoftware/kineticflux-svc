@@ -1,23 +1,9 @@
-import {
-  Body,
-  Controller,
-  HttpCode,
-  HttpStatus,
-  Logger,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { AlertService } from '../../alerts/services/alerts.service';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-import {
-  TokenWebhookSignatureGuard,
-  WebhookKindAlert,
-  WebhookKindBilling,
-} from '../guards/token-webhook-signature.guard';
+import { TokenWebhookSignatureGuard, WebhookKindAlert, WebhookKindBilling } from '../guards/token-webhook-signature.guard';
 
 /** Inbound alert webhook payload shape emitted by token-svc. */
 interface AlertWebhookPayload {
@@ -79,18 +65,11 @@ export class TokenWebhookController {
   @HttpCode(HttpStatus.OK)
   @WebhookKindAlert()
   @UseGuards(TokenWebhookSignatureGuard)
-  async receiveAlert(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() payload: AlertWebhookPayload,
-  ): Promise<{ received: true }> {
-    this.log.log(
-      `token-svc alert webhook: org=${orgId} period=${payload.periodType} kind=${payload.thresholdKind}`,
-    );
+  async receiveAlert(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: AlertWebhookPayload): Promise<{ received: true }> {
+    this.log.log(`token-svc alert webhook: org=${orgId} period=${payload.periodType} kind=${payload.thresholdKind}`);
 
     const isCutoff = payload.thresholdKind === 'cutoff';
-    const kind = isCutoff
-      ? AlertKindENUM.BUDGET_THRESHOLD_CUTOFF
-      : AlertKindENUM.BUDGET_THRESHOLD_WARNING;
+    const kind = isCutoff ? AlertKindENUM.BUDGET_THRESHOLD_CUTOFF : AlertKindENUM.BUDGET_THRESHOLD_WARNING;
     const severity = isCutoff ? AlertSeverityENUM.CRITICAL : AlertSeverityENUM.WARNING;
     const thresholdLabel = isCutoff ? 'cutoff' : 'warning';
     const currentUsd = (Number(payload.currentCents) / 100).toFixed(2);
@@ -139,13 +118,8 @@ export class TokenWebhookController {
   @HttpCode(HttpStatus.OK)
   @WebhookKindBilling()
   @UseGuards(TokenWebhookSignatureGuard)
-  async receiveBilling(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() payload: BillingWebhookPayload,
-  ): Promise<{ received: true }> {
-    this.log.log(
-      `token-svc billing webhook: org=${orgId} period=${payload.period.start}→${payload.period.end} totalCents=${payload.totalCents}`,
-    );
+  async receiveBilling(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: BillingWebhookPayload): Promise<{ received: true }> {
+    this.log.log(`token-svc billing webhook: org=${orgId} period=${payload.period.start}→${payload.period.end} totalCents=${payload.totalCents}`);
 
     this.events.emit('token_webhook.billing.received', {
       organizationId: orgId,

@@ -3,28 +3,36 @@ import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/dist/runs/flow
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
 
 function node(id: string, componentId: string, data: any = {}): FlowNode {
-  return { id, position: { x: 0, y: 0 }, data: { componentId, ...data } } as FlowNode;
+  return { id, position: { x: 0, y: 0 }, data: { componentId, ...data } };
 }
 
 const fakeManifests: Record<string, ComponentManifestDTO> = {
   'core.filter': {
     componentId: 'core.filter',
-    vendor: 'core', name: 'filter', displayName: 'Filter', description: '', icon: '',
-    category: 'LOGIC' as any, kind: 'ACTION' as any, version: 1,
-    inputs: [
-      { kind: 'data', name: 'items', displayName: 'Items', accepts: 'array' } as any,
-    ],
+    vendor: 'core',
+    name: 'filter',
+    displayName: 'Filter',
+    description: '',
+    icon: '',
+    category: 'LOGIC' as any,
+    kind: 'ACTION' as any,
+    version: 1,
+    inputs: [{ kind: 'data', name: 'items', displayName: 'Items', accepts: 'array' } as any],
     outputs: [],
     costContract: { kind: 'passthrough', outputSize: { kind: 'echoInput' } },
   },
   'kineticflux.llm': {
     componentId: 'kineticflux.llm',
-    vendor: 'kineticflux', name: 'llm', displayName: 'Llm', description: '', icon: '',
-    category: 'AGENT' as any, kind: 'ACTION' as any, version: 1,
+    vendor: 'kineticflux',
+    name: 'llm',
+    displayName: 'Llm',
+    description: '',
+    icon: '',
+    category: 'AGENT' as any,
+    kind: 'ACTION' as any,
+    version: 1,
     inputs: [],
-    outputs: [
-      { type: 'HANDLE', name: 'llm', displayName: 'Language Model', handleType: 'LlmClient' } as any,
-    ],
+    outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'Language Model', handleType: 'LlmClient' } as any],
     costContract: { kind: 'llmHandle', modelFrom: 'model' },
   },
 };
@@ -35,7 +43,7 @@ describe('propagateSizes', () => {
       nodes: [node('a', 'core.fixed_emitter')],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as any;
+    };
     const manifests = {
       'core.fixed_emitter': {
         ...fakeManifests['core.filter'],
@@ -51,9 +59,9 @@ describe('propagateSizes', () => {
   it('echoes input size for passthrough', () => {
     const flowData: FlowGraph = {
       nodes: [node('upstream', 'core.fixed_emitter'), node('filter', 'core.filter')],
-      edges: [{ id: 'e1', source: 'upstream', target: 'filter', targetHandle: 'items' } as any],
+      edges: [{ id: 'e1', source: 'upstream', target: 'filter', targetHandle: 'items' }],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as any;
+    };
     const manifests = {
       'core.fixed_emitter': {
         ...fakeManifests['core.filter'],
@@ -71,7 +79,7 @@ describe('propagateSizes', () => {
       nodes: [node('trigger', 'webhook.trigger')],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as any;
+    };
     const manifests = {
       'webhook.trigger': {
         ...fakeManifests['core.filter'],
@@ -89,7 +97,7 @@ describe('propagateSizes', () => {
       nodes: [node('trigger', 'webhook.trigger')],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as any;
+    };
     const manifests = {
       'webhook.trigger': {
         ...fakeManifests['core.filter'],
@@ -105,9 +113,9 @@ describe('propagateSizes', () => {
   it('skips handle-typed edges in echoInput sum', () => {
     const flowData: FlowGraph = {
       nodes: [node('llm', 'kineticflux.llm'), node('filter', 'core.filter')],
-      edges: [{ id: 'e1', source: 'llm', target: 'filter', sourceHandle: 'llm', targetHandle: 'items' } as any],
+      edges: [{ id: 'e1', source: 'llm', target: 'filter', sourceHandle: 'llm', targetHandle: 'items' }],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as any;
+    };
     const sizes = propagateSizes(flowData, fakeManifests, {});
     expect(sizes.outputCharSize.get('filter')).toBe(0);
   });

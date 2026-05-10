@@ -38,9 +38,7 @@ function buildSut(flowFindResult: Flow | null, hasMembershipManage = false) {
   };
 
   const dataSource = {
-    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) =>
-      fn(em as EntityManager),
-    ),
+    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em as EntityManager)),
   } as unknown as DataSource;
 
   const membershipQb = {
@@ -62,12 +60,7 @@ function buildSut(flowFindResult: Flow | null, hasMembershipManage = false) {
     sendMessage: jest.fn().mockResolvedValue(undefined),
   };
 
-  const sut = new FlowLockService(
-    flowRead as never,
-    membershipRead as never,
-    dataSource,
-    events as KFEventEmitterV2,
-  );
+  const sut = new FlowLockService(flowRead as never, membershipRead as never, dataSource, events as KFEventEmitterV2);
 
   return { sut, em, events, membershipQb };
 }
@@ -79,14 +72,20 @@ describe('FlowLockService.lock', () => {
 
     const result = await sut.lock(ORG, FLOW_ID, ACTOR);
 
-    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({
-      isLocked: true,
-      lockedByUserId: ACTOR,
-    }));
-    expect(events.sendMessage).toHaveBeenCalledWith('flow.locked', expect.objectContaining({
-      flowId: FLOW_ID,
-      actorUserId: ACTOR,
-    }));
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({
+        isLocked: true,
+        lockedByUserId: ACTOR,
+      }),
+    );
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'flow.locked',
+      expect.objectContaining({
+        flowId: FLOW_ID,
+        actorUserId: ACTOR,
+      }),
+    );
     expect(result.isLocked).toBe(true);
     expect(result.lockedByUserId).toBe(ACTOR);
   });
@@ -105,9 +104,7 @@ describe('FlowLockService.lock', () => {
     const flow = buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, lockedAt: new Date() });
     const { sut } = buildSut(flow);
 
-    await expect(sut.lock(ORG, FLOW_ID, ACTOR)).rejects.toMatchObject(
-      expect.objectContaining({ status: 409 }),
-    );
+    await expect(sut.lock(ORG, FLOW_ID, ACTOR)).rejects.toMatchObject(expect.objectContaining({ status: 409 }));
   });
 
   it('throws NotFoundException when flow does not exist', async () => {
@@ -124,15 +121,21 @@ describe('FlowLockService.unlock', () => {
 
     const result = await sut.unlock(ORG, FLOW_ID, ACTOR, false);
 
-    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({
-      isLocked: false,
-      lockedByUserId: null,
-      lockedAt: null,
-    }));
-    expect(events.sendMessage).toHaveBeenCalledWith('flow.unlocked', expect.objectContaining({
-      actorUserId: ACTOR,
-      force: false,
-    }));
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({
+        isLocked: false,
+        lockedByUserId: null,
+        lockedAt: null,
+      }),
+    );
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'flow.unlocked',
+      expect.objectContaining({
+        actorUserId: ACTOR,
+        force: false,
+      }),
+    );
     expect(result.isLocked).toBe(false);
   });
 
@@ -150,9 +153,7 @@ describe('FlowLockService.unlock', () => {
     const flow = buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, lockedAt: new Date() });
     const { sut } = buildSut(flow);
 
-    await expect(sut.unlock(ORG, FLOW_ID, ACTOR, false)).rejects.toMatchObject(
-      expect.objectContaining({ status: 409 }),
-    );
+    await expect(sut.unlock(ORG, FLOW_ID, ACTOR, false)).rejects.toMatchObject(expect.objectContaining({ status: 409 }));
   });
 
   it('force-unlock by admin succeeds and emits force=true', async () => {
