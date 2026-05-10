@@ -24,7 +24,7 @@ export class RunsCancelService {
   async cancel(organizationId: string, flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
     // Merge "cross-org" and "missing" into a single 403 so we don't leak run
     // existence to a user without FLOW_EXECUTE in the run's actual org.
-    const run = await this.runsReadRepo.findOne({ where: { flowRunId, organizationId } });
+    const run = await this.runsReadRepo.findOne({ where: { flowRunId, organizationId }, relations: { flow: true } });
     if (!run) throw new ForbiddenException('flow run not found in org');
 
     if (TERMINAL_STATUSES.has(run.status)) {
@@ -64,9 +64,12 @@ export class RunsCancelService {
     // For RUNNING the worker writes CANCELLED on observing the abort.
 
     await this.events.sendMessage('run.cancelled', {
-      flowRunId,
       organizationId,
-      previousStatus,
+      flowId: run.flowId,
+      flowName: run.flow?.name ?? null,
+      flowRunId,
+      errorType: null,
+      errorMessage: null,
     });
 
     return { flowRunId, status: nextStatus };

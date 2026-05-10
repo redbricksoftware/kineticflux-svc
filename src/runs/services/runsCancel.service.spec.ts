@@ -12,6 +12,7 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
     flowRunId: 'fr-1',
     organizationId: 'org-1',
     flowId: 'flow-1',
+    flow: { flowId: 'flow-1', name: 'Test Flow' } as never,
     inputs: {},
     status: RunStatusENUM.QUEUED,
     triggeredBy: RunTriggerENUM.API,
@@ -106,9 +107,12 @@ describe('RunsCancelService', () => {
     expect(patch.finishedAt).toBeInstanceOf(Date);
 
     expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
-      flowRunId: 'fr-1',
       organizationId: 'org-1',
-      previousStatus: RunStatusENUM.QUEUED,
+      flowId: 'flow-1',
+      flowName: 'Test Flow',
+      flowRunId: 'fr-1',
+      errorType: null,
+      errorMessage: null,
     });
 
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
@@ -124,13 +128,43 @@ describe('RunsCancelService', () => {
     expect(runsRepo.update).not.toHaveBeenCalled();
 
     expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
-      flowRunId: 'fr-1',
       organizationId: 'org-1',
-      previousStatus: RunStatusENUM.RUNNING,
+      flowId: 'flow-1',
+      flowName: 'Test Flow',
+      flowRunId: 'fr-1',
+      errorType: null,
+      errorMessage: null,
     });
 
     // Status returned reflects current DB state (worker will transition).
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
+  });
+
+  it('emits run.cancelled with the full RunTerminalEventPayload shape', async () => {
+    const flowRunId = 'fr-1';
+    const organizationId = 'org-1';
+    const flowId = 'flow-1';
+    runsReadRepo.findOne.mockResolvedValueOnce(
+      makeRun({
+        flowRunId,
+        organizationId,
+        flowId,
+        status: RunStatusENUM.QUEUED,
+        flow: { flowId, name: 'Demo Flow' } as never,
+      }),
+    );
+    runsRepo.update.mockResolvedValueOnce({ affected: 1 } as never);
+
+    await service.cancel(organizationId, flowRunId);
+
+    expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
+      organizationId,
+      flowId,
+      flowName: 'Demo Flow',
+      flowRunId,
+      errorType: null,
+      errorMessage: null,
+    });
   });
 
   it('survives queue.remove rejecting (job already active, etc.)', async () => {
