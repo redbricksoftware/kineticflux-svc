@@ -73,11 +73,11 @@ export class SecretRefController {
   }
 
   @Post()
-  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @RequirePermissions(PermissionENUM.SECRET_MANAGE)
   @ApiOperation({
     summary: 'Create a secret ref',
     description:
-      'Writes the plaintext value to Vault and stores a metadata row pointing at the resulting path. The plaintext is NEVER returned — the response includes only id/name/kind/vaultPath/isActive. organizationId in the body is overridden by :orgId. Audit-logged via SecretAccessLog. Requires FLOW_EDIT.',
+      'Writes the plaintext value to Vault and stores a metadata row pointing at the resulting path. The plaintext is NEVER returned — the response includes only id/name/kind/vaultPath/isActive. organizationId is sourced exclusively from :orgId. Audit-logged via SecretAccessLog. Requires SECRET_MANAGE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiCreatedResponse({
@@ -109,11 +109,11 @@ export class SecretRefController {
   }
 
   @Delete(':secretRefId')
-  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @RequirePermissions(PermissionENUM.SECRET_MANAGE)
   @ApiOperation({
     summary: 'Soft-delete a secret ref',
     description:
-      'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. Audit-logged via SecretAccessLog. Requires FLOW_EDIT.',
+      'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. Audit-logged via SecretAccessLog. Requires SECRET_MANAGE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id to delete.' })

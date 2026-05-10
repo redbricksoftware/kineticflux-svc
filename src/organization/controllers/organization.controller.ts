@@ -28,6 +28,15 @@ import { OrganizationService } from '../services/organization.service';
 export class OrganizationController {
   constructor(private readonly service: OrganizationService) {}
 
+  // SECURITY (audit svc-H4): GET /organizations is intentionally auth-only,
+  // not gated by PermissionsRESTGuard. The route is not org-scoped (no
+  // :orgId), so PermissionsRESTGuard's effective-permissions calculation
+  // would exclude org-scoped grants (it only counts platform-level entries
+  // when orgIdFromPath is null) and lock out every regular user. The service
+  // re-implements visibility (platform admins see all; regular users see
+  // only orgs they belong to) — that filter is the actual access control
+  // here. Treat any future change to OrganizationService.list visibility
+  // logic as a security-sensitive change.
   @Get()
   @ApiOperation({
     summary: 'List organizations the user can see',

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   HttpCode,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Post,
@@ -15,6 +16,9 @@ import {
   ApiCreatedResponse,
   ApiBearerAuth,
 } from '@nestjs/swagger';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { FlowRun } from '@kineticflux/shared-dto';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/dist/run-artifact/dto/create-run-artifact.dto';
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { IsArray, ValidateNested, ArrayMinSize } from 'class-validator';
@@ -60,7 +64,11 @@ class BatchCreateArtifactsResponse {
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/runs/:flowRunId/artifacts')
 export class RunArtifactsInternalController {
-  constructor(private readonly artifactService: RunArtifactService) {}
+  constructor(
+    private readonly artifactService: RunArtifactService,
+    @InjectRepository(FlowRun, 'read')
+    private readonly flowRunReadRepo: Repository<FlowRun>,
+  ) {}
 
   @Post()
   @HttpCode(201)
@@ -77,12 +85,18 @@ export class RunArtifactsInternalController {
     @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
     @Body() body: BatchCreateArtifactsBody,
   ): Promise<BatchCreateArtifactsResponse> {
-    // orgId comes from the first record (all records in a batch are from the same run)
-    const orgId = body.records[0]?.flowRunId
-      ? body.records[0].flowRunId === flowRunId
-        ? this.extractOrgId(body.records)
-        : body.records[0].flowRunId
-      : flowRunId;
+    // SECURITY (audit svc-H2): resolve orgId server-side from the FlowRun
+    // FK rather than trusting any field in the request body. A compromised
+    // runner / leaked SVC_INTERNAL_TOKEN must not be able to forge artifact
+    // rows attributed to a different organization.
+    const run = await this.flowRunReadRepo.findOne({
+      where: { flowRunId },
+      select: ['flowRunId', 'organizationId'],
+    });
+    if (!run) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+    const orgId = run.organizationId;
 
     const artifacts = await this.artifactService.createBatch(
       orgId,
@@ -90,19 +104,5 @@ export class RunArtifactsInternalController {
       body.records,
     );
     return { artifacts };
-  }
-
-  /**
-   * Extract orgId from the records. In practice the runner includes organizationId
-   * in the body via a separate field. For Phase 1 the runner sets flowRunId on
-   * each record and orgId is resolved server-side via the flow run FK.
-   *
-   * Since this is a Phase 1 path, we use a sentinel approach: the runner includes
-   * organizationId as a property on the record body. We fall back to the first
-   * record's flowRunId if that's not available.
-   */
-  private extractOrgId(records: CreateRunArtifactDTO[]): string {
-    const first = records[0] as CreateRunArtifactDTO & { organizationId?: string };
-    return first?.organizationId ?? first.flowRunId;
   }
 }

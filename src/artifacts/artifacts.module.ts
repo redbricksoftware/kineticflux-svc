@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
@@ -15,7 +15,7 @@ import { SignedUrlService } from './services/signed-url.service';
 import { ArtifactValidationService } from './services/artifact-validation.service';
 import { AuthModule } from '../auth/auth.module';
 
-const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef];
+const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
 
 /**
  * Artifacts module — RunArtifact CRUD, signed-URL minting, retention sweep,

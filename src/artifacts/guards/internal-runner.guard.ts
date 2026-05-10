@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { timingSafeEqual } from 'crypto';
 import { StringUtil } from '../../utils/string.util';
 
 /**
@@ -35,7 +36,12 @@ export class InternalRunnerGuard implements CanActivate {
     }
 
     const token = rawHeader.slice('Bearer '.length).trim();
-    if (token !== expectedToken) {
+    const tokenBuf = Buffer.from(token);
+    const expectedBuf = Buffer.from(expectedToken as string);
+    if (
+      tokenBuf.length !== expectedBuf.length ||
+      !timingSafeEqual(tokenBuf, expectedBuf)
+    ) {
       this.logger.warn(`InternalRunnerGuard: invalid token from runner`);
       throw new UnauthorizedException('Invalid internal token');
     }

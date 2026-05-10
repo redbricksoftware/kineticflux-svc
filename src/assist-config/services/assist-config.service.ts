@@ -276,6 +276,8 @@ export class AssistConfigService {
     // Block requests to private/metadata IP ranges (SSRF protection)
     const hostname = parsed.hostname;
     const blockedPatterns = [
+      /^localhost$/i,                       // hostname loopback
+      /^127\./,                             // IPv4 loopback (127.0.0.0/8)
       /^169\.254\./,                       // link-local (AWS metadata)
       /^10\./,                             // RFC-1918
       /^172\.(1[6-9]|2\d|3[01])\./,       // RFC-1918
