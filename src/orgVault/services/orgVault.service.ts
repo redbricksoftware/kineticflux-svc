@@ -287,6 +287,10 @@ export class OrgVaultService {
         { organizationId: orgId },
         { pendingKekVersion: newKekVersion, pendingCanaryCiphertext },
       );
+      // Reflect persisted pending state on the in-memory snapshot so finalizeRotation
+      // can read pendingCanaryCiphertext without a DB round-trip.
+      orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
+      orgVault.pendingKekVersion = newKekVersion;
 
       // Step 7 — Set cache to dual-version state.
       // setCurrent FIRST (setPrevious requires current to exist).
@@ -304,67 +308,10 @@ export class OrgVaultService {
       });
 
       // Step 8 — Rewrap loop: PHASE2 refs with kekVersion < newKekVersion.
-      const refs = await this.secretRefRead.find({
-        where: {
-          organizationId: orgId,
-          migrationState: SecretRefMigrationStateENUM.PHASE2,
-          kekVersion: LessThan(newKekVersion),
-        },
-      });
-
-      for (const batch of this.chunks(refs, 10)) {
-        await Promise.all(
-          batch.map(async (ref) => {
-            // Create a short-lived child token for entity-templated Transit decrypt.
-            const childTokenResult = await this.vaultClient.tokenCreate({
-              policies: ['svc-org-vault-decrypt'],
-              metadata: { org_id: orgId },
-              ttlSeconds: 60,
-            });
-            // Transit-decrypt wrappedDek → innerBlob (base64 string from Vault).
-            const innerBlobRaw = await this.vaultClient.transitDecrypt(
-              orgVault.transitKeyName,
-              ref.wrappedDek!,
-              { childToken: childTokenResult.clientToken },
-            );
-            // innerBlobRaw is a Buffer whose UTF-8 content is the packAesGcm wire format.
-            const innerBlobOldB64 = innerBlobRaw.toString('utf8');
-            const innerBlobOld = unpackAesGcm(innerBlobOldB64);
-            // AES-GCM-decrypt DEK with K_derived_old.
-            const dek = aesGcmDecrypt(innerBlobOld, kOld);
-            // AES-GCM-encrypt DEK with K_derived_new.
-            const innerBlobNew = aesGcmEncrypt(dek, kNew);
-            const innerBlobNewB64 = packAesGcm(innerBlobNew);
-            // Transit-encrypt inner blob with the new Transit key version.
-            const wrappedDekNew = await this.vaultClient.transitEncrypt(
-              orgVault.transitKeyName,
-              Buffer.from(innerBlobNewB64, 'utf8'),
-            );
-            // Update SecretRef row.
-            await this.secretRefWrite.update(
-              { secretRefId: ref.secretRefId },
-              { wrappedDek: wrappedDekNew, kekVersion: newKekVersion },
-            );
-          }),
-        );
-      }
+      await this.rewrapPhase2Refs(orgId, orgVault, kOld, kNew, newKekVersion);
 
       // Step 9 — Finalize.
-      await this.vaultClient.transitConfigKey(orgVault.transitKeyName, {
-        minDecryptionVersion: newKekVersion,
-      });
-      const rotatedAt = new Date();
-      await this.orgVaultWrite.update(
-        { organizationId: orgId },
-        {
-          kekVersion: newKekVersion,
-          canaryCiphertext: pendingCanaryCiphertext,
-          pendingCanaryCiphertext: null,
-          pendingKekVersion: null,
-          rotatedAt,
-        },
-      );
-      this.kDerivedCache.dropPrevious(orgId);
+      const rotatedAt = await this.finalizeRotation(orgId, orgVault, newKekVersion);
 
       // Step 10 — Audit log.
       await this.secretAccessLogWrite.save({
@@ -394,10 +341,94 @@ export class OrgVaultService {
 
   /**
    * Resume an in-progress rotation that was interrupted mid-sweep.
-   * Phase 6.4 fills this in.
+   * Spec §4.4.1.
    */
   async resumeRotation(orgId: string, dto: ResumeRotateOrgVaultDTO, userId: string): Promise<RotateOrgVaultResult> {
-    throw new NotImplementedException('Phase 6.4');
+    // Step 1 — Check pendingKekVersion without holding the lock (fast pre-check).
+    const orgVaultPre = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (!orgVaultPre) {
+      throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+    }
+    if (orgVaultPre.pendingKekVersion == null) {
+      throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+    }
+
+    // Step 2 — Acquire per-org advisory lock.
+    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
+    const lockResult = await this.dataSource.query(
+      'SELECT pg_try_advisory_lock($1) AS acquired',
+      [lockKey],
+    );
+    if (!lockResult[0].acquired) {
+      throw new ConflictException('ROTATION_IN_PROGRESS');
+    }
+
+    try {
+      // Re-read inside the lock to get a consistent snapshot.
+      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      if (!orgVault || orgVault.pendingKekVersion == null) {
+        throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+      }
+
+      const pendingKekVersion = orgVault.pendingKekVersion;
+
+      // Step 3 — Verify currentToken canary (K_derived_old).
+      const kOld = deriveKDerived(dto.currentToken, orgId);
+      if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld)) {
+        throw new UnprocessableEntityException();
+      }
+
+      // Step 4 — Verify newToken against pendingCanaryCiphertext (K_derived_new).
+      const kNew = deriveKDerived(dto.newToken, orgId);
+      if (!orgVault.pendingCanaryCiphertext) {
+        throw new ConflictException('NO_PENDING_CANARY');
+      }
+      if (!verifyCanary(orgVault.pendingCanaryCiphertext, orgVault.canaryExpected, kNew)) {
+        throw new UnprocessableEntityException('NEWTOKEN_MISMATCH');
+      }
+
+      // Step 5 — Restore dual-version cache (setCurrent first, then setPrevious).
+      this.kDerivedCache.setCurrent(orgId, {
+        kDerived: kNew,
+        kekVersion: pendingKekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotation-resume',
+      });
+      this.kDerivedCache.setPrevious(orgId, {
+        kDerived: kOld,
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotation-resume',
+      });
+
+      // Step 6 — Rewrap loop: only refs with kekVersion < pendingKekVersion.
+      await this.rewrapPhase2Refs(orgId, orgVault, kOld, kNew, pendingKekVersion);
+
+      // Step 7 — Finalize.
+      const rotatedAt = await this.finalizeRotation(orgId, orgVault, pendingKekVersion);
+
+      // Step 8 — Audit log.
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: null,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_ROTATE,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+        errorReason: 'resume-completed',
+      });
+
+      return {
+        orgVaultId: orgVault.orgVaultId,
+        organizationId: orgId,
+        kekVersion: pendingKekVersion,
+        rotatedAt,
+        warning: 'Recovery shares may need to be re-issued if originally configured before this rotation.',
+      };
+    } finally {
+      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+    }
   }
 
   /**
@@ -508,6 +539,94 @@ export class OrgVaultService {
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
+
+  /**
+   * Re-wrap all PHASE2 SecretRefs whose kekVersion is less than targetKekVersion.
+   * Transit-decrypts the wrappedDek with kOld, re-encrypts with kNew, and persists
+   * the new wrappedDek + targetKekVersion on each ref row.
+   * Called by both rotate() and resumeRotation().
+   */
+  private async rewrapPhase2Refs(
+    orgId: string,
+    orgVault: OrganizationVault,
+    kOld: Buffer,
+    kNew: Buffer,
+    targetKekVersion: number,
+  ): Promise<void> {
+    const refs = await this.secretRefRead.find({
+      where: {
+        organizationId: orgId,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        kekVersion: LessThan(targetKekVersion),
+      },
+    });
+
+    for (const batch of this.chunks(refs, 10)) {
+      await Promise.all(
+        batch.map(async (ref) => {
+          // Create a short-lived child token for entity-templated Transit decrypt.
+          const childTokenResult = await this.vaultClient.tokenCreate({
+            policies: ['svc-org-vault-decrypt'],
+            metadata: { org_id: orgId },
+            ttlSeconds: 60,
+          });
+          // Transit-decrypt wrappedDek → innerBlob (base64 string from Vault).
+          const innerBlobRaw = await this.vaultClient.transitDecrypt(
+            orgVault.transitKeyName,
+            ref.wrappedDek!,
+            { childToken: childTokenResult.clientToken },
+          );
+          const innerBlobOldB64 = innerBlobRaw.toString('utf8');
+          const innerBlobOld = unpackAesGcm(innerBlobOldB64);
+          // AES-GCM-decrypt DEK with K_derived_old.
+          const dek = aesGcmDecrypt(innerBlobOld, kOld);
+          // AES-GCM-encrypt DEK with K_derived_new.
+          const innerBlobNew = aesGcmEncrypt(dek, kNew);
+          const innerBlobNewB64 = packAesGcm(innerBlobNew);
+          // Transit-encrypt inner blob with the new Transit key version.
+          const wrappedDekNew = await this.vaultClient.transitEncrypt(
+            orgVault.transitKeyName,
+            Buffer.from(innerBlobNewB64, 'utf8'),
+          );
+          // Update SecretRef row.
+          await this.secretRefWrite.update(
+            { secretRefId: ref.secretRefId },
+            { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion },
+          );
+        }),
+      );
+    }
+  }
+
+  /**
+   * Finalize a completed rotation: set min_decryption_version on the Transit key,
+   * promote pendingCanaryCiphertext → canaryCiphertext, bump kekVersion, clear pending
+   * fields, set rotatedAt, and drop the previous K_derived cache entry.
+   * Returns the rotatedAt timestamp.
+   * Called by both rotate() and resumeRotation().
+   */
+  private async finalizeRotation(
+    orgId: string,
+    orgVault: OrganizationVault,
+    newKekVersion: number,
+  ): Promise<Date> {
+    await this.vaultClient.transitConfigKey(orgVault.transitKeyName, {
+      minDecryptionVersion: newKekVersion,
+    });
+    const rotatedAt = new Date();
+    await this.orgVaultWrite.update(
+      { organizationId: orgId },
+      {
+        kekVersion: newKekVersion,
+        canaryCiphertext: orgVault.pendingCanaryCiphertext!,
+        pendingCanaryCiphertext: null,
+        pendingKekVersion: null,
+        rotatedAt,
+      },
+    );
+    this.kDerivedCache.dropPrevious(orgId);
+    return rotatedAt;
+  }
 
   /**
    * Computes a stable 64-bit advisory lock key for Postgres pg_try_advisory_lock.
