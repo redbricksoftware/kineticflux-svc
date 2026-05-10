@@ -102,6 +102,13 @@ export class FlowService {
       relations: ['draftVersion', 'publishedVersion'],
     });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+    // Surface the draft graph (or published, fallback) on the entity itself so
+    // GET /flows/:flowId responses include `data` at the top level. The Flow
+    // table has no `data` column post-versioning; the API contract still
+    // exposes it for the editor and downstream consumers.
+    const draftData = (flow.draftVersion as FlowVersion | null)?.data;
+    const publishedData = (flow.publishedVersion as FlowVersion | null)?.data;
+    (flow as Flow & { data?: FlowGraph }).data = draftData ?? publishedData ?? undefined;
     return flow;
   }
 
@@ -127,8 +134,8 @@ export class FlowService {
    * through the validated `update` path so size limits + secret bindings stay
    * consistent.
    */
-  async updateData(organizationId: string, flowId: string, data: FlowGraph): Promise<void> {
-    await this.update(organizationId, flowId, { data }, 'system');
+  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string): Promise<void> {
+    await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
   }
 
   async listForOrg(organizationId: string): Promise<FlowRowDTO[]> {
@@ -212,10 +219,16 @@ export class FlowService {
 
         await this.validateGraph(patch.data, organizationId, em);
 
+        // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
+        // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
+        // would fail. Order: actor → lock holder → existing version's author.
+        const fallbackVersionId = flow.draftVersionId ?? flow.publishedVersionId;
+        const fallbackAuthor = fallbackVersionId ? (await em.findOne(FlowVersion, { where: { flowVersionId: fallbackVersionId } }))?.createdByUserId : null;
+        const resolvedCreatedBy = actorUserId && actorUserId !== 'system' ? actorUserId : (flow.lockedByUserId ?? fallbackAuthor ?? actorUserId ?? 'system');
         const newVersion = await this.flowVersionService.createNewVersion(em, {
           organizationId,
           flowId: flow.flowId,
-          createdByUserId: actorUserId && actorUserId !== 'system' ? actorUserId : (flow.lockedByUserId ?? 'system'),
+          createdByUserId: resolvedCreatedBy,
           data: patch.data,
         });
 
@@ -224,7 +237,9 @@ export class FlowService {
 
         await this.rebuildBindings(em, organizationId, flow.flowId, patch.data);
 
-        await this.events.sendMessage('flow.draft.updated', {
+        // Three-segment event vocabulary (<feature>.<subject>.<action>) —
+        // KFEventEmitterV2.sendMessage() is strict 2-segment, so use emit().
+        this.events.emit('flow.draft.updated', {
           flowId: flow.flowId,
           organizationId,
           flowVersionId: newVersion.flowVersionId,

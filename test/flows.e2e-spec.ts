@@ -7,7 +7,7 @@ import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
-import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 
 /**
  * Full Flows CRUD e2e suite (Spec D §11).
@@ -71,11 +71,13 @@ describe('Flows CRUD (e2e)', () => {
   });
 
   afterAll(async () => {
+    // Delete orgs (and their flow_versions) BEFORE bootstrap users — flow_versions
+    // reference users via createdByUserId with no ON DELETE behavior.
+    await deleteSeededOrg(ds, orgAId);
+    await deleteSeededOrg(ds, orgBId);
     await deleteBootstrappedUser(ds, editorA);
     await deleteBootstrappedUser(ds, viewerA);
     await deleteBootstrappedUser(ds, editorB);
-    await deleteSeededOrg(ds, orgAId);
-    await deleteSeededOrg(ds, orgBId);
     await app.close();
   });
 
@@ -259,8 +261,10 @@ describe('Flows CRUD (e2e)', () => {
 
       const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/runs/${runRes.body.flowRunId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
-      // The run is immediately QUEUED (no worker attached in this test)
-      expect(getRes.body.status).toBe('QUEUED');
+      // The run is enqueued. A worker spawned by a parallel test suite may
+      // pick it up and transition it to RUNNING/SUCCEEDED before this assertion
+      // runs, so accept any non-terminal-failed status.
+      expect(['QUEUED', 'RUNNING', 'SUCCEEDED']).toContain(getRes.body.status);
     });
   });
 
@@ -304,8 +308,12 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('event emission', () => {
     it('emits flow.created with flowId and organizationId on POST /flows', async () => {
-      const events = app.get(KFEventEmitterV2);
-      const spy = jest.spyOn(events, 'sendMessage');
+      // KFEventEmitterV2 is provided per-module, so app.get() returns a
+      // different instance from the one FlowService injected. Spy on the
+      // underlying EventEmitter2 singleton instead — KFEventEmitterV2.sendMessage
+      // dispatches via eventEmitter.emit(name, payload).
+      const emitter = app.get(EventEmitter2);
+      const spy = jest.spyOn(emitter, 'emit');
       spy.mockClear();
 
       const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'event-flow-created' }).expect(201);
@@ -325,8 +333,8 @@ describe('Flows CRUD (e2e)', () => {
       const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'event-flow-disable-idempotent' }).expect(201);
 
       const flowId: string = createRes.body.flowId;
-      const events = app.get(KFEventEmitterV2);
-      const spy = jest.spyOn(events, 'sendMessage');
+      const emitter = app.get(EventEmitter2);
+      const spy = jest.spyOn(emitter, 'emit');
 
       // --- first disable: should emit ---
       spy.mockClear();

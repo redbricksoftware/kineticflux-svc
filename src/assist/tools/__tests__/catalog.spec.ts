@@ -17,6 +17,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
     actorUserId: 'user-1',
     flowId: 'flow-1',
     conversationId: 'conv-1',
+    messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
     services: {

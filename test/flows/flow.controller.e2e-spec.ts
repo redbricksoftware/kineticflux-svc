@@ -38,10 +38,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   });
 
   afterAll(async () => {
-    await deleteBootstrappedUser(ds, userEdit);
-    await deleteBootstrappedUser(ds, userRead);
+    // Delete orgs (and their flow_versions) BEFORE bootstrap users — flow_versions
+    // reference users via createdByUserId with no ON DELETE behavior.
     await deleteSeededOrg(ds, orgA.org.organizationId);
     await deleteSeededOrg(ds, orgB.org.organizationId);
+    await deleteBootstrappedUser(ds, userEdit);
+    await deleteBootstrappedUser(ds, userRead);
     await app.close();
   });
 

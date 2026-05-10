@@ -23,6 +23,8 @@ export interface AssistToolContext {
   actorUserId: string;
   flowId: string;
   conversationId: string;
+  /** Persisted assistant message id for SSE events that reference the message. */
+  messageId: string;
   /** Mutable in-memory copy of Flow.data; mutation tools update; persisted on `done`. */
   workingFlowData: AssistToolWorkingFlowData;
   emit(event: AssistStreamEvent): void;

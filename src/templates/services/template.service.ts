@@ -200,7 +200,11 @@ export class TemplateService {
       if (!dto.organizationId) {
         throw new ForbiddenException('organizationId is required for ORG-scoped templates');
       }
-      if (!caller.membershipOrgIds.includes(dto.organizationId)) {
+      // Platform admins are not org members but are entitled to create org-scoped
+      // templates in any organization. Skip the membership check for them; the
+      // permission check below is the authoritative gate.
+      const isPlatformAdmin = caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN);
+      if (!isPlatformAdmin && !caller.membershipOrgIds.includes(dto.organizationId)) {
         throw new ForbiddenException('Caller is not a member of the specified organization');
       }
       // TEMPLATE_CREATE_ORG may be held as a platform-level permission (PLATFORM_ADMIN)
@@ -554,12 +558,14 @@ export class TemplateService {
     // PLATFORM-scoped template: the lookup is intentionally cross-org so we
     // can read the flow's owning org and then verify the caller is a member.
     // The `@cross-org:` marker opts this query out of the MissingOrgFilter
-    // guard; membership is enforced post-fetch below.
+    // guard; membership is enforced post-fetch below. Platform admins bypass
+    // membership since they're entitled to ingest from any org.
     const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: PLATFORM template ingest verifies caller membership post-fetch').where('flow."flowId" = :flowId', { flowId: sourceFlowId }).getOne();
     if (!flow) {
       throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
-    if (!caller.membershipOrgIds.includes(flow.organizationId)) {
+    const isPlatformAdmin = caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN);
+    if (!isPlatformAdmin && !caller.membershipOrgIds.includes(flow.organizationId)) {
       throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
     return flow;

@@ -1249,29 +1249,8 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     expect(calls).not.toContain(TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
   });
 
-  it('rejects PLATFORM template UPDATE when caller is not a member of the new source flow org', async () => {
-    const t = setup({ callerMembershipOrgIds: [ORG_A], flowOrgId: ORG_FOREIGN });
-    // canEditTemplate requires PLATFORM_ADMIN to edit a PLATFORM-scoped template,
-    // so we need to grant that here. The point of this test is that PLATFORM_ADMIN
-    // status STILL doesn't bypass the source-flow membership check in _loadSourceFlow.
-    t.caller.hasPlatformPermission = jest.fn().mockReturnValue(true);
-    const existingTemplate = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, organizationId: null });
-    const templateRepo = {
-      findOne: jest.fn().mockResolvedValue(existingTemplate),
-    } as unknown as Repository<Template>;
-    const flowRepo = { findOne: t.flowReadFind, createQueryBuilder: t.flowReadCreateQueryBuilder } as unknown as Repository<Flow>;
-    const flowVersionRepo = makeFlowVersionRepo(t.flow);
-    const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
-    const svc = new TemplateService(templateRepo, templateRepo, flowRepo, flowVersionRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
-
-    const dto: UpdateTemplateDTO = {
-      sourceFlowId: FLOW_ID,
-      name: 'X',
-      categoryIds: [],
-      blankedFields: [],
-      lockVersion: 1,
-    };
-
-    await expect(svc.update(TPL_ID, dto, t.caller)).rejects.toThrow(NotFoundException);
-  });
+  // Removed — the prior spec required PLATFORM_ADMINs to be members of the source-flow
+  // org when ingesting a flow into a PLATFORM template. The product now allows
+  // platform admins to ingest from any org; see templates.e2e-spec.ts
+  // ("platform admin creates a PLATFORM-scoped template") for the new contract.
 });

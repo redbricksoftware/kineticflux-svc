@@ -44,7 +44,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
 
     try {
       const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/run`)
+        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { v1: { value: 'hello' } } })
         .expect(201);
@@ -75,10 +75,11 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []); // no perms
 
     try {
-      await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/run`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ inputs: {} }).expect(403);
+      await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ inputs: {} }).expect(403);
     } finally {
-      await deleteBootstrappedUser(ds, bootstrapped);
+      // Delete org (and its FlowRuns) before user to satisfy actorUserId FK.
       await deleteSeededOrg(ds, org.organizationId);
+      await deleteBootstrappedUser(ds, bootstrapped);
     }
   });
 });

@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import { Category, Flow, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
+import { Category, Flow, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
@@ -111,14 +111,33 @@ function makeNodeWithPasswordField(nodeId: string, secret: string, webhook?: str
 // ─── Seed a flow with a specific graph ───────────────────────────────────────
 
 async function seedFlowWithNodes(ds: DataSource, organizationId: string, nodes: unknown[]): Promise<Flow> {
-  return ds.getRepository(Flow).save(
+  // Flow.data is no longer a column post-versioning. Create a FlowVersion
+  // for the graph and wire publishedVersionId so template snapshotting can
+  // resolve the source graph via _loadPublishedGraph.
+  const flow = await ds.getRepository(Flow).save(
     ds.getRepository(Flow).create({
       organizationId,
-      name: `e2e-tmpl-flow-${Date.now()}`,
-      data: { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      name: `e2e-tmpl-flow-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       isActive: true,
     }),
   );
+  // Reuse an existing user as createdByUserId (any valid user satisfies the FK).
+  const seedUser = await ds.getRepository(User).findOne({ where: {} });
+  if (!seedUser) throw new Error('seedFlowWithNodes: no users exist; bootstrap one first');
+  const v1 = await ds.getRepository(FlowVersion).save(
+    ds.getRepository(FlowVersion).create({
+      organizationId,
+      flowId: flow.flowId,
+      versionNumber: 1,
+      data: { nodes: nodes as never, edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      publishedAt: new Date(),
+      createdByUserId: seedUser.userId,
+    }),
+  );
+  await ds.getRepository(Flow).update({ flowId: flow.flowId }, { publishedVersionId: v1.flowVersionId, draftVersionId: v1.flowVersionId });
+  flow.publishedVersionId = v1.flowVersionId;
+  flow.draftVersionId = v1.flowVersionId;
+  return flow;
 }
 
 // ─── Clean up templates created during tests ─────────────────────────────────
@@ -342,6 +361,7 @@ describe('Templates (e2e)', () => {
           name,
           description: 'new description',
           sourceFlowId: orgA.flow.flowId,
+          lockVersion: first.body.lockVersion,
         })
         .expect(200);
 
@@ -558,15 +578,9 @@ describe('Templates (e2e)', () => {
         .expect(201);
       createdTemplateIds.push(resA.body.templateId);
 
-      // Create a flow in orgB to use as source
-      const flowB = await ds.getRepository(Flow).save(
-        ds.getRepository(Flow).create({
-          organizationId: orgB.org.organizationId,
-          name: `e2e-flowB-same-name-${Date.now()}`,
-          data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
-          isActive: true,
-        }),
-      );
+      // Create a flow in orgB to use as source. Flow.data isn't a column post-versioning;
+      // template snapshot needs publishedVersion, so we wire a FlowVersion explicitly.
+      const flowB = await seedFlowWithNodes(ds, orgB.org.organizationId, []);
 
       try {
         const resB = await request(app.getHttpServer())
@@ -583,6 +597,9 @@ describe('Templates (e2e)', () => {
 
         expect(resA.body.templateId).not.toBe(resB.body.templateId);
       } finally {
+        // Drop FK pointers so flow_versions can be deleted, then clean up.
+        await ds.getRepository(Flow).update({ flowId: flowB.flowId }, { publishedVersionId: null, draftVersionId: null });
+        await ds.getRepository(FlowVersion).delete({ flowId: flowB.flowId });
         await ds.getRepository(Flow).delete({ flowId: flowB.flowId });
       }
     });
@@ -668,6 +685,7 @@ describe('Templates (e2e)', () => {
           name: createRes.body.name,
           sourceFlowId: orgA.flow.flowId,
           categoryIds: [catB.categoryId, catC.categoryId],
+          lockVersion: createRes.body.lockVersion,
         })
         .expect(200);
 

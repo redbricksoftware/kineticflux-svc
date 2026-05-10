@@ -183,7 +183,7 @@ describe('Token-svc proxy (e2e)', () => {
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           alertWebhookUrl: 'https://hooks.example.com/alerts',
-          alertWebhookSecret: 'shh',
+          alertWebhookSecret: 'a'.repeat(32),
           emailRecipients: ['ops@acme.com'],
         })
         .expect(200);

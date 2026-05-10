@@ -97,6 +97,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   } as unknown as FlowGraphValidator;
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
+    emit: jest.fn().mockReturnValue(true),
   } as unknown as KFEventEmitterV2;
 
   const newVersion = buildVersion({ flowVersionId: 'new-version-id', versionNumber: 2 });
@@ -200,7 +201,8 @@ describe('FlowService.update with data patch', () => {
 
     await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
 
-    expect(events.sendMessage).toHaveBeenCalledWith(
+    // 3-segment event names go through emit() (sendMessage is 2-segment-strict).
+    expect(events.emit).toHaveBeenCalledWith(
       'flow.draft.updated',
       expect.objectContaining({
         flowId: FLOW_ID,
@@ -251,7 +253,7 @@ describe('FlowService.update scalar-only patch', () => {
         flowId: FLOW_ID,
       }),
     );
-    expect(events.sendMessage).not.toHaveBeenCalledWith('flow.draft.updated', expect.anything());
+    expect(events.emit).not.toHaveBeenCalledWith('flow.draft.updated', expect.anything());
   });
 
   it('throws NotFoundException when flow does not exist', async () => {

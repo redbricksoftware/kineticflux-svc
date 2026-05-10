@@ -33,7 +33,7 @@ export class AssistOrgConfigController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
   @ApiOkResponse({ type: AssistOrgConfigViewDTO, description: 'Redacted org Assist config.' })
   @Get()
-  @RequirePermissions(PermissionENUM.ASSIST_ORG_CONFIGURE)
+  @RequirePermissions([PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.ASSIST_PLATFORM_CONFIGURE])
   async get(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AssistOrgConfigViewDTO> {
     return this.svc.getOrgConfigView(orgId);
   }
@@ -53,7 +53,7 @@ export class AssistOrgConfigController {
   @ApiOkResponse({ type: AssistOrgConfigViewDTO, description: 'Updated org Assist config (redacted).' })
   @ApiBadRequestResponse({ description: 'Invalid mode transition or validation failure.' })
   @Patch()
-  @RequirePermissions(PermissionENUM.ASSIST_ORG_CONFIGURE)
+  @RequirePermissions([PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.ASSIST_PLATFORM_CONFIGURE])
   async patch(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: UpdateAssistOrgConfigDTO): Promise<AssistOrgConfigViewDTO> {
     // Flatten the actor's effective permissions for THIS org. Include both
     // platform-level (organizationId === null) and entries matching this orgId.
@@ -77,7 +77,7 @@ export class AssistOrgConfigController {
   })
   @ApiOkResponse({ type: OllamaModelsResponseDTO, description: 'Model names returned by Ollama.' })
   @Get('ollama-models')
-  @RequirePermissions(PermissionENUM.ASSIST_ORG_CONFIGURE)
+  @RequirePermissions([PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.ASSIST_PLATFORM_CONFIGURE])
   async listOllamaModels(@Query('baseUrl') baseUrl = 'http://localhost:11434'): Promise<{ models: string[] }> {
     return this.svc.listOllamaModels(baseUrl);
   }

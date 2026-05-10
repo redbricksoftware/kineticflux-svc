@@ -10,6 +10,7 @@ export const EMPTY_FLOW_GRAPH: FlowGraph = {
 export interface SeededFixture {
   org: Organization;
   flow: Flow;
+  seedUserId: string;
 }
 
 export async function seedOrgAndFlow(ds: DataSource, opts: { tier?: RunPriorityTierENUM; flowGraph?: FlowGraph } = {}): Promise<SeededFixture> {
@@ -27,15 +28,18 @@ export async function seedOrgAndFlow(ds: DataSource, opts: { tier?: RunPriorityT
       runsPriorityTier: opts.tier ?? RunPriorityTierENUM.DEFAULT,
     }),
   );
-  // FlowVersion.createdByUserId is non-null. Reuse any existing user;
-  // tests that create their own user before seeding will see this row exist.
-  // FlowVersion.createdByUserId is non-null. Reuse any existing user; the
-  // FK doesn't actually need a "real" person for the e2e — any uuid that
-  // points at a valid users row is fine.
-  let seedUser = await userRepo.findOne({ where: {} });
-  if (!seedUser) {
-    seedUser = await userRepo.save(userRepo.create({ email: `seed-${stamp}@e2e.test`, firstName: 'Seed', lastName: 'User', isActive: true }));
-  }
+  // FlowVersion.createdByUserId is non-null with no ON DELETE behavior — if we
+  // reused another suite's bootstrap user, that suite's afterAll teardown
+  // would later try to delete it and trip the FK. Always mint a dedicated
+  // seed user that the same suite owns and tears down via deleteSeededOrg.
+  const seedUser = await userRepo.save(
+    userRepo.create({
+      emailOrUserName: `seed-${stamp}@e2e.test`,
+      name: `seed-${stamp}`,
+      isAccountActive: true,
+      tokenVersion: 1,
+    }) as Partial<User>,
+  );
   const flow = await flowRepo.save(
     flowRepo.create({
       organizationId: org.organizationId,
@@ -44,16 +48,17 @@ export async function seedOrgAndFlow(ds: DataSource, opts: { tier?: RunPriorityT
     }),
   );
   // Phase 1 versioning: every flow gets a v1 + both pointers wired.
+  const defaultGraph: FlowGraph = {
+    nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo' } }],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
   const v1 = await versionRepo.save(
     versionRepo.create({
       organizationId: org.organizationId,
       flowId: flow.flowId,
       versionNumber: 1,
-      data: opts.flowGraph ?? {
-        nodes: [{ id: 'v1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
-        edges: [],
-        viewport: { x: 0, y: 0, zoom: 1 },
-      },
+      data: opts.flowGraph ?? defaultGraph,
       publishedAt: new Date(),
       createdByUserId: seedUser.userId,
     }),
@@ -61,13 +66,18 @@ export async function seedOrgAndFlow(ds: DataSource, opts: { tier?: RunPriorityT
   await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: v1.flowVersionId, draftVersionId: v1.flowVersionId });
   flow.publishedVersionId = v1.flowVersionId;
   flow.draftVersionId = v1.flowVersionId;
-  return { org, flow };
+  // The Flow entity has no `data` column (graph lives on FlowVersion). Tests
+  // and downstream API consumers expect a `data` field on the returned flow,
+  // so populate it from the version we just created.
+  (flow as Flow & { data?: FlowGraph }).data = v1.data;
+  return { org, flow, seedUserId: seedUser.userId };
 }
 
 export async function deleteSeededOrg(ds: DataSource, organizationId: string): Promise<void> {
   // Delete in FK order: FlowSecretBindings → FlowRun → FlowVersion → Flow →
-  // SecretRefs → RoleMembership (via test user) → Organization.
-  // RoleMembership and User are deleted in authBootstrap's afterEach.
+  // SecretRefs → RoleMembership (via test user) → Organization → seed users
+  // (which `seedOrgAndFlow` minted to author the FlowVersion). The seed users
+  // are deleted by email pattern AFTER the FlowVersion they authored is gone.
   await ds.getRepository(FlowSecretBinding).createQueryBuilder().delete().where(`"flowId" IN (SELECT "flowId" FROM "flows" WHERE "organizationId" = :organizationId)`, { organizationId }).execute();
   await ds.getRepository(FlowRun).delete({ organizationId });
   // Drop draft/published pointers so flow_versions can be deleted without
@@ -78,4 +88,27 @@ export async function deleteSeededOrg(ds: DataSource, organizationId: string): P
   await ds.getRepository(SecretRef).delete({ organizationId });
   await ds.getRepository(RoleMembership).delete({ organizationId });
   await ds.getRepository(Organization).delete({ organizationId });
+  // Seed users (`seed-%@e2e.test`) accumulate across runs. They're cheap to
+  // leave behind (no PII), and reaping them here would race with parallel
+  // jest workers that just inserted a flow_version pointing at one of them.
+  // Use the standalone `purgeSeedUsers` helper between runs if needed.
+}
+
+/**
+ * Best-effort: removes any leftover seed users from prior test runs that no
+ * longer have FK references. Safe to call once at suite startup, but NOT
+ * inside per-suite teardown (parallel-worker race).
+ */
+export async function purgeSeedUsers(ds: DataSource): Promise<void> {
+  await ds
+    .query(
+      `DELETE FROM users u
+       WHERE u."emailOrUserName" LIKE 'seed-%@e2e.test'
+         AND NOT EXISTS (SELECT 1 FROM flow_versions fv WHERE fv."createdByUserId" = u."userId")
+         AND NOT EXISTS (SELECT 1 FROM flow_runs fr WHERE fr."actorUserId" = u."userId" OR fr."modifiedByUserId" = u."userId")
+         AND NOT EXISTS (SELECT 1 FROM role_memberships rm WHERE rm."userId" = u."userId")`,
+    )
+    .catch(() => {
+      // best-effort
+    });
 }

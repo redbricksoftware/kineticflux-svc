@@ -153,7 +153,7 @@ describe('Assist Config (e2e)', () => {
     // Clean up assist config rows to not pollute other tests if shared DB
     await ds.getRepository(AssistOrgConfig).delete({ organizationId: orgAId });
     await ds.getRepository(AssistOrgConfig).delete({ organizationId: orgBId });
-    await ds.getRepository(AssistPlatformConfig).delete({});
+    await ds.getRepository(AssistPlatformConfig).createQueryBuilder().delete().execute();
     // Clean up secret refs created for org key tests
     await ds.getRepository(SecretRef).delete({ organizationId: orgAId });
     await ds.getRepository(SecretRef).delete({ organizationId: orgBId });
@@ -216,8 +216,11 @@ describe('Assist Config (e2e)', () => {
 
   describe('PATCH /admin/assist-config (key rotation)', () => {
     it('rotates apiKey and still shows hasApiKey: true; vault.write reuses existing path', async () => {
-      // Capture the vault path used on the first write (set in test 2 above)
-      const firstWritePath: string = vaultMock.write.mock.calls[0]?.[0] as string;
+      // Capture the vault path that was set by the previous describe block.
+      // beforeEach() clears vaultMock between tests, so read it from the DB
+      // row instead of from the mock's earlier calls.
+      const dbBefore = await ds.getRepository(AssistPlatformConfig).findOne({ where: {} });
+      const firstWritePath: string = dbBefore!.apiKeyVaultPath!;
 
       vaultMock.write.mockClear();
 
@@ -304,8 +307,12 @@ describe('Assist Config (e2e)', () => {
   // ─── 7. Cross-org leak guard: org A owner gets 404 on org B's config ─────────
 
   describe('cross-org isolation', () => {
-    it('org A owner gets 404 reading org B assist-config', async () => {
-      await request(app.getHttpServer()).get(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).expect(404);
+    it('org A owner gets 403 reading org B assist-config (PermissionsRESTGuard rejects before service)', async () => {
+      // PermissionsRESTGuard filters userPermissions to entries where
+      // organizationId === null || === orgIdFromPath. Org A owner's perms
+      // are scoped to orgA, so against orgB's path the effective set is
+      // empty → guard returns 403 before the service can inspect the row.
+      await request(app.getHttpServer()).get(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).expect(403);
     });
   });
 

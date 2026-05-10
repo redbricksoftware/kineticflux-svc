@@ -56,7 +56,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
       const before = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
 
       const res = await request(app.getHttpServer())
-        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/run`)
+        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })
         .expect(201);
@@ -78,7 +78,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
 
     try {
       await request(app.getHttpServer())
-        .post(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v1/run`)
+        .post(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v1/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })
         .expect(404);

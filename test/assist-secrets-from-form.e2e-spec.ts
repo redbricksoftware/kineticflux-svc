@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
-import { AssistMessageRoleENUM, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Flow, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity';
@@ -67,7 +67,7 @@ describe('Assist secrets-from-form (e2e)', () => {
       id: conversationId,
       organizationId: fixture.org.organizationId,
       flowId: fixture.flow.flowId,
-      createdByUserId: user.userId,
+      createdByUserId: user.user.userId,
       greeted: false,
       archived: false,
     } as AssistConversation);
@@ -148,7 +148,12 @@ describe('Assist secrets-from-form (e2e)', () => {
     const flowId = fixture.flow.flowId;
 
     // Seed a fresh conversation+message so the replay test is isolated from
-    // the happy-path test (which already consumed the shared callId).
+    // the happy-path test (which already consumed the shared callId). The
+    // assist_conversations_active_per_flow unique index allows only one
+    // archived=false row per (orgId, flowId), so archive the prior conversation
+    // first.
+    await ds.getRepository(AssistConversation).update({ organizationId: orgId, flowId, archived: false }, { archived: true });
+
     const replayConvId = randomUUID();
     const replayMsgId = randomUUID();
     const replayCallId = randomUUID();
@@ -157,7 +162,7 @@ describe('Assist secrets-from-form (e2e)', () => {
       id: replayConvId,
       organizationId: orgId,
       flowId,
-      createdByUserId: user.userId,
+      createdByUserId: user.user.userId,
       greeted: false,
       archived: false,
     } as AssistConversation);
@@ -206,13 +211,11 @@ describe('Assist secrets-from-form (e2e)', () => {
 
   it('cross-flow messageId: messageId from flow A used against flow B (same org) → 404', async () => {
     // Seed a second flow directly in the same org so no extra org teardown needed.
-    const { Flow } = await import('@kineticflux/shared-dto');
     const secondFlowId = randomUUID();
     await ds.getRepository(Flow).save({
       flowId: secondFlowId,
       organizationId: fixture.org.organizationId,
       name: 'second-flow-for-replay-test',
-      data: EMPTY_FLOW_GRAPH,
       isActive: true,
     } as never);
 

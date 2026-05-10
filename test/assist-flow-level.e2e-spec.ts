@@ -8,6 +8,7 @@ import { AppModule } from '../src/app.module';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity';
 import { AssistService } from '../src/assist/services/assist.service';
+import { AssistConfigService } from '../src/assist-config/services/assist-config.service';
 import { VaultClient } from '../src/secretRefs/services/vault.client';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures';
@@ -72,6 +73,19 @@ describe('Assist (e2e) — flow level', () => {
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
       })
+      // Bypass AssistConfigService — production resolution requires an
+      // AssistPlatformConfig row + Vault key (covered by the assist-config
+      // e2e suite). This suite only verifies the dispatch loop and SSE wiring.
+      .overrideProvider(AssistConfigService)
+      .useValue({
+        resolveForOrg: jest.fn().mockResolvedValue({
+          status: 'OK',
+          provider: 'ANTHROPIC',
+          modelId: 'claude-opus-4-7',
+          apiKey: 'sk-test',
+          baseUrl: null,
+        }),
+      })
       .compile();
 
     app = module.createNestApplication();
@@ -85,22 +99,22 @@ describe('Assist (e2e) — flow level', () => {
   }, 60_000);
 
   afterAll(async () => {
-    for (const u of seededUsers) {
-      try {
-        await deleteBootstrappedUser(ds, u);
-      } catch {
-        // best-effort cleanup
-      }
-    }
+    // Delete orgs (and their flow_versions) BEFORE bootstrap users — flow_versions
+    // reference users via createdByUserId with no ON DELETE behavior.
     for (const orgId of seededOrgs) {
       try {
-        // Assist conversations + messages are FK-cascaded from flow → org delete,
-        // but be explicit about messages first so audit-log style ordering is clean.
         await ds.getRepository(AssistMessage).delete({ organizationId: orgId });
         await ds.getRepository(AssistConversation).delete({ organizationId: orgId });
         await deleteSeededOrg(ds, orgId);
       } catch {
         // best-effort
+      }
+    }
+    for (const u of seededUsers) {
+      try {
+        await deleteBootstrappedUser(ds, u);
+      } catch {
+        // best-effort cleanup
       }
     }
     await app.close();

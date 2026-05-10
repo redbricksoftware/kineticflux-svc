@@ -52,7 +52,7 @@ const HISTORY_SOFT_WARN_THRESHOLD = 35;
 interface FlowsServiceLike {
   getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
   /** Persists mutated flow graph. `data` must conform to FlowGraph (nodes/edges/viewport). */
-  updateData: (orgId: string, flowId: string, data: FlowGraph) => Promise<void>;
+  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<void>;
 }
 
 interface TemplatesServiceLike {
@@ -372,7 +372,7 @@ export class AssistService {
         }
         try {
           const parsed = tool.inputSchema.parse(tu.input);
-          let result = await tool.handler(parsed, this.buildToolContext(orgId, actorUserId, flowId, conv.id, workingFlowData, sink));
+          let result = await tool.handler(parsed, this.buildToolContext(orgId, actorUserId, flowId, conv.id, assistantMsg.id, workingFlowData, sink));
           // Validate the handler's return shape against the tool's outputSchema.
           // On parse failure, surface a tool_error (keeps the turn alive) and
           // skip emitting a malformed tool-result to Anthropic.
@@ -467,7 +467,7 @@ export class AssistService {
         ` componentIds=[${workingFlowData.nodes.map((n) => (n.data as { componentId?: unknown })?.componentId ?? '<missing>').join(',')}]`,
     );
     try {
-      await this.flowsService.updateData(orgId, flowId, workingFlowData as unknown as FlowGraph);
+      await this.flowsService.updateData(orgId, flowId, workingFlowData as unknown as FlowGraph, actorUserId);
     } catch (e) {
       // Log the full graph payload on validation failure so the validator's
       // per-node/per-edge error list can be matched against the offending data.
@@ -722,12 +722,13 @@ export class AssistService {
     }
   }
 
-  private buildToolContext(orgId: string, actorUserId: string, flowId: string, conversationId: string, workingFlowData: AssistToolWorkingFlowData, sink: SseSink): AssistToolContext {
+  private buildToolContext(orgId: string, actorUserId: string, flowId: string, conversationId: string, messageId: string, workingFlowData: AssistToolWorkingFlowData, sink: SseSink): AssistToolContext {
     return {
       organizationId: orgId,
       actorUserId,
       flowId,
       conversationId,
+      messageId,
       workingFlowData,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
@@ -767,8 +768,15 @@ export class AssistService {
     return out;
   }
 
+  private testClient?: Anthropic;
+
+  /** Test seam — inject a mocked client. NEVER call from production paths. */
+  public setAnthropicClientForTest(client: unknown): void {
+    this.testClient = client as Anthropic;
+  }
+
   private buildClient(apiKey: string, baseUrl?: string): Anthropic {
-    return new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
+    return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 
   private async resolveOrThrow(orgId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null }> {

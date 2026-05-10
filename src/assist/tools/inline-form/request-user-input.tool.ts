@@ -60,7 +60,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
     const callId = uuidv7();
     ctx.emit({
       type: 'form-prompt',
-      messageId: ctx.conversationId, // overwritten by stream service to actual messageId
+      messageId: ctx.messageId,
       callId,
       form: {
         title: args.title,

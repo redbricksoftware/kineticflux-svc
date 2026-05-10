@@ -7,6 +7,7 @@ function buildCtx(orgId: string, flowId: string, listFn: jest.Mock): AssistToolC
     actorUserId: 'user-1',
     flowId,
     conversationId: 'conv-1',
+    messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
     services: {
