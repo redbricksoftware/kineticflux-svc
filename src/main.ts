@@ -9,6 +9,7 @@ import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions';
+import { assertPostgresVersion } from './db/assertPostgresVersion';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
 
@@ -59,6 +60,9 @@ async function bootstrap() {
   installMissingOrgFilterGuard(dsDefault);
   const dsRead = app.get<DataSource>(getDataSourceToken('read'));
   installMissingOrgFilterGuard(dsRead);
+  // Refuse to boot if the connected Postgres is older than 18. uuidv7() is
+  // a Postgres 18 builtin and our schema/migrations rely on it.
+  await assertPostgresVersion(dsDefault);
   // SECURITY (audit C1): set HTTP security headers (X-Frame-Options,
   // X-Content-Type-Options, Strict-Transport-Security, Referrer-Policy,
   // and a restrictive CSP). The svc is a JSON API — no inline scripts,
