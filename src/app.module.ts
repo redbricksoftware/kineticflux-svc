@@ -103,7 +103,13 @@ const ENTITIES = [
     // SECURITY (audit C2): default rate-limit applied to ALL routes. The
     // global limit is generous (300 req / minute / IP). Auth routes carry
     // a tighter per-route override via @Throttle({ default: ... }).
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
+    // skipIf: under NODE_ENV=test (Playwright live suite, Jest e2e) the
+    // per-test login fixture would otherwise blow through the 10/min auth
+    // budget on its own. Production paths never set NODE_ENV=test.
+    ThrottlerModule.forRoot({
+      throttlers: [{ ttl: 60_000, limit: 300 }],
+      skipIf: () => process.env.NODE_ENV === 'test',
+    }),
     TypeOrmModule.forRoot({
       type: 'postgres',
       host: process.env.DB_HOST ?? 'localhost',

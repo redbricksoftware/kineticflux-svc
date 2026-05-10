@@ -16,7 +16,7 @@ import {
   UserSummaryDTO,
 } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy';
@@ -27,6 +27,14 @@ import { UserService } from './user.service';
 export const JWT_ACCESS_EXPIRES_IN_INJECT = 'JWT_ACCESS_EXPIRES_IN_INJECT';
 export const JWT_REFRESH_EXPIRES_IN_INJECT = 'JWT_REFRESH_EXPIRES_IN_INJECT';
 export const WEB_BASE_URL_INJECT = 'WEB_BASE_URL_INJECT';
+
+// Deterministic, indexable hash of a refresh-token JTI. sha256 is one-way and
+// the JTI carries 122 bits of entropy (UUIDv4) so even a DB dump cannot be
+// brute-forced into a usable JTI. Used by `findSessionByJti` (lookup) and
+// `buildSession` (insert) to keep refresh validation at O(1).
+function hashJti(jti: string): string {
+  return createHash('sha256').update(jti).digest('hex');
+}
 
 // SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
 // Cost 10 was tractable on commodity GPUs; 12 quadruples the per-hash work.
@@ -202,13 +210,13 @@ export class AuthService {
   }
 
   private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
-    const sessions = await this.sessionRepo.find({
-      where: { user: { userId } },
+    // Indexed O(1) lookup by sha256(jti). Replaces a previous O(N×bcrypt)
+    // loop that took 25–60s once a user accumulated >100 refresh sessions
+    // (e.g. during Playwright suites that log in once per test).
+    const session = await this.sessionRepo.findOne({
+      where: { jtiSha256: hashJti(jti), user: { userId } },
     });
-    for (const s of sessions) {
-      if (await bcrypt.compare(jti, s.refreshTokenHash)) return s;
-    }
-    return null;
+    return session ?? null;
   }
 
   async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<BuiltSession> {
@@ -233,12 +241,11 @@ export class AuthService {
       expiresIn: this.refreshExpiresIn,
     } as JwtSignOptions);
 
-    const refreshTokenHash = await bcrypt.hash(jti, REFRESH_BCRYPT_ROUNDS);
     const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
     const expiresAt = new Date(Date.now() + refreshMaxAgeMs);
     await this.sessionRepo.save(
       this.sessionRepo.create({
-        refreshTokenHash,
+        jtiSha256: hashJti(jti),
         platform,
         deviceInfo,
         expiresAt,
