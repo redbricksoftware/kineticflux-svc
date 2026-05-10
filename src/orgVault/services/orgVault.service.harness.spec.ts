@@ -34,6 +34,7 @@ import { OrgVaultService } from './orgVault.service';
 type RepoMock<T extends ObjectLiteral> = {
   findOne: jest.MockedFunction<Repository<T>['findOne']>;
   find: jest.MockedFunction<Repository<T>['find']>;
+  count: jest.MockedFunction<Repository<T>['count']>;
   save: jest.MockedFunction<Repository<T>['save']>;
   update: jest.MockedFunction<Repository<T>['update']>;
   delete: jest.MockedFunction<Repository<T>['delete']>;
@@ -43,6 +44,7 @@ function makeRepoMock<T extends ObjectLiteral>(): RepoMock<T> {
   return {
     findOne: jest.fn(),
     find: jest.fn(),
+    count: jest.fn().mockResolvedValue(0),
     save: jest.fn(),
     update: jest.fn(),
     delete: jest.fn(),

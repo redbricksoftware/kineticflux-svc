@@ -1069,18 +1069,186 @@ describe('OrgVaultService', () => {
   // -------------------------------------------------------------------------
 
   describe('lock', () => {
-    it.todo('happy path: evicts K_derived from cache for the org, returns { locked: true }');
-    it.todo('no-op: returns { locked: true } even when cache had no entry (idempotent)');
-    it.todo('error: throws NotFoundException when vault row does not exist');
-    it.todo('org-scoping: fetches vault row filtered by organizationId before locking');
+    const ORG_ID = 'org-lock-test-1';
+    const USER_ID = 'user-lock-123';
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. Happy path: evicts K_derived from cache, returns { status: 'LOCKED' }
+    // -----------------------------------------------------------------------
+    it('happy path: calls kDerivedCache.drop(orgId) and returns { status: "LOCKED" }', async () => {
+      // Populate the cache so we can verify it gets dropped.
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x11),
+        kekVersion: 1,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeDefined();
+
+      const dropSpy = jest.spyOn(h.kDerivedCache, 'drop');
+      const result = await h.service.lock(ORG_ID, USER_ID);
+
+      expect(dropSpy).toHaveBeenCalledTimes(1);
+      expect(dropSpy).toHaveBeenCalledWith(ORG_ID);
+      expect(result).toEqual({ status: 'LOCKED' });
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Idempotent: no-op when cache has nothing; still returns { status: 'LOCKED' }
+    //    and appends audit log without throwing.
+    // -----------------------------------------------------------------------
+    it('idempotent: returns { status: "LOCKED" } when cache was already empty, does not throw', async () => {
+      // No cache entry set for this org.
+      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
+
+      const result = await h.service.lock(ORG_ID, USER_ID);
+
+      expect(result).toEqual({ status: 'LOCKED' });
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. Audit log: KEK_LOCK, succeeded=true
+    // -----------------------------------------------------------------------
+    it('appends KEK_LOCK audit log entry with succeeded=true', async () => {
+      await h.service.lock(ORG_ID, USER_ID);
+
+      h.expectAuditLog({
+        action: 'KEK_LOCK' as any,
+        organizationId: ORG_ID,
+        succeeded: true,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. Audit log actor fields
+    // -----------------------------------------------------------------------
+    it('audit log entry contains actorType=USER and actorId matching userId', async () => {
+      await h.service.lock(ORG_ID, USER_ID);
+
+      const calls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[any]>;
+      const lockLog = calls.find(([saved]) => saved.action === 'KEK_LOCK')?.[0];
+      expect(lockLog).toBeDefined();
+      expect(lockLog.actorType).toBe('USER');
+      expect(lockLog.actorId).toBe(USER_ID);
+    });
   });
 
   describe('getStatus', () => {
-    it.todo('happy path: returns status, kekVersion, pendingRotation=false for ACTIVE vault without pending');
-    it.todo('happy path: returns pendingRotation=true when pendingKekVersion is set');
-    it.todo('happy path: returns LOCKED status when vault is locked');
-    it.todo('error: throws NotFoundException when vault row does not exist');
-    it.todo('org-scoping: fetches vault row filtered by organizationId');
+    const ORG_ID = 'org-status-test-1';
+
+    beforeEach(() => {
+      // Default: no migration-pending refs.
+      h.repos.secretRefRead.count.mockResolvedValue(0);
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. ACTIVE org, cache populated, no migration pending
+    // -----------------------------------------------------------------------
+    it('ACTIVE org with cache populated: returns { status: ACTIVE, kekVersion: 1, cacheState: "cached", migrationPending: false }', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      // Populate cache so cacheState reports 'cached'.
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x22),
+        kekVersion: 1,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.status).toBe('ACTIVE');
+      expect(result.kekVersion).toBe(1);
+      expect(result.cacheState).toBe('cached');
+      expect(result.migrationPending).toBe(false);
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. ACTIVE org, cache empty (post-restart)
+    // -----------------------------------------------------------------------
+    it('ACTIVE org with cache empty: returns cacheState "locked"', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      // No cache entry.
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.cacheState).toBe('locked');
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. migrationPending=true when at least one SecretRef is not PHASE2
+    // -----------------------------------------------------------------------
+    it('migrationPending=true when at least one SecretRef has migrationState != PHASE2', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      h.repos.secretRefRead.count.mockResolvedValue(2);
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.migrationPending).toBe(true);
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. migrationPending=false when all SecretRefs are PHASE2 or none exist
+    // -----------------------------------------------------------------------
+    it('migrationPending=false when count of non-PHASE2 refs is zero', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      h.repos.secretRefRead.count.mockResolvedValue(0);
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.migrationPending).toBe(false);
+    });
+
+    // -----------------------------------------------------------------------
+    // 8. UNINITIALIZED: no vault row returns safe defaults
+    // -----------------------------------------------------------------------
+    it('UNINITIALIZED: no vault row returns { status: UNINITIALIZED, kekVersion: null, cacheState: "locked", migrationPending: false }', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.status).toBe('UNINITIALIZED');
+      expect(result.kekVersion).toBeNull();
+      expect(result.cacheState).toBe('locked');
+      expect(result.migrationPending).toBe(false);
+    });
+
+    // -----------------------------------------------------------------------
+    // 9. Never returns key material
+    // -----------------------------------------------------------------------
+    it('never returns key material: result has no kDerived, wrappedDek, transitKeyName, or canaryCiphertext', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x33),
+        kekVersion: 1,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      const keys = Object.keys(result);
+      expect(keys).not.toContain('kDerived');
+      expect(keys).not.toContain('wrappedDek');
+      expect(keys).not.toContain('transitKeyName');
+      expect(keys).not.toContain('canaryCiphertext');
+    });
+
+    // -----------------------------------------------------------------------
+    // Org-scoping: findOne must include organizationId in where clause
+    // -----------------------------------------------------------------------
+    it('org-scoping: passes organizationId in where clause to orgVaultRead.findOne', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+
+      await h.service.getStatus(ORG_ID);
+
+      const calls = (h.repos.orgVaultRead.findOne as jest.Mock).mock.calls as Array<[any]>;
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls[0][0]).toMatchObject({ where: { organizationId: ORG_ID } });
+    });
   });
 
   // -------------------------------------------------------------------------

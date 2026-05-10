@@ -5,7 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, LessThan, Repository } from 'typeorm';
+import { DataSource, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import {
@@ -66,12 +66,10 @@ export interface VerifyOrgTokenResult {
 }
 
 export interface OrgVaultStatusResult {
-  orgVaultId: string;
-  organizationId: string;
   status: OrgVaultStatusENUM;
-  kekVersion: number;
-  rotatedAt?: Date;
-  pendingRotation: boolean;
+  kekVersion: number | null;
+  cacheState: 'cached' | 'locked';
+  migrationPending: boolean;
 }
 
 export interface RecoverOrgVaultResult {
@@ -490,18 +488,47 @@ export class OrgVaultService {
 
   /**
    * Return the current vault status for the org (no secrets returned).
-   * Phase 6.5 fills this in.
+   * Spec §4.2, §8.6.
    */
   async getStatus(orgId: string): Promise<OrgVaultStatusResult> {
-    throw new NotImplementedException('Phase 6.5');
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (!orgVault) {
+      return {
+        status: OrgVaultStatusENUM.UNINITIALIZED,
+        kekVersion: null,
+        cacheState: 'locked',
+        migrationPending: false,
+      };
+    }
+    const cacheBuf = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion);
+    const cacheState: 'cached' | 'locked' = cacheBuf ? 'cached' : 'locked';
+    const migrationPendingCount = await this.secretRefRead.count({
+      where: { organizationId: orgId, migrationState: Not(SecretRefMigrationStateENUM.PHASE2) },
+    });
+    return {
+      status: orgVault.status,
+      kekVersion: orgVault.kekVersion,
+      cacheState,
+      migrationPending: migrationPendingCount > 0,
+    };
   }
 
   /**
    * Lock the org vault: evict K_derived from the in-process cache.
-   * Phase 6.5 fills this in.
+   * Spec §4.10.
    */
-  async lock(orgId: string, userId: string): Promise<{ locked: boolean }> {
-    throw new NotImplementedException('Phase 6.5');
+  async lock(orgId: string, userId: string): Promise<{ status: 'LOCKED' }> {
+    this.kDerivedCache.drop(orgId);
+    await this.secretAccessLogWrite.save({
+      organizationId: orgId,
+      secretRefId: null,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: userId,
+      action: SecretAccessActionENUM.KEK_LOCK,
+      source: SecretAccessSourceENUM.SVC,
+      succeeded: true,
+    });
+    return { status: 'LOCKED' };
   }
 
   /**
