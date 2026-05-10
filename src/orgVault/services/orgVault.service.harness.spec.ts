@@ -1,0 +1,298 @@
+/**
+ * Test harness for OrgVaultService.
+ *
+ * This file ends in `.spec.ts` so it is:
+ *   - Excluded from the production build (tsconfig.build.json: exclude **\/*spec.ts)
+ *   - Picked up by Jest (testRegex: .*\.spec\.ts$) — but it contains no tests of its
+ *     own, so Jest passes it vacuously.
+ *
+ * Downstream spec files (Phase 6.1–6.7) import createTestHarness from this file:
+ *   import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec';
+ */
+
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { ObjectLiteral, Repository } from 'typeorm';
+import {
+  OrganizationVault,
+  OrgVaultRecoveryShare,
+  OrgVaultStatusENUM,
+  SecretAccessLog,
+  SecretRef,
+} from '@kineticflux/shared-dto';
+import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
+import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
+import { VaultClient } from '../../secretRefs/services/vault.client';
+import { KDerivedCacheService } from './kDerivedCache.service';
+import { OrgVaultService } from './orgVault.service';
+
+// ---------------------------------------------------------------------------
+// Typed mock helpers
+// ---------------------------------------------------------------------------
+
+/** A partial Repository<T> with only the methods OrgVaultService touches. */
+type RepoMock<T extends ObjectLiteral> = {
+  findOne: jest.MockedFunction<Repository<T>['findOne']>;
+  find: jest.MockedFunction<Repository<T>['find']>;
+  save: jest.MockedFunction<Repository<T>['save']>;
+  update: jest.MockedFunction<Repository<T>['update']>;
+  delete: jest.MockedFunction<Repository<T>['delete']>;
+};
+
+function makeRepoMock<T extends ObjectLiteral>(): RepoMock<T> {
+  return {
+    findOne: jest.fn(),
+    find: jest.fn(),
+    save: jest.fn(),
+    update: jest.fn(),
+    delete: jest.fn(),
+  } as unknown as RepoMock<T>;
+}
+
+/** Full VaultClient mock — covers every method OrgVaultService may call. */
+export type VaultClientMock = {
+  transitCreateKey: jest.MockedFunction<VaultClient['transitCreateKey']>;
+  transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
+  transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
+  transitRotateKey: jest.MockedFunction<VaultClient['transitRotateKey']>;
+  transitConfigKey: jest.MockedFunction<VaultClient['transitConfigKey']>;
+  kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
+  kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
+  kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
+  kvDestroyVersions: jest.MockedFunction<VaultClient['kvDestroyVersions']>;
+  identityCreateEntity: jest.MockedFunction<VaultClient['identityCreateEntity']>;
+  tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
+  // Legacy read/write/delete included for completeness.
+  read: jest.MockedFunction<VaultClient['read']>;
+  write: jest.MockedFunction<VaultClient['write']>;
+  delete: jest.MockedFunction<VaultClient['delete']>;
+};
+
+function makeVaultClientMock(): VaultClientMock {
+  return {
+    transitCreateKey: jest.fn().mockResolvedValue(undefined),
+    transitEncrypt: jest.fn().mockResolvedValue('vault:v1:AAAA'),
+    transitDecrypt: jest.fn().mockResolvedValue(Buffer.alloc(32, 0xab)),
+    transitRotateKey: jest.fn().mockResolvedValue(undefined),
+    transitConfigKey: jest.fn().mockResolvedValue(undefined),
+    kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
+    kvReadVersion: jest.fn().mockResolvedValue({ value: 'plaintext', version: 1 }),
+    kvRollback: jest.fn().mockResolvedValue(undefined),
+    kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
+    identityCreateEntity: jest.fn().mockResolvedValue({ entityId: 'vault-entity-id' }),
+    tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
+    read: jest.fn().mockResolvedValue('value'),
+    write: jest.fn().mockResolvedValue(undefined),
+    delete: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Harness shape
+// ---------------------------------------------------------------------------
+
+export interface OrgVaultTestHarness {
+  /** The service under test. */
+  service: OrgVaultService;
+
+  /** Real instance — pure heap, no external deps. */
+  kDerivedCache: KDerivedCacheService;
+
+  /** All repo mocks, addressable by name. */
+  repos: {
+    orgVaultWrite: RepoMock<OrganizationVault>;
+    orgVaultRead: RepoMock<OrganizationVault>;
+    recoveryShareWrite: RepoMock<OrgVaultRecoveryShare>;
+    recoveryShareRead: RepoMock<OrgVaultRecoveryShare>;
+    secretRefRead: RepoMock<SecretRef>;
+    secretAccessLogWrite: RepoMock<SecretAccessLog>;
+  };
+
+  /** VaultClient mock. */
+  vaultClient: VaultClientMock;
+
+  // -------------------------------------------------------------------------
+  // Fixture helpers
+  // -------------------------------------------------------------------------
+
+  /**
+   * Build a fake OrganizationVault row with ACTIVE status and wire it into
+   * both read + write repo findOne mocks.
+   */
+  seedActiveOrg(orgId: string, overrides?: Partial<OrganizationVault>): OrganizationVault;
+
+  /**
+   * Build a fake OrganizationVault with LOCKED status and wire it into repos.
+   */
+  seedLockedOrg(orgId: string, overrides?: Partial<OrganizationVault>): OrganizationVault;
+
+  /**
+   * Build a fake OrganizationVault with UNINITIALIZED status and wire it into repos.
+   */
+  seedUninitializedOrg(orgId: string, overrides?: Partial<OrganizationVault>): OrganizationVault;
+
+  /**
+   * Build a fake SecretRef row and append it to what secretRefRead.find resolves with.
+   */
+  seedSecretRef(orgId: string, overrides?: Partial<SecretRef>): SecretRef;
+
+  /**
+   * Assert secretAccessLogWrite.save was called at least once with a matching shape.
+   * Throws a descriptive error if no matching call is found.
+   */
+  expectAuditLog(shape: Partial<SecretAccessLog>): void;
+
+  /**
+   * Clear all mock call history and zero the KDerived cache.
+   * Call in afterEach.
+   */
+  resetMocks(): void;
+}
+
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+
+export async function createTestHarness(): Promise<OrgVaultTestHarness> {
+  const orgVaultWrite = makeRepoMock<OrganizationVault>();
+  const orgVaultRead = makeRepoMock<OrganizationVault>();
+  const recoveryShareWrite = makeRepoMock<OrgVaultRecoveryShare>();
+  const recoveryShareRead = makeRepoMock<OrgVaultRecoveryShare>();
+  const secretRefRead = makeRepoMock<SecretRef>();
+  const secretAccessLogWrite = makeRepoMock<SecretAccessLog>();
+
+  const vaultClient = makeVaultClientMock();
+
+  const mod: TestingModule = await Test.createTestingModule({
+    providers: [
+      OrgVaultService,
+      KDerivedCacheService,
+      { provide: VaultClient, useValue: vaultClient },
+      { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
+      { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
+      { provide: getRepositoryToken(OrgVaultRecoveryShare), useValue: recoveryShareWrite },
+      { provide: getRepositoryToken(OrgVaultRecoveryShare, 'read'), useValue: recoveryShareRead },
+      { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
+      { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
+    ],
+  }).compile();
+
+  const service = mod.get(OrgVaultService);
+  // Grab the real cache instance that NestJS injected into the service.
+  const injectedCache = mod.get(KDerivedCacheService);
+
+  // -------------------------------------------------------------------------
+  // Fixture helpers (closures over the mocks)
+  // -------------------------------------------------------------------------
+
+  function seedVault(orgId: string, overrides: Partial<OrganizationVault>): OrganizationVault {
+    const vault: OrganizationVault = {
+      orgVaultId: `vault-${orgId}`,
+      organizationId: orgId,
+      organization: undefined as any,
+      transitKeyName: `org-${orgId}`,
+      kekVersion: 1,
+      status: OrgVaultStatusENUM.ACTIVE,
+      canaryCiphertext: 'vault:v1:CANARY_CIPHER',
+      canaryExpected: 'canary-plaintext',
+      vaultEntityId: `entity-${orgId}`,
+      pendingCanaryCiphertext: undefined,
+      pendingKekVersion: undefined,
+      rotatedAt: undefined,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      ...overrides,
+    };
+    orgVaultRead.findOne.mockResolvedValue(vault as any);
+    orgVaultWrite.findOne.mockResolvedValue(vault as any);
+    return vault;
+  }
+
+  function seedActiveOrg(orgId: string, overrides?: Partial<OrganizationVault>): OrganizationVault {
+    return seedVault(orgId, { status: OrgVaultStatusENUM.ACTIVE, ...overrides });
+  }
+
+  function seedLockedOrg(orgId: string, overrides?: Partial<OrganizationVault>): OrganizationVault {
+    return seedVault(orgId, { status: OrgVaultStatusENUM.LOCKED, ...overrides });
+  }
+
+  function seedUninitializedOrg(orgId: string, overrides?: Partial<OrganizationVault>): OrganizationVault {
+    return seedVault(orgId, {
+      status: OrgVaultStatusENUM.UNINITIALIZED,
+      kekVersion: 0,
+      canaryCiphertext: undefined,
+      canaryExpected: '',
+      vaultEntityId: undefined,
+      ...overrides,
+    });
+  }
+
+  // Track seeded refs separately so we can accumulate multiple calls.
+  const seededRefs: SecretRef[] = [];
+
+  function seedSecretRef(orgId: string, overrides?: Partial<SecretRef>): SecretRef {
+    const ref: SecretRef = {
+      secretRefId: `ref-${Math.random().toString(36).slice(2)}`,
+      organizationId: orgId,
+      organization: undefined as any,
+      name: 'test-secret',
+      kind: SecretKindENUM.API_KEY,
+      vaultPath: `secret/data/${orgId}/test-secret`,
+      isActive: true,
+      standardFields: undefined as any,
+      wrappedDek: 'vault:v1:WRAPPED_DEK',
+      kekVersion: 1,
+      migrationState: SecretRefMigrationStateENUM.PHASE2,
+      ...overrides,
+    };
+    seededRefs.push(ref);
+    secretRefRead.find.mockResolvedValue([...seededRefs] as any);
+    return ref;
+  }
+
+  function expectAuditLog(shape: Partial<SecretAccessLog>): void {
+    const calls = (secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
+    const found = calls.some(([saved]) =>
+      Object.entries(shape).every(([k, v]) => (saved as Record<string, unknown>)[k] === v),
+    );
+    if (!found) {
+      throw new Error(
+        `Expected secretAccessLogWrite.save to be called with ${JSON.stringify(shape)}, ` +
+          `but actual calls were: ${JSON.stringify(calls.map(([s]) => s))}`,
+      );
+    }
+  }
+
+  function resetMocks(): void {
+    jest.clearAllMocks();
+    seededRefs.length = 0;
+    injectedCache.dropAll();
+  }
+
+  return {
+    service,
+    kDerivedCache: injectedCache,
+    repos: {
+      orgVaultWrite,
+      orgVaultRead,
+      recoveryShareWrite,
+      recoveryShareRead,
+      secretRefRead,
+      secretAccessLogWrite,
+    },
+    vaultClient,
+    seedActiveOrg,
+    seedLockedOrg,
+    seedUninitializedOrg,
+    seedSecretRef,
+    expectAuditLog,
+    resetMocks,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Harness self-test — required by Jest 30 (test suite must contain at least one test)
+// ---------------------------------------------------------------------------
+
+it('harness module exports createTestHarness', () => {
+  expect(typeof createTestHarness).toBe('function');
+});
