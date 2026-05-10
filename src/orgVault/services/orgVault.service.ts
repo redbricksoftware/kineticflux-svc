@@ -56,8 +56,8 @@ export interface OrgVaultStatusResult {
   kekVersion: number | null;
   cacheState: 'cached' | 'locked';
   migrationPending: boolean;        // backward-compat boolean
-  migrationPendingCount: number;    // NEW
-  pendingKekVersion: number | null; // NEW
+  migrationPendingCount: number;
+  pendingKekVersion: number | null;
 }
 
 export interface RecoverOrgVaultResult {
