@@ -721,12 +721,14 @@ describe('OrgVaultService', () => {
       const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
       // Final finalize update should promote the canary and clear pending fields
       const finalUpdate = updateCalls.find(
-        ([, data]) => data.kekVersion === 2 && data.pendingKekVersion === null,
+        ([, data]) =>
+          data.kekVersion === 2 &&
+          typeof data.pendingKekVersion === 'function',
       );
       expect(finalUpdate).toBeDefined();
       expect(finalUpdate![1].canaryCiphertext).toBe(capturedPendingCiphertext);
-      expect(finalUpdate![1].pendingCanaryCiphertext).toBeNull();
-      expect(finalUpdate![1].pendingKekVersion).toBeNull();
+      expect(finalUpdate![1].pendingCanaryCiphertext).toEqual(expect.any(Function));
+      expect(finalUpdate![1].pendingKekVersion).toEqual(expect.any(Function));
       expect(finalUpdate![1].rotatedAt).toBeInstanceOf(Date);
     });
 
@@ -1010,10 +1012,14 @@ describe('OrgVaultService', () => {
 
       // OrganizationVault finalize update
       const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
-      const finalUpdate = updateCalls.find(([, data]) => data.kekVersion === 2 && data.pendingKekVersion === null);
+      const finalUpdate = updateCalls.find(
+        ([, data]) =>
+          data.kekVersion === 2 &&
+          typeof data.pendingKekVersion === 'function',
+      );
       expect(finalUpdate).toBeDefined();
       expect(finalUpdate![1].canaryCiphertext).toBe(pendingCanaryCiphertext);
-      expect(finalUpdate![1].pendingCanaryCiphertext).toBeNull();
+      expect(finalUpdate![1].pendingCanaryCiphertext).toEqual(expect.any(Function));
       expect(finalUpdate![1].rotatedAt).toBeInstanceOf(Date);
 
       // dropPrevious called
@@ -1663,8 +1669,8 @@ describe('OrgVaultService', () => {
       expect(rollbackCall).toBeDefined();
       expect(rollbackCall[1]).toMatchObject({
         migrationState: 'PHASE1',
-        wrappedDek: null,
-        kekVersion: null,
+        wrappedDek: expect.any(Function),
+        kekVersion: expect.any(Function),
       });
 
       // Audit log for failure with succeeded=false
@@ -1717,8 +1723,8 @@ describe('OrgVaultService', () => {
       const rollbackUpdate = updateCalls[2];
       expect(rollbackUpdate[1]).toMatchObject({
         migrationState: 'PHASE1',
-        wrappedDek: null,
-        kekVersion: null,
+        wrappedDek: expect.any(Function),
+        kekVersion: expect.any(Function),
       });
 
       // Audit log failure row

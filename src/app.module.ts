@@ -64,6 +64,7 @@ import { TokenSvcModule } from './token-svc/token-svc.module';
 import { TriggersModule } from './triggers/triggers.module';
 import { ArtifactsModule } from './artifacts/artifacts.module';
 import { OrgVaultModule } from './orgVault/orgVault.module';
+import { KDerivedCacheModule } from './orgVault/kDerivedCache.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
@@ -173,6 +174,7 @@ const ENTITIES = [
     TokenSvcModule,
     TriggersModule,
     ArtifactsModule,
+    KDerivedCacheModule,
     OrgVaultModule,
   ],
   controllers: [AppController],

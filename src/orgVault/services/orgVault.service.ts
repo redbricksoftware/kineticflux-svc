@@ -186,7 +186,7 @@ export class OrgVaultService {
           shareIndex: i,
           totalShares: dto.recovery.totalShares,
           threshold: dto.recovery.threshold,
-          holderHint: dto.recovery.holderHints?.[i] ?? null,
+          holderHint: dto.recovery.holderHints?.[i] ?? undefined,
         });
       }
     }
@@ -213,7 +213,7 @@ export class OrgVaultService {
     // Step 10 — Audit log.
     await this.secretAccessLogWrite.save({
       organizationId: orgId,
-      secretRefId: null,
+      secretRefId: undefined,
       actorType: SecretAccessActorTypeENUM.USER,
       actorId: userId,
       action: SecretAccessActionENUM.KEK_INIT,
@@ -324,7 +324,7 @@ export class OrgVaultService {
       // Step 10 — Audit log.
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
-        secretRefId: null,
+        secretRefId: undefined,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: userId,
         action: SecretAccessActionENUM.KEK_ROTATE,
@@ -418,7 +418,7 @@ export class OrgVaultService {
       // Step 8 — Audit log.
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
-        secretRefId: null,
+        secretRefId: undefined,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: userId,
         action: SecretAccessActionENUM.KEK_ROTATE,
@@ -472,7 +472,7 @@ export class OrgVaultService {
 
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
-        secretRefId: null,
+        secretRefId: undefined,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: userId,
         action: SecretAccessActionENUM.KEK_VERIFY,
@@ -484,7 +484,7 @@ export class OrgVaultService {
     } catch (e) {
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
-        secretRefId: null,
+        secretRefId: undefined,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: userId,
         action: SecretAccessActionENUM.KEK_VERIFY,
@@ -531,7 +531,7 @@ export class OrgVaultService {
     this.kDerivedCache.drop(orgId);
     await this.secretAccessLogWrite.save({
       organizationId: orgId,
-      secretRefId: null,
+      secretRefId: undefined,
       actorType: SecretAccessActorTypeENUM.USER,
       actorId: userId,
       action: SecretAccessActionENUM.KEK_LOCK,
@@ -573,7 +573,7 @@ export class OrgVaultService {
       } catch {
         await this.secretAccessLogWrite.save({
           organizationId: orgId,
-          secretRefId: null,
+          secretRefId: undefined,
           actorType: SecretAccessActorTypeENUM.USER,
           actorId: userId,
           action: SecretAccessActionENUM.KEK_RECOVER,
@@ -588,7 +588,7 @@ export class OrgVaultService {
       if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerivedOld)) {
         await this.secretAccessLogWrite.save({
           organizationId: orgId,
-          secretRefId: null,
+          secretRefId: undefined,
           actorType: SecretAccessActorTypeENUM.USER,
           actorId: userId,
           action: SecretAccessActionENUM.KEK_RECOVER,
@@ -602,7 +602,7 @@ export class OrgVaultService {
       // Step 5 — Append KEK_RECOVER success audit log FIRST.
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
-        secretRefId: null,
+        secretRefId: undefined,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: userId,
         action: SecretAccessActionENUM.KEK_RECOVER,
@@ -661,7 +661,7 @@ export class OrgVaultService {
       // Step 7 — Append KEK_ROTATE with recovery-initiated reason.
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
-        secretRefId: null,
+        secretRefId: undefined,
         actorType: SecretAccessActorTypeENUM.USER,
         actorId: userId,
         action: SecretAccessActionENUM.KEK_ROTATE,
@@ -798,8 +798,8 @@ export class OrgVaultService {
               { secretRefId: ref.secretRefId },
               {
                 migrationState: SecretRefMigrationStateENUM.PHASE1,
-                wrappedDek: null,
-                kekVersion: null,
+                wrappedDek: () => 'NULL',
+                kekVersion: () => 'NULL',
               },
             );
 
@@ -1028,8 +1028,8 @@ export class OrgVaultService {
       {
         kekVersion: newKekVersion,
         canaryCiphertext: orgVault.pendingCanaryCiphertext!,
-        pendingCanaryCiphertext: null,
-        pendingKekVersion: null,
+        pendingCanaryCiphertext: () => 'NULL',
+        pendingKekVersion: () => 'NULL',
         rotatedAt,
       },
     );
@@ -1043,7 +1043,7 @@ export class OrgVaultService {
    */
   private async appendAuditLog(fields: Partial<SecretAccessLog>): Promise<void> {
     await this.secretAccessLogWrite.save({
-      secretRefId: null,
+      secretRefId: undefined,
       ...fields,
     } as SecretAccessLog);
   }
