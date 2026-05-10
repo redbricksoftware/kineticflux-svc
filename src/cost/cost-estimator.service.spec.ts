@@ -145,4 +145,54 @@ describe('CostEstimatorService', () => {
       expect(parseFloat(r.perVertex[i - 1].highUsd)).toBeGreaterThanOrEqual(parseFloat(r.perVertex[i].highUsd));
     }
   });
+
+  it('populates llmVendor + inputTokens + outputTokens on Agent vertex results', () => {
+    // Override the llm manifest's vendor to 'anthropic' for this test (baseManifests
+    // splits componentId 'kineticflux.llm' into vendor='kineticflux', so we override).
+    const manifests: Record<string, ComponentManifestDTO> = {
+      ...baseManifests,
+      'kineticflux.llm': { ...baseManifests['kineticflux.llm'], vendor: 'anthropic' },
+    };
+    const svc2 = new CostEstimatorService(makeCache(), manifests);
+    // Build a flow that omits maxTokens on the LLM data so outputTokens falls
+    // back to DEFAULT_MAX_OUT_TOKENS (4096).
+    const flowData: FlowGraph = {
+      nodes: [
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } as any } as any,
+        { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'a'.repeat(4000), maxIterations: 5 } as any } as any,
+      ],
+      edges: [{ id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' } as any],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as FlowGraph;
+    const r = svc2.estimate({ flowData, sampleSizesByVertexId: {} });
+    const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
+    expect(agentRow?.llmVendor).toBe('anthropic');
+    expect(agentRow?.inputTokens).toMatch(/^\d+$/);
+    expect(agentRow?.outputTokens).toBe('4096');
+  });
+
+  it('leaves llmVendor/inputTokens/outputTokens null for Agent vertices with no upstream LLM', () => {
+    const flowData: FlowGraph = {
+      nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } as any } as any],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    } as FlowGraph;
+    const r = svc.estimate({ flowData, sampleSizesByVertexId: {} });
+    const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
+    expect(agentRow?.llmVendor).toBeNull();
+    expect(agentRow?.inputTokens).toBeNull();
+    expect(agentRow?.outputTokens).toBeNull();
+  });
+
+  it('omits llmVendor/inputTokens/outputTokens for non-Agent vertices', () => {
+    const flowData = {
+      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } as any } as any],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    } as FlowGraph;
+    const r = svc.estimate({ flowData, sampleSizesByVertexId: {} });
+    const llmRow = r.perVertex.find((p) => p.vertexId === 'llm');
+    expect(llmRow).toBeDefined();
+    expect(llmRow?.llmVendor ?? null).toBeNull();
+    expect(llmRow?.inputTokens ?? null).toBeNull();
+    expect(llmRow?.outputTokens ?? null).toBeNull();
+  });
 });

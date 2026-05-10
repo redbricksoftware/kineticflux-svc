@@ -152,6 +152,9 @@ export class CostEstimatorService {
       const contract = manifest.costContract;
       let cost: CostRangeStringified;
       let resolvedModelId: string | null = null;
+      let llmVendor: string | null = null;
+      let inputTokens: string | null = null;
+      let outputTokens: string | null = null;
 
       switch (contract.kind) {
         case 'agent': {
@@ -184,6 +187,12 @@ export class CostEstimatorService {
           if (cost.warning) {
             warnings.push(`Agent vertex ${node.id}: ${cost.warning}`);
           }
+          // New: surface the inputs to the budget-check verdict the web/ CostEstimator
+          // widget needs. baseTokens mirrors estimateAgentCost's internal `baseChars / 4`
+          // approximation; web/ feeds these straight into <CostEstimator estimate={...} />.
+          llmVendor = upstream.manifest.vendor ?? null;
+          inputTokens = String(Math.floor(baseChars / 4));
+          outputTokens = String(maxOutTokens);
           break;
         }
         case 'llmHandle':
@@ -212,6 +221,9 @@ export class CostEstimatorService {
         expectedUsd: cost.expectedUsd,
         highUsd: cost.highUsd,
         resolvedModelId,
+        llmVendor,
+        inputTokens,
+        outputTokens,
       });
     }
 
