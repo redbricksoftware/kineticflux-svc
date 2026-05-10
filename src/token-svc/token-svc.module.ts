@@ -10,6 +10,9 @@ import { TokenSvcClientService } from './services/token-svc-client.service';
 import { OrgKeyResolverService } from './services/org-key-resolver.service';
 import { TokenWebhookSignatureGuard } from './guards/token-webhook-signature.guard';
 import { TokenWebhookController } from './controllers/token-webhook.controller';
+import { AdminTokenSvcController } from './controllers/admin-token-svc.controller';
+import { OrgTokenSvcController } from './controllers/org-token-svc.controller';
+import { PublicCatalogController } from './controllers/public-catalog.controller';
 
 const ENTITIES = [TokenWebhookConfig];
 
@@ -21,7 +24,12 @@ const ENTITIES = [TokenWebhookConfig];
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
   ],
-  controllers: [TokenWebhookController],
+  controllers: [
+    TokenWebhookController,
+    AdminTokenSvcController,
+    OrgTokenSvcController,
+    PublicCatalogController,
+  ],
   providers: [
     KFEventEmitterV2,
     TokenSvcProvisioningService,
