@@ -7,6 +7,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 import { Queue } from 'bullmq';
+import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
@@ -67,6 +68,13 @@ const JOB_OPTS = {
 export interface QueueDescriptor {
   flowRunId: string;
   tier: RunPriorityTierENUM;
+  /**
+   * SECURITY (audit runner-M2): per-enqueue opaque nonce echoed in the
+   * BullMQ job payload. The runner verifies it against the row's
+   * `enqueueNonce` before processing — replay-style attacks against Redis
+   * cannot forge a valid nonce.
+   */
+  enqueueNonce: string;
 }
 
 /**
@@ -202,6 +210,7 @@ export class RunsEnqueueService {
     em: EntityManager,
     input: KickoffTransactionInput,
   ): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
+    const enqueueNonce = randomUUID();
     const run = await em.save(
       FlowRun,
       em.create(FlowRun, {
@@ -218,12 +227,14 @@ export class RunsEnqueueService {
         maxRetries: input.maxRetries,
         autoRetry: true,
         timeoutSeconds: input.timeoutSeconds ?? null,
+        enqueueNonce,
       }),
     );
 
     const queueDescriptor: QueueDescriptor = {
       flowRunId: run.flowRunId,
       tier: input.priorityTier,
+      enqueueNonce,
     };
 
     return { run, queueDescriptor };
@@ -235,7 +246,11 @@ export class RunsEnqueueService {
    */
   async enqueueRun(descriptor: QueueDescriptor): Promise<void> {
     const queue = this.queueForTier(descriptor.tier);
-    await queue.add('run', { flowRunId: descriptor.flowRunId }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
+    await queue.add(
+      'run',
+      { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce },
+      { ...JOB_OPTS, jobId: descriptor.flowRunId },
+    );
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {
@@ -303,6 +318,7 @@ export class RunsEnqueueService {
       }
     }
 
+    const enqueueNonce = randomUUID();
     const run = await this.runsRepo.save(
       this.runsRepo.create({
         organizationId: input.organizationId,
@@ -321,11 +337,16 @@ export class RunsEnqueueService {
         maxRetries,
         autoRetry: true,
         timeoutSeconds: input.timeoutSeconds ?? null,
+        enqueueNonce,
       }),
     );
 
     const queue = this.queueForTier(tier);
-    await queue.add('run', { flowRunId: run.flowRunId }, { ...JOB_OPTS, jobId: run.flowRunId });
+    await queue.add(
+      'run',
+      { flowRunId: run.flowRunId, enqueueNonce },
+      { ...JOB_OPTS, jobId: run.flowRunId },
+    );
     this.log.log(
       `enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`,
     );
