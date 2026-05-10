@@ -1,14 +1,35 @@
-import { Controller, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiCookieAuth,
   ApiForbiddenResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
+import {
+  BudgetCheckDTO,
+  BudgetVerdictDTO,
+  UsageBalancesDTO,
+} from '../dto';
 
 /**
  * Org-self proxy routes — gated by per-org membership scoped via :orgId.
@@ -25,4 +46,67 @@ export class OrgTokenSvcController {
     protected readonly client: TokenSvcClientService,
     protected readonly resolver: OrgKeyResolverService,
   ) {}
+
+  private async assertOrgKnown(orgId: string): Promise<void> {
+    if (!(await this.resolver.verifyOrgKnown(orgId))) {
+      throw new ForbiddenException({ code: 'ORG_NOT_IN_TOKEN_SVC' }, 'Org is not registered with token-svc');
+    }
+  }
+
+  @Post('budget/check')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Pre-flight budget check for a planned LLM call' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: BudgetVerdictDTO })
+  async budgetCheck(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() body: BudgetCheckDTO,
+  ): Promise<BudgetVerdictDTO> {
+    await this.assertOrgKnown(orgId);
+    // Per spec §5.3: in v1 (perOrgKeys=false) all org-self calls use the admin key.
+    // The admin path includes the orgId in the URL, which scopes the answer.
+    return this.client.adminPost<BudgetVerdictDTO>(
+      `/v1/admin/organizations/${orgId}/budget/check`,
+      body,
+    );
+  }
+
+  @Get('balances')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Current accrued balances per period' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: UsageBalancesDTO })
+  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<UsageBalancesDTO> {
+    await this.assertOrgKnown(orgId);
+    // Derive balances from a budget-check with no estimate — token-svc returns
+    // remaining + period boundaries; we only return the balances slice the
+    // library needs.
+    const verdict = await this.client.adminPost<BudgetVerdictDTO>(
+      `/v1/admin/organizations/${orgId}/budget/check`,
+      {},
+    );
+    return {
+      day: verdict.remaining.day,
+      week: verdict.remaining.week,
+      month: verdict.remaining.month,
+      year: verdict.remaining.year,
+    };
+  }
+
+  @Get('usage')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Paginated usage events for the calling org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: false, type: String })
+  @ApiQuery({ name: 'to', required: false, type: String })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  async usage(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('cursor') cursor?: string,
+  ): Promise<unknown> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor });
+  }
 }
