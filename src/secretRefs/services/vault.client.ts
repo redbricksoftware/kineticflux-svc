@@ -68,6 +68,154 @@ export class VaultClient {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Transit engine methods
+  // ---------------------------------------------------------------------------
+
+  async transitCreateKey(name: string): Promise<void> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${name}`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'aes256-gcm96', exportable: false, allow_plaintext_backup: false }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault transitCreateKey failed (${res.status})`);
+  }
+
+  async transitEncrypt(keyName: string, plaintext: Buffer, opts?: { childToken?: string }): Promise<string> {
+    const token = opts?.childToken ?? await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/encrypt/${keyName}`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault transitEncrypt failed (${res.status})`);
+    const body = (await res.json()) as { data: { ciphertext: string } };
+    return body.data.ciphertext;
+  }
+
+  /**
+   * Decrypt using a per-request child token (NOT the parent AppRole).
+   * Per spec §6.2, the caller (OrgVaultService) mints the child token via
+   * tokenCreate() with org-scoped policies and passes it here. This method
+   * uses that supplied token directly in X-Vault-Token — the parent AppRole
+   * is never consulted for this call.
+   */
+  async transitDecrypt(keyName: string, ciphertext: string, opts: { childToken: string }): Promise<Buffer> {
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/decrypt/${keyName}`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': opts.childToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ciphertext }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault transitDecrypt failed (${res.status})`);
+    const body = (await res.json()) as { data: { plaintext: string } };
+    return Buffer.from(body.data.plaintext, 'base64');
+  }
+
+  async transitRotateKey(keyName: string): Promise<void> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${keyName}/rotate`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault transitRotateKey failed (${res.status})`);
+  }
+
+  async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${keyName}/config`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ min_decryption_version: opts.minDecryptionVersion }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault transitConfigKey failed (${res.status})`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // KV v2 methods
+  // ---------------------------------------------------------------------------
+
+  async kvWriteVersion(path: string, value: string): Promise<{ version: number }> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: { value } }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteVersion failed (${res.status})`);
+    const body = (await res.json()) as { data: { version: number } };
+    return { version: body.data.version };
+  }
+
+  async kvReadVersion(path: string, version?: number): Promise<{ value: string; version: number }> {
+    const token = await this.deps.tokenProvider.getToken();
+    const url = version !== undefined
+      ? `${this.deps.baseUrl}/v1/secret/data/${path}?version=${version}`
+      : `${this.deps.baseUrl}/v1/secret/data/${path}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { 'X-Vault-Token': token },
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault kvReadVersion failed (${res.status})`);
+    const body = (await res.json()) as { data: { data: { value: string }; metadata: { version: number } } };
+    return { value: body.data.data.value, version: body.data.metadata.version };
+  }
+
+  /**
+   * Vault has no single "rollback" API. This method fetches the target version
+   * with GET /v1/secret/data/<path>?version=<v>, then writes its value as a
+   * new current version via POST /v1/secret/data/<path>. The net effect is
+   * that the KV path's current version now has the content from the old version,
+   * while the full version history is preserved.
+   */
+  async kvRollback(path: string, version: number): Promise<void> {
+    const old = await this.kvReadVersion(path, version);
+    await this.kvWriteVersion(path, old.value);
+  }
+
+  async kvDestroyVersions(path: string, versions: number[]): Promise<void> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/secret/destroy/${path}`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ versions }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault kvDestroyVersions failed (${res.status})`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Identity + Token methods
+  // ---------------------------------------------------------------------------
+
+  async identityCreateEntity(name: string, metadata: Record<string, string>): Promise<{ entityId: string }> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/identity/entity`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, metadata }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault identityCreateEntity failed (${res.status})`);
+    const body = (await res.json()) as { data: { id: string } };
+    return { entityId: body.data.id };
+  }
+
+  /**
+   * Mint a child token with org-scoped policies. The caller (OrgVaultService)
+   * passes this token to transitDecrypt() for decrypt operations, ensuring
+   * the token's metadata.org_id matches the Transit key's org per spec §6.2.
+   */
+  async tokenCreate(opts: { policies: string[]; metadata: Record<string, string>; ttlSeconds: number }): Promise<{ clientToken: string }> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/auth/token/create`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policies: opts.policies, metadata: opts.metadata, ttl: `${opts.ttlSeconds}s` }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault tokenCreate failed (${res.status})`);
+    const body = (await res.json()) as { auth: { client_token: string } };
+    return { clientToken: body.auth.client_token };
+  }
+
   private async execute<T>(path: string, ctx: AccessContext, action: SecretAccessActionENUM, op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const token = await this.deps.tokenProvider.getToken();
