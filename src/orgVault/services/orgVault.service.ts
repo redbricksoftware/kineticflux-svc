@@ -1,15 +1,17 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
-  NotImplementedException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, LessThan, Not, Repository } from 'typeorm';
+import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import {
+  FlowRun,
   OrganizationVault,
   OrgVaultRecoveryShare,
   OrgVaultStatusENUM,
@@ -34,6 +36,7 @@ import { buildCanary, verifyCanary } from '../utils/canary.util';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../utils/aesGcm.util';
 import { generatePlatformOrgToken } from '../utils/tokenGenerator.util';
 import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util';
+import { computeAdvisoryLockKey } from '../utils/advisoryLock.util';
 import { split, combine } from 'shamir-secret-sharing';
 
 export interface InitOrgVaultResult {
@@ -107,6 +110,9 @@ export class OrgVaultService {
 
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
+
+    @InjectRepository(FlowRun, 'read')
+    private readonly flowRunRead: Repository<FlowRun>,
 
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly vaultClient: VaultClient,
@@ -821,15 +827,122 @@ export class OrgVaultService {
   /**
    * Internal endpoint used by the runner to resolve SecretRef plaintext values
    * for a specific run. K_derived must be in cache (vault must be unlocked) or
-   * the call fails.
-   * Phase 8 fills this in.
+   * the call fails with 503 VAULT_LOCKED.
+   * Spec §5.2 + §5.3 (Phase 1 fallback) + §5.5 (runner-org binding).
    */
   async resolveSecretsForRun(
     runId: string,
     secretRefIds: string[],
     runner: { boundOrganizationId?: string | null },
   ): Promise<{ secrets: Record<string, string> }> {
-    throw new NotImplementedException('Phase 8');
+    // Step 2: load FlowRun, get organizationId.
+    const flowRun = await this.flowRunRead.findOne({ where: { flowRunId: runId } });
+    if (!flowRun) throw new NotFoundException('flow run not found');
+    const orgId = flowRun.organizationId;
+
+    // Step 3: runner-org binding check (on-prem runners only; cloud has null boundOrganizationId).
+    if (runner.boundOrganizationId != null && runner.boundOrganizationId !== orgId) {
+      throw new ForbiddenException('RUNNER_ORG_MISMATCH');
+    }
+
+    // Step 4: load org vault + all requested refs.
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    const refs = secretRefIds.length > 0
+      ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds) } })
+      : [];
+
+    // Pre-pass: assert no per-ref org-mismatch and no MIGRATING ref.
+    for (const ref of refs) {
+      if (ref.organizationId !== orgId) {
+        throw new ForbiddenException('SecretRef does not belong to the run organization');
+      }
+      if (ref.migrationState === SecretRefMigrationStateENUM.MIGRATING) {
+        throw new ServiceUnavailableException('MIGRATION_IN_PROGRESS');
+      }
+    }
+
+    const secrets: Record<string, string> = {};
+
+    for (const ref of refs) {
+      if (ref.migrationState === SecretRefMigrationStateENUM.PHASE1) {
+        // Step 4b: Phase 1 fallback — read plaintext directly from Vault KV.
+        const { value } = await this.vaultClient.kvReadVersion(ref.vaultPath);
+        secrets[ref.secretRefId] = value;
+        await this.appendAuditLog({
+          organizationId: orgId,
+          actorType: SecretAccessActorTypeENUM.WORKER,
+          actorId: runId,
+          action: SecretAccessActionENUM.PHASE1_FALLBACK,
+          source: SecretAccessSourceENUM.SVC,
+          secretRefId: ref.secretRefId,
+          succeeded: true,
+        });
+        continue;
+      }
+
+      // Step 4c: Phase 2 chain decrypt.
+      const kDerived = this.kDerivedCache.getForKekVersion(orgId, ref.kekVersion!);
+      if (!kDerived) {
+        await this.appendAuditLog({
+          organizationId: orgId,
+          actorType: SecretAccessActorTypeENUM.WORKER,
+          actorId: runId,
+          action: SecretAccessActionENUM.KEK_VERIFY,
+          source: SecretAccessSourceENUM.SVC,
+          secretRefId: ref.secretRefId,
+          succeeded: false,
+          errorReason: 'cache-miss-on-resolve',
+        });
+        throw new ServiceUnavailableException('VAULT_LOCKED');
+      }
+
+      let innerBlobBuf: Buffer;
+      try {
+        const childToken = await this.vaultClient.tokenCreate({
+          policies: ['svc-org-vault-decrypt'],
+          metadata: { org_id: orgId },
+          ttlSeconds: 60,
+        });
+        innerBlobBuf = await this.vaultClient.transitDecrypt(
+          orgVault!.transitKeyName,
+          ref.wrappedDek!,
+          { childToken: childToken.clientToken },
+        );
+      } catch {
+        throw new ServiceUnavailableException('VAULT_UNREACHABLE');
+      }
+
+      const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
+      const dek = aesGcmDecrypt(innerBlob, kDerived);
+
+      let valueCtRaw: string;
+      try {
+        const r = await this.vaultClient.kvReadVersion(ref.vaultPath);
+        valueCtRaw = r.value;
+      } catch {
+        throw new ServiceUnavailableException('VAULT_UNREACHABLE');
+      }
+
+      const valueCt = unpackAesGcm(valueCtRaw);
+      const plaintext = aesGcmDecrypt(valueCt, dek);
+      secrets[ref.secretRefId] = plaintext.toString('utf8');
+
+      await this.appendAuditLog({
+        organizationId: orgId,
+        actorType: SecretAccessActorTypeENUM.WORKER,
+        actorId: runId,
+        action: SecretAccessActionENUM.DEK_UNWRAP,
+        source: SecretAccessSourceENUM.SVC,
+        secretRefId: ref.secretRefId,
+        succeeded: true,
+      });
+
+      // Best-effort zero of intermediates (the kDerived cache buffer is NOT zeroed).
+      dek.fill(0);
+      innerBlobBuf.fill(0);
+    }
+
+    return { secrets };
   }
 
   // ---------------------------------------------------------------------------
@@ -925,18 +1038,22 @@ export class OrgVaultService {
   }
 
   /**
-   * Computes a stable 64-bit advisory lock key for Postgres pg_try_advisory_lock.
-   * Uses SHA-256 of the concatenated orgId and scope string, truncated to 8 bytes
-   * and interpreted as a signed bigint (Postgres advisory lock key is int8).
+   * Convenience wrapper for secretAccessLogWrite.save that accepts a partial
+   * SecretAccessLog and fills in sensible defaults.
+   */
+  private async appendAuditLog(fields: Partial<SecretAccessLog>): Promise<void> {
+    await this.secretAccessLogWrite.save({
+      secretRefId: null,
+      ...fields,
+    } as SecretAccessLog);
+  }
+
+  /**
+   * Delegate to the shared util so SecretRefService can also probe rotation
+   * locks without introducing a circular module dependency.
    */
   private computeAdvisoryLockKey(orgId: string, scope: string): string {
-    const hash = crypto.createHash('sha256').update(`${orgId}:${scope}`).digest();
-    // Take first 8 bytes as a BigInt; interpret as signed int64.
-    const unsigned = BigInt('0x' + hash.subarray(0, 8).toString('hex'));
-    // Postgres advisory lock keys are signed int8 (range: -2^63..2^63-1).
-    const max64 = BigInt('0x8000000000000000');
-    const signed = unsigned >= max64 ? unsigned - BigInt('0x10000000000000000') : unsigned;
-    return signed.toString();
+    return computeAdvisoryLockKey(orgId, scope);
   }
 
   /**

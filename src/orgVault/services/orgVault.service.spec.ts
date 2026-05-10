@@ -1763,4 +1763,259 @@ describe('OrgVaultService', () => {
       expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Phase 8 — resolveSecretsForRun
+  // -------------------------------------------------------------------------
+
+  describe('resolveSecretsForRun', () => {
+    const ORG_ID = 'org-resolve-test';
+    const RUN_ID = 'run-uuid-1234';
+    const KEK_VERSION = 1;
+
+    // A deterministic 32-byte K_derived for tests.
+    const K_DERIVED = Buffer.alloc(32, 0x55);
+
+    // Helper: build a packed AES-GCM ciphertext of `plaintext` under `key`.
+    function buildValueCt(plaintext: string, key: Buffer): string {
+      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
+      const ct = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), key);
+      return packAesGcm(ct);
+    }
+
+    // Helper: build a packed inner blob (DEK encrypted under K_derived).
+    function buildInnerBlob(dek: Buffer, kDerived: Buffer): string {
+      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
+      const ct = aesGcmEncrypt(dek, kDerived);
+      return packAesGcm(ct);
+    }
+
+    beforeEach(() => {
+      // Default: audit log save succeeds.
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+      // Default: vault client tokenCreate returns a child token.
+      h.vaultClient.tokenCreate.mockResolvedValue({ clientToken: 'child-token' } as any);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. Cloud runner happy path — 3 PHASE2 refs, returns plaintext map
+    // -----------------------------------------------------------------------
+    it('cloud runner happy path: resolves 3 PHASE2 refs and returns plaintext map', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: K_DERIVED,
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      // Build real encrypted data for 3 refs.
+      const plaintexts = ['secret-value-1', 'secret-value-2', 'secret-value-3'];
+      const deks = [
+        Buffer.alloc(32, 0xaa),
+        Buffer.alloc(32, 0xbb),
+        Buffer.alloc(32, 0xcc),
+      ];
+      const innerBlobs = deks.map((dek) => buildInnerBlob(dek, K_DERIVED));
+      const valueCts = plaintexts.map((pt, i) => buildValueCt(pt, deks[i]));
+
+      // Seed 3 PHASE2 refs.
+      const refs = [0, 1, 2].map((i) =>
+        h.seedSecretRef(ORG_ID, {
+          secretRefId: `ref-${i}`,
+          migrationState: 'PHASE2' as any,
+          wrappedDek: `vault:v1:WRAPPED_${i}`,
+          kekVersion: KEK_VERSION,
+          vaultPath: `secret/data/${ORG_ID}/ref-${i}`,
+        }),
+      );
+
+      // transitDecrypt returns the inner blob buffer for each ref.
+      h.vaultClient.transitDecrypt
+        .mockResolvedValueOnce(Buffer.from(innerBlobs[0], 'utf8'))
+        .mockResolvedValueOnce(Buffer.from(innerBlobs[1], 'utf8'))
+        .mockResolvedValueOnce(Buffer.from(innerBlobs[2], 'utf8'));
+
+      // kvReadVersion returns the value ciphertext for each ref.
+      h.vaultClient.kvReadVersion
+        .mockResolvedValueOnce({ value: valueCts[0], version: 2 })
+        .mockResolvedValueOnce({ value: valueCts[1], version: 2 })
+        .mockResolvedValueOnce({ value: valueCts[2], version: 2 });
+
+      const result = await h.service.resolveSecretsForRun(RUN_ID, refs.map((r) => r.secretRefId), {});
+
+      expect(result.secrets['ref-0']).toBe('secret-value-1');
+      expect(result.secrets['ref-1']).toBe('secret-value-2');
+      expect(result.secrets['ref-2']).toBe('secret-value-3');
+
+      // DEK_UNWRAP audit log emitted for each ref.
+      for (const ref of refs) {
+        h.expectAuditLog({ action: 'DEK_UNWRAP', secretRefId: ref.secretRefId, succeeded: true });
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Cache miss for PHASE2 ref → 503 VAULT_LOCKED, no plaintext in response
+    // -----------------------------------------------------------------------
+    it('cache miss: throws 503 VAULT_LOCKED and logs KEK_VERIFY failure', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      // Do NOT populate cache — kDerivedCache is cold.
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-cache-miss',
+        migrationState: 'PHASE2' as any,
+        wrappedDek: 'vault:v1:WRAPPED',
+        kekVersion: KEK_VERSION,
+      });
+
+      await expect(
+        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
+      ).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
+
+      h.expectAuditLog({
+        action: 'KEK_VERIFY',
+        secretRefId: ref.secretRefId,
+        succeeded: false,
+        errorReason: 'cache-miss-on-resolve',
+      });
+
+      // No plaintext ever returned — vault client should not have been called for decryption.
+      expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. Vault Transit error → 503 VAULT_UNREACHABLE
+    // -----------------------------------------------------------------------
+    it('vault transit error: throws 503 VAULT_UNREACHABLE when transitDecrypt fails', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: K_DERIVED,
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-transit-fail',
+        migrationState: 'PHASE2' as any,
+        wrappedDek: 'vault:v1:WRAPPED',
+        kekVersion: KEK_VERSION,
+      });
+
+      h.vaultClient.transitDecrypt.mockRejectedValueOnce(new Error('connection refused'));
+
+      await expect(
+        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
+      ).rejects.toMatchObject({ status: 503, message: 'VAULT_UNREACHABLE' });
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. PHASE1 ref — reads plaintext directly from KV, logs PHASE1_FALLBACK
+    // -----------------------------------------------------------------------
+    it('PHASE1 ref: reads plaintext from KV directly and logs PHASE1_FALLBACK', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase1',
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+        vaultPath: `secret/data/${ORG_ID}/ref-phase1`,
+      });
+
+      h.vaultClient.kvReadVersion.mockResolvedValueOnce({ value: 'plaintext-phase1', version: 1 });
+
+      const result = await h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {});
+
+      expect(result.secrets['ref-phase1']).toBe('plaintext-phase1');
+
+      h.expectAuditLog({
+        action: 'PHASE1_FALLBACK',
+        secretRefId: ref.secretRefId,
+        succeeded: true,
+      });
+
+      // No Transit decrypt — plaintext came from KV directly.
+      expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. MIGRATING ref → 503 MIGRATION_IN_PROGRESS for the entire call
+    // -----------------------------------------------------------------------
+    it('MIGRATING ref: throws 503 MIGRATION_IN_PROGRESS for entire call', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-migrating',
+        migrationState: 'MIGRATING' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+      });
+
+      await expect(
+        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
+      ).rejects.toMatchObject({ status: 503, message: 'MIGRATION_IN_PROGRESS' });
+
+      expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
+      expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. Per-ref org mismatch → 403 ForbiddenException
+    // -----------------------------------------------------------------------
+    it('per-ref org mismatch: throws 403 when SecretRef belongs to a different org', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+
+      // Seed a ref that belongs to a different org than the run.
+      const ref = h.seedSecretRef('different-org', {
+        secretRefId: 'ref-wrong-org',
+        migrationState: 'PHASE2' as any,
+        wrappedDek: 'vault:v1:WRAPPED',
+        kekVersion: KEK_VERSION,
+      });
+
+      await expect(
+        h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}),
+      ).rejects.toMatchObject({ status: 403 });
+
+      expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. On-prem runner identity mismatch → 403 RUNNER_ORG_MISMATCH
+    // -----------------------------------------------------------------------
+    it('on-prem runner org mismatch: throws 403 RUNNER_ORG_MISMATCH when boundOrganizationId differs', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+
+      const runner = { boundOrganizationId: 'wrong-org-id' };
+
+      // No refs needed — check happens before ref loading.
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await expect(
+        h.service.resolveSecretsForRun(RUN_ID, [], runner),
+      ).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
+    });
+
+    // -----------------------------------------------------------------------
+    // 8. Cloud runner with boundOrganizationId == null → passes through
+    // -----------------------------------------------------------------------
+    it('cloud runner (boundOrganizationId null): no runner-org check applied, resolves empty secrets', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      const result = await h.service.resolveSecretsForRun(RUN_ID, [], { boundOrganizationId: null });
+
+      expect(result).toEqual({ secrets: {} });
+    });
+  });
 });

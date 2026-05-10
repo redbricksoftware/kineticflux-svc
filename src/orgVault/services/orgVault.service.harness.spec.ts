@@ -14,6 +14,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 import {
+  FlowRun,
   OrganizationVault,
   OrgVaultRecoveryShare,
   OrgVaultStatusENUM,
@@ -109,6 +110,7 @@ export interface OrgVaultTestHarness {
     secretRefRead: RepoMock<SecretRef>;
     secretRefWrite: RepoMock<SecretRef>;
     secretAccessLogWrite: RepoMock<SecretAccessLog>;
+    flowRunRead: RepoMock<FlowRun>;
   };
 
   /** VaultClient mock. */
@@ -148,6 +150,11 @@ export interface OrgVaultTestHarness {
   seedSecretRef(orgId: string, overrides?: Partial<SecretRef>): SecretRef;
 
   /**
+   * Build a fake FlowRun row and wire it into the flowRunRead.findOne mock.
+   */
+  seedFlowRun(overrides: { flowRunId: string; organizationId: string } & Partial<FlowRun>): FlowRun;
+
+  /**
    * Assert secretAccessLogWrite.save was called at least once with a matching shape.
    * Throws a descriptive error if no matching call is found.
    */
@@ -172,6 +179,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const secretRefRead = makeRepoMock<SecretRef>();
   const secretRefWrite = makeRepoMock<SecretRef>();
   const secretAccessLogWrite = makeRepoMock<SecretAccessLog>();
+  const flowRunRead = makeRepoMock<FlowRun>();
 
   const vaultClient = makeVaultClientMock();
 
@@ -197,6 +205,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
       { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
+      { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRead },
       { provide: getDataSourceToken(), useValue: dataSource },
     ],
   }).compile();
@@ -273,6 +282,18 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     return ref;
   }
 
+  function seedFlowRun(
+    overrides: { flowRunId: string; organizationId: string } & Partial<FlowRun>,
+  ): FlowRun {
+    const run: Partial<FlowRun> = {
+      flowRunId: overrides.flowRunId,
+      organizationId: overrides.organizationId,
+      ...overrides,
+    };
+    flowRunRead.findOne.mockResolvedValue(run as any);
+    return run as FlowRun;
+  }
+
   function expectAuditLog(shape: Partial<SecretAccessLog>): void {
     const calls = (secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
     const found = calls.some(([saved]) =>
@@ -303,6 +324,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       secretRefRead,
       secretRefWrite,
       secretAccessLogWrite,
+      flowRunRead,
     },
     vaultClient,
     dataSource,
@@ -310,6 +332,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     seedLockedOrg,
     seedUninitializedOrg,
     seedSecretRef,
+    seedFlowRun,
     expectAuditLog,
     resetMocks,
   };
