@@ -1,6 +1,7 @@
-import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiNotFoundResponse, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
+import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard';
 import { WebhookIngressService } from '../services/webhookIngress.service';
 
 interface RawBodyRequest extends Request {
@@ -28,6 +29,7 @@ export class WebhooksController {
   constructor(private readonly ingress: WebhookIngressService) {}
 
   @Post(':flowId/:triggerId')
+  @UseGuards(WebhookRateLimitGuard)
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Webhook ingress (public, signature-authed)',

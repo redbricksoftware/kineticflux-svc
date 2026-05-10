@@ -1,12 +1,15 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Flow, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { RunsModule } from '../runs/runs.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service';
 import { TriggersAdminController } from './controllers/triggersAdmin.controller';
 import { WebhooksController } from './controllers/webhooks.controller';
+import { WebhookRateLimitGuard } from './guards/webhook-rate-limit.guard';
 import { TriggerCrudService } from './services/triggerCrud.service';
 import { TriggerSignatureService } from './services/triggerSignature.service';
 import { WebhookDeliveryService } from './services/webhookDelivery.service';
@@ -20,7 +23,25 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, SecretRef];
 @Module({
   imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [TriggersAdminController, WebhooksController],
-  providers: [HmacSha256Strategy, AdpSharedSecretStrategy, NoneStrategy, TriggerSignatureService, WebhookDeliveryService, WebhookIngressService, TriggerCrudService, KFEventEmitterV2],
+  providers: [
+    HmacSha256Strategy,
+    AdpSharedSecretStrategy,
+    NoneStrategy,
+    TriggerSignatureService,
+    WebhookDeliveryService,
+    WebhookIngressService,
+    TriggerCrudService,
+    KFEventEmitterV2,
+    WebhookRateLimitGuard,
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
+    },
+  ],
   exports: [TriggerCrudService, WebhookIngressService],
 })
 export class TriggersModule {}
