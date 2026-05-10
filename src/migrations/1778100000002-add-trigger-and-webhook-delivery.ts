@@ -14,7 +14,7 @@ export class AddTriggerAndWebhookDelivery1778100000002 implements MigrationInter
 
     await queryRunner.query(`
       CREATE TABLE "triggers" (
-        "triggerId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "triggerId" uuid NOT NULL DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "flowId" uuid NOT NULL,
         "vertexId" text NOT NULL,
@@ -46,7 +46,7 @@ export class AddTriggerAndWebhookDelivery1778100000002 implements MigrationInter
 
     await queryRunner.query(`
       CREATE TABLE "webhook_deliveries" (
-        "webhookDeliveryId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "webhookDeliveryId" uuid NOT NULL DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "triggerId" uuid,
         "flowId" uuid,

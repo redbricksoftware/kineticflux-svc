@@ -39,7 +39,7 @@ export class CreateRunArtifactsAndRunners1778800000000 implements MigrationInter
     // -------------------------------------------------------------------------
     await queryRunner.query(`
       CREATE TABLE "run_artifact" (
-        "runArtifactId"    UUID        NOT NULL DEFAULT gen_random_uuid(),
+        "runArtifactId"    UUID        NOT NULL DEFAULT uuidv7(),
         "organizationId"   UUID        NOT NULL,
         "flowRunId"        UUID        NOT NULL,
         "vertexId"         VARCHAR(64) NOT NULL,
@@ -87,7 +87,7 @@ export class CreateRunArtifactsAndRunners1778800000000 implements MigrationInter
     // -------------------------------------------------------------------------
     await queryRunner.query(`
       CREATE TABLE "runners" (
-        "runnerId"          UUID        NOT NULL DEFAULT gen_random_uuid(),
+        "runnerId"          UUID        NOT NULL DEFAULT uuidv7(),
         "hostname"          TEXT        NOT NULL,
         "selfHosted"        BOOLEAN     NOT NULL DEFAULT false,
         "capabilitiesJson"  JSONB       NULL,

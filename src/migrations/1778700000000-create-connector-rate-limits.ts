@@ -25,7 +25,7 @@ export class CreateConnectorRateLimits1778700000000 implements MigrationInterfac
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
       CREATE TABLE "connector_rate_limits" (
-        "connectorRateLimitId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "connectorRateLimitId" uuid NOT NULL DEFAULT uuidv7(),
         "connectorId"          uuid NOT NULL,
         "vendor"               text NOT NULL,
         "limitName"            text NOT NULL,

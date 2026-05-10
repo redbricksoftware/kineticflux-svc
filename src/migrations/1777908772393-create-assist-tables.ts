@@ -10,7 +10,7 @@ export class CreateAssistTables1777908772393 implements MigrationInterface {
 
     await queryRunner.query(`
       CREATE TABLE assist_conversation (
-        id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        id                  UUID PRIMARY KEY DEFAULT uuidv7(),
         "organizationId"    UUID NOT NULL,
         "flowId"            UUID NOT NULL,
         "createdByUserId"   UUID NOT NULL,
@@ -29,7 +29,7 @@ export class CreateAssistTables1777908772393 implements MigrationInterface {
 
     await queryRunner.query(`
       CREATE TABLE assist_message (
-        id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        id                  UUID PRIMARY KEY DEFAULT uuidv7(),
         "conversationId"    UUID NOT NULL REFERENCES assist_conversation(id) ON DELETE CASCADE,
         "organizationId"    UUID NOT NULL,
         role                assist_message_role NOT NULL,

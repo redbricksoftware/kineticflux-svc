@@ -43,7 +43,7 @@ export class CreateAlertsTable1778600000000 implements MigrationInterface {
     // --- Table ---
     await queryRunner.query(`
       CREATE TABLE "alerts" (
-        "alertId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "alertId" uuid NOT NULL DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "kind" "public"."alerts_kind_enum" NOT NULL,
         "severity" "public"."alerts_severity_enum" NOT NULL,

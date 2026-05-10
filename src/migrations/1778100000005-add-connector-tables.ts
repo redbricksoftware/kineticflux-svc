@@ -29,7 +29,7 @@ export class AddConnectorTables1778100000005 implements MigrationInterface {
     // --- connectors table (catalog — platform-wide) ---
     await queryRunner.query(`
       CREATE TABLE "connectors" (
-        "connectorId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "connectorId" uuid NOT NULL DEFAULT uuidv7(),
         "vendor" text NOT NULL,
         "displayName" text NOT NULL,
         "category" "public"."connectors_category_enum" NOT NULL,
@@ -54,7 +54,7 @@ export class AddConnectorTables1778100000005 implements MigrationInterface {
     // --- connector_instances table (per-org) ---
     await queryRunner.query(`
       CREATE TABLE "connector_instances" (
-        "connectorInstanceId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "connectorInstanceId" uuid NOT NULL DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "connectorId" uuid NOT NULL,
         "name" text NOT NULL,

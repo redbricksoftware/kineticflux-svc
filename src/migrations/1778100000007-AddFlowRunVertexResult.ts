@@ -37,7 +37,7 @@ export class AddFlowRunVertexResult1778100000007 implements MigrationInterface {
     // --- Table ---
     await queryRunner.query(`
       CREATE TABLE "flow_run_vertex_results" (
-        "flowRunVertexResultId" uuid NOT NULL DEFAULT uuid_generate_v4(),
+        "flowRunVertexResultId" uuid NOT NULL DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "flowRunId" uuid NOT NULL,
         "vertexId" text NOT NULL,

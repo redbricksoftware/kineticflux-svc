@@ -25,7 +25,7 @@ export class FlowVersionsAndDraftPublished1778100000000 implements MigrationInte
     // 1. Create flow_versions table.
     await q.query(`
       CREATE TABLE IF NOT EXISTS "flow_versions" (
-        "flowVersionId"   uuid        NOT NULL DEFAULT gen_random_uuid(),
+        "flowVersionId"   uuid        NOT NULL DEFAULT uuidv7(),
         "organizationId"  uuid        NOT NULL,
         "flowId"          uuid        NOT NULL,
         "versionNumber"   integer     NOT NULL,
@@ -76,7 +76,7 @@ export class FlowVersionsAndDraftPublished1778100000000 implements MigrationInte
         ("flowVersionId", "organizationId", "flowId", "versionNumber",
          "data", "publishedAt", "createdByUserId", "createdDate", "updatedDate")
       SELECT
-        gen_random_uuid(),
+        uuidv7(),
         f."organizationId",
         f."flowId",
         1,

@@ -9,7 +9,7 @@ export class CreateSecretAccessLogs1777835202910 implements MigrationInterface {
     await queryRunner.query(`CREATE TYPE "SecretAccessSourceENUM" AS ENUM ('SVC', 'RUNNER')`);
     await queryRunner.query(`
             CREATE TABLE "SecretAccessLogs" (
-                "accessLogId"    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                "accessLogId"    uuid PRIMARY KEY DEFAULT uuidv7(),
                 "organizationId" uuid NOT NULL,
                 "secretRefId"    uuid,
                 "actorType"      "SecretAccessActorTypeENUM" NOT NULL,

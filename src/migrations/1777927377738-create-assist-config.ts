@@ -11,7 +11,7 @@ export class CreateAssistConfig1777927377738 implements MigrationInterface {
     // AssistPlatformConfig
     await qr.query(`
       CREATE TABLE "AssistPlatformConfig" (
-        "assistPlatformConfigId" uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+        "assistPlatformConfigId" uuid PRIMARY KEY DEFAULT uuidv7(),
         "provider" "assist_provider_enum" NOT NULL,
         "modelId" text NOT NULL,
         "apiKeyVaultPath" text,
