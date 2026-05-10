@@ -100,7 +100,7 @@ describe('TemplateTestRunController', () => {
 
   describe('deleteEphemeral()', () => {
     it('calls deleteEphemeralFlow when flow.isEphemeralTestRun is true', async () => {
-      service.findFlowOrThrow.mockResolvedValue({ flowId: EPHEMERAL_FLOW_ID, isEphemeralTestRun: true });
+      service.findFlowOrThrow.mockResolvedValue({ flowId: EPHEMERAL_FLOW_ID, organizationId: ORG_ID, isEphemeralTestRun: true });
       service.deleteEphemeralFlow.mockResolvedValue(undefined);
 
       await controller.deleteEphemeral(ORG_ID, EPHEMERAL_FLOW_ID);
@@ -110,9 +110,17 @@ describe('TemplateTestRunController', () => {
     });
 
     it('throws NotFoundException when flow.isEphemeralTestRun is false', async () => {
-      service.findFlowOrThrow.mockResolvedValue({ flowId: FLOW_ID, isEphemeralTestRun: false });
+      service.findFlowOrThrow.mockResolvedValue({ flowId: FLOW_ID, organizationId: ORG_ID, isEphemeralTestRun: false });
 
       await expect(controller.deleteEphemeral(ORG_ID, FLOW_ID)).rejects.toThrow(NotFoundException);
+      expect(service.deleteEphemeralFlow).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when flow.organizationId does not match :orgId (cross-org leak prevention)', async () => {
+      const ORG_B_ID = '00000000-0000-0000-0000-000000000099';
+      service.findFlowOrThrow.mockResolvedValueOnce({ flowId: EPHEMERAL_FLOW_ID, organizationId: ORG_B_ID, isEphemeralTestRun: true });
+
+      await expect(controller.deleteEphemeral(ORG_ID, EPHEMERAL_FLOW_ID)).rejects.toThrow(NotFoundException);
       expect(service.deleteEphemeralFlow).not.toHaveBeenCalled();
     });
 

@@ -370,6 +370,8 @@ describe('Template Edit (e2e)', () => {
 
       const afterFlow = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } });
       expect(afterFlow).toBeNull();
+      expect(await ds.getRepository(FlowVersion).findOne({ where: { flowId: ephFlowId } })).toBeNull();
+      expect(await ds.getRepository(FlowRun).findOne({ where: { flowId: ephFlowId } })).toBeNull();
     });
 
     it('returns 403 when caller lacks TEMPLATE_EDIT or FLOW_EXECUTE', async () => {
@@ -435,6 +437,52 @@ describe('Template Edit (e2e)', () => {
       // Confirm gone from DB
       const flow = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } });
       expect(flow).toBeNull();
+      expect(await ds.getRepository(FlowVersion).findOne({ where: { flowId: ephFlowId } })).toBeNull();
+      expect(await ds.getRepository(FlowRun).findOne({ where: { flowId: ephFlowId } })).toBeNull();
+    });
+
+    it('returns 404 and does NOT delete the flow when :orgId does not match flow.organizationId (cross-org leak prevention)', async () => {
+      // Seed a second org + ephemeral flow in orgB
+      const orgB = await seedOrgAndFlow(ds);
+
+      // Bootstrap a platform admin with TEMPLATE_EDIT + FLOW_EXECUTE in BOTH orgs
+      // so the permission guard passes and the org-scope check is the gate being tested.
+      const adminBothOrgs = await bootstrapPlatformAdminWithFlowExecute(ds, jwt, orgB.org.organizationId);
+
+      // Create an ephemeral flow in orgB
+      const tmplRes = await request(app.getHttpServer())
+        .post('/templates')
+        .set('Authorization', `Bearer ${adminBothOrgs.accessToken}`)
+        .send({
+          scope: TemplateScopeENUM.PLATFORM,
+          name: `cross-org-eph-${Date.now()}`,
+          sourceFlowId: orgB.flow.flowId,
+        })
+        .expect(201);
+      createdTemplateIds.push(tmplRes.body.templateId);
+
+      const kickoffRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgB.org.organizationId}/flows/test-run`)
+        .set('Authorization', `Bearer ${adminBothOrgs.accessToken}`)
+        .send({
+          templateId: tmplRes.body.templateId,
+          graph: { nodes: [], edges: [] },
+        })
+        .expect(201);
+
+      const ephFlowOrgB: string = kickoffRes.body.ephemeralFlowId;
+
+      // Caller attacks orgA path with orgB's flowId — platformAdmin has TEMPLATE_EDIT + FLOW_EXECUTE in orgA
+      await request(app.getHttpServer()).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowOrgB}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+
+      // Verify orgB's ephemeral flow was NOT deleted
+      const stillThere = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowOrgB } });
+      expect(stillThere).toBeTruthy();
+
+      // Cleanup
+      await cleanupEphemeralFlows(ds, orgB.org.organizationId);
+      await deletePlatformAdminUser(ds, adminBothOrgs);
+      await deleteSeededOrg(ds, orgB.org.organizationId);
     });
   });
 });

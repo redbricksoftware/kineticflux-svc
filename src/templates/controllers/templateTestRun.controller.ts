@@ -48,8 +48,11 @@ export class TemplateTestRunController {
   @Version('1')
   @HttpCode(204)
   @Delete(':flowId/ephemeral')
-  async deleteEphemeral(@Param('orgId', ParseUUIDPipe) _orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<void> {
+  async deleteEphemeral(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<void> {
     const flow = await this.service.findFlowOrThrow(flowId);
+    if (flow.organizationId !== orgId) {
+      throw new NotFoundException();
+    }
     if (!flow.isEphemeralTestRun) {
       throw new NotFoundException('Flow is not an ephemeral test-run flow');
     }
