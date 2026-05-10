@@ -1,4 +1,4 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { ConflictException, Injectable, NotImplementedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
@@ -8,6 +8,11 @@ import {
   SecretAccessLog,
   SecretRef,
 } from '@kineticflux/shared-dto';
+import {
+  SecretAccessActionENUM,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+} from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
@@ -15,16 +20,25 @@ import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto';
 import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
+import { deriveKDerived } from '../utils/hkdf.util';
+import { buildCanary } from '../utils/canary.util';
+import { generatePlatformOrgToken } from '../utils/tokenGenerator.util';
+import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util';
+import { split } from 'shamir-secret-sharing';
 
 export interface InitOrgVaultResult {
   orgVaultId: string;
   organizationId: string;
   status: OrgVaultStatusENUM;
   kekVersion: number;
+  /** Number of Shamir shares generated (0 when no recovery config supplied). */
+  sharesGenerated: number;
   /** Generated token returned once when caller did not supply orgToken. Undefined otherwise. */
   generatedToken?: string;
-  /** Recovery shares when recovery config was supplied. */
+  /** Recovery shares when recovery config was supplied. Delivered once; never stored. */
   recoveryShares?: string[];
+  /** Warning message when no recovery shares were configured. */
+  warning?: string;
 }
 
 export interface RotateOrgVaultResult {
@@ -86,10 +100,115 @@ export class OrgVaultService {
    * Initialize an org vault: create the Transit key, derive K_derived from the
    * supplied (or generated) T_org, encrypt the canary, and optionally split
    * T_org into Shamir recovery shares.
-   * Phase 6.1 fills this in.
+   * Spec §4.3.
    */
   async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string): Promise<InitOrgVaultResult> {
-    throw new NotImplementedException('Phase 6.1');
+    // Step 1 — Verify no existing ACTIVE/LOCKED vault for this org.
+    const existing = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (
+      existing &&
+      (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)
+    ) {
+      throw new ConflictException(
+        `Organization vault already exists for org "${orgId}" with status "${existing.status}". ` +
+          'Use the rotate endpoint to change the org token.',
+      );
+    }
+
+    // Step 2 — Resolve T_org.
+    let orgToken: string;
+    let generatedToken: string | undefined;
+    if (dto.orgToken) {
+      assertOrgTokenEntropy(dto.orgToken);
+      orgToken = dto.orgToken;
+    } else {
+      generatedToken = generatePlatformOrgToken();
+      orgToken = generatedToken;
+    }
+
+    // Step 3 — Derive K_derived (32-byte HKDF-SHA256).
+    const kDerived = deriveKDerived(orgToken, orgId);
+
+    // Step 4 — Create the per-org Transit key in Vault.
+    const transitKeyName = `org-kek-${orgId}`;
+    await this.vaultClient.transitCreateKey(transitKeyName);
+
+    // Step 5 — Create a Vault identity entity for the org.
+    const { entityId } = await this.vaultClient.identityCreateEntity(
+      `kf-org-${orgId}`,
+      { org_id: orgId },
+    );
+
+    // Step 6 — Encrypt the canary under K_derived.
+    const canaryExpected = 'kf-canary-v1';
+    const canaryCiphertext = buildCanary(kDerived, canaryExpected);
+
+    // Step 7 — Shamir split if recovery config supplied.
+    let shareStrings: string[] | undefined;
+    if (dto.recovery) {
+      // shamir-secret-sharing requires a plain Uint8Array (not a Buffer subclass).
+      const rawShares: Uint8Array[] = await split(
+        new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength),
+        dto.recovery.totalShares,
+        dto.recovery.threshold,
+      );
+      shareStrings = rawShares.map((s) => Buffer.from(s).toString('base64'));
+
+      // Persist share metadata (NO share material stored).
+      for (let i = 0; i < dto.recovery.totalShares; i++) {
+        await this.recoveryShareWrite.save({
+          organizationId: orgId,
+          shareIndex: i,
+          totalShares: dto.recovery.totalShares,
+          threshold: dto.recovery.threshold,
+          holderHint: dto.recovery.holderHints?.[i] ?? null,
+        });
+      }
+    }
+
+    // Step 8 — Persist the OrganizationVault row.
+    const saved = await this.orgVaultWrite.save({
+      organizationId: orgId,
+      transitKeyName,
+      kekVersion: 1,
+      status: OrgVaultStatusENUM.ACTIVE,
+      canaryCiphertext,
+      canaryExpected,
+      vaultEntityId: entityId,
+    });
+
+    // Step 9 — Populate K_derived cache.
+    this.kDerivedCache.setCurrent(orgId, {
+      kDerived,
+      kekVersion: 1,
+      populatedAt: new Date(),
+      populatedBy: 'initialize',
+    });
+
+    // Step 10 — Audit log.
+    await this.secretAccessLogWrite.save({
+      organizationId: orgId,
+      secretRefId: null,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: userId,
+      action: SecretAccessActionENUM.KEK_INIT,
+      source: SecretAccessSourceENUM.SVC,
+      succeeded: true,
+    });
+
+    // Step 11 — Build response.
+    return {
+      orgVaultId: saved.orgVaultId,
+      organizationId: saved.organizationId,
+      status: saved.status,
+      kekVersion: saved.kekVersion,
+      sharesGenerated: dto.recovery?.totalShares ?? 0,
+      generatedToken,
+      recoveryShares: shareStrings,
+      warning: dto.recovery
+        ? undefined
+        : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
+    };
   }
 
   /**

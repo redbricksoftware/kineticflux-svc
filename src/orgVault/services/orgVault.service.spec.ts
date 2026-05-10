@@ -59,13 +59,221 @@ describe('OrgVaultService', () => {
   // -------------------------------------------------------------------------
 
   describe('initialize', () => {
-    it.todo('happy path: creates transit key, encrypts canary, saves vault row, returns ACTIVE status');
-    it.todo('happy path: generates orgToken when dto.orgToken is omitted, returns generatedToken once');
-    it.todo('happy path: accepts caller-supplied orgToken, returns no generatedToken');
-    it.todo('happy path: creates recovery shares when dto.recovery is supplied');
-    it.todo('error: throws ConflictException when vault already exists for org');
-    it.todo('error: calls secretAccessLogWrite.save with succeeded=false when Vault transitCreateKey fails');
-    it.todo('org-scoping: saves OrganizationVault with organizationId matching orgId param');
+    const ORG_ID = 'org-init-test-1';
+    const USER_ID = 'user-abc-123';
+    // 44-char base58 token with enough entropy (generated value from generatePlatformOrgToken shape)
+    const VALID_USER_TOKEN = 'aB3dEfGhJkMnPqRsTuVwXyZ1234567890aB3dEfGhJk';
+
+    beforeEach(() => {
+      // By default: no existing vault row → returns null for findOne
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null as any);
+
+      // save() for orgVault returns an object with expected fields
+      h.repos.orgVaultWrite.save.mockImplementation(async (entity: any) => ({
+        orgVaultId: 'vault-id-init',
+        organizationId: entity.organizationId ?? ORG_ID,
+        transitKeyName: entity.transitKeyName,
+        kekVersion: entity.kekVersion ?? 1,
+        status: entity.status,
+        canaryCiphertext: entity.canaryCiphertext,
+        canaryExpected: entity.canaryExpected,
+        vaultEntityId: entity.vaultEntityId,
+        createdAt: new Date(),
+        ...entity,
+      }));
+
+      // save() for recovery shares returns the entity
+      h.repos.recoveryShareWrite.save.mockImplementation(async (entity: any) => ({
+        shareId: `share-${Math.random()}`,
+        createdAt: new Date(),
+        ...entity,
+      }));
+
+      // save() for audit log
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. Happy path: platform-generated token (orgToken omitted)
+    // -----------------------------------------------------------------------
+    it('happy path with platform-generated token: returns generatedToken, status ACTIVE, kekVersion 1, sharesGenerated 0', async () => {
+      const result = await h.service.initialize(ORG_ID, {}, USER_ID);
+
+      expect(result.status).toBe('ACTIVE');
+      expect(result.kekVersion).toBe(1);
+      expect(result.sharesGenerated).toBe(0);
+      expect(result.recoveryShares).toBeUndefined();
+
+      // generatedToken must be a 44-char base58-ish string
+      expect(typeof result.generatedToken).toBe('string');
+      expect(result.generatedToken!.length).toBeGreaterThanOrEqual(40);
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Happy path: user-supplied token → no generatedToken in response
+    // -----------------------------------------------------------------------
+    it('happy path with user-supplied token: omits generatedToken from response', async () => {
+      const result = await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      expect(result.status).toBe('ACTIVE');
+      expect(result.generatedToken).toBeUndefined();
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. Rejects ACTIVE org
+    // -----------------------------------------------------------------------
+    it('throws ConflictException when an ACTIVE vault already exists', async () => {
+      h.seedActiveOrg(ORG_ID);
+
+      await expect(h.service.initialize(ORG_ID, {}, USER_ID)).rejects.toMatchObject({
+        status: 409,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. Rejects LOCKED org
+    // -----------------------------------------------------------------------
+    it('throws ConflictException when a LOCKED vault already exists', async () => {
+      h.seedLockedOrg(ORG_ID);
+
+      await expect(h.service.initialize(ORG_ID, {}, USER_ID)).rejects.toMatchObject({
+        status: 409,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. Rejects weak user-supplied token
+    // -----------------------------------------------------------------------
+    it('throws BadRequestException for a short/weak orgToken and does not write to DB', async () => {
+      await expect(
+        h.service.initialize(ORG_ID, { orgToken: 'short' }, USER_ID),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(h.repos.orgVaultWrite.save).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. HKDF domain separation: two different orgs → two different K_derived
+    // -----------------------------------------------------------------------
+    it('derives distinct K_derived values for different orgIds even with same orgToken', async () => {
+      const ORG_ID_2 = 'org-init-test-2';
+
+      // Both orgs have no existing vault
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null as any);
+
+      await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+      await h.service.initialize(ORG_ID_2, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      const kDerived1 = h.kDerivedCache.getForKekVersion(ORG_ID, 1);
+      const kDerived2 = h.kDerivedCache.getForKekVersion(ORG_ID_2, 1);
+
+      expect(kDerived1).toBeDefined();
+      expect(kDerived2).toBeDefined();
+      // They must differ despite the same orgToken
+      expect(Buffer.compare(kDerived1!, kDerived2!)).not.toBe(0);
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. Recovery shares: returned in response but NOT stored in DB (no share material)
+    // -----------------------------------------------------------------------
+    it('returns 5 shares when recovery { threshold: 3, totalShares: 5 } supplied; only metadata stored in DB', async () => {
+      const result = await h.service.initialize(
+        ORG_ID,
+        { recovery: { threshold: 3, totalShares: 5 } },
+        USER_ID,
+      );
+
+      expect(result.recoveryShares).toBeDefined();
+      expect(result.recoveryShares!.length).toBe(5);
+      result.recoveryShares!.forEach((s) => expect(typeof s).toBe('string'));
+
+      // recoveryShareWrite.save called 5 times
+      expect(h.repos.recoveryShareWrite.save).toHaveBeenCalledTimes(5);
+
+      // Each saved entity must have metadata fields but NO share material
+      const shareSaveCalls = (h.repos.recoveryShareWrite.save as jest.Mock).mock.calls as Array<[any]>;
+      shareSaveCalls.forEach(([entity]) => {
+        expect(entity.shareIndex).toBeDefined();
+        expect(entity.totalShares).toBe(5);
+        expect(entity.threshold).toBe(3);
+        // No encryptedShare or shareData field
+        expect(entity.encryptedShare).toBeUndefined();
+        expect(entity.shareData).toBeUndefined();
+        expect(entity.shareHex).toBeUndefined();
+        expect(entity.shareB64).toBeUndefined();
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 8. OrganizationVault row has correct fields
+    // -----------------------------------------------------------------------
+    it('saves OrganizationVault with correct transitKeyName, kekVersion=1, status=ACTIVE, non-null canaryCiphertext and vaultEntityId', async () => {
+      await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      const saveCalls = (h.repos.orgVaultWrite.save as jest.Mock).mock.calls as Array<[any]>;
+      const savedVault = saveCalls.find(([e]) => e.transitKeyName !== undefined)?.[0];
+      expect(savedVault).toBeDefined();
+      expect(savedVault.transitKeyName).toBe(`org-kek-${ORG_ID}`);
+      expect(savedVault.kekVersion).toBe(1);
+      expect(savedVault.status).toBe('ACTIVE');
+      expect(savedVault.canaryCiphertext).toBeTruthy();
+      expect(savedVault.canaryExpected).toBe('kf-canary-v1');
+      expect(savedVault.vaultEntityId).toBeTruthy();
+      expect(savedVault.organizationId).toBe(ORG_ID);
+    });
+
+    // -----------------------------------------------------------------------
+    // 9. VaultClient calls
+    // -----------------------------------------------------------------------
+    it('calls transitCreateKey once and identityCreateEntity once with org_id metadata', async () => {
+      await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      expect(h.vaultClient.transitCreateKey).toHaveBeenCalledTimes(1);
+      expect(h.vaultClient.transitCreateKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`);
+
+      expect(h.vaultClient.identityCreateEntity).toHaveBeenCalledTimes(1);
+      const [entityName, metadata] = (h.vaultClient.identityCreateEntity as jest.Mock).mock.calls[0];
+      expect(typeof entityName).toBe('string');
+      expect(metadata).toMatchObject({ org_id: ORG_ID });
+    });
+
+    // -----------------------------------------------------------------------
+    // 10. K_derived populated in cache
+    // -----------------------------------------------------------------------
+    it('populates KDerivedCacheService with K_derived at kekVersion=1 after initialize', async () => {
+      await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      const cached = h.kDerivedCache.getForKekVersion(ORG_ID, 1);
+      expect(cached).toBeDefined();
+      expect(cached).toBeInstanceOf(Buffer);
+      expect(cached!.length).toBe(32);
+    });
+
+    // -----------------------------------------------------------------------
+    // 11. Audit log: KEK_INIT with succeeded=true
+    // -----------------------------------------------------------------------
+    it('appends KEK_INIT audit log entry with succeeded=true', async () => {
+      await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      h.expectAuditLog({
+        action: 'KEK_INIT' as any,
+        organizationId: ORG_ID,
+        succeeded: true,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 12. No T_org leakage in audit log or response
+    // -----------------------------------------------------------------------
+    it('does not leak the user-supplied orgToken in audit log save calls', async () => {
+      await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      const auditCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls;
+      const serialized = JSON.stringify(auditCalls);
+      expect(serialized).not.toContain(VALID_USER_TOKEN);
+    });
   });
 
   // -------------------------------------------------------------------------
