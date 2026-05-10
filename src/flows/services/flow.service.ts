@@ -58,6 +58,7 @@ export class FlowService {
         lockedAt: null,
         publishedVersionId: null,
         draftVersionId: null,
+        flowFailureContact: dto.flowFailureContact ?? null,
       });
 
       // Bootstrap v1 version row — both pointers start on v1.
@@ -206,6 +207,7 @@ export class FlowService {
       if (patch.description !== undefined) flow.description = patch.description;
       if (patch.icon !== undefined) flow.icon = patch.icon;
       if (patch.gradient !== undefined) flow.gradient = patch.gradient;
+      if (patch.flowFailureContact !== undefined) flow.flowFailureContact = patch.flowFailureContact;
 
       if (patch.data !== undefined) {
         // Lock check: reject if locked by someone else.

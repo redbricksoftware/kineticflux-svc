@@ -418,6 +418,65 @@ describe('FlowService.enable', () => {
   });
 });
 
+// ─── FlowService flowFailureContact ──────────────────────────────────────────
+
+describe('FlowService flowFailureContact', () => {
+  it('persists flowFailureContact value on create', async () => {
+    const flow = buildFlow({ flowFailureContact: 'owner@acme.com' } as any);
+    const { sut, em } = build(flow);
+
+    const dto: CreateFlowDTO = { name: 'Test', flowFailureContact: 'owner@acme.com' } as any;
+    await sut.create(ORG, dto, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ flowFailureContact: 'owner@acme.com' }),
+    );
+  });
+
+  it('defaults flowFailureContact to null when omitted on create', async () => {
+    const flow = buildFlow({ flowFailureContact: null } as any);
+    const { sut, em } = build(flow);
+
+    await sut.create(ORG, { name: 'Test' }, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ flowFailureContact: null }),
+    );
+  });
+
+  it('updates flowFailureContact value via scalar patch', async () => {
+    const flow = buildFlow({ flowFailureContact: null } as any);
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { flowFailureContact: 'new@acme.com' } as any, ACTOR);
+
+    const savedFlow = (em.save as jest.Mock).mock.calls[0][1] as any;
+    expect(savedFlow.flowFailureContact).toBe('new@acme.com');
+  });
+
+  it('clears flowFailureContact when patch sends null', async () => {
+    const flow = buildFlow({ flowFailureContact: 'old@acme.com' } as any);
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { flowFailureContact: null } as any, ACTOR);
+
+    const savedFlow = (em.save as jest.Mock).mock.calls[0][1] as any;
+    expect(savedFlow.flowFailureContact).toBeNull();
+  });
+
+  it('leaves flowFailureContact unchanged when patch omits the field', async () => {
+    const flow = buildFlow({ flowFailureContact: 'keep@acme.com' } as any);
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'Renamed' }, ACTOR);
+
+    const savedFlow = (em.save as jest.Mock).mock.calls[0][1] as any;
+    expect(savedFlow.flowFailureContact).toBe('keep@acme.com');
+  });
+});
+
 describe('FlowService.listForOrg', () => {
   it('returns slim row metadata without data jsonb, uses draft version for componentIds', async () => {
     const flowA = buildFlow({ flowId: 'flow-a', name: 'A', description: null, draftVersionId: DRAFT_VERSION_ID });
