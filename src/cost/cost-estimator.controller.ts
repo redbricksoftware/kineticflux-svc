@@ -1,5 +1,5 @@
 // svc/src/cost/cost-estimator.controller.ts
-import { Body, Controller, Get, HttpException, HttpStatus, NotFoundException, Param, Post, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -30,7 +30,7 @@ export class CostEstimatorController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Version('1')
   @Post()
-  async estimate(@Param('orgId') orgId: string, @Param('flowId') flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
+  async estimate(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
     // Run propagateSizes once and reuse: missing-sample check feeds 422 here,
     // and the same SizePropagationResult feeds estimate() to skip a duplicate
@@ -48,7 +48,7 @@ export class CostEstimatorController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Version('1')
   @Get('sample-sizes')
-  async getSampleSizes(@Param('orgId') orgId: string, @Param('flowId') flowId: string): Promise<CostEstimateSampleSizesDTO> {
+  async getSampleSizes(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<CostEstimateSampleSizesDTO> {
     await this.assertFlowInOrg(orgId, flowId);
     const lastRun = await this.runRepo.findOne({
       where: { flowId, organizationId: orgId, status: RunStatusENUM.SUCCEEDED },

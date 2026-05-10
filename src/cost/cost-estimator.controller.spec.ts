@@ -1,15 +1,20 @@
 import { Test } from '@nestjs/testing';
+import { INestApplication, NotFoundException, HttpException, ValidationPipe } from '@nestjs/common';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const request = require('supertest') as typeof import('supertest');
 import { CostEstimatorController } from './cost-estimator.controller';
 import { CostEstimatorService } from './cost-estimator.service';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow } from '@kineticflux/shared-dto/dist/runs/flow.entity';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto/dist/runs/flowRunVertexResult.entity';
 import { FlowRun } from '@kineticflux/shared-dto/dist/runs/flowRun.entity';
-import { NotFoundException, HttpException } from '@nestjs/common';
 import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun.enum';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
 
 describe('CostEstimatorController', () => {
   let ctrl: CostEstimatorController;
+  let app: INestApplication;
   let svc: { estimate: jest.Mock; computeMissingSampleVertexIds: jest.Mock; propagate: jest.Mock };
   let flowRepo: { findOne: jest.Mock };
   let runRepo: { findOne: jest.Mock };
@@ -29,8 +34,18 @@ describe('CostEstimatorController', () => {
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRepo },
         { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: resultRepo },
       ],
-    }).compile();
+    })
+      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .compile();
     ctrl = module.get(CostEstimatorController);
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
   });
 
   describe('estimate', () => {
@@ -91,6 +106,34 @@ describe('CostEstimatorController', () => {
       await ctrl.getSampleSizes('o1', 'f1');
       const call = runRepo.findOne.mock.calls[0][0];
       expect(call.where.status).toBe(RunStatusENUM.SUCCEEDED);
+    });
+  });
+
+  describe('UUID validation — ParseUUIDPipe on @Param', () => {
+    it('rejects non-UUID orgId on POST /cost-estimate with 400', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/organizations/not-a-uuid/flows/00000000-0000-0000-0000-000000000000/cost-estimate')
+        .send({ flowData: {}, sampleSizesByVertexId: {} });
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects non-UUID flowId on POST /cost-estimate with 400', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/organizations/00000000-0000-0000-0000-000000000000/flows/not-a-uuid/cost-estimate')
+        .send({ flowData: {}, sampleSizesByVertexId: {} });
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects non-UUID flowId on GET /cost-estimate/sample-sizes with 400', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/organizations/00000000-0000-0000-0000-000000000000/flows/not-a-uuid/cost-estimate/sample-sizes');
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects non-UUID orgId on GET /cost-estimate/sample-sizes with 400', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/organizations/not-a-uuid/flows/00000000-0000-0000-0000-000000000000/cost-estimate/sample-sizes');
+      expect(res.status).toBe(400);
     });
   });
 });
