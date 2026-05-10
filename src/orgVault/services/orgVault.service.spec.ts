@@ -1472,10 +1472,295 @@ describe('OrgVaultService', () => {
   // -------------------------------------------------------------------------
 
   describe('migrate', () => {
-    it.todo('happy path: enqueues migration for all PHASE1 SecretRefs, returns { queued: true }');
-    it.todo('no-op: returns { queued: false } when no PHASE1 SecretRefs exist for org');
-    it.todo('error: throws PreconditionFailedException when vault is not ACTIVE');
-    it.todo('error: throws NotFoundException when vault row does not exist');
-    it.todo('org-scoping: queries SecretRefs filtered by organizationId');
+    const ORG_ID = 'org-migrate-1';
+    const USER_ID = 'user-migrate-1';
+
+    beforeEach(() => {
+      // Default: update returns { affected: 1 } (claim succeeds)
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] } as any);
+      // Default: save() for audit log
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+      // Default: vaultClient.kvWriteVersion returns new version
+      h.vaultClient.kvWriteVersion.mockResolvedValue({ version: 2 });
+      // Default: vaultClient.kvReadVersion returns plaintext
+      h.vaultClient.kvReadVersion.mockResolvedValue({ value: 'super-secret-plaintext', version: 1 });
+      // Default: transitEncrypt returns wrapped DEK ciphertext
+      h.vaultClient.transitEncrypt.mockResolvedValue('vault:v2:WRAPPED_DEK_NEW');
+      // Default: kvDestroyVersions is best-effort (resolved)
+      h.vaultClient.kvDestroyVersions.mockResolvedValue(undefined);
+      // Default: kvRollback is a no-op
+      h.vaultClient.kvRollback.mockResolvedValue(undefined);
+    });
+
+    // -----------------------------------------------------------------------
+    // 1. PHASE1 ref → PHASE2 happy path
+    // -----------------------------------------------------------------------
+    it('happy path: migrates a PHASE1 SecretRef to PHASE2 and emits audit log', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+
+      // Seed K_derived in cache (simulating verify-token was called)
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      // Seed a PHASE1 ref — wrappedDek=null, kekVersion=null
+      const ref = h.seedSecretRef(ORG_ID, {
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+      });
+      // secretRefRead.find should only return PHASE1 refs
+      h.repos.secretRefRead.find.mockResolvedValue([ref] as any);
+
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+
+      expect(result.migratedCount).toBe(1);
+      expect(result.failedCount).toBe(0);
+
+      // Vault KV read was called for the ref's vaultPath
+      expect(h.vaultClient.kvReadVersion).toHaveBeenCalledWith(ref.vaultPath);
+
+      // Vault KV write was called with ciphertext (not plaintext)
+      const kvWriteCalls = (h.vaultClient.kvWriteVersion as jest.Mock).mock.calls;
+      expect(kvWriteCalls.length).toBeGreaterThanOrEqual(1);
+      const [writePath, writtenValue] = kvWriteCalls[0];
+      expect(writePath).toBe(ref.vaultPath);
+      // The written value must NOT be the plaintext — it should be a packed AES-GCM blob
+      expect(writtenValue).not.toBe('super-secret-plaintext');
+      expect(typeof writtenValue).toBe('string');
+
+      // Second secretRefWrite.update call sets PHASE2 + wrappedDek + kekVersion
+      const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls;
+      // First update: PHASE1 → MIGRATING
+      expect(updateCalls[0][1]).toMatchObject({ migrationState: 'MIGRATING' });
+      // Second update: MIGRATING → PHASE2 with wrappedDek and kekVersion
+      expect(updateCalls[1][1]).toMatchObject({
+        migrationState: 'PHASE2',
+        wrappedDek: 'vault:v2:WRAPPED_DEK_NEW',
+        kekVersion: orgVault.kekVersion,
+      });
+
+      // Audit log MIGRATION_WRAP with succeeded=true
+      h.expectAuditLog({
+        organizationId: ORG_ID,
+        action: 'MIGRATION_WRAP' as any,
+        succeeded: true,
+        secretRefId: ref.secretRefId,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. Re-entrant: already-PHASE2 refs skipped
+    // -----------------------------------------------------------------------
+    it('re-entrant: skips already-PHASE2 refs (no vault reads/writes, no audit log)', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      // PHASE1 query returns empty (no PHASE1 refs — only PHASE2 exist in DB)
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+
+      expect(result.migratedCount).toBe(0);
+      expect(result.failedCount).toBe(0);
+      expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
+      expect(h.vaultClient.kvWriteVersion).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
+      expect(h.repos.secretAccessLogWrite.save).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. MIGRATING refs skipped (lost the claim race)
+    // -----------------------------------------------------------------------
+    it('skips a ref when update claim returns affected=0 (lost MIGRATING race)', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+      });
+      h.repos.secretRefRead.find.mockResolvedValue([ref] as any);
+
+      // Simulate losing the claim race: affected=0
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 0, raw: [], generatedMaps: [] } as any);
+
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+
+      expect(result.migratedCount).toBe(0);
+      // No vault operations
+      expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
+      expect(h.vaultClient.kvWriteVersion).not.toHaveBeenCalled();
+      // No audit log
+      expect(h.repos.secretAccessLogWrite.save).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. Failure at KV write step → per-ref rollback, continue to next ref
+    // -----------------------------------------------------------------------
+    it('per-ref failure at kvWriteVersion: rolls back the failed ref to PHASE1, continues with others', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      const ref1 = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-success-1',
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+        vaultPath: 'secret/data/org/ref1',
+      });
+      const ref2 = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-fail-2',
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+        vaultPath: 'secret/data/org/ref2',
+      });
+      h.repos.secretRefRead.find.mockResolvedValue([ref1, ref2] as any);
+
+      // update: claim always succeeds (affected=1)
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] } as any);
+
+      // kvWriteVersion: succeeds for ref1's path, throws for ref2's path
+      h.vaultClient.kvWriteVersion
+        .mockResolvedValueOnce({ version: 2 })    // ref1 succeeds
+        .mockRejectedValueOnce(new Error('vault write failed'));  // ref2 fails
+
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+
+      expect(result.migratedCount).toBe(1);
+      expect(result.failedCount).toBe(1);
+
+      // kvRollback was called for ref2's path (prevVersion was set by kvReadVersion)
+      expect(h.vaultClient.kvRollback).toHaveBeenCalledWith(ref2.vaultPath, 1);
+
+      // The failed ref had its state rolled back to PHASE1 with null wrappedDek
+      const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls;
+      const rollbackCall = updateCalls.find(
+        ([criteria, update]) =>
+          typeof criteria === 'object' && criteria.secretRefId === ref2.secretRefId &&
+          update.migrationState === 'PHASE1',
+      );
+      expect(rollbackCall).toBeDefined();
+      expect(rollbackCall[1]).toMatchObject({
+        migrationState: 'PHASE1',
+        wrappedDek: null,
+        kekVersion: null,
+      });
+
+      // Audit log for failure with succeeded=false
+      h.expectAuditLog({
+        organizationId: ORG_ID,
+        action: 'MIGRATION_WRAP' as any,
+        succeeded: false,
+        secretRefId: ref2.secretRefId,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. Failure at DB commit step → kvRollback called, state reset to PHASE1
+    // -----------------------------------------------------------------------
+    it('DB commit failure: calls kvRollback and resets migrationState to PHASE1', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+      });
+      h.repos.secretRefRead.find.mockResolvedValue([ref] as any);
+
+      // update call sequence:
+      //   call 1: claim (PHASE1 → MIGRATING) — succeeds
+      //   call 2: commit (MIGRATING → PHASE2) — throws
+      //   call 3: rollback (→ PHASE1) — succeeds
+      h.repos.secretRefWrite.update
+        .mockResolvedValueOnce({ affected: 1, raw: [], generatedMaps: [] } as any)  // claim
+        .mockRejectedValueOnce(new Error('db commit failed'))                        // commit fails
+        .mockResolvedValueOnce({ affected: 1, raw: [], generatedMaps: [] } as any); // rollback
+
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+
+      expect(result.failedCount).toBe(1);
+      expect(result.migratedCount).toBe(0);
+
+      // kvRollback restores the plaintext at prevVersion
+      expect(h.vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 1);
+
+      // Third update resets to PHASE1
+      const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls;
+      const rollbackUpdate = updateCalls[2];
+      expect(rollbackUpdate[1]).toMatchObject({
+        migrationState: 'PHASE1',
+        wrappedDek: null,
+        kekVersion: null,
+      });
+
+      // Audit log failure row
+      h.expectAuditLog({
+        organizationId: ORG_ID,
+        action: 'MIGRATION_WRAP' as any,
+        succeeded: false,
+        secretRefId: ref.secretRefId,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. Cache empty → migrate fails fast (VAULT_LOCKED)
+    // -----------------------------------------------------------------------
+    it('fails fast with ConflictException when K_derived is not cached (vault locked)', async () => {
+      h.seedActiveOrg(ORG_ID);
+      // Do NOT seed any K_derived in cache
+
+      await expect(h.service.migrate(ORG_ID, USER_ID)).rejects.toThrow('VAULT_LOCKED');
+      // No SecretRef queries or mutations
+      expect(h.repos.secretRefRead.find).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. No PHASE1 refs → no-op
+    // -----------------------------------------------------------------------
+    it('no-op: returns migratedCount=0, failedCount=0 when no PHASE1 refs exist', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+
+      expect(result).toEqual({ migratedCount: 0, skippedCount: 0, failedCount: 0 });
+      expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
+    });
   });
 });

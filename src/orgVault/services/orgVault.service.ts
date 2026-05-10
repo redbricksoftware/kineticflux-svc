@@ -679,12 +679,143 @@ export class OrgVaultService {
   }
 
   /**
-   * Trigger migration for the org: re-encrypt all SecretRefs that were created
-   * before per-org vault isolation was introduced.
-   * Phase 6.7 fills this in.
+   * Migrate all PHASE1 SecretRefs for the org to PHASE2: re-encrypt each
+   * plaintext Vault KV value under a fresh per-ref DEK wrapped by K_derived
+   * and the org Transit key.
+   *
+   * Per-ref state machine (crash-safe, re-entrant):
+   *   PHASE1 → (claim via UPDATE WHERE state=PHASE1) → MIGRATING
+   *   → read plaintext KV → encrypt → write ciphertext KV → UPDATE to PHASE2
+   *   → best-effort destroy old plaintext version
+   *
+   * On any per-ref error: kvRollback to previous plaintext version, reset to
+   * PHASE1, log failure, and continue to the next ref.  The overall call
+   * completes with { migratedCount, skippedCount, failedCount }.
+   *
+   * Spec §4.8 + §8.3 + §8.4.
    */
-  async migrate(orgId: string, userId: string): Promise<{ queued: boolean }> {
-    throw new NotImplementedException('Phase 6.7');
+  async migrate(
+    orgId: string,
+    userId: string,
+  ): Promise<{ migratedCount: number; skippedCount: number; failedCount: number }> {
+    // Step 1 — Load org vault, verify ACTIVE.
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+      throw new ConflictException('Org vault must be ACTIVE before migration');
+    }
+
+    // Step 2 — Require K_derived in cache (vault must be unlocked via verify-token).
+    const kDerived = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion);
+    if (!kDerived) {
+      throw new ConflictException('VAULT_LOCKED — call /verify-token first');
+    }
+
+    // Step 3 — Load all PHASE1 refs for this org.
+    const refs = await this.secretRefRead.find({
+      where: { organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
+    });
+
+    let migratedCount = 0;
+    let failedCount = 0;
+
+    // Step 4 — Process in batches of 10 (parallel within each batch).
+    for (const batch of this.chunks(refs, 10)) {
+      await Promise.all(
+        batch.map(async (ref) => {
+          // Step 4a — Claim this ref atomically: PHASE1 → MIGRATING.
+          // If affected=0, another process already claimed it; skip silently.
+          const claim = await this.secretRefWrite.update(
+            { secretRefId: ref.secretRefId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
+            { migrationState: SecretRefMigrationStateENUM.MIGRATING },
+          );
+          if (!claim.affected) return;
+
+          let prevVersion: number | null = null;
+          try {
+            // Step 4b — Read plaintext from Vault KV (latest version).
+            const { value: plaintext, version } = await this.vaultClient.kvReadVersion(ref.vaultPath);
+            prevVersion = version;
+
+            // Step 4c — Generate a fresh DEK and encrypt the plaintext under it.
+            const dek = crypto.randomBytes(32);
+            const valueCt = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek);
+            const valueCtPacked = packAesGcm(valueCt);
+
+            // Step 4d — Wrap the DEK under K_derived, then Transit-encrypt the inner blob.
+            const innerBlob = aesGcmEncrypt(dek, kDerived);
+            const innerBlobPacked = packAesGcm(innerBlob);
+            const wrappedDek = await this.vaultClient.transitEncrypt(
+              orgVault.transitKeyName,
+              Buffer.from(innerBlobPacked, 'utf8'),
+            );
+
+            // Step 4e — Write ciphertext to Vault KV (creates a new version).
+            await this.vaultClient.kvWriteVersion(ref.vaultPath, valueCtPacked);
+
+            // Step 4f — Persist PHASE2 + wrappedDek + kekVersion to DB.
+            await this.secretRefWrite.update(
+              { secretRefId: ref.secretRefId, migrationState: SecretRefMigrationStateENUM.MIGRATING },
+              {
+                migrationState: SecretRefMigrationStateENUM.PHASE2,
+                wrappedDek,
+                kekVersion: orgVault.kekVersion,
+              },
+            );
+
+            // Step 4g — Best-effort destroy of the prior plaintext version (sweeper retries on failure).
+            if (prevVersion != null) {
+              this.vaultClient.kvDestroyVersions(ref.vaultPath, [prevVersion]).catch(() => {
+                /* sweeper handles */
+              });
+            }
+
+            // Step 4h — Audit log success.
+            await this.secretAccessLogWrite.save({
+              organizationId: orgId,
+              secretRefId: ref.secretRefId,
+              actorType: SecretAccessActorTypeENUM.USER,
+              actorId: userId,
+              action: SecretAccessActionENUM.MIGRATION_WRAP,
+              source: SecretAccessSourceENUM.SVC,
+              succeeded: true,
+            });
+
+            migratedCount++;
+          } catch (err) {
+            // Step 4i — Rollback: restore plaintext at prevVersion, reset ref to PHASE1.
+            if (prevVersion != null) {
+              await this.vaultClient.kvRollback(ref.vaultPath, prevVersion).catch(() => {
+                /* sweeper handles if this also fails */
+              });
+            }
+            await this.secretRefWrite.update(
+              { secretRefId: ref.secretRefId },
+              {
+                migrationState: SecretRefMigrationStateENUM.PHASE1,
+                wrappedDek: null,
+                kekVersion: null,
+              },
+            );
+
+            // Step 4j — Audit log failure.
+            await this.secretAccessLogWrite.save({
+              organizationId: orgId,
+              secretRefId: ref.secretRefId,
+              actorType: SecretAccessActorTypeENUM.USER,
+              actorId: userId,
+              action: SecretAccessActionENUM.MIGRATION_WRAP,
+              source: SecretAccessSourceENUM.SVC,
+              succeeded: false,
+              errorReason: err instanceof Error ? err.message : 'unknown',
+            });
+
+            failedCount++;
+          }
+        }),
+      );
+    }
+
+    return { migratedCount, skippedCount: 0, failedCount };
   }
 
   /**
