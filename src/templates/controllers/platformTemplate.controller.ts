@@ -33,8 +33,7 @@ export class PlatformTemplateController {
 
   @ApiOperation({
     summary: 'Create a new PLATFORM-scoped template',
-    description:
-      'Snapshots the source flow into a new PLATFORM-scoped Template visible to every org. Requires TEMPLATE_CREATE_PLATFORM. Body `scope` MUST be `PLATFORM`; `organizationId` must NOT be supplied.',
+    description: 'Snapshots the source flow into a new PLATFORM-scoped Template visible to every org. Requires TEMPLATE_CREATE_PLATFORM. Body `scope` MUST be `PLATFORM`; `organizationId` must NOT be supplied.',
   })
   @ApiBody({ type: CreateTemplateDTO })
   @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })

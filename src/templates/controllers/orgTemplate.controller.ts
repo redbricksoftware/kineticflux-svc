@@ -1,15 +1,5 @@
 import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards, Version } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBody,
-  ApiCookieAuth,
-  ApiCreatedResponse,
-  ApiForbiddenResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBody, ApiCookieAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -29,8 +19,7 @@ export class OrgTemplateController {
 
   @ApiOperation({
     summary: 'Create a new ORG-scoped template',
-    description:
-      'Snapshots the source flow into a new ORG-scoped Template row owned by `:orgId`. Requires TEMPLATE_CREATE_ORG. The body `scope` MUST be `ORG`; if `body.organizationId` is supplied it must equal the path `:orgId`.',
+    description: 'Snapshots the source flow into a new ORG-scoped Template row owned by `:orgId`. Requires TEMPLATE_CREATE_ORG. The body `scope` MUST be `ORG`; if `body.organizationId` is supplied it must equal the path `:orgId`.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiBody({ type: CreateTemplateDTO })

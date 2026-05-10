@@ -69,7 +69,7 @@ function makeFlowVersion(data: (Flow & { data?: { nodes: unknown[]; edges: unkno
     data: data as FlowVersion['data'],
     publishedAt: null,
     createdByUserId: USER_ID,
-    flow: null as never,
+    flow: null,
     organization: null as never,
     createdByUser: null as never,
     standardFields: {} as never,
@@ -865,13 +865,17 @@ describe('TemplateService', () => {
 
     it('throws BadRequestException with code BOTH_GRAPH_AND_SOURCE when both supplied', async () => {
       await expect(
-        service.update(TPL_ID, {
-          name: 'x',
-          blankedFields: [],
-          sourceFlowId: '00000000-0000-0000-0000-000000000001',
-          graph: { nodes: [], edges: [] },
-          lockVersion: 1,
-        }, makePlatformAdminCaller())
+        service.update(
+          TPL_ID,
+          {
+            name: 'x',
+            blankedFields: [],
+            sourceFlowId: '00000000-0000-0000-0000-000000000001',
+            graph: { nodes: [], edges: [] },
+            lockVersion: 1,
+          },
+          makePlatformAdminCaller(),
+        ),
       ).rejects.toMatchObject({
         response: { code: 'BOTH_GRAPH_AND_SOURCE' },
         status: 400,
@@ -880,11 +884,15 @@ describe('TemplateService', () => {
 
     it('throws BadRequestException with code NEITHER_GRAPH_NOR_SOURCE when neither supplied', async () => {
       await expect(
-        service.update(TPL_ID, {
-          name: 'x',
-          blankedFields: [],
-          lockVersion: 1,
-        } as UpdateTemplateDTO, makePlatformAdminCaller())
+        service.update(
+          TPL_ID,
+          {
+            name: 'x',
+            blankedFields: [],
+            lockVersion: 1,
+          },
+          makePlatformAdminCaller(),
+        ),
       ).rejects.toMatchObject({
         response: { code: 'NEITHER_GRAPH_NOR_SOURCE' },
         status: 400,
@@ -928,20 +936,27 @@ describe('TemplateService', () => {
         lockVersion: 2,
       });
 
-      const result = await service.update(TPL_ID, {
-        name: 'edited',
-        graph: newGraph as never,
-        blankedFields: [],
-        lockVersion: 1,
-      }, makePlatformAdminCaller());
+      const result = await service.update(
+        TPL_ID,
+        {
+          name: 'edited',
+          graph: newGraph as never,
+          blankedFields: [],
+          lockVersion: 1,
+        },
+        makePlatformAdminCaller(),
+      );
 
       expect(result.name).toBe('edited');
       expect((result.nodes[0] as never as { data: { node: { display_name: string } } }).data.node.display_name).toBe('NewName');
       expect(result.lockVersion).toBe(2);
-      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({
-        templateId: TPL_ID,
-        mode: 'inline',
-      }));
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        TEMPLATE_UPDATED,
+        expect.objectContaining({
+          templateId: TPL_ID,
+          mode: 'inline',
+        }),
+      );
     });
   });
 
@@ -964,24 +979,32 @@ describe('TemplateService', () => {
       });
       templateRead.findOne.mockResolvedValueOnce({ ...template, lockVersion: 2 });
 
-      await service.update(TPL_ID, {
-        name: 'first edit',
-        graph: { nodes: [], edges: [] } as never,
-        blankedFields: [],
-        lockVersion: 1,
-      }, makePlatformAdminCaller());
+      await service.update(
+        TPL_ID,
+        {
+          name: 'first edit',
+          graph: { nodes: [], edges: [] },
+          blankedFields: [],
+          lockVersion: 1,
+        },
+        makePlatformAdminCaller(),
+      );
 
       // Second update uses stale lockVersion=1 but current template now has lockVersion=2
       const staleTemplate = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 2 });
       templateWrite.findOne.mockResolvedValue(staleTemplate);
 
       await expect(
-        service.update(TPL_ID, {
-          name: 'stale edit',
-          graph: { nodes: [], edges: [] } as never,
-          blankedFields: [],
-          lockVersion: 1, // stale
-        }, makePlatformAdminCaller())
+        service.update(
+          TPL_ID,
+          {
+            name: 'stale edit',
+            graph: { nodes: [], edges: [] },
+            blankedFields: [],
+            lockVersion: 1, // stale
+          },
+          makePlatformAdminCaller(),
+        ),
       ).rejects.toMatchObject({
         response: { code: 'TEMPLATE_STALE', currentLockVersion: 2 },
         status: 409,
@@ -1004,12 +1027,16 @@ describe('TemplateService', () => {
       templateRead.findOne.mockResolvedValueOnce(freshTemplate);
 
       await expect(
-        service.update(TPL_ID, {
-          name: 'race',
-          graph: { nodes: [], edges: [] } as never,
-          blankedFields: [],
-          lockVersion: 3,
-        }, makePlatformAdminCaller())
+        service.update(
+          TPL_ID,
+          {
+            name: 'race',
+            graph: { nodes: [], edges: [] },
+            blankedFields: [],
+            lockVersion: 3,
+          },
+          makePlatformAdminCaller(),
+        ),
       ).rejects.toMatchObject({
         response: { code: 'TEMPLATE_STALE', currentLockVersion: 4, yourLockVersion: 3 },
         status: 409,
@@ -1037,12 +1064,16 @@ describe('TemplateService', () => {
       templateRead.findOne.mockResolvedValueOnce(freshTemplate);
 
       await expect(
-        service.update(TPL_ID, {
-          name: 'race',
-          sourceFlowId: FLOW_ID,
-          blankedFields: [],
-          lockVersion: 3,
-        }, makePlatformAdminCaller())
+        service.update(
+          TPL_ID,
+          {
+            name: 'race',
+            sourceFlowId: FLOW_ID,
+            blankedFields: [],
+            lockVersion: 3,
+          },
+          makePlatformAdminCaller(),
+        ),
       ).rejects.toMatchObject({
         response: { code: 'TEMPLATE_STALE' },
         status: 409,
@@ -1066,13 +1097,11 @@ describe('TemplateService', () => {
         orderBy: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([fakeRow]),
       };
-      templateRead.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<typeof templateRead.createQueryBuilder>);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       const result = await service.listForOrg('org-1');
 
-      expect(result).toEqual([
-        expect.objectContaining({ id: 'tpl-1', name: 'My Template', aiSummary: 'Short summary', aiUsageNotes: 'Use when X' }),
-      ]);
+      expect(result).toEqual([expect.objectContaining({ id: 'tpl-1', name: 'My Template', aiSummary: 'Short summary', aiUsageNotes: 'Use when X' })]);
     });
 
     it('getById returns aiSummary and aiUsageNotes from the entity', async () => {

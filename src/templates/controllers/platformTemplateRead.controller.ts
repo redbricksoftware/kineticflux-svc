@@ -1,15 +1,5 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, Req, UseGuards } from '@nestjs/common';
-import {
-  ApiCookieAuth,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiPropertyOptional,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiCookieAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiPropertyOptional, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsBoolean, IsEnum, IsOptional, IsString } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { TemplateDetailDTO, TemplateRowDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
@@ -75,7 +65,7 @@ export class PlatformTemplateReadController {
 
   @ApiOperation({
     summary: 'List templates visible to the caller',
-    description: 'Returns the union of PLATFORM templates and ORG templates owned by the caller\'s orgs, filtered by the optional query params. Available to any authenticated user.',
+    description: "Returns the union of PLATFORM templates and ORG templates owned by the caller's orgs, filtered by the optional query params. Available to any authenticated user.",
   })
   @ApiQuery({
     name: 'scope',

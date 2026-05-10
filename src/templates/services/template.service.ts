@@ -277,9 +277,7 @@ export class TemplateService {
     if (!dto.graph && !dto.sourceFlowId) {
       throw new BadRequestException({ code: 'NEITHER_GRAPH_NOR_SOURCE', message: 'Provide either graph or sourceFlowId' });
     }
-    return dto.graph
-      ? this.updateInline(templateId, dto, caller)
-      : this.updateFromSource(templateId, dto, caller);
+    return dto.graph ? this.updateInline(templateId, dto, caller) : this.updateFromSource(templateId, dto, caller);
   }
 
   private async updateFromSource(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
@@ -341,9 +339,7 @@ export class TemplateService {
     const nodes = applyBlanking(dto.graph!.nodes ?? [], dto.blankedFields ?? []);
     const edges = dto.graph!.edges ?? [];
 
-    const categories = dto.categoryIds !== undefined
-      ? await this._validateAndLoadCategories(dto.categoryIds)
-      : template.categories;
+    const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
 
     template.name = dto.name;
     template.description = dto.description ?? null;
@@ -559,11 +555,7 @@ export class TemplateService {
     // can read the flow's owning org and then verify the caller is a member.
     // The `@cross-org:` marker opts this query out of the MissingOrgFilter
     // guard; membership is enforced post-fetch below.
-    const flow = await this.flowRead
-      .createQueryBuilder('flow')
-      .comment('@cross-org: PLATFORM template ingest verifies caller membership post-fetch')
-      .where('flow."flowId" = :flowId', { flowId: sourceFlowId })
-      .getOne();
+    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: PLATFORM template ingest verifies caller membership post-fetch').where('flow."flowId" = :flowId', { flowId: sourceFlowId }).getOne();
     if (!flow) {
       throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
     }
