@@ -1,10 +1,11 @@
-import { Column, CreateDateColumn, Entity, Index, OneToMany, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+import { Column, CreateDateColumn, Entity, Index, OneToMany, UpdateDateColumn } from 'typeorm';
+import { PrimaryUuidV7Column } from '@kineticflux/shared-dto';
 import { AssistMessage } from './assist-message.entity';
 
 @Entity('assist_conversations')
 @Index('assist_conversations_active_per_flow', ['organizationId', 'flowId'], { unique: true, where: 'archived = false' })
 export class AssistConversation {
-  @PrimaryGeneratedColumn('uuid') id!: string;
+  @PrimaryUuidV7Column() id!: string;
 
   @Column({ type: 'uuid' }) organizationId!: string;
   @Column({ type: 'uuid' }) flowId!: string;

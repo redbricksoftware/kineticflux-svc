@@ -1,11 +1,11 @@
-import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
-import { AssistMessageRoleENUM, AssistMessageBlock } from '@kineticflux/shared-dto';
+import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+import { AssistMessageRoleENUM, AssistMessageBlock, PrimaryUuidV7Column } from '@kineticflux/shared-dto';
 import { AssistConversation } from './assist-conversation.entity';
 
 @Entity('assist_messages')
 @Index('assist_messages_by_conversation', ['conversationId', 'createdAt'])
 export class AssistMessage {
-  @PrimaryGeneratedColumn('uuid') id!: string;
+  @PrimaryUuidV7Column() id!: string;
 
   @Column({ type: 'uuid' }) conversationId!: string;
   @Column({ type: 'uuid' }) organizationId!: string;
