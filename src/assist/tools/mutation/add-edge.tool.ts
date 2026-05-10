@@ -1,6 +1,5 @@
-import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowEdge, FlowNode } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowEdge, FlowNode, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z
@@ -48,7 +47,7 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       throw new Error(`duplicate edge rejected: an edge from ${args.sourceVertexId}[${args.sourceOutput}] to ${args.targetVertexId}[${args.targetInput}] already exists`);
     }
 
-    const edgeId = randomUUID();
+    const edgeId = uuidv7();
     const edge: FlowEdge = {
       id: edgeId,
       source: args.sourceVertexId,

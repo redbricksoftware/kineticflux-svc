@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool';
@@ -162,7 +161,7 @@ export class ComponentAssistService {
     const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl);
     this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} prompt="${userPrompt.slice(0, 200)}"`);
 
-    const messageId = randomUUID();
+    const messageId = uuidv7();
     const validFieldNames = manifest.inputs.map((i) => i.name);
 
     // 8. Validation-retry loop (max 2 attempts).

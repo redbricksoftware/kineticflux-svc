@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
-import { AssistModeENUM, AssistOrgConfig, AssistOrgConfigViewDTO, AssistPlatformConfig, AssistPlatformConfigViewDTO, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistOrgConfigViewDTO, AssistPlatformConfig, AssistPlatformConfigViewDTO, AssistProviderENUM, Organization, PermissionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, UpdateAssistOrgConfigDTO, UpdateAssistPlatformConfigDTO, uuidv7 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
@@ -72,7 +72,7 @@ export class AssistConfigService {
       baseUrl: body.baseUrl !== undefined ? body.baseUrl : (existing?.baseUrl ?? null),
       updatedByUserId: actorUserId,
     };
-    if (!existing) next.assistPlatformConfigId = randomUUID();
+    if (!existing) next.assistPlatformConfigId = uuidv7();
 
     if (!next.modelId) {
       throw new BadRequestException('modelId required for first-time platform config');
@@ -204,7 +204,7 @@ export class AssistConfigService {
             source: SecretAccessSourceENUM.SVC,
           });
           secretRef = await this.secretRefRepo.save({
-            secretRefId: randomUUID(),
+            secretRefId: uuidv7(),
             organizationId,
             name: '__assist_org_key__',
             kind: SecretKindENUM.API_KEY,

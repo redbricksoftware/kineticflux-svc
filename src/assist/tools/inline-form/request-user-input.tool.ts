@@ -1,6 +1,5 @@
-import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition, AssistToolDeferredResult } from '../types';
 
 // The "output" of request_user_input is the deferred result object. The form
@@ -58,7 +57,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
   mcpReadOnly: false,
   surface: 'flow',
   handler: async (args, ctx) => {
-    const callId = randomUUID();
+    const callId = uuidv7();
     ctx.emit({
       type: 'form-prompt',
       messageId: ctx.conversationId, // overwritten by stream service to actual messageId

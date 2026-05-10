@@ -1,10 +1,9 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { randomUUID } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { AssistConversationDTO, AssistFormDescriptor, AssistFormSubmissionValues, AssistMessageBlock, AssistMessageDTO, AssistMessageRoleENUM, AssistProviderENUM, AssistStreamEvent, AssistToolNameENUM, FlowGraph, StartAssistMessageDTO } from '@kineticflux/shared-dto';
+import { AssistConversationDTO, AssistFormDescriptor, AssistFormSubmissionValues, AssistMessageBlock, AssistMessageDTO, AssistMessageRoleENUM, AssistProviderENUM, AssistStreamEvent, AssistToolNameENUM, FlowGraph, StartAssistMessageDTO, uuidv7 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { AssistConversation } from '../entities/assist-conversation.entity';
 import { AssistMessage } from '../entities/assist-message.entity';
@@ -120,7 +119,7 @@ export class AssistService {
     const greetingText = this.composeGreeting(tplCtx);
     const blocks: AssistMessageBlock[] = [{ kind: 'text', text: greetingText }];
     const saved = await this.msgRepo.save({
-      id: randomUUID(),
+      id: uuidv7(),
       conversationId: conv.id,
       organizationId: orgId,
       role: AssistMessageRoleENUM.ASSISTANT,
@@ -492,7 +491,7 @@ export class AssistService {
 
   private async createConversation(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversation> {
     const saved = await this.convRepo.save({
-      id: randomUUID(),
+      id: uuidv7(),
       organizationId: orgId,
       flowId,
       createdByUserId: actorUserId,
@@ -590,7 +589,7 @@ export class AssistService {
 
   private async persistMessage(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {
     const saved = await this.msgRepo.save({
-      id: randomUUID(),
+      id: uuidv7(),
       conversationId,
       organizationId: orgId,
       role,

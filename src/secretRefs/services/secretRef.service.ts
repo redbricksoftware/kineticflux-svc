@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateSecretRefDTO, FlowSecretBinding, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, FlowSecretBinding, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef, uuidv7 } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -62,7 +62,7 @@ export class SecretRefService {
   }
 
   async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
-    const secretRefId = randomUUID();
+    const secretRefId = uuidv7();
     const vaultPath = `secret/data/orgs/${organizationId}/${secretRefId}`;
     await this.vault.write(vaultPath, dto.value, {
       organizationId,

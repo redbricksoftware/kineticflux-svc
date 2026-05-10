@@ -1,8 +1,7 @@
 import { Executor, Graph, defaultRegistry, mapFlowDataToEngineGraph, type VertexRunResult } from '@kineticflux/runner';
-import { Flow, FlowVersion } from '@kineticflux/shared-dto';
+import { Flow, FlowVersion, uuidv7 } from '@kineticflux/shared-dto';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
 
 @Injectable()
@@ -38,7 +37,7 @@ export class VertexRunService {
     return Executor.runVertex(graph, vertexId, inputs, {
       organizationId,
       actorUserId,
-      flowRunId: `vertex-rerun-${randomUUID()}`,
+      flowRunId: `vertex-rerun-${uuidv7()}`,
       signal: new AbortController().signal,
       emit: { emit: () => {} },
     });
