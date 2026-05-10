@@ -556,7 +556,9 @@ export class AssistService {
   // ─── sendUserMessage helpers ─────────────────────────────────────────────────
 
   private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, modelId: string, sink: SseSink): Promise<void> {
-    const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate(modelId, inputTokens, outputTokens) : { costUsd: '0.000000' };
+    const cost = this.cost.isKnownModel(modelId)
+      ? this.cost.calculate({ modelId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens })
+      : { costUsd: '0.000000' };
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts
     // the UPDATE. Direct UpdateQueryBuilder calls (unlike `save()`) bypass
     // the EntityPersistExecutor exemption in the guard.

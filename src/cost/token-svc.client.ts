@@ -14,6 +14,10 @@ interface TokenSvcLlm {
 interface TokenSvcModelPrice {
   inputMicroCentsPerToken: string;
   outputMicroCentsPerToken: string;
+  // Wire field names match token-svc's serialize.ts. Internally we translate
+  // "cacheWrite" → "cacheCreation" to align with Anthropic API terminology.
+  cacheWriteMicroCentsPerToken: string;
+  cacheReadMicroCentsPerToken: string;
 }
 
 interface TokenSvcModel {
@@ -26,6 +30,13 @@ export interface TokenSvcClientConfig {
   baseUrl: string;
   orgKey: string;
   timeoutMs: number;
+}
+
+function parseMicroCentsPerToken(raw: string | null | undefined): number | undefined {
+  if (raw == null) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return n / 100;
 }
 
 @Injectable()
@@ -45,9 +56,13 @@ export class TokenSvcClient {
       const models = await this.get<TokenSvcModel[]>(`/v1/catalog/models?llm=${encodeURIComponent(llm.slug)}`);
       for (const m of models) {
         if (!m.isActive || !m.currentPrice) continue;
+        const cacheCreation = parseMicroCentsPerToken(m.currentPrice.cacheWriteMicroCentsPerToken);
+        const cacheRead = parseMicroCentsPerToken(m.currentPrice.cacheReadMicroCentsPerToken);
         modelsBySlug[m.slug] = {
           inputPerMtok: Number(m.currentPrice.inputMicroCentsPerToken) / 100,
           outputPerMtok: Number(m.currentPrice.outputMicroCentsPerToken) / 100,
+          ...(cacheCreation !== undefined ? { cacheCreationPerMtok: cacheCreation } : {}),
+          ...(cacheRead !== undefined ? { cacheReadPerMtok: cacheRead } : {}),
         };
       }
     }

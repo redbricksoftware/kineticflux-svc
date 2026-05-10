@@ -1,13 +1,44 @@
 import { BOOTSTRAP_PRICING } from './pricing-table';
 
 describe('BOOTSTRAP_PRICING', () => {
-  it('contains the three Anthropic rates verified 2026-05-04', () => {
-    expect(BOOTSTRAP_PRICING['claude-opus-4-7']).toEqual({ inputPerMtok: 5.0, outputPerMtok: 25.0 });
-    expect(BOOTSTRAP_PRICING['claude-sonnet-4-6']).toEqual({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
-    expect(BOOTSTRAP_PRICING['claude-haiku-4-5']).toEqual({ inputPerMtok: 1.0, outputPerMtok: 5.0 });
+  it('contains the three Anthropic rates with cache pricing', () => {
+    expect(BOOTSTRAP_PRICING['claude-opus-4-7']).toEqual({
+      inputPerMtok: 15.0, outputPerMtok: 75.0, cacheCreationPerMtok: 18.75, cacheReadPerMtok: 1.50,
+    });
+    expect(BOOTSTRAP_PRICING['claude-sonnet-4-6']).toEqual({
+      inputPerMtok: 3.0, outputPerMtok: 15.0, cacheCreationPerMtok: 3.75, cacheReadPerMtok: 0.30,
+    });
+    expect(BOOTSTRAP_PRICING['claude-haiku-4-5']).toEqual({
+      inputPerMtok: 1.0, outputPerMtok: 5.0, cacheCreationPerMtok: 1.25, cacheReadPerMtok: 0.10,
+    });
+  });
+
+  it('contains the gpt-5 family with cache-read pricing only (no cache-creation)', () => {
+    expect(BOOTSTRAP_PRICING['gpt-5']).toEqual({ inputPerMtok: 1.25, outputPerMtok: 10.0, cacheReadPerMtok: 0.125 });
+    expect(BOOTSTRAP_PRICING['gpt-5-mini']).toEqual({ inputPerMtok: 0.25, outputPerMtok: 2.0, cacheReadPerMtok: 0.025 });
+    expect(BOOTSTRAP_PRICING['gpt-5-nano']).toEqual({ inputPerMtok: 0.05, outputPerMtok: 0.40, cacheReadPerMtok: 0.005 });
+  });
+
+  it('contains gpt-4.1, gpt-4o, and reasoning families with cache-read pricing', () => {
+    expect(BOOTSTRAP_PRICING['gpt-4.1']).toEqual({ inputPerMtok: 2.0, outputPerMtok: 8.0, cacheReadPerMtok: 0.50 });
+    expect(BOOTSTRAP_PRICING['gpt-4.1-mini']).toEqual({ inputPerMtok: 0.40, outputPerMtok: 1.60, cacheReadPerMtok: 0.10 });
+    expect(BOOTSTRAP_PRICING['gpt-4o']).toEqual({ inputPerMtok: 2.50, outputPerMtok: 10.0, cacheReadPerMtok: 1.25 });
+    expect(BOOTSTRAP_PRICING['gpt-4o-mini']).toEqual({ inputPerMtok: 0.15, outputPerMtok: 0.60, cacheReadPerMtok: 0.075 });
+    expect(BOOTSTRAP_PRICING['o3']).toEqual({ inputPerMtok: 2.0, outputPerMtok: 8.0, cacheReadPerMtok: 0.50 });
+    expect(BOOTSTRAP_PRICING['o4-mini']).toEqual({ inputPerMtok: 1.10, outputPerMtok: 4.40, cacheReadPerMtok: 0.275 });
+  });
+
+  it('cache pricing fields are optional — OpenAI rows have no cache-creation field', () => {
+    for (const slug of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o3', 'o4-mini']) {
+      expect(BOOTSTRAP_PRICING[slug].cacheCreationPerMtok).toBeUndefined();
+    }
   });
 
   it('returns undefined for unknown models (no throw)', () => {
     expect(BOOTSTRAP_PRICING['claude-foo']).toBeUndefined();
+  });
+
+  it('has 12 model rows total (3 Anthropic + 9 OpenAI)', () => {
+    expect(Object.keys(BOOTSTRAP_PRICING)).toHaveLength(12);
   });
 });

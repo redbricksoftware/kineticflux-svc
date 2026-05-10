@@ -4,18 +4,41 @@
  * pricing is `PricingCacheService` (svc/src/cost/pricing-cache.service.ts),
  * which fetches from token-svc.
  *
- * Verified 2026-05-04 against https://platform.claude.com/docs/en/about-claude/pricing.
+ * Verified 2026-05-10 against published rate cards. Spec:
+ * meta/docs/superpowers/specs/2026-05-10-cost-estimator-accuracy-design.md §4.2
  *
- * Note: this table uses base input pricing. It does NOT discount Anthropic
- * cache reads. See svc/src/cost/pricing-cache.service.ts for the live snapshot.
+ * Cache fields:
+ *   cacheCreationPerMtok — Anthropic 5-minute cache write rate (1.25× input).
+ *     Null for OpenAI (no cache-write charge).
+ *   cacheReadPerMtok — discounted rate for cache-hit input tokens. Null when
+ *     the provider has no published cache discount.
+ *
+ * 1-hour Anthropic cache TTL pricing is out of scope (would require call-site
+ * tracking of which TTL was used; deferred to future spec).
  */
 export interface ModelPricing {
   inputPerMtok: number;
   outputPerMtok: number;
+  cacheCreationPerMtok?: number;
+  cacheReadPerMtok?: number;
 }
 
 export const BOOTSTRAP_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
-  'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
-  'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
-  'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
+  // Anthropic
+  'claude-opus-4-7':   { inputPerMtok: 15.0, outputPerMtok: 75.0, cacheCreationPerMtok: 18.75, cacheReadPerMtok: 1.50 },
+  'claude-sonnet-4-6': { inputPerMtok: 3.0,  outputPerMtok: 15.0, cacheCreationPerMtok: 3.75,  cacheReadPerMtok: 0.30 },
+  'claude-haiku-4-5':  { inputPerMtok: 1.0,  outputPerMtok: 5.0,  cacheCreationPerMtok: 1.25,  cacheReadPerMtok: 0.10 },
+  // OpenAI gpt-5 family
+  'gpt-5':             { inputPerMtok: 1.25, outputPerMtok: 10.0, cacheReadPerMtok: 0.125 },
+  'gpt-5-mini':        { inputPerMtok: 0.25, outputPerMtok: 2.0,  cacheReadPerMtok: 0.025 },
+  'gpt-5-nano':        { inputPerMtok: 0.05, outputPerMtok: 0.40, cacheReadPerMtok: 0.005 },
+  // OpenAI gpt-4.1 family
+  'gpt-4.1':           { inputPerMtok: 2.0,  outputPerMtok: 8.0,  cacheReadPerMtok: 0.50 },
+  'gpt-4.1-mini':      { inputPerMtok: 0.40, outputPerMtok: 1.60, cacheReadPerMtok: 0.10 },
+  // OpenAI gpt-4o family
+  'gpt-4o':            { inputPerMtok: 2.50, outputPerMtok: 10.0, cacheReadPerMtok: 1.25 },
+  'gpt-4o-mini':       { inputPerMtok: 0.15, outputPerMtok: 0.60, cacheReadPerMtok: 0.075 },
+  // OpenAI reasoning models
+  'o3':                { inputPerMtok: 2.0,  outputPerMtok: 8.0,  cacheReadPerMtok: 0.50 },
+  'o4-mini':           { inputPerMtok: 1.10, outputPerMtok: 4.40, cacheReadPerMtok: 0.275 },
 });
