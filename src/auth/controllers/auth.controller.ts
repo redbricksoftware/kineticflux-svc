@@ -12,6 +12,7 @@ import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO,
 import { CurrentUser } from '../decorators/user.decorator';
 import type { RequestUser } from '../decorators/user.decorator';
 import { AccessTokenGuard } from '../guards/accessToken.guard';
+import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard';
 import { AuthService, BuiltSession } from '../services/auth.service';
 import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy';
@@ -45,6 +46,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('login')
+  @UseGuards(LoginUsernameThrottleGuard)
   @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
