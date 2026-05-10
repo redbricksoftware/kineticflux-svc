@@ -151,7 +151,31 @@ const PERMISSION_DEFS: Array<{
     name: 'View Dashboard',
     description: 'View the integration dashboard (KPI strip, throughput, connector health, recent alerts, top flows).',
   },
+  {
+    permissionENUM: PermissionENUM.MANAGE_ORG_VAULT,
+    name: 'Manage Org Vault',
+    description: "Generate, rotate, and revoke the org's cryptographic vault key. Grants full key-management authority over the org's data encryption. Never granted to platform-level roles.",
+  },
+  {
+    permissionENUM: PermissionENUM.VIEW_ORG_VAULT_STATUS,
+    name: 'View Org Vault Status',
+    description: "View the org's vault key status, rotation history, and health indicators. Read-only; does not expose key material.",
+  },
 ];
+
+/**
+ * Permissions in this set MUST NOT be granted to platform-level roles
+ * (PLATFORM_ADMIN or SUPER_ADMIN). These permissions carry org-scoped
+ * cryptographic authority — granting them to platform roles would allow
+ * platform-level actors to manipulate per-org vault keys, violating the
+ * cryptographic isolation model.
+ *
+ * See spec: 2026-05-08-vault-per-org-cryptographic-isolation-design.md §11.4
+ */
+const PLATFORM_EXCLUDED_PERMISSIONS: ReadonlySet<PermissionENUM> = new Set([
+  PermissionENUM.MANAGE_ORG_VAULT,
+  PermissionENUM.VIEW_ORG_VAULT_STATUS,
+]);
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // DASHBOARD_VIEW is granted everywhere FLOW_READ is granted — the dashboard
@@ -163,7 +187,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW],
+  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.VIEW_ORG_VAULT_STATUS],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -177,6 +201,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.CONNECTOR_MANAGE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
     PermissionENUM.DASHBOARD_VIEW,
+    PermissionENUM.MANAGE_ORG_VAULT,
+    PermissionENUM.VIEW_ORG_VAULT_STATUS,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -191,6 +217,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.CONNECTOR_MANAGE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
     PermissionENUM.DASHBOARD_VIEW,
+    PermissionENUM.MANAGE_ORG_VAULT,
+    PermissionENUM.VIEW_ORG_VAULT_STATUS,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -213,7 +241,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ASSIST_ORG_CONFIGURE,
     PermissionENUM.DASHBOARD_VIEW,
   ],
-  [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM),
+  [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };
 
 @Injectable()

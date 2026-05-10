@@ -61,6 +61,56 @@ function hasGrant(rpRows: RolePermission[], roleEnum: RoleENUM, permEnum: Permis
 // TEMPLATE_CREATE_ORG and the (own) helper in canEditTemplate exist as forward-compat for
 // a v2 model that opens template authorship to org users. No org-scoped role (MEMBER /
 // ADMIN / OWNER) holds any template write permission in v1.
+// ─── Vault permission grants (spec §11.4) ────────────────────────────────────
+// CRITICAL security requirement: MANAGE_ORG_VAULT MUST NOT be granted to
+// PLATFORM_ADMIN or SUPER_ADMIN. Platform-level roles must never hold
+// org-scoped cryptographic authority.
+describe('vault permission grants', () => {
+  it('grants MANAGE_ORG_VAULT and VIEW_ORG_VAULT_STATUS to OWNER', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.OWNER, PermissionENUM.MANAGE_ORG_VAULT)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.OWNER, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(true);
+  });
+
+  it('grants MANAGE_ORG_VAULT and VIEW_ORG_VAULT_STATUS to ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.ADMIN, PermissionENUM.MANAGE_ORG_VAULT)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.ADMIN, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(true);
+  });
+
+  it('grants VIEW_ORG_VAULT_STATUS but NOT MANAGE_ORG_VAULT to MEMBER', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.MEMBER, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.MEMBER, PermissionENUM.MANAGE_ORG_VAULT)).toBe(false);
+  });
+
+  it('grants NEITHER vault permission to VIEWER', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.VIEWER, PermissionENUM.MANAGE_ORG_VAULT)).toBe(false);
+    expect(hasGrant(rpRows, RoleENUM.VIEWER, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(false);
+  });
+
+  it('grants NEITHER vault permission to OPERATOR', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.OPERATOR, PermissionENUM.MANAGE_ORG_VAULT)).toBe(false);
+    expect(hasGrant(rpRows, RoleENUM.OPERATOR, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(false);
+  });
+
+  it('does NOT grant MANAGE_ORG_VAULT to PLATFORM_ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.MANAGE_ORG_VAULT)).toBe(false);
+  });
+
+  // SUPER_ADMIN exclusion gate — asserts the Object.values(PermissionENUM) shortcut
+  // has been replaced with the filtered list. If this test fails, platform-level roles
+  // would hold org-scoped cryptographic authority, which is a critical security violation.
+  it('does NOT grant MANAGE_ORG_VAULT or VIEW_ORG_VAULT_STATUS to SUPER_ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.MANAGE_ORG_VAULT)).toBe(false);
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(false);
+  });
+});
+
 describe('template + category grants', () => {
   it('grants TEMPLATE_CREATE_ORG only to PLATFORM_ADMIN (not MEMBER/ADMIN/OWNER) in v1', async () => {
     const { rpRows } = await seedAndGetGrants();
