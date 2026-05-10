@@ -9,7 +9,6 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator'
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import {
-  AdminApiKeyRowDTO,
   BillingExportRunRowDTO,
   CreateLlmDTO,
   CreateModelDTO,
@@ -92,6 +91,15 @@ export class AdminTokenSvcController {
   }
 
   // ─── T11: API keys ───────────────────────────────────────────────────
+
+  @Get('orgs/:id/api-keys')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List org API keys (no plaintext, no hash)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: 'Envelope: { items: ApiKeyRowDTO[] }.' })
+  async listOrgApiKeys(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/api-keys`);
+  }
 
   @Post('orgs/:id/api-keys')
   @HttpCode(HttpStatus.CREATED)
@@ -228,9 +236,9 @@ export class AdminTokenSvcController {
   @Get('system/admin-keys')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'List admin API keys (no plaintext)' })
-  @ApiOkResponse({ type: [AdminApiKeyRowDTO] })
-  async systemAdminKeys(): Promise<AdminApiKeyRowDTO[]> {
-    return this.client.adminGet<AdminApiKeyRowDTO[]>('/v1/admin/api-keys', { scope: 'ADMIN' });
+  @ApiOkResponse({ description: 'Envelope: { items: AdminApiKeyRowDTO[] }.' })
+  async systemAdminKeys(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/api-keys', { scope: 'ADMIN' });
   }
 
   // ─── T21: Cross-org billing-exports list ────────────────────────────
