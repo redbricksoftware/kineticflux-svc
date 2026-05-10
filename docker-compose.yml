@@ -1,0 +1,17 @@
+# Local-dev Postgres pinned to 18 for built-in uuidv7().
+# See meta/docs/superpowers/specs/2026-05-09-uuid-v7-identifiers-design.md.
+services:
+  postgres:
+    image: postgres:18
+    container_name: kineticflux-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: kineticflux
+    ports:
+      - '5432:5432'
+    volumes:
+      - kineticflux_pg_data:/var/lib/postgresql/data
+
+volumes:
+  kineticflux_pg_data:
