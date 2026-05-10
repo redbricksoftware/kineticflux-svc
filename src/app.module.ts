@@ -63,6 +63,7 @@ import { TemplatesModule } from './templates/templates.module';
 import { TokenSvcModule } from './token-svc/token-svc.module';
 import { TriggersModule } from './triggers/triggers.module';
 import { ArtifactsModule } from './artifacts/artifacts.module';
+import { OrgVaultModule } from './orgVault/orgVault.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
@@ -172,6 +173,7 @@ const ENTITIES = [
     TokenSvcModule,
     TriggersModule,
     ArtifactsModule,
+    OrgVaultModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
