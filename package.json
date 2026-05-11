@@ -28,6 +28,7 @@
     "@anthropic-ai/sdk": "^0.93.0",
     "@aws-sdk/client-s3": "^3.1045.0",
     "@aws-sdk/s3-request-presigner": "^3.1045.0",
+    "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
     "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#main",
     "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto",
     "@nestjs/bullmq": "^11.0.4",

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { KFLoggerModule } from '@kineticflux/logger';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -105,6 +106,7 @@ const ENTITIES = [
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    KFLoggerModule.forRoot({ service: 'svc' }),
     EventEmitterModule.forRoot(),
     // SECURITY (audit C2): default rate-limit applied to ALL routes. The
     // global limit is generous (300 req / minute / IP). Auth routes carry

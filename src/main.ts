@@ -3,6 +3,7 @@ initTracing('kf-svc');
 
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
@@ -53,8 +54,9 @@ function resolveCorsOrigins(): string[] {
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
-    logger: process.env.NODE_ENV === 'production' ? ['log', 'warn', 'error'] : ['log', 'warn', 'error', 'debug', 'verbose'],
+    bufferLogs: true,
   });
+  app.useLogger(new KFLogger({ service: 'svc' }));
   // SECURITY (audit I1): when svc runs behind a reverse proxy / load balancer
   // in production, Express's default sees the LB's IP for every request. The
   // global ThrottlerGuard would then key its rate-limit on the LB IP and
