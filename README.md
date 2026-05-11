@@ -31,6 +31,34 @@
 $ npm install
 ```
 
+## Local-dev prerequisites
+
+After `npm install` and standing up the Postgres + Redis + Hashicorp Vault
+docker containers, **enable the Vault transit secrets engine before booting
+svc**. The per-org vault wizard (`/organizations/:orgId/settings/vault` →
+Initialize) calls `transit/keys/...` on the Vault server; without the engine
+mounted, the wizard fails with an opaque "Something went wrong. Contact
+support." in the UI and `Vault transitCreateKey failed (404)` in svc logs.
+
+```bash
+# one-time, against your local dev Vault container
+docker exec \
+  -e VAULT_ADDR=http://127.0.0.1:8200 \
+  -e VAULT_TOKEN=$(grep '^VAULT_TOKEN=' .env | cut -d= -f2-) \
+  vault \
+  vault secrets enable transit
+```
+
+`secret/` (KV v2) and `transit/` are the two engines svc expects. Verify
+both are mounted with `docker exec ... vault secrets list`. If the Vault
+container is sealed, unseal it first (`vault operator unseal <KEY>`).
+
+You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
+`svc/.env` and `runner/.env` for the runner→svc terminal-events bridge
+(`/internal/runs/:flowRunId/terminal`); pick any 32-byte hex value via
+`openssl rand -hex 32` and set it identically in both files. See CLAUDE.md
+"`SVC_INTERNAL_TOKEN` rotation" for the rotation procedure.
+
 ## Compile and run the project
 
 ```bash
