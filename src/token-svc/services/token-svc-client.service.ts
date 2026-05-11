@@ -1,10 +1,10 @@
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 
 @Injectable()
-export class TokenSvcClientService {
+export class TokenSvcClientService implements OnModuleDestroy {
   private readonly logger = new Logger(TokenSvcClientService.name);
   private readonly client: AxiosInstance;
 
@@ -111,5 +111,9 @@ export class TokenSvcClientService {
     }
     this.logger.error(err);
     return new InternalServerErrorException();
+  }
+
+  onModuleDestroy(): void {
+    (this.client.defaults.httpAgent as http.Agent)?.destroy();
   }
 }

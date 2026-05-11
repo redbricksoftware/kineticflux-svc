@@ -79,4 +79,11 @@ describe('TokenSvcClientService', () => {
     const fast = new TokenSvcClientService(fastConfig);
     await expect(fast.adminGet('/v1/admin/organizations')).rejects.toBeInstanceOf(GatewayTimeoutException);
   });
+
+  it('destroys the http agent on module destroy', () => {
+    const agent = (svc as any).client.defaults.httpAgent as http.Agent;
+    const destroySpy = jest.spyOn(agent, 'destroy');
+    svc.onModuleDestroy();
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+  });
 });
