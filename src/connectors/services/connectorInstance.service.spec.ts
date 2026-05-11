@@ -5,6 +5,7 @@ import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ConnectorInstanceService } from './connectorInstance.service';
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -37,6 +38,22 @@ function buildSftpConnector(overrides: Partial<Connector> = {}): Connector {
     category: ConnectorCategoryENUM.OTHER,
     icon: 'server',
     authType: ConnectorAuthTypeENUM.SFTP,
+    docsUrl: null,
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: {} as any,
+    ...overrides,
+  };
+}
+
+function buildS3Connector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: S3_CONNECTOR_ID,
+    vendor: 's3',
+    displayName: 'Amazon S3 (and S3-compatible)',
+    category: ConnectorCategoryENUM.STORAGE,
+    icon: 's3-logo',
+    authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
@@ -234,6 +251,44 @@ describe('ConnectorInstanceService', () => {
           },
         };
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      });
+    });
+
+    describe('S3 credsJson validation', () => {
+      it('rejects S3 credsJson missing accessKeyId', async () => {
+        const { svc, instanceWrite } = build([], [buildS3Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(svc.create(ORG_A, {
+          connectorId: S3_CONNECTOR_ID, name: 'New S3',
+          credsJson: { secretAccessKey: 'x'.repeat(40), region: 'us-east-1', bucket: 'b' },
+        }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('rejects S3 credsJson with malformed bucket name', async () => {
+        const { svc, instanceWrite } = build([], [buildS3Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(svc.create(ORG_A, {
+          connectorId: S3_CONNECTOR_ID, name: 'New S3',
+          credsJson: {
+            accessKeyId: 'AKIA' + 'X'.repeat(16), secretAccessKey: 'x'.repeat(40),
+            region: 'us-east-1', bucket: 'Bad_Bucket',
+          },
+        }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('accepts a well-formed S3 credsJson', async () => {
+        const { svc, instanceWrite } = build([], [buildS3Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const res = await svc.create(ORG_A, {
+          connectorId: S3_CONNECTOR_ID, name: 'New S3',
+          credsJson: {
+            accessKeyId: 'AKIA' + 'X'.repeat(16),
+            secretAccessKey: 'x'.repeat(40),
+            region: 'us-east-1',
+            bucket: 'kineticflux-test',
+          },
+        }, ACTOR);
+        expect(res).toBeDefined();
       });
     });
   });

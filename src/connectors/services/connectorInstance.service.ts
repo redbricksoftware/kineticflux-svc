@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, CreateConnectorInstanceDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, CreateConnectorInstanceDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
@@ -160,6 +160,17 @@ export class ConnectorInstanceService {
         if (errors.length > 0) {
           throw new BadRequestException({
             message: 'Invalid SFTP credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
+        const instance = plainToInstance(S3CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid S3 credentials',
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }
