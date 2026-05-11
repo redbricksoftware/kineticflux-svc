@@ -37,6 +37,7 @@ function makeRepoMock<T>(): jest.Mocked<Repository<T>> {
 
 function makeQueryBuilderMock(results: SecretRef[]) {
   const qb = {
+    comment: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     getMany: jest.fn().mockResolvedValue(results),
@@ -84,15 +85,18 @@ describe('MigrationSweeperService', () => {
   // Case 1: WHERE clause — MIGRATING + updatedAt < cutoff
   // -------------------------------------------------------------------------
 
-  it('queries the read replica for MIGRATING rows with updatedAt before the 2-minute cutoff', async () => {
+  it('queries the read replica for MIGRATING rows with updatedDate before the 2-minute cutoff', async () => {
     const qb = makeQueryBuilderMock([]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb as any);
 
     await sweeper.sweep();
 
     expect(secretRefRead.createQueryBuilder).toHaveBeenCalledWith('ref');
+    // The sweep is cross-org by design — must carry the @cross-org marker so
+    // installMissingOrgFilterGuard doesn't throw when the dev guard is active.
+    expect(qb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
     expect(qb.where).toHaveBeenCalledWith('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.MIGRATING });
-    expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ref."updatedAt" < :cutoff'), expect.objectContaining({ cutoff: expect.any(Date) }));
+    expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ref."updatedDate" < :cutoff'), expect.objectContaining({ cutoff: expect.any(Date) }));
 
     // Verify the cutoff is approximately 2 minutes in the past
     const callArgs = qb.andWhere.mock.calls[0][1] as { cutoff: Date };

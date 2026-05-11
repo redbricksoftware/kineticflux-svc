@@ -16,4 +16,14 @@ export class AppController {
   getHello(): string {
     return this.appService.getHello();
   }
+
+  @Get('health')
+  @ApiOperation({
+    summary: 'Health probe (conventional path)',
+    description: 'Public — no auth. Returns {"status":"ok"} when the process is reachable. Intended for orchestrator liveness checks; pairs with the root `GET /` probe.',
+  })
+  @ApiOkResponse({ description: 'Service is reachable.', schema: { example: { status: 'ok' } } })
+  health(): { status: 'ok' } {
+    return { status: 'ok' };
+  }
 }

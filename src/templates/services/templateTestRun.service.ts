@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { DataSource, LessThan, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
 import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service';
@@ -136,9 +136,11 @@ export class TemplateTestRunService {
   async onRunTerminal(payload: RunTerminalPayload): Promise<void> {
     if (!payload?.flowId) return;
 
-    const flow = await this.flowRead.findOne({
-      where: { flowId: payload.flowId },
-    });
+    const flow = await this.flowRead
+      .createQueryBuilder('flow')
+      .comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK')
+      .where('flow."flowId" = :flowId', { flowId: payload.flowId })
+      .getOne();
 
     if (!flow || !flow.isEphemeralTestRun) return;
 
@@ -151,7 +153,11 @@ export class TemplateTestRunService {
    * the isEphemeralTestRun flag.
    */
   async findFlowOrThrow(flowId: string): Promise<Flow> {
-    const flow = await this.flowRead.findOne({ where: { flowId } });
+    const flow = await this.flowRead
+      .createQueryBuilder('flow')
+      .comment('@cross-org: ephemeral DELETE route; controller post-verifies flow.organizationId')
+      .where('flow."flowId" = :flowId', { flowId })
+      .getOne();
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found`);
     }
@@ -165,13 +171,17 @@ export class TemplateTestRunService {
    */
   async deleteEphemeralFlow(flowId: string): Promise<void> {
     await this.dataSource.transaction(async (em) => {
-      const flow = await em.findOne(Flow, { where: { flowId } });
+      const flow = await em
+        .createQueryBuilder(Flow, 'flow')
+        .comment('@cross-org: ephemeral flow PK lookup; ephemeral flag re-checked before delete')
+        .where('flow."flowId" = :flowId', { flowId })
+        .getOne();
       if (!flow || !flow.isEphemeralTestRun) return;
 
       // Delete child rows first (FK constraints), then the flow itself.
-      await em.delete(FlowRun, { flowId });
+      await em.createQueryBuilder().comment('@cross-org: ephemeral flow cleanup; tenancy verified upstream').delete().from(FlowRun).where('"flowId" = :flowId', { flowId }).execute();
       await em.delete(FlowVersion, { flowId });
-      await em.delete(Flow, { flowId });
+      await em.createQueryBuilder().comment('@cross-org: ephemeral flow cleanup; tenancy verified upstream').delete().from(Flow).where('"flowId" = :flowId', { flowId }).execute();
     });
     this.log.log(`Deleted ephemeral flow ${flowId}`);
   }
@@ -185,12 +195,13 @@ export class TemplateTestRunService {
   @Cron(CronExpression.EVERY_HOUR, { name: 'template-test-run-orphan-sweep' })
   async sweepOrphans(): Promise<void> {
     const cutoff = new Date(Date.now() - 60 * 60 * 1000);
-    const orphans = await this.dataSource.getRepository(Flow).find({
-      where: {
-        isEphemeralTestRun: true,
-        standardFields: { createdDate: LessThan(cutoff) },
-      },
-    });
+    const orphans = await this.dataSource
+      .getRepository(Flow)
+      .createQueryBuilder('flow')
+      .comment('@cross-org: hourly orphan sweeper for ephemeral test-run flows across all orgs')
+      .where('flow."isEphemeralTestRun" = :flag', { flag: true })
+      .andWhere('flow."createdDate" < :cutoff', { cutoff })
+      .getMany();
 
     if (orphans.length > 0) {
       this.log.log(`sweepOrphans: found ${orphans.length} orphan(s) older than 1h; deleting`);

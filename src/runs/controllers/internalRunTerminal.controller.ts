@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   HttpCode,
@@ -50,14 +49,11 @@ export class InternalRunTerminalController {
     @Param('flowRunId', new ParseUUIDPipe()) flowRunId: string,
     @Body() body: PostRunTerminalDTO,
   ): Promise<void> {
-    const row = await this.runsRead.findOne({ where: { flowRunId } });
+    const row = await this.runsRead.findOne({
+      where: { flowRunId, organizationId: body.organizationId },
+    });
     if (!row) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
-    }
-    if (row.organizationId !== body.organizationId) {
-      throw new BadRequestException(
-        `organizationId mismatch for FlowRun ${flowRunId}`,
-      );
     }
 
     const eventName = mapStatusToEventName(body.status);

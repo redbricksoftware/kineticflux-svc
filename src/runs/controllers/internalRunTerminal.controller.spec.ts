@@ -99,10 +99,15 @@ describe('InternalRunTerminalController', () => {
     expect(emitter.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('returns 400 when payload organizationId does not match the row', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row({ organizationId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' as unknown as string }));
+  it('returns 404 when the FlowRun row exists but belongs to another org (cross-org check folded into the find)', async () => {
+    // The controller now queries findOne({where: {flowRunId, organizationId}}), so a
+    // mismatched org becomes "no match" and surfaces as 404 — same observable behavior
+    // (no event emitted) as the previous 400 path. See bridge spec §5 step 4 for the
+    // contract change rationale and meta task #22 for the dev-only org-filter-guard
+    // crash that motivated it.
+    runsRead.findOne.mockResolvedValueOnce(null);
     await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
-      status: 400,
+      status: 404,
     });
     expect(emitter.sendMessage).not.toHaveBeenCalled();
   });

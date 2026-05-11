@@ -1,11 +1,28 @@
 import { Test } from '@nestjs/testing';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, FlowRun, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { TemplateTestRunService } from './templateTestRun.service';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TEMPLATE_TEST_RUN_STARTED } from '../events/template.events';
+
+// Chainable QueryBuilder mock — covers all methods the service touches across
+// select and delete paths. `getOne`/`getMany` resolve to the supplied result;
+// `execute` returns a stub QueryResult.
+function makeQbMock<T>(result: T | T[] | null) {
+  const qb = {
+    comment: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    delete: jest.fn().mockReturnThis(),
+    from: jest.fn().mockReturnThis(),
+    getOne: jest.fn().mockResolvedValue(Array.isArray(result) ? (result[0] ?? null) : result),
+    getMany: jest.fn().mockResolvedValue(Array.isArray(result) ? result : result ? [result] : []),
+    execute: jest.fn().mockResolvedValue({ affected: 1, raw: {} }),
+  };
+  return qb;
+}
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -40,7 +57,7 @@ describe('TemplateTestRunService', () => {
   let dataSource: { transaction: jest.Mock; getRepository: jest.Mock };
   let runsEnqueueService: jest.Mocked<Pick<RunsEnqueueService, 'kickoffWithinTransaction' | 'enqueueRun'>>;
   let events: jest.Mocked<KFEventEmitterV2>;
-  let flowRead: jest.Mocked<Repository<Flow>>;
+  let flowRead: { createQueryBuilder: jest.Mock };
 
   beforeEach(async () => {
     runsEnqueueService = {
@@ -56,7 +73,7 @@ describe('TemplateTestRunService', () => {
     } as jest.Mocked<KFEventEmitterV2>;
 
     flowRead = {
-      findOne: jest.fn().mockResolvedValue(null),
+      createQueryBuilder: jest.fn().mockReturnValue(makeQbMock(null)),
     };
 
     // Default transaction mock: runs callback with a fake EntityManager whose
@@ -195,37 +212,34 @@ describe('TemplateTestRunService', () => {
         organizationId: ORG_ID,
         isEphemeralTestRun: true,
       };
-      flowRead.findOne.mockResolvedValueOnce(ephemeralFlow);
+      const readQb = makeQbMock(ephemeralFlow);
+      flowRead.createQueryBuilder.mockReturnValue(readQb);
 
-      let deletedFlowId: string | undefined;
-      let deletedFromFlowRun = false;
-      let deletedFromFlowVersion = false;
-      let deletedFromFlow = false;
+      const lookupQb = makeQbMock(ephemeralFlow);
+      const flowRunDeleteQb = makeQbMock(null);
+      const flowDeleteQb = makeQbMock(null);
+      const emDelete = jest.fn().mockResolvedValue({ affected: 1, raw: {} });
 
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          findOne: jest.fn().mockResolvedValue({ ...ephemeralFlow }),
-          delete: jest.fn().mockImplementation(async (_cls: unknown, criteria: unknown) => {
-            const entity = _cls as { name?: string } | { name: string };
-            const name = (entity as unknown as { name: string }).name;
-            if (name === 'FlowRun') deletedFromFlowRun = true;
-            if (name === 'FlowVersion') deletedFromFlowVersion = true;
-            if (name === 'Flow') {
-              deletedFromFlow = true;
-              deletedFlowId = (criteria as { flowId: string }).flowId;
-            }
-            return { affected: 1, raw: {} };
-          }),
+          createQueryBuilder: jest.fn().mockReturnValueOnce(lookupQb).mockReturnValueOnce(flowRunDeleteQb).mockReturnValueOnce(flowDeleteQb),
+          delete: emDelete,
         };
         return cb(fakeEm);
       });
 
       await service.onRunTerminal({ flowId: FAKE_FLOW_ID });
 
-      expect(deletedFromFlowRun).toBe(true);
-      expect(deletedFromFlowVersion).toBe(true);
-      expect(deletedFromFlow).toBe(true);
-      expect(deletedFlowId).toBe(FAKE_FLOW_ID);
+      // Cross-org marker on the read-replica lookup and the transactional flow lookup.
+      expect(readQb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
+      expect(lookupQb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
+      // FlowRun and Flow are tenant-scoped — their deletes must carry the marker.
+      expect(flowRunDeleteQb.from).toHaveBeenCalledWith(FlowRun);
+      expect(flowRunDeleteQb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
+      expect(flowDeleteQb.from).toHaveBeenCalledWith(Flow);
+      expect(flowDeleteQb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
+      // FlowVersion is not tenant-scoped — plain em.delete is fine.
+      expect(emDelete).toHaveBeenCalledWith(FlowVersion, { flowId: FAKE_FLOW_ID });
     });
 
     it('is a no-op for non-ephemeral flows', async () => {
@@ -234,19 +248,15 @@ describe('TemplateTestRunService', () => {
         organizationId: ORG_ID,
         isEphemeralTestRun: false,
       };
-      flowRead.findOne.mockResolvedValueOnce(realFlow);
+      flowRead.createQueryBuilder.mockReturnValue(makeQbMock(realFlow));
 
       await service.onRunTerminal({ flowId: FAKE_FLOW_ID });
 
-      // transaction may be called for the inner findOne guard,
-      // but no deletes should happen
-      // The simplest check: if transaction was called, it should be with a no-op path
-      // More precisely: since flowRead.findOne returns non-ephemeral, we return early before transaction
       expect(dataSource.transaction).not.toHaveBeenCalled();
     });
 
     it('is a no-op when flow is not found', async () => {
-      flowRead.findOne.mockResolvedValueOnce(null);
+      flowRead.createQueryBuilder.mockReturnValue(makeQbMock(null));
 
       await service.onRunTerminal({ flowId: 'no-such-flow' });
 
@@ -261,25 +271,27 @@ describe('TemplateTestRunService', () => {
       const orphan1: Partial<Flow> = { flowId: 'orphan-1', isEphemeralTestRun: true };
       const orphan2: Partial<Flow> = { flowId: 'orphan-2', isEphemeralTestRun: true };
 
-      // Mock dataSource.getRepository to return a repo that finds orphans
-      const orphanRepo = {
-        find: jest.fn().mockResolvedValue([orphan1, orphan2]),
-      };
+      const qb = makeQbMock([orphan1, orphan2]);
+      const orphanRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
       dataSource.getRepository.mockReturnValue(orphanRepo);
 
       const deleteSpy = jest.spyOn(service, 'deleteEphemeralFlow').mockResolvedValue(undefined);
 
       await service.sweepOrphans();
 
+      // Sweep is cross-org by design — must carry the @cross-org marker so the
+      // dev-only MissingOrgFilter guard doesn't throw.
+      expect(qb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
+      expect(qb.where).toHaveBeenCalledWith(expect.stringContaining('isEphemeralTestRun'), { flag: true });
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('createdDate'), expect.objectContaining({ cutoff: expect.any(Date) }));
       expect(deleteSpy).toHaveBeenCalledTimes(2);
       expect(deleteSpy).toHaveBeenCalledWith('orphan-1');
       expect(deleteSpy).toHaveBeenCalledWith('orphan-2');
     });
 
     it('is a no-op when there are no orphans', async () => {
-      const orphanRepo = {
-        find: jest.fn().mockResolvedValue([]),
-      };
+      const qb = makeQbMock([]);
+      const orphanRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
       dataSource.getRepository.mockReturnValue(orphanRepo);
 
       const deleteSpy = jest.spyOn(service, 'deleteEphemeralFlow').mockResolvedValue(undefined);

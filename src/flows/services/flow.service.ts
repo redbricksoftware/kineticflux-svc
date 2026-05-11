@@ -151,6 +151,7 @@ export class FlowService {
         gradient: true,
         isActive: true,
         basedOnTemplateId: true,
+        flowFailureContact: true,
         standardFields: {
           createdDate: true,
           updatedDate: true,
@@ -184,6 +185,7 @@ export class FlowService {
         createdAt: f.standardFields?.createdDate ?? null,
         updatedAt: f.standardFields?.updatedDate ?? null,
         componentIds: extractComponentIds(draftVersion?.data),
+        flowFailureContact: f.flowFailureContact,
       };
     });
   }
@@ -248,18 +250,23 @@ export class FlowService {
           versionNumber: newVersion.versionNumber,
           actorUserId: actorUserId ?? null,
         });
+      } else {
+        await em.save(Flow, flow);
 
-        return flow;
+        await this.events.sendMessage('flow.updated', {
+          flowId: flow.flowId,
+          organizationId,
+          actorUserId: actorUserId ?? null,
+        });
       }
 
-      await em.save(Flow, flow);
-
-      await this.events.sendMessage('flow.updated', {
-        flowId: flow.flowId,
-        organizationId,
-        actorUserId: actorUserId ?? null,
+      // Reload with relations so PATCH response matches GET shape — clients
+      // cache by flowId and expect nested draftVersion/publishedVersion.
+      const reloaded = await em.findOne(Flow, {
+        where: { flowId, organizationId },
+        relations: ['draftVersion', 'publishedVersion'],
       });
-      return flow;
+      return reloaded ?? flow;
     });
   }
 

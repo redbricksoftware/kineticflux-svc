@@ -257,6 +257,21 @@ describe('FlowService.update scalar-only patch', () => {
     expect(events.emit).not.toHaveBeenCalledWith('flow.draft.updated', expect.anything());
   });
 
+  it('reloads with draftVersion/publishedVersion relations so PATCH matches GET shape', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'New Name' }, ACTOR);
+
+    const reloadCall = (em.findOne as jest.Mock).mock.calls.find(
+      ([, opts]) =>
+        Array.isArray(opts?.relations) &&
+        opts.relations.includes('draftVersion') &&
+        opts.relations.includes('publishedVersion'),
+    );
+    expect(reloadCall).toBeDefined();
+  });
+
   it('throws NotFoundException when flow does not exist', async () => {
     const { em, dataSource } = makeDataSource(buildFlow());
     (em.findOne as jest.Mock).mockResolvedValue(null);

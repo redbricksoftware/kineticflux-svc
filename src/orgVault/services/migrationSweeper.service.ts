@@ -52,7 +52,12 @@ export class MigrationSweeperService {
   async sweep(): Promise<void> {
     const cutoff = new Date(Date.now() - MigrationSweeperService.STALE_THRESHOLD_MS);
 
-    const stuck = await this.secretRefRead.createQueryBuilder('ref').where('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.MIGRATING }).andWhere('ref."updatedAt" < :cutoff', { cutoff }).getMany();
+    const stuck = await this.secretRefRead
+      .createQueryBuilder('ref')
+      .comment('@cross-org: migration sweeper scans stuck MIGRATING refs across all orgs (spec §8.5)')
+      .where('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.MIGRATING })
+      .andWhere('ref."updatedDate" < :cutoff', { cutoff })
+      .getMany();
 
     if (stuck.length === 0) {
       return;
