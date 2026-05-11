@@ -363,9 +363,13 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // gatherInputsForVertex). HANDLE inputs use their declared accepts;
     // non-HANDLE inputs fall back to the per-type table below. SECRET +
     // noHandle are still excluded (handled above).
+    // DataOutputDTO gained an optional handleType in the per-input-handle-
+    // override expansion (shared-dto commit b2941a7). Cast until the local
+    // shared-dto dist is rebuilt + npm-updated in svc; the runtime field is
+    // present (runner Output.data factory always sets it).
     const sourceHandleType = out.type === 'HANDLE'
       ? out.handleType
-      : (out.handleType ?? 'json');
+      : ((out as { handleType?: string }).handleType ?? 'json');
 
     let accepts: string[];
     if (inputIsHandle) {
