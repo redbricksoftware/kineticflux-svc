@@ -47,6 +47,16 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://www.rfc-editor.org/rfc/rfc4253',
     deprecationNote: null,
   },
+  {
+    vendor: 's3',
+    displayName: 'Amazon S3 (and S3-compatible)',
+    category: ConnectorCategoryENUM.STORAGE,
+    icon: 's3-logo',
+    authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
