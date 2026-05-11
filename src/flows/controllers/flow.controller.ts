@@ -68,7 +68,8 @@ export class FlowController {
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO, @CurrentUser() user: RequestUser) {
-    return this.flowService.update(organizationId, flowId, body, user.sub);
+    const { flow } = await this.flowService.update(organizationId, flowId, body, user.sub);
+    return flow;
   }
 
   @Post(':flowId/disable')

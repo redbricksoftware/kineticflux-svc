@@ -1,7 +1,8 @@
 import { ConflictException, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowVersion, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowVersion, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowVersionService } from './flowVersion.service';
 import { FlowService } from './flow.service';
@@ -105,9 +106,13 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     createNewVersion: jest.fn().mockResolvedValue(newVersion),
   } as unknown as FlowVersionService;
 
-  const sut = new FlowService(flowReadRepo as never, versionWrite as never, versionRead as never, dataSource, validator, events, flowVersionService, mockArtifactValidation);
+  const triggerSync = {
+    rebuildForFlow: jest.fn().mockResolvedValue([]),
+  } as unknown as TriggerSyncService;
 
-  return { sut, dataSource, em, flowReadRepo, events, validator, flowVersionService };
+  const sut = new FlowService(flowReadRepo as never, versionWrite as never, versionRead as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+  return { sut, dataSource, em, flowReadRepo, events, validator, flowVersionService, triggerSync };
 }
 
 // ─── FlowService.create ───────────────────────────────────────────────────────
@@ -279,8 +284,9 @@ describe('FlowService.update scalar-only patch', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
 
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService);
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
 
     await expect(sut.update(ORG, FLOW_ID, { name: 'x' }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
   });
@@ -388,7 +394,8 @@ describe('FlowService.disable', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation);
+    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSyncStub);
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
 
@@ -404,7 +411,8 @@ describe('FlowService.disable', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation);
+    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSyncStub);
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
 
@@ -424,7 +432,8 @@ describe('FlowService.enable', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation);
+    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSyncStub);
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
 
@@ -510,8 +519,9 @@ describe('FlowService.listForOrg', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) } as unknown as FlowGraphValidator;
     const events = { sendMessage: jest.fn() } as unknown as KFEventEmitterV2;
     const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
 
-    const sut = new FlowService(flowReadRepo as never, {} as never, versionRead as never, dataSource, validator, events, flowVersionService, mockArtifactValidation);
+    const sut = new FlowService(flowReadRepo as never, {} as never, versionRead as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
 
     const rows = await sut.listForOrg(ORG);
 
@@ -523,3 +533,48 @@ describe('FlowService.listForOrg', () => {
     expect('data' in a).toBe(false);
   });
 });
+
+// ─── FlowService.update — triggerSecrets envelope ────────────────────────────
+
+describe('FlowService.update — triggerSecrets', () => {
+  it('returns triggerSecrets reported by TriggerSyncService for graph saves', async () => {
+    const flow = buildFlow();
+    const { sut, triggerSync } = build(flow);
+    const secret = 'a'.repeat(64);
+    (triggerSync.rebuildForFlow as jest.Mock).mockResolvedValueOnce([{ vertexId: 'wh1', signingSecret: secret }]);
+
+    const graph: FlowGraph = {
+      nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } }] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const result = await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+    expect(result.flow.flowId).toBe(FLOW_ID);
+    expect(result.triggerSecrets).toEqual([{ vertexId: 'wh1', signingSecret: secret }]);
+  });
+
+  it('returns empty triggerSecrets for metadata-only patch', async () => {
+    const flow = buildFlow();
+    const { sut, triggerSync } = build(flow);
+
+    const result = await sut.update(ORG, FLOW_ID, { name: 'renamed' }, ACTOR);
+    expect(result.triggerSecrets).toEqual([]);
+    expect(triggerSync.rebuildForFlow).not.toHaveBeenCalled();
+  });
+
+  it('returns empty triggerSecrets when TriggerSyncService reports no new vertices', async () => {
+    const flow = buildFlow();
+    const { sut, triggerSync } = build(flow);
+    (triggerSync.rebuildForFlow as jest.Mock).mockResolvedValueOnce([]);
+
+    const graph: FlowGraph = {
+      nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } }] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const result = await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+    expect(result.triggerSecrets).toEqual([]);
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledTimes(1);
+  });
+});
+

@@ -5,6 +5,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowVersionService } from './flowVersion.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
@@ -23,6 +24,11 @@ export interface RevertResult {
   publishedAt: Date;
 }
 
+export interface UpdateFlowResult {
+  flow: Flow;
+  triggerSecrets: { vertexId: string; signingSecret: string }[];
+}
+
 @Injectable()
 export class FlowService {
   constructor(
@@ -37,6 +43,7 @@ export class FlowService {
     private readonly events: KFEventEmitterV2,
     private readonly flowVersionService: FlowVersionService,
     private readonly artifactValidation: ArtifactValidationService,
+    private readonly triggerSync: TriggerSyncService,
   ) {}
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
@@ -133,7 +140,8 @@ export class FlowService {
   /**
    * AssistService-only entry point for replacing graph data in-place. Routes
    * through the validated `update` path so size limits + secret bindings stay
-   * consistent.
+   * consistent. Discards the triggerSecrets envelope — Assist callers operate
+   * server-side and never surface plaintext to clients.
    */
   async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string): Promise<void> {
     await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
@@ -194,8 +202,14 @@ export class FlowService {
    * @param actorUserId - The userId performing the update. Pass 'system' for
    * programmatic updates (e.g. AssistService). The lock check is skipped for
    * 'system' caller.
+   *
+   * Returns an envelope: `{ flow, triggerSecrets }`. `triggerSecrets` is the
+   * list of plaintext signing secrets that were generated for newly-introduced
+   * webhook trigger vertices during this update. The list is empty when the
+   * patch did not introduce new webhook vertices (including all scalar-only
+   * patches). Callers MUST treat the plaintext as reveal-once.
    */
-  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<Flow> {
+  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<UpdateFlowResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -210,6 +224,8 @@ export class FlowService {
       if (patch.icon !== undefined) flow.icon = patch.icon;
       if (patch.gradient !== undefined) flow.gradient = patch.gradient;
       if (patch.flowFailureContact !== undefined) flow.flowFailureContact = patch.flowFailureContact;
+
+      let triggerSecrets: { vertexId: string; signingSecret: string }[] = [];
 
       if (patch.data !== undefined) {
         // Lock check: reject if locked by someone else.
@@ -240,6 +256,7 @@ export class FlowService {
         await em.save(Flow, flow);
 
         await this.rebuildBindings(em, organizationId, flow.flowId, patch.data);
+        triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
 
         // Three-segment event vocabulary (<feature>.<subject>.<action>) —
         // KFEventEmitterV2.sendMessage() is strict 2-segment, so use emit().
@@ -266,7 +283,7 @@ export class FlowService {
         where: { flowId, organizationId },
         relations: ['draftVersion', 'publishedVersion'],
       });
-      return reloaded ?? flow;
+      return { flow: reloaded ?? flow, triggerSecrets };
     });
   }
 

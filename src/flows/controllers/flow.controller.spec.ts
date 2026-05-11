@@ -115,9 +115,9 @@ describe('FlowController', () => {
   });
 
   describe('PATCH /:flowId (patch)', () => {
-    it('delegates to FlowService.update with actorUserId', async () => {
+    it('delegates to FlowService.update with actorUserId and returns the flow from the envelope', async () => {
       const flow = buildFlow({ name: 'Updated' });
-      service.update.mockResolvedValueOnce(flow);
+      service.update.mockResolvedValueOnce({ flow, triggerSecrets: [] });
 
       const result = await controller.patch(ORG, FLOW_ID, { name: 'Updated' }, USER);
 

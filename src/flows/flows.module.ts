@@ -4,6 +4,7 @@ import { Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef } from 
 import { AuthModule } from '../auth/auth.module';
 import { ComponentsModule } from '../components/components.module';
 import { ArtifactsModule } from '../artifacts/artifacts.module';
+import { TriggersModule } from '../triggers/triggers.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { FlowController } from './controllers/flow.controller';
 import { FlowVersionController } from './controllers/flowVersion.controller';
@@ -15,7 +16,7 @@ import { FlowVersionService } from './services/flowVersion.service';
 const ENTITIES = [Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef];
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ArtifactsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, ComponentsModule, ArtifactsModule, TriggersModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowController, FlowVersionController],
   providers: [FlowService, FlowVersionService, FlowLockService, FlowGraphValidator, KFEventEmitterV2],
   exports: [FlowService, FlowVersionService],
