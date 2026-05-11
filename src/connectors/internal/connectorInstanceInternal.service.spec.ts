@@ -1,5 +1,11 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import {
+  ConnectorAuthTypeENUM,
+  ConnectorInstance,
+  SecretRef,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+} from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service';
 
@@ -8,7 +14,7 @@ const SECRET_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const ORG_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const VAULT_PATH = 'kv/data/orgs/cccccccc/secrets/my-s3';
 
-function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+function buildS3Instance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
@@ -21,7 +27,26 @@ function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorIns
       region: 'us-east-1',
       bucket: 'my-kf-artifacts',
     },
-    connector: { vendor: 's3' } as any,
+    // Catalog row authType is S3_ACCESS_KEY in Plan C; we cast the string
+    // here because the enum value is added later. The service compares
+    // by string so this still exercises the dispatch path correctly.
+    connector: { vendor: 's3', authType: 'S3_ACCESS_KEY' } as any,
+    standardFields: {} as any,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
+function buildSftpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
+    name: 'Partner SFTP',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: {},
+    connector: { vendor: 'sftp', authType: ConnectorAuthTypeENUM.SFTP } as any,
     standardFields: {} as any,
     ...overrides,
   } as ConnectorInstance;
@@ -32,7 +57,7 @@ function buildSecretRef(overrides: Partial<SecretRef> = {}): SecretRef {
     secretRefId: SECRET_REF_ID,
     organizationId: ORG_ID,
     vaultPath: VAULT_PATH,
-    name: 'My S3 Secret',
+    name: 'My Connector Secret',
     ...overrides,
   } as SecretRef;
 }
@@ -45,7 +70,12 @@ function build(
     vaultError?: Error;
   } = {},
 ) {
-  const { instance = buildInstance(), secretRef = buildSecretRef(), vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }), vaultError } = opts;
+  const {
+    instance = buildS3Instance(),
+    secretRef = buildSecretRef(),
+    vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }),
+    vaultError,
+  } = opts;
 
   const instanceRead = {
     findOne: jest.fn().mockResolvedValue(instance),
@@ -64,47 +94,53 @@ function build(
 }
 
 describe('ConnectorInstanceInternalService', () => {
-  describe('resolveS3Credentials', () => {
-    it('returns full 5-field shape for a valid S3 instance', async () => {
+  describe('resolveCredentialsEnvelope (S3)', () => {
+    it('returns an S3_ACCESS_KEY envelope with the full 4-field creds for a valid S3 instance', async () => {
       const { svc } = build();
-      const result = await svc.resolveS3Credentials(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(result).toMatchObject({
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+      expect(result.creds).toMatchObject({
         accessKeyId: 'AKIA123',
         secretAccessKey: 'secret456',
         region: 'us-east-1',
         bucket: 'my-kf-artifacts',
       });
-      expect(result.endpoint).toBeUndefined();
+      expect((result.creds as { endpoint?: string }).endpoint).toBeUndefined();
     });
 
     it('includes optional endpoint when metadata.endpoint is set', async () => {
-      const instance = buildInstance({
+      const instance = buildS3Instance({
         metadata: { region: 'auto', bucket: 'r2-bucket', endpoint: 'https://abc.r2.cloudflarestorage.com' },
       });
       const { svc } = build({ instance });
-      const result = await svc.resolveS3Credentials(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(result.endpoint).toBe('https://abc.r2.cloudflarestorage.com');
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+      expect((result.creds as { endpoint?: string }).endpoint).toBe('https://abc.r2.cloudflarestorage.com');
     });
 
     it('uses the read replica for instance lookup', async () => {
       const { svc, instanceRead } = build();
-      await svc.resolveS3Credentials(INSTANCE_ID);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }));
+      expect(instanceRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }),
+      );
     });
 
     it('uses the read replica for secretRef lookup', async () => {
       const { svc, secretRefRead } = build();
-      await svc.resolveS3Credentials(INSTANCE_ID);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }));
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }),
+      );
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {
       const { svc, vault } = build();
-      await svc.resolveS3Credentials(INSTANCE_ID);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
       expect(vault.read).toHaveBeenCalledWith(
         VAULT_PATH,
@@ -121,75 +157,223 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('throws NotFoundException when ConnectorInstance does not exist', async () => {
       const { svc } = build({ instance: null });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('throws NotFoundException when SecretRef does not exist', async () => {
       const { svc } = build({ secretRef: null });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    // --- non-S3 vendor rejected ---
+    // --- unsupported authType rejected ---
 
-    it('throws BadRequestException when connector vendor is not s3', async () => {
-      const instance = buildInstance({ connector: { vendor: 'slack' } as any });
+    it('throws BadRequestException when connector authType is not in the supported set', async () => {
+      const instance = buildS3Instance({ connector: { vendor: 'slack', authType: ConnectorAuthTypeENUM.OAUTH2 } as any });
       const { svc } = build({ instance });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('throws BadRequestException when connector relation is missing (null vendor)', async () => {
-      const instance = buildInstance({ connector: null as any });
+    it('throws BadRequestException when connector relation is missing (null authType)', async () => {
+      const instance = buildS3Instance({ connector: null as any });
       const { svc } = build({ instance });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // --- missing secretRefId ---
 
     it('throws BadRequestException when instance has no secretRefId', async () => {
-      const instance = buildInstance({ secretRefId: null });
+      const instance = buildS3Instance({ secretRefId: null });
       const { svc } = build({ instance });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // --- vault errors ---
 
     it('re-throws vault errors', async () => {
       const { svc } = build({ vaultError: new Error('vault_unavailable') });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toThrow('vault_unavailable');
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow('vault_unavailable');
     });
 
     it('throws BadRequestException when vault secret is not JSON', async () => {
       const { svc } = build({ vaultValue: 'not-json' });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when vault secret is missing accessKeyId', async () => {
       const { svc } = build({ vaultValue: JSON.stringify({ secretAccessKey: 'secret456' }) });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when vault secret is missing secretAccessKey', async () => {
       const { svc } = build({ vaultValue: JSON.stringify({ accessKeyId: 'AKIA123' }) });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // --- missing metadata fields ---
 
     it('throws BadRequestException when metadata.region is missing', async () => {
-      const instance = buildInstance({ metadata: { bucket: 'my-bucket' } });
+      const instance = buildS3Instance({ metadata: { bucket: 'my-bucket' } });
       const { svc } = build({ instance });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata.bucket is missing', async () => {
-      const instance = buildInstance({ metadata: { region: 'us-east-1' } });
+      const instance = buildS3Instance({ metadata: { region: 'us-east-1' } });
       const { svc } = build({ instance });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata is null', async () => {
-      const instance = buildInstance({ metadata: null });
+      const instance = buildS3Instance({ metadata: null });
       const { svc } = build({ instance });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('resolveCredentialsEnvelope (SFTP)', () => {
+    it('returns an SFTP envelope for a password-mode SFTP instance', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.partner.example.com',
+        port: 2222,
+        username: 'svc_kineticflux',
+        authMode: 'password',
+        password: 'hunter2',
+        hostKeyFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789',
+      });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('SFTP');
+      expect(result.creds).toMatchObject({
+        host: 'sftp.partner.example.com',
+        port: 2222,
+        username: 'svc_kineticflux',
+        authMode: 'password',
+        hostKeyFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789',
+        password: 'hunter2',
+      });
+    });
+
+    it('returns an SFTP envelope with hostKeyFingerprint=null when missing in the secret', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'password',
+        password: 'pw',
+      });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('SFTP');
+      expect((result.creds as { hostKeyFingerprint: string | null }).hostKeyFingerprint).toBeNull();
+    });
+
+    it('returns an SFTP envelope for an ssh_key_with_passphrase instance', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'ssh_key_with_passphrase',
+        privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----',
+        passphrase: 'phr',
+      });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('SFTP');
+      expect(result.creds).toMatchObject({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'ssh_key_with_passphrase',
+        passphrase: 'phr',
+      });
+      expect((result.creds as { privateKey: string }).privateKey).toContain('BEGIN OPENSSH PRIVATE KEY');
+    });
+
+    it('throws BadRequestException when SFTP secret is missing host', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        username: 'svc',
+        authMode: 'password',
+        password: 'pw',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when SFTP secret has invalid authMode', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'kerberos',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when SFTP password mode is missing password', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'password',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when SFTP ssh_key mode is missing privateKey', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'ssh_key',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when SFTP ssh_key_with_passphrase is missing passphrase', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'ssh_key_with_passphrase',
+        privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('resolveS3Credentials (legacy)', () => {
+    it('returns S3 creds for an S3 instance', async () => {
+      const { svc } = build();
+      const result = await svc.resolveS3Credentials(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        accessKeyId: 'AKIA123',
+        secretAccessKey: 'secret456',
+        region: 'us-east-1',
+        bucket: 'my-kf-artifacts',
+      });
+    });
+
+    it('throws BadRequestException for a non-S3 instance', async () => {
+      const instance = buildSftpInstance();
+      const vaultValue = JSON.stringify({
+        host: 'sftp.example.com',
+        username: 'svc',
+        authMode: 'password',
+        password: 'pw',
+      });
+      const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
   });

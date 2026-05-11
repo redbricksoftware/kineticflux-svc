@@ -1,8 +1,25 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiBadRequestResponse } from '@nestjs/swagger';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiExtraModels,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+  ApiUnauthorizedResponse,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { ConnectorInstanceInternalService, type ResolvedS3Credentials } from './connectorInstanceInternal.service';
+import {
+  ConnectorInstanceInternalService,
+  type ResolvedConnectorCredentialsEnvelope,
+  type ResolvedS3Credentials,
+  type ResolvedSftpCredentials,
+} from './connectorInstanceInternal.service';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   @ApiProperty({ description: 'AWS access key id', example: 'AKIAIOSFODNN7EXAMPLE' })
@@ -25,24 +42,74 @@ class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   endpoint?: string;
 }
 
+class ResolvedSftpCredentialsResponse implements ResolvedSftpCredentials {
+  @ApiProperty({ description: 'SFTP host', example: 'sftp.partner.example.com' })
+  host: string;
+
+  @ApiPropertyOptional({ description: 'TCP port. Default 22.', example: 22 })
+  port?: number;
+
+  @ApiProperty({ description: 'SFTP username', example: 'svc_kineticflux' })
+  username: string;
+
+  @ApiProperty({
+    description: 'Pinned SHA256 host-key fingerprint; null when host verification is disabled.',
+    nullable: true,
+    example: 'SHA256:abc...',
+  })
+  hostKeyFingerprint: string | null;
+
+  @ApiProperty({ description: 'Auth mode discriminator', enum: ['password', 'ssh_key', 'ssh_key_with_passphrase'] })
+  authMode: 'password' | 'ssh_key' | 'ssh_key_with_passphrase';
+
+  @ApiPropertyOptional({ description: 'Password (only for authMode=password)' })
+  password?: string;
+
+  @ApiPropertyOptional({ description: 'PEM-encoded private key (ssh_key / ssh_key_with_passphrase)' })
+  privateKey?: string;
+
+  @ApiPropertyOptional({ description: 'Passphrase (ssh_key_with_passphrase only)' })
+  passphrase?: string;
+}
+
+class ResolvedCredentialsEnvelopeResponse {
+  @ApiProperty({
+    description: 'Discriminator. Runner-side dispatcher branches on this to pick the cred parser.',
+    enum: ['S3_ACCESS_KEY', 'SFTP'],
+  })
+  authType: ResolvedConnectorCredentialsEnvelope['authType'];
+
+  @ApiProperty({
+    description: 'Credential payload — shape depends on `authType`.',
+    oneOf: [
+      { $ref: getSchemaPath(ResolvedS3CredentialsResponse) },
+      { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) },
+    ],
+  })
+  creds: ResolvedS3Credentials | ResolvedSftpCredentials;
+}
+
 /**
  * Internal-only endpoint for runner → svc connector credential resolution.
  *
  * Mounted at /internal/... (NOT under /organizations/:orgId/).
  * Auth: InternalRunnerGuard (bearer token from SVC_INTERNAL_TOKEN env var).
  *
- * The runner calls this once at run-start time for each S3 destination in
- * the flow, then caches the result in a process-lifetime Map. This keeps
- * Vault reads to a minimum while ensuring credentials are resolved fresh
- * after a worker restart.
+ * The runner calls this once at run-start time for each connector
+ * destination in the flow, then caches the result in a process-lifetime
+ * Map. This keeps Vault reads to a minimum while ensuring credentials are
+ * resolved fresh after a worker restart.
  *
- * Only S3 connector instances are served. Any other vendor returns 400 so
- * we never inadvertently expose non-S3 credentials via this path.
+ * Response shape is a tagged envelope `{ authType, creds }`; the runner
+ * side dispatches on `authType` (`S3_ACCESS_KEY`, `SFTP`, ...). New
+ * auth-types extend the union by adding a materialiser in the service.
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
+ * See: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
  */
 @ApiTags('connectors-internal')
 @ApiBearerAuth()
+@ApiExtraModels(ResolvedS3CredentialsResponse, ResolvedSftpCredentialsResponse)
 @ApiUnauthorizedResponse({ description: 'Invalid or missing SVC_INTERNAL_TOKEN bearer.' })
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/connector-instances')
@@ -51,21 +118,23 @@ export class ConnectorInstanceInternalController {
 
   @Get(':id/resolved-credentials')
   @ApiOperation({
-    summary: 'Resolve S3 credentials for a connector instance (runner only)',
+    summary: 'Resolve credentials for a connector instance (runner only)',
     description:
-      'Decrypts and returns the full S3 credential set (accessKeyId, secretAccessKey, region, bucket, ' +
-      'optional endpoint) for the given ConnectorInstance. Only S3 instances are supported — ' +
-      'any other vendor returns 400. Called by the runner at run-start; results are cached ' +
-      'per connectorInstanceId for the worker-process lifetime.',
+      'Decrypts and returns a tagged credentials envelope `{ authType, creds }` for the given ' +
+      'ConnectorInstance. Supports S3_ACCESS_KEY and SFTP auth-types; any other auth-type ' +
+      'returns 400. Called by the runner at run-start; results are cached per connectorInstanceId ' +
+      'for the worker-process lifetime.',
   })
   @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'ConnectorInstance id' })
   @ApiOkResponse({
-    type: ResolvedS3CredentialsResponse,
-    description: 'Resolved S3 credential set including non-secret config fields.',
+    type: ResolvedCredentialsEnvelopeResponse,
+    description: 'Tagged credentials envelope. `authType` selects the `creds` shape.',
   })
   @ApiNotFoundResponse({ description: 'ConnectorInstance or its SecretRef not found.' })
-  @ApiBadRequestResponse({ description: 'Vendor is not S3, or secret is malformed.' })
-  async resolveCredentials(@Param('id', ParseUUIDPipe) connectorInstanceId: string): Promise<ResolvedS3CredentialsResponse> {
-    return this.service.resolveS3Credentials(connectorInstanceId);
+  @ApiBadRequestResponse({ description: 'AuthType is not supported, or secret is malformed.' })
+  async resolveCredentials(
+    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
+  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+    return this.service.resolveCredentialsEnvelope(connectorInstanceId);
   }
 }

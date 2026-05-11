@@ -1,11 +1,17 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import {
+  ConnectorAuthTypeENUM,
+  ConnectorInstance,
+  SecretRef,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+} from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 
 /**
- * Shape returned by `resolveS3Credentials`. The runner stores this in a
+ * Shape returned for S3 connector instances. The runner stores this in a
  * per-worker-process Map keyed by `connectorInstanceId` so only one fetch
  * occurs per unique destination per process lifetime.
  *
@@ -21,6 +27,41 @@ export interface ResolvedS3Credentials {
   readonly bucket: string;
   readonly endpoint?: string;
 }
+
+/**
+ * Credential shape for an SFTP ConnectorInstance. Mirrors
+ * `SftpCredentialsDTO` from shared-dto — the entire JSON object is stored
+ * in Vault by the existing svc machinery and returned verbatim, with
+ * shape validation applied below.
+ */
+export interface ResolvedSftpCredentials {
+  readonly host: string;
+  readonly port?: number;
+  readonly username: string;
+  readonly hostKeyFingerprint: string | null;
+  readonly authMode: 'password' | 'ssh_key' | 'ssh_key_with_passphrase';
+  readonly password?: string;
+  readonly privateKey?: string;
+  readonly passphrase?: string;
+}
+
+/**
+ * Discriminated payload for the runner-facing
+ * `GET /internal/connector-instances/:id/resolved-credentials` endpoint.
+ *
+ * The `authType` discriminator lets the runner-side
+ * `connectorInstanceResolver` dispatch on shape without re-querying svc.
+ *
+ * NOTE: `S3_ACCESS_KEY` is a forward-declared string literal (not the
+ * enum value) because the enum addition lands with Plan C; the
+ * runner-side dispatcher is keyed off this string so envelopes built
+ * today are compatible with the resolver shipping in this round.
+ *
+ * Spec: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
+ */
+export type ResolvedConnectorCredentialsEnvelope =
+  | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
+  | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials };
 
 /**
  * Expected shape of `ConnectorInstance.metadata` for an S3 connector.
@@ -41,19 +82,38 @@ interface S3VaultSecret {
 }
 
 /**
+ * Auth-types this endpoint will serve. Any other auth-type results in a
+ * 400 — keeps the surface tight: the dispatcher on the runner-side only
+ * knows these too. String literals (rather than enum values) because
+ * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
+ * forward-compatible avoids a build-order coupling.
+ */
+const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
+  'S3_ACCESS_KEY',
+  ConnectorAuthTypeENUM.SFTP,
+]);
+
+// Strip `readonly` so the SFTP materialiser can assign progressively
+// without fighting the typecheck.
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/**
  * Internal service used exclusively by the runner-facing endpoint
  * `GET /internal/connector-instances/:id/resolved-credentials`.
  *
- * Resolves S3 credentials for a given `connectorInstanceId` without
- * requiring an `organizationId` — this is intentional because the runner
- * calls this endpoint with only an instance id (it does not carry the
- * org context at credential-fetch time). Access is guarded at the
+ * Resolves connector credentials for a given `connectorInstanceId`
+ * without requiring an `organizationId` — this is intentional because the
+ * runner calls this endpoint with only an instance id (it does not carry
+ * the org context at credential-fetch time). Access is guarded at the
  * transport level by `InternalRunnerGuard` (SVC_INTERNAL_TOKEN bearer).
  *
- * Only S3 connector instances are accepted; any other vendor results in
- * a 400 BadRequestException so we never inadvertently expose non-S3 creds.
+ * Currently serves the auth-types in `SUPPORTED_AUTH_TYPES`
+ * (S3_ACCESS_KEY, SFTP); any other auth-type results in a 400 so we
+ * never inadvertently expose credentials whose shape the runner-side
+ * dispatcher cannot parse.
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
+ * See: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
  */
 @Injectable()
 export class ConnectorInstanceInternalService {
@@ -67,7 +127,13 @@ export class ConnectorInstanceInternalService {
     private readonly vault: VaultClient,
   ) {}
 
-  async resolveS3Credentials(connectorInstanceId: string): Promise<ResolvedS3Credentials> {
+  /**
+   * Resolve credentials and return them in a tagged `{ authType, creds }`
+   * envelope. The runner-side dispatcher branches on `authType` to pick
+   * the right parser. New auth-types extend `SUPPORTED_AUTH_TYPES` and
+   * the inner switch below.
+   */
+  async resolveCredentialsEnvelope(connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Lookup the instance (no org-scoping — internal path, guarded by InternalRunnerGuard)
     const instance = await this.instanceRead.findOne({
       where: { connectorInstanceId },
@@ -78,15 +144,20 @@ export class ConnectorInstanceInternalService {
       throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     }
 
-    // Safety gate: only hand out S3 credentials via this endpoint
-    const vendor = instance.connector?.vendor;
-    if (vendor !== 's3') {
-      this.logger.warn(`ConnectorInstanceInternalService: refused credential resolution for non-S3 vendor='${vendor}' connectorInstanceId=${connectorInstanceId}`);
-      throw new BadRequestException(`Credential resolution is only supported for S3 connector instances (vendor='${vendor}')`);
+    // Safety gate: only dispatch on auth-types the runner-side resolver
+    // knows about. Any other type returns 400.
+    const authType = instance.connector?.authType as string | undefined;
+    if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
+      this.logger.warn(
+        `ConnectorInstanceInternalService: refused credential resolution for unsupported authType='${authType}' connectorInstanceId=${connectorInstanceId}`,
+      );
+      throw new BadRequestException(
+        `Credential resolution is not supported for connector authType='${authType}'`,
+      );
     }
 
     if (!instance.secretRefId) {
-      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve S3 credentials`);
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve credentials`);
     }
 
     // Resolve the SecretRef
@@ -97,14 +168,14 @@ export class ConnectorInstanceInternalService {
       throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
     }
 
-    // Decrypt from Vault
+    // Decrypt from Vault (same flow for every auth-type)
     let rawValue: string;
     try {
       rawValue = await this.vault.read(secretRef.vaultPath, {
         organizationId: instance.organizationId,
         secretRefId: secretRef.secretRefId,
         actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-s3-resolver',
+        actorId: 'runner-credential-resolver',
         source: SecretAccessSourceENUM.RUNNER,
       });
     } catch (err) {
@@ -112,19 +183,52 @@ export class ConnectorInstanceInternalService {
       throw err;
     }
 
-    // Parse Vault JSON
-    let parsed: S3VaultSecret;
+    // Parse Vault JSON (common — each auth-type does its own shape check below)
+    let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(rawValue) as S3VaultSecret;
+      parsed = JSON.parse(rawValue) as Record<string, unknown>;
     } catch {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
     }
 
+    if (authType === 'S3_ACCESS_KEY') {
+      const creds = this.materialiseS3(connectorInstanceId, instance, parsed as S3VaultSecret);
+      return { authType: 'S3_ACCESS_KEY', creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SFTP) {
+      const creds = this.materialiseSftp(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.SFTP, creds };
+    }
+
+    // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
+    throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
+  }
+
+  /**
+   * @deprecated Use `resolveCredentialsEnvelope`. Retained for callers that
+   * still want the S3-only return shape. Throws BadRequest if the instance
+   * isn't S3.
+   */
+  async resolveS3Credentials(connectorInstanceId: string): Promise<ResolvedS3Credentials> {
+    const envelope = await this.resolveCredentialsEnvelope(connectorInstanceId);
+    if (envelope.authType !== 'S3_ACCESS_KEY') {
+      throw new BadRequestException(
+        `ConnectorInstance ${connectorInstanceId} authType='${envelope.authType}', not S3_ACCESS_KEY`,
+      );
+    }
+    return envelope.creds;
+  }
+
+  private materialiseS3(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: S3VaultSecret,
+  ): ResolvedS3Credentials {
     if (typeof parsed.accessKeyId !== 'string' || typeof parsed.secretAccessKey !== 'string') {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId or secretAccessKey`);
     }
 
-    // Pull non-secret config from metadata jsonb
     const meta = (instance.metadata ?? {}) as S3ConnectorMetadata;
 
     if (typeof meta.region !== 'string' || !meta.region) {
@@ -144,6 +248,58 @@ export class ConnectorInstanceInternalService {
 
     if (typeof meta.endpoint === 'string' && meta.endpoint) {
       return { ...result, endpoint: meta.endpoint };
+    }
+
+    return result;
+  }
+
+  private materialiseSftp(
+    connectorInstanceId: string,
+    parsed: Record<string, unknown>,
+  ): ResolvedSftpCredentials {
+    const host = parsed.host;
+    const username = parsed.username;
+    const authMode = parsed.authMode;
+    if (typeof host !== 'string' || !host) {
+      throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing host`);
+    }
+    if (typeof username !== 'string' || !username) {
+      throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing username`);
+    }
+    if (authMode !== 'password' && authMode !== 'ssh_key' && authMode !== 'ssh_key_with_passphrase') {
+      throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} has invalid authMode='${String(authMode)}'`);
+    }
+
+    const result: Mutable<ResolvedSftpCredentials> = {
+      host,
+      username,
+      authMode,
+      hostKeyFingerprint:
+        typeof parsed.hostKeyFingerprint === 'string'
+          ? parsed.hostKeyFingerprint
+          : null,
+    };
+
+    if (typeof parsed.port === 'number' && Number.isInteger(parsed.port)) {
+      result.port = parsed.port;
+    }
+    if (authMode === 'password') {
+      if (typeof parsed.password !== 'string' || !parsed.password) {
+        throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
+      }
+      result.password = parsed.password;
+    }
+    if (authMode === 'ssh_key' || authMode === 'ssh_key_with_passphrase') {
+      if (typeof parsed.privateKey !== 'string' || !parsed.privateKey) {
+        throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`);
+      }
+      result.privateKey = parsed.privateKey;
+    }
+    if (authMode === 'ssh_key_with_passphrase') {
+      if (typeof parsed.passphrase !== 'string' || !parsed.passphrase) {
+        throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing passphrase`);
+      }
+      result.passphrase = parsed.passphrase;
     }
 
     return result;
