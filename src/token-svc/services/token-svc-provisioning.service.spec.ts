@@ -17,11 +17,15 @@ function makeOrg(): Organization {
 
 describe('TokenSvcProvisioningService', () => {
   let service: TokenSvcProvisioningService;
-  let configRepo: jest.Mocked<Pick<Repository<TokenWebhookConfig>, 'upsert'>>;
+  let configRepo: jest.Mocked<Pick<Repository<TokenWebhookConfig>, 'findOneBy' | 'create' | 'save'>>;
   let fetchMock: jest.SpyInstance;
 
   beforeEach(() => {
-    configRepo = { upsert: jest.fn().mockResolvedValue(undefined) };
+    configRepo = {
+      findOneBy: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockImplementation((data) => ({ ...data })),
+      save: jest.fn().mockImplementation(async (entity) => entity),
+    };
     service = new TokenSvcProvisioningService(configRepo);
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
     process.env.TOKEN_SVC_BASE_URL = 'http://token-svc:3001';
@@ -31,19 +35,35 @@ describe('TokenSvcProvisioningService', () => {
 
   afterEach(() => {
     fetchMock.mockRestore();
+    delete process.env.TOKEN_SVC_BASE_URL;
     delete process.env.TOKEN_SVC_ADMIN_KEY;
     delete process.env.TOKEN_SVC_CALLBACK_BASE_URL;
   });
 
-  it('upserts a TokenWebhookConfig row on provisionOrg', async () => {
+  it('persists a TokenWebhookConfig row on provisionOrg (new org)', async () => {
     await service.provisionOrg(makeOrg());
-    expect(configRepo.upsert).toHaveBeenCalledTimes(1);
-    const [rows] = (configRepo.upsert as jest.Mock).mock.calls[0] as [Array<Partial<TokenWebhookConfig>>, unknown];
-    const row = rows[0];
-    expect(row.organizationId).toBe(ORG_ID);
-    expect(row.alertWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
-    expect(row.billingWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
-    expect(row.alertWebhookSecret).not.toBe(row.billingWebhookSecret);
+    expect(configRepo.save).toHaveBeenCalledTimes(1);
+    const saved = (configRepo.save as jest.Mock).mock.calls[0][0] as Partial<TokenWebhookConfig>;
+    expect(saved.organizationId).toBe(ORG_ID);
+    expect(saved.alertWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(saved.billingWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(saved.alertWebhookSecret).not.toBe(saved.billingWebhookSecret);
+  });
+
+  it('reuses existing secrets when org already has a TokenWebhookConfig', async () => {
+    const existing = {
+      organizationId: ORG_ID,
+      tokenSvcOrgId: ORG_ID,
+      alertWebhookSecret: 'aa'.repeat(32),
+      billingWebhookSecret: 'bb'.repeat(32),
+    };
+    (configRepo.findOneBy as jest.Mock).mockResolvedValue(existing);
+    await service.provisionOrg(makeOrg());
+    expect(configRepo.save).not.toHaveBeenCalled();
+    const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const body = JSON.parse(webhookInit.body as string);
+    expect(body.alertWebhookSecret).toBe('aa'.repeat(32));
+    expect(body.billingWebhookSecret).toBe('bb'.repeat(32));
   });
 
   it('calls token-svc POST /organizations first, then PUT /webhooks', async () => {
@@ -79,22 +99,28 @@ describe('TokenSvcProvisioningService', () => {
     expect(webhookUrl).toContain('/webhooks');
   });
 
-  it('skips HTTP calls but still upserts when TOKEN_SVC_ADMIN_KEY is absent', async () => {
+  it('skips HTTP calls but still persists when TOKEN_SVC_ADMIN_KEY is absent', async () => {
     delete process.env.TOKEN_SVC_ADMIN_KEY;
     await service.provisionOrg(makeOrg());
-    expect(configRepo.upsert).toHaveBeenCalledTimes(1);
+    expect(configRepo.save).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('does not throw when token-svc POST /organizations returns non-2xx (not 409)', async () => {
     fetchMock.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
     await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
-    expect(configRepo.upsert).toHaveBeenCalledTimes(1);
+    expect(configRepo.save).toHaveBeenCalledTimes(1);
   });
 
   it('does not throw when fetch rejects (token-svc unreachable)', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
     await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
-    expect(configRepo.upsert).toHaveBeenCalledTimes(1);
+    expect(configRepo.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not throw when fetch times out (AbortError)', async () => {
+    fetchMock.mockRejectedValue(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
+    expect(configRepo.save).toHaveBeenCalledTimes(1);
   });
 });

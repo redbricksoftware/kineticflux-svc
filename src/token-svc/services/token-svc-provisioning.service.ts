@@ -32,22 +32,18 @@ export class TokenSvcProvisioningService {
   async provisionOrg(org: Organization): Promise<void> {
     const orgId = org.organizationId;
     try {
-      const alertWebhookSecret = randomBytes(32).toString('hex');
-      const billingWebhookSecret = randomBytes(32).toString('hex');
-
-      // Persist secrets first so we can verify webhooks even if the HTTP calls
-      // to token-svc fail this time. Upsert is used for idempotency.
-      await this.configRepo.upsert(
-        [
-          {
-            organizationId: orgId,
-            tokenSvcOrgId: orgId,
-            alertWebhookSecret,
-            billingWebhookSecret,
-          },
-        ],
-        { conflictPaths: ['organizationId'], skipUpdateIfNoValuesChanged: false },
-      );
+      // Reuse existing secrets if already provisioned; only generate new ones on first provision.
+      let config = await this.configRepo.findOneBy({ organizationId: orgId });
+      if (!config) {
+        config = this.configRepo.create({
+          organizationId: orgId,
+          tokenSvcOrgId: orgId,
+          alertWebhookSecret: randomBytes(32).toString('hex'),
+          billingWebhookSecret: randomBytes(32).toString('hex'),
+        });
+        await this.configRepo.save(config);
+      }
+      const { alertWebhookSecret, billingWebhookSecret } = config;
 
       const adminKey = process.env.TOKEN_SVC_ADMIN_KEY;
       if (!adminKey) {
@@ -58,6 +54,7 @@ export class TokenSvcProvisioningService {
       const baseUrl = (process.env.TOKEN_SVC_BASE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
       const callbackBase = (process.env.TOKEN_SVC_CALLBACK_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
       const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey };
+      const signal = AbortSignal.timeout(10_000);
 
       // Step 1: create the org record in token-svc. A 409 means the org already
       // exists (idempotent re-provision), so we skip the error and continue.
@@ -65,6 +62,7 @@ export class TokenSvcProvisioningService {
         method: 'POST',
         headers,
         body: JSON.stringify({ id: orgId, name: org.name }),
+        signal,
       });
       if (!createRes.ok && createRes.status !== 409) {
         const body = await createRes.text().catch(() => '');
@@ -85,6 +83,7 @@ export class TokenSvcProvisioningService {
           billingWebhookUrl: `${callbackBase}/webhooks/token-svc/${orgId}/billing`,
           billingWebhookSecret,
         }),
+        signal,
       });
 
       if (!webhookRes.ok) {
