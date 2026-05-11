@@ -128,6 +128,7 @@ const ENTITIES = [
       migrationsRun: runLevel !== 'LOCAL',
       migrations: [`${__dirname}/migrations/*{.ts,.js}`],
       logging: false,
+      extra: { min: 2 },
     }),
     TypeOrmModule.forRoot({
       name: 'read',
@@ -140,6 +141,7 @@ const ENTITIES = [
       entities: ENTITIES,
       synchronize: false,
       logging: false,
+      extra: { min: 2 },
     }),
     BullModule.forRootAsync({
       useFactory: () => ({
