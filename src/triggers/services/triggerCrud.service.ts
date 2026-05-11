@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateTriggerDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { randomBytes } from 'crypto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 
@@ -32,6 +32,64 @@ export class TriggerCrudService {
     private readonly dataSource: DataSource,
   ) {}
 
+  /**
+   * Insert a Trigger row + SecretRef for a webhook vertex. Accepts a caller-supplied
+   * EntityManager so callers (TriggerSyncService) can run this inside an existing
+   * transaction. Generates plaintext server-side, persists to Vault via SecretRefService,
+   * and returns the plaintext for one-time reveal.
+   *
+   * Does NOT perform the duplicate-vertex check — callers must guarantee the
+   * (flowId, vertexId) is novel (TriggerSyncService loads existing rows first).
+   */
+  async createForVertex(
+    em: EntityManager,
+    organizationId: string,
+    flowId: string,
+    vertexId: string,
+    actorUserId: string,
+    config: WebhookTriggerConfig = DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+  ): Promise<{ row: Trigger; plaintext: string | null }> {
+    const mergedConfig: WebhookTriggerConfig = {
+      ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+      ...config,
+    };
+
+    let signingSecretRefId: string | null = null;
+    let plaintext: string | null = null;
+    if (mergedConfig.signatureStrategy !== SignatureStrategyENUM.NONE) {
+      plaintext = randomBytes(SECRET_BYTES).toString('hex');
+      const ref = await this.secretRefs.create(
+        organizationId,
+        {
+          name: `webhook-signing-${flowId}-${vertexId}-${Date.now()}`,
+          kind: SecretKindENUM.WEBHOOK_SECRET,
+          value: plaintext,
+        },
+        actorUserId,
+      );
+      signingSecretRefId = ref.secretRefId;
+    }
+
+    const saved = await em.save(Trigger, {
+      organizationId,
+      flowId,
+      vertexId,
+      kind: TriggerKindENUM.WEBHOOK,
+      name: null,
+      enabled: true,
+      config: mergedConfig as unknown as Record<string, unknown>,
+      signingSecretRefId,
+    });
+
+    await this.events.sendMessage('trigger.created', {
+      triggerId: saved.triggerId,
+      organizationId,
+      flowId,
+    });
+
+    return { row: saved, plaintext };
+  }
+
   async create(organizationId: string, flowId: string, dto: CreateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
     if (dto.kind !== TriggerKindENUM.WEBHOOK) {
       throw new BadRequestException({
@@ -60,42 +118,18 @@ export class TriggerCrudService {
       ...(dto.config ?? {}),
     };
 
-    let signingSecretRefId: string | null = null;
-    let plaintext: string | null = null;
-    if (config.signatureStrategy !== SignatureStrategyENUM.NONE) {
-      plaintext = randomBytes(SECRET_BYTES).toString('hex');
-      const ref = await this.secretRefs.create(
-        organizationId,
-        {
-          name: `webhook-signing-${flowId}-${dto.vertexId}-${Date.now()}`,
-          kind: SecretKindENUM.WEBHOOK_SECRET,
-          value: plaintext,
-        },
-        actorUserId,
-      );
-      signingSecretRefId = ref.secretRefId;
-    }
-
-    const saved = await this.triggers.save(
-      this.triggers.create({
-        organizationId,
-        flowId,
-        vertexId: dto.vertexId,
-        kind: TriggerKindENUM.WEBHOOK,
-        name: dto.name ?? null,
-        enabled: dto.enabled ?? true,
-        config: config as unknown as Record<string, unknown>,
-        signingSecretRefId,
-      }),
-    );
-
-    await this.events.sendMessage('trigger.created', {
-      triggerId: saved.triggerId,
-      organizationId,
-      flowId,
+    const { row, plaintext } = await this.dataSource.transaction(async (em) => {
+      return this.createForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, config);
     });
 
-    return this.toResponse(saved, plaintext);
+    // Apply optional caller-supplied scalar fields not in createForVertex's contract.
+    if (dto.name !== undefined || dto.enabled === false) {
+      if (dto.name !== undefined) row.name = dto.name;
+      if (dto.enabled !== undefined) row.enabled = dto.enabled;
+      await this.triggers.save(row);
+    }
+
+    return this.toResponse(row, plaintext);
   }
 
   async list(organizationId: string, flowId: string): Promise<Trigger[]> {
