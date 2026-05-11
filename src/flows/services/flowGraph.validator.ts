@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, type DropdownInputDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
@@ -172,6 +172,48 @@ function detectCycles(graph: FlowGraph): ValidationError[] {
 
 // ----- per-node input-value validation -----
 
+/**
+ * Compute the effective allowed-values list for a DROPDOWN/TAB input given
+ * the node's data values. Returns:
+ *   - `null` when the input has a loadOptions block whose `activeWhen` is
+ *     satisfied by the current data (any non-empty string is acceptable;
+ *     options are dynamically loaded by svc — see LoadOptionsService).
+ *   - the per-dep list from `optionsByDep` when `dependsOn[0]`'s value is a
+ *     key in that map.
+ *   - `input.options` otherwise.
+ *
+ * Mirrors LoadOptionsService.invoke()'s `activeWhen` semantics (every key
+ * must match) and LlmComponent's optionsByDep keying (dependsOn[0]). When
+ * this helper diverges from those, save-time validation will reject values
+ * that the load-options endpoint and runtime actually accept.
+ */
+function effectiveDropdownAllowed(
+  input: InputDefinitionDTO,
+  data: Record<string, unknown>,
+): readonly string[] | null {
+  if (input.type !== InputTypeENUM.DROPDOWN) {
+    // TAB has no optionsByDep / loadOptions today — fall through to options.
+    return (input as { options: readonly string[] }).options;
+  }
+  const dd = input as DropdownInputDTO;
+
+  if (dd.loadOptions) {
+    const aw = dd.loadOptions.activeWhen;
+    const activeWhenMatches = !aw || Object.entries(aw).every(([k, v]) => data[k] === v);
+    if (activeWhenMatches) return null;
+  }
+
+  if (dd.optionsByDep && dd.dependsOn && dd.dependsOn.length > 0) {
+    const depKey = dd.dependsOn[0];
+    const depVal = data[depKey];
+    if (typeof depVal === 'string' && Object.prototype.hasOwnProperty.call(dd.optionsByDep, depVal)) {
+      return dd.optionsByDep[depVal];
+    }
+  }
+
+  return dd.options;
+}
+
 function validateInputValues(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
@@ -255,14 +297,15 @@ function validateInputValues(node: FlowGraph['nodes'][number], manifest: Compone
         break;
       case InputTypeENUM.DROPDOWN:
       case InputTypeENUM.TAB: {
-        const opts = (input as { options: readonly string[] }).options;
-        if (!opts.includes(value as string)) {
+        const allowed = effectiveDropdownAllowed(input, data);
+        if (allowed === null) break; // loadOptions active — any non-empty string acceptable
+        if (!allowed.includes(value as string)) {
           errors.push({
             code: 'INVALID_ENUM_VALUE',
             nodeId: node.id,
             inputName: input.name,
             value: String(value),
-            allowed: opts,
+            allowed: [...allowed],
           });
         }
         break;

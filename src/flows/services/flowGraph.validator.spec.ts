@@ -219,6 +219,74 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     });
   });
 
+  describe('DROPDOWN with optionsByDep / loadOptions (per-dep + dynamic load)', () => {
+    const DEP_MANIFEST: ComponentManifestDTO = {
+      componentId: 'test.dep',
+      vendor: 'test',
+      name: 'dep',
+      displayName: 'Dep',
+      description: '',
+      icon: '',
+      category: ComponentCategoryENUM.CONNECTOR,
+      kind: ComponentKindENUM.ACTION,
+      version: 1,
+      inputs: [
+        { type: InputTypeENUM.DROPDOWN, name: 'provider', displayName: 'provider', options: ['anthropic', 'openai', 'ollama'] },
+        {
+          type: InputTypeENUM.DROPDOWN,
+          name: 'model',
+          displayName: 'model',
+          options: ['claude-x'],
+          dependsOn: ['provider'],
+          optionsByDep: {
+            anthropic: ['claude-x'],
+            openai: ['gpt-x'],
+          },
+          loadOptions: {
+            source: 'svc',
+            allowedHosts: ['localhost'],
+            activeWhen: { provider: 'ollama' },
+          },
+        },
+      ],
+      outputs: [],
+    };
+    const vDep = new FlowGraphValidator([DEP_MANIFEST]);
+
+    it('honors optionsByDep when dep value selects a per-dep list (openai → gpt-x)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.dep', { provider: 'openai', model: 'gpt-x' })];
+      const errs = await vDep.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'INVALID_ENUM_VALUE' && 'inputName' in e && e.inputName === 'model')).toBeUndefined();
+    });
+
+    it('rejects values not in the matched per-dep list (openai → claude-x is invalid)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.dep', { provider: 'openai', model: 'claude-x' })];
+      const errs = await vDep.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toContainEqual(expect.objectContaining({
+        code: 'INVALID_ENUM_VALUE',
+        inputName: 'model',
+        value: 'claude-x',
+        allowed: ['gpt-x'],
+      }));
+    });
+
+    it('accepts any non-empty string when loadOptions.activeWhen matches (ollama → llama3.1:8b)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.dep', { provider: 'ollama', model: 'llama3.1:8b' })];
+      const errs = await vDep.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'INVALID_ENUM_VALUE' && 'inputName' in e && e.inputName === 'model')).toBeUndefined();
+    });
+
+    it('falls back to flat options when dep value has no per-dep entry and loadOptions inactive', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.dep', { provider: 'unknown', model: 'claude-x' })];
+      const errs = await vDep.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'INVALID_ENUM_VALUE' && 'inputName' in e && e.inputName === 'model')).toBeUndefined();
+    });
+  });
+
   it('TAB value not in options -> INVALID_ENUM_VALUE', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full', withReq({ tb: 'nope' }))];
