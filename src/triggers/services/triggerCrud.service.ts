@@ -147,6 +147,21 @@ export class TriggerCrudService {
     return row;
   }
 
+  /**
+   * Look up a Trigger row by its canvas-side vertex id. Used by the
+   * rotate-by-vertex endpoint so the web client doesn't have to discover the
+   * triggerId before rotating. Cross-org scope leakage is impossible — the
+   * where-clause includes `(organizationId, flowId, vertexId)`, missing scope
+   * surfaces as 404 not 403/200.
+   */
+  async findByVertex(organizationId: string, flowId: string, vertexId: string): Promise<Trigger> {
+    const row = await this.triggersRead.findOne({
+      where: { organizationId, flowId, vertexId },
+    });
+    if (!row) throw new NotFoundException(`No trigger for vertex ${vertexId} in flow ${flowId}`);
+    return row;
+  }
+
   async update(organizationId: string, flowId: string, triggerId: string, dto: UpdateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
     const row = await this.triggers.findOne({
       where: { triggerId, organizationId, flowId },

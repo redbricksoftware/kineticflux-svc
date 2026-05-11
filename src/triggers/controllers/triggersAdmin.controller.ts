@@ -93,6 +93,28 @@ export class TriggersAdminController {
     return this.crud.update(organizationId, flowId, triggerId, body, user.sub);
   }
 
+  @Patch('by-vertex/:vertexId/rotate')
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Rotate a webhook trigger\'s signing secret by canvas vertexId',
+    description:
+      'Convenience wrapper for the canvas Rotate button. Looks up the Trigger by (orgId, flowId, vertexId) and rotates its signing secret. Returns the new plaintext exactly once. Old secret stops working immediately. Requires FLOW_EDIT on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'vertexId', type: String, description: 'Canvas node id matching Trigger.vertexId.' })
+  @ApiOkResponse({ type: TriggerWithSecretDTO, description: 'Rotated Trigger; signingSecret is the new plaintext.' })
+  @ApiNotFoundResponse({ description: 'No Trigger exists for this (org, flow, vertex).' })
+  async rotateByVertex(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Param('vertexId') vertexId: string,
+    @CurrentUser() user: RequestUser,
+  ): Promise<TriggerWithSecretDTO> {
+    const trigger = await this.crud.findByVertex(organizationId, flowId, vertexId);
+    return this.crud.update(organizationId, flowId, trigger.triggerId, { rotateSecret: true }, user.sub);
+  }
+
   @Delete(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
