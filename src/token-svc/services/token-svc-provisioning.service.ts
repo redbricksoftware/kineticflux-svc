@@ -54,7 +54,6 @@ export class TokenSvcProvisioningService {
       const baseUrl = (process.env.TOKEN_SVC_BASE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
       const callbackBase = (process.env.TOKEN_SVC_CALLBACK_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
       const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey };
-      const signal = AbortSignal.timeout(10_000);
 
       // Step 1: create the org record in token-svc. A 409 means the org already
       // exists (idempotent re-provision), so we skip the error and continue.
@@ -62,7 +61,7 @@ export class TokenSvcProvisioningService {
         method: 'POST',
         headers,
         body: JSON.stringify({ id: orgId, name: org.name }),
-        signal,
+        signal: AbortSignal.timeout(10_000),
       });
       if (!createRes.ok && createRes.status !== 409) {
         const body = await createRes.text().catch(() => '');
@@ -83,7 +82,7 @@ export class TokenSvcProvisioningService {
           billingWebhookUrl: `${callbackBase}/webhooks/token-svc/${orgId}/billing`,
           billingWebhookSecret,
         }),
-        signal,
+        signal: AbortSignal.timeout(10_000),
       });
 
       if (!webhookRes.ok) {

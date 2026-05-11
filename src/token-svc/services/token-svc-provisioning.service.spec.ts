@@ -123,4 +123,11 @@ describe('TokenSvcProvisioningService', () => {
     await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
     expect(configRepo.save).toHaveBeenCalledTimes(1);
   });
+
+  it('does not throw when PUT /webhooks fetch times out (AbortError)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('{}', { status: 200 })) // POST succeeds
+      .mockRejectedValueOnce(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
+  });
 });
