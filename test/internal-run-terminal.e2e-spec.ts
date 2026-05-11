@@ -94,12 +94,15 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     expect(alert?.kind).toBe('RUN_FAILED');
   });
 
-  it('400 when payload organizationId does not match the row', async () => {
+  it('404 when payload organizationId does not match the row', async () => {
+    // The controller does findOne({ where: { flowRunId, organizationId } }).
+    // A mismatched organizationId means no row is found, which throws
+    // NotFoundException (404) — not a validation error (400).
     await request(app.getHttpServer())
       .post(`/internal/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
       .send(body({ organizationId: '00000000-0000-0000-0000-000000000000' }))
-      .expect(400);
+      .expect(404);
   });
 
   it('404 when flowRunId does not exist', async () => {
