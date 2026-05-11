@@ -163,6 +163,39 @@ export class ConnectorInstanceService {
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }
+        // SSRF guard: in prod, reject hosts that resolve string-wise to
+        // loopback / RFC-1918 / link-local / metadata ranges so a flow author
+        // with CONNECTOR_INSTANCE_CREATE can't direct the runner to probe
+        // internal services. Same dev-only relaxation as listOllamaModels:
+        // local SFTP targets (localhost, 127.0.0.1) are common in dev so
+        // the gate is only enforced when NODE_ENV=production. The check is
+        // hostname-only string match — a public DNS name resolving to a
+        // private IP still bypasses (DNS-rebinding hole tracked platform-wide).
+        if (process.env.NODE_ENV === 'production' && typeof instance.host === 'string') {
+          const blocked = [
+            /^localhost$/i,
+            /^127\./,
+            /^169\.254\./,
+            /^10\./,
+            /^172\.(1[6-9]|2\d|3[01])\./,
+            /^192\.168\./,
+            /^0\./,
+            /^\[?::1\]?$/,
+            /^\[?fe[89ab][0-9a-f]:/i,
+            /^\[?f[cd][0-9a-f]{2}:/i,
+          ];
+          if (blocked.some((p) => p.test(instance.host))) {
+            throw new BadRequestException({
+              message: 'Invalid SFTP credentials',
+              errors: [
+                {
+                  property: 'host',
+                  constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
+                },
+              ],
+            });
+          }
+        }
         break;
       }
       case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {

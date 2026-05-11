@@ -252,6 +252,39 @@ describe('ConnectorInstanceService', () => {
         };
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       });
+
+      describe('SSRF host blocklist (NODE_ENV=production)', () => {
+        const originalNodeEnv = process.env.NODE_ENV;
+        beforeEach(() => { process.env.NODE_ENV = 'production'; });
+        afterEach(() => { process.env.NODE_ENV = originalNodeEnv; });
+
+        const PRIVATE_HOSTS = ['localhost', '127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1'];
+        for (const host of PRIVATE_HOSTS) {
+          it(`rejects host=${host}`, async () => {
+            const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+            instanceWrite.findOne.mockResolvedValue(null);
+            const dto: CreateConnectorInstanceDTO = {
+              connectorId: SFTP_CONNECTOR_ID,
+              name: 'New SFTP',
+              credsJson: { host, username: 'svc', authMode: 'password', password: 'p' },
+            };
+            await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+          });
+        }
+
+        it('allows host=localhost when NODE_ENV is NOT production (dev gate)', async () => {
+          process.env.NODE_ENV = 'development';
+          const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+          instanceWrite.findOne.mockResolvedValue(null);
+          const dto: CreateConnectorInstanceDTO = {
+            connectorId: SFTP_CONNECTOR_ID,
+            name: 'New SFTP',
+            credsJson: { host: 'localhost', username: 'svc', authMode: 'password', password: 'p' },
+          };
+          const res = await svc.create(ORG_A, dto, ACTOR);
+          expect(res).toBeDefined();
+        });
+      });
     });
 
     describe('S3 credsJson validation', () => {
