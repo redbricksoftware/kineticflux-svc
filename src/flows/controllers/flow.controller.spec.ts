@@ -124,6 +124,32 @@ describe('FlowController', () => {
       expect(service.update).toHaveBeenCalledWith(ORG, FLOW_ID, { name: 'Updated' }, ACTOR);
       expect(result).toBe(flow);
     });
+
+    it('omits triggerSecrets from the response when none are reported', async () => {
+      const flow = buildFlow();
+      service.update.mockResolvedValueOnce({ flow, triggerSecrets: [] });
+
+      const result = await controller.patch(ORG, FLOW_ID, { name: 'x' }, USER);
+
+      expect((result as { triggerSecrets?: unknown }).triggerSecrets).toBeUndefined();
+    });
+
+    it('threads triggerSecrets array into a vertexId-keyed map on the response', async () => {
+      const flow = buildFlow();
+      const sec1 = 'a'.repeat(64);
+      const sec2 = 'b'.repeat(64);
+      service.update.mockResolvedValueOnce({
+        flow,
+        triggerSecrets: [
+          { vertexId: 'wh1', signingSecret: sec1 },
+          { vertexId: 'wh2', signingSecret: sec2 },
+        ],
+      });
+
+      const result = (await controller.patch(ORG, FLOW_ID, { data: {} as any }, USER)) as Flow & { triggerSecrets?: Record<string, string> };
+
+      expect(result.triggerSecrets).toEqual({ wh1: sec1, wh2: sec2 });
+    });
   });
 
   describe('POST /:flowId/disable', () => {

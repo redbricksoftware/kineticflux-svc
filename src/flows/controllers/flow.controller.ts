@@ -6,6 +6,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { FlowService } from '../services/flow.service';
+import { FlowWithTriggerSecretsDTO } from '../dto/flowWithTriggerSecrets.dto';
 
 @ApiTags('Flows')
 @ApiBearerAuth()
@@ -59,17 +60,27 @@ export class FlowController {
   @Patch(':flowId')
   @ApiOperation({
     summary: 'Update a flow',
-    description: 'Patches the flow header (name/description/icon/gradient/isActive) and/or the working graph. Emits flow.updated. Requires FLOW_EDIT.',
+    description:
+      'Patches the flow header (name/description/icon/gradient/isActive) and/or the working graph. Emits flow.updated. When a graph patch introduces new webhook trigger vertices, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
-  @ApiOkResponse({ type: Flow, description: 'The updated flow.' })
+  @ApiOkResponse({ type: FlowWithTriggerSecretsDTO, description: 'The updated flow. `triggerSecrets` is omitted when no new webhook trigger vertices were introduced by this save.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO, @CurrentUser() user: RequestUser) {
-    const { flow } = await this.flowService.update(organizationId, flowId, body, user.sub);
-    return flow;
+  async patch(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Body() body: UpdateFlowDTO,
+    @CurrentUser() user: RequestUser,
+  ): Promise<FlowWithTriggerSecretsDTO> {
+    const { flow, triggerSecrets } = await this.flowService.update(organizationId, flowId, body, user.sub);
+    if (triggerSecrets.length === 0) {
+      return flow as FlowWithTriggerSecretsDTO;
+    }
+    const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, s.signingSecret]));
+    return Object.assign(flow, { triggerSecrets: triggerSecretsMap }) as FlowWithTriggerSecretsDTO;
   }
 
   @Post(':flowId/disable')
