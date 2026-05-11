@@ -778,7 +778,14 @@ export class OrgVaultService {
    */
   async resolveSecretsForRun(runId: string, secretRefIds: string[], runner: { boundOrganizationId?: string | null }): Promise<{ secrets: Record<string, string> }> {
     // Step 2: load FlowRun, get organizationId.
-    const flowRun = await this.flowRunRead.findOne({ where: { flowRunId: runId } });
+    // Cross-org by design: this is the bootstrap lookup that DISCOVERS the run's
+    // org from the runId. Spec §5.2 step 2. The runner-org binding check below
+    // (§5.5) enforces that the resolved org matches the calling runner. The
+    // `@cross-org:` marker opts this query out of the MissingOrgFilter guard.
+    const flowRun = await this.flowRunRead.findOne({
+      where: { flowRunId: runId },
+      comment: '@cross-org: bootstrap lookup of org from runId (resolveSecretsForRun)',
+    });
     if (!flowRun) throw new NotFoundException('flow run not found');
     const orgId = flowRun.organizationId;
 
@@ -787,9 +794,12 @@ export class OrgVaultService {
       throw new ForbiddenException('RUNNER_ORG_MISMATCH');
     }
 
-    // Step 4: load org vault + all requested refs.
+    // Step 4: load org vault + all requested refs. SecretRef lookup is scoped
+    // by orgId (defense-in-depth at the SQL layer); the per-ref org-mismatch
+    // check below is the application-layer paranoid safety net mandated by
+    // spec §5.2 step 4a.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
-    const refs = secretRefIds.length > 0 ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds) } }) : [];
+    const refs = secretRefIds.length > 0 ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds), organizationId: orgId } }) : [];
 
     // Pre-pass: assert no per-ref org-mismatch and no MIGRATING ref.
     for (const ref of refs) {
@@ -806,7 +816,30 @@ export class OrgVaultService {
     for (const ref of refs) {
       if (ref.migrationState === SecretRefMigrationStateENUM.PHASE1) {
         // Step 4b: Phase 1 fallback — read plaintext directly from Vault KV.
-        const { value } = await this.vaultClient.kvReadVersion(ref.vaultPath);
+        let value: string;
+        try {
+          ({ value } = await this.vaultClient.kvReadVersion(ref.vaultPath));
+        } catch (err) {
+          if (err instanceof NotFoundException) {
+            await this.appendAuditLog({
+              organizationId: orgId,
+              actorType: SecretAccessActorTypeENUM.WORKER,
+              actorId: runId,
+              action: SecretAccessActionENUM.PHASE1_FALLBACK,
+              source: SecretAccessSourceENUM.SVC,
+              secretRefId: ref.secretRefId,
+              succeeded: false,
+              errorReason: 'vault-path-missing',
+            });
+            throw new UnprocessableEntityException({
+              code: 'SECRET_VALUE_MISSING',
+              message: `SecretRef ${ref.secretRefId} has no backing value in Vault`,
+              secretRefId: ref.secretRefId,
+              vaultPath: ref.vaultPath,
+            });
+          }
+          throw err;
+        }
         secrets[ref.secretRefId] = value;
         await this.appendAuditLog({
           organizationId: orgId,
@@ -855,7 +888,25 @@ export class OrgVaultService {
       try {
         const r = await this.vaultClient.kvReadVersion(ref.vaultPath);
         valueCtRaw = r.value;
-      } catch {
+      } catch (err) {
+        if (err instanceof NotFoundException) {
+          await this.appendAuditLog({
+            organizationId: orgId,
+            actorType: SecretAccessActorTypeENUM.WORKER,
+            actorId: runId,
+            action: SecretAccessActionENUM.DEK_UNWRAP,
+            source: SecretAccessSourceENUM.SVC,
+            secretRefId: ref.secretRefId,
+            succeeded: false,
+            errorReason: 'vault-path-missing',
+          });
+          throw new UnprocessableEntityException({
+            code: 'SECRET_VALUE_MISSING',
+            message: `SecretRef ${ref.secretRefId} has no backing value in Vault`,
+            secretRefId: ref.secretRefId,
+            vaultPath: ref.vaultPath,
+          });
+        }
         throw new ServiceUnavailableException('VAULT_UNREACHABLE');
       }
 

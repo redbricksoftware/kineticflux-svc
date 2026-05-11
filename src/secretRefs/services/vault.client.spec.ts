@@ -53,7 +53,7 @@ describe('VaultClient', () => {
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(200, { data: { data: { value: 'plaintext' } } });
 
-    const v = await client.read('secret/data/orgs/org-1/sr-1', baseCtx);
+    const v = await client.read('orgs/org-1/sr-1', baseCtx);
     expect(v).toBe('plaintext');
     expect(recordAccess).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -72,7 +72,7 @@ describe('VaultClient', () => {
     mockJson(401, {});
     mockJson(200, { data: { data: { value: 'p' } } });
 
-    await client.read('secret/data/orgs/org-1/sr-1', baseCtx);
+    await client.read('orgs/org-1/sr-1', baseCtx);
     expect(provider.calls.refresh).toBe(1);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(recordAccess).toHaveBeenCalledTimes(1); // only on success
@@ -86,7 +86,7 @@ describe('VaultClient', () => {
     mockJson(401, {});
     mockJson(401, {});
 
-    await expect(client.read('secret/data/orgs/org-1/sr-1', baseCtx)).rejects.toThrow(/Vault auth failed/);
+    await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow(/Vault auth failed/);
     expect(recordAccess).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'AUTH_FAILED',
@@ -102,7 +102,7 @@ describe('VaultClient', () => {
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(500, { errors: ['internal'] });
 
-    await expect(client.read('secret/data/orgs/org-1/sr-1', baseCtx)).rejects.toThrow();
+    await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow();
     expect(provider.calls.refresh).toBe(0);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(recordAccess).toHaveBeenCalledWith(
@@ -120,7 +120,7 @@ describe('VaultClient', () => {
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(204, {});
 
-    await client.write('secret/data/orgs/org-1/sr-1', 'val', baseCtx);
+    await client.write('orgs/org-1/sr-1', 'val', baseCtx);
     expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: 'WRITE', succeeded: true }));
   });
 
@@ -130,7 +130,7 @@ describe('VaultClient', () => {
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(204, {});
 
-    await client.delete('secret/data/orgs/org-1/sr-1', baseCtx);
+    await client.delete('orgs/org-1/sr-1', baseCtx);
     expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: 'DELETE', succeeded: true }));
   });
 
@@ -364,6 +364,24 @@ describe('VaultClient', () => {
       await client.kvReadVersion('orgs/org-1/sr-1', 2);
 
       expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/data/orgs/org-1/sr-1?version=2', expect.anything());
+    });
+
+    it('throws NotFoundException on Vault 404 (path has no data)', async () => {
+      const recordAccess = jest.fn();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}), text: async () => '' });
+
+      await expect(client.kvReadVersion('orgs/org-1/missing')).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('throws InternalServerErrorException on non-404 Vault failure', async () => {
+      const recordAccess = jest.fn();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}), text: async () => '' });
+
+      await expect(client.kvReadVersion('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
     });
   });
 

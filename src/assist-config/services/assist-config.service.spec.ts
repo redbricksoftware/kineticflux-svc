@@ -55,7 +55,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     platform,
     org,
     vaultRead = jest.fn().mockResolvedValue('plaintext-key'),
-    secretRefById = jest.fn().mockResolvedValue({ vaultPath: 'secret/data/foo' }),
+    secretRefById = jest.fn().mockResolvedValue({ vaultPath: 'foo' }),
   }: {
     mode: AssistModeENUM;
     platform: { apiKeyVaultPath: string | null; provider: AssistProviderENUM; modelId: string } | null;
@@ -89,7 +89,7 @@ describe('AssistConfigService.resolveForOrg', () => {
   });
 
   it('returns OK when PLATFORM_KEY and key set', async () => {
-    const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'secret/data/platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
+    const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null });
   });
 
@@ -144,14 +144,14 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   });
 
   it('rotates: writes new value at SAME vaultPath when key already set', async () => {
-    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'secret/data/assist/platform' } as AssistPlatformConfig;
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
     const { svc, vault } = buildSvc({ existing });
     await svc.updatePlatformConfig(actorUserId, actorPerms, { apiKey: 'sk-ant-2' });
-    expect(vault.write).toHaveBeenCalledWith('secret/data/assist/platform', 'sk-ant-2', expect.any(Object));
+    expect(vault.write).toHaveBeenCalledWith('assist/platform', 'sk-ant-2', expect.any(Object));
   });
 
   it('does not write to vault when apiKey is omitted', async () => {
-    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'secret/data/assist/platform' } as AssistPlatformConfig;
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
     const { svc, vault } = buildSvc({ existing });
     await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-4-6' });
     expect(vault.write).not.toHaveBeenCalled();
@@ -188,7 +188,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     } as never;
     const events = { emit: jest.fn() } as never;
     const vault = {
-      write: jest.fn().mockResolvedValue('secret/data/assist/org/x'),
+      write: jest.fn().mockResolvedValue('assist/org/x'),
     } as never;
     const svc = new AssistConfigService(null as never, null as never, orgConfigRepo, null as never, null as never, events, vault, null as never);
     (svc as never as { secretRefRepo: unknown }).secretRefRepo = secretRepo;
@@ -221,17 +221,17 @@ describe('AssistConfigService.updateOrgConfig', () => {
       modelId: 'claude-opus-4-7',
       apiKey: 'sk-ant-1',
     });
-    expect(vault.write).toHaveBeenCalledWith(expect.stringContaining('secret/data/assist/org/'), 'sk-ant-1', expect.any(Object));
+    expect(vault.write).toHaveBeenCalledWith(expect.stringContaining('assist/org/'), 'sk-ant-1', expect.any(Object));
     expect(secretRepo.save).toHaveBeenCalled();
     expect(orgConfigRepo.save).toHaveBeenCalled();
   });
 
   it('rotation: writes new value at existing SecretRef.vaultPath', async () => {
     const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
-    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'secret/data/assist/org/orig' };
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
     const { svc, vault, secretRepo } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
-    expect(vault.write).toHaveBeenCalledWith('secret/data/assist/org/orig', 'sk-ant-2', expect.any(Object));
+    expect(vault.write).toHaveBeenCalledWith('assist/org/orig', 'sk-ant-2', expect.any(Object));
     expect(secretRepo.save).not.toHaveBeenCalled(); // SecretRef row already exists
   });
 });
@@ -318,7 +318,18 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
   });
 });
 
-describe('AssistConfigService.listOllamaModels — SSRF validation', () => {
+describe('AssistConfigService.listOllamaModels — SSRF validation (production only)', () => {
+  // The blocklist is gated on NODE_ENV === 'production' so local-Ollama dev still
+  // works. Force prod here so the SSRF assertions are meaningful — mirrors the
+  // missing-org-filter.guard.spec.ts pattern.
+  const prevEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'production';
+  });
+  afterAll(() => {
+    process.env.NODE_ENV = prevEnv;
+  });
+
   it('returns empty models for IPv6 loopback bracket notation', async () => {
     const svc = new (AssistConfigService as never)(...Array(7).fill(null));
     const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://[::1]:11434');
@@ -331,13 +342,31 @@ describe('AssistConfigService.listOllamaModels — SSRF validation', () => {
     expect(result).toEqual({ models: [] });
   });
 
-  it('allows localhost', async () => {
-    // This test just verifies validation passes (fetch itself will fail since no server)
-    // Just check that the result is NOT due to validation — it either fetches (and fails due to no server) or returns models
+  it('returns empty models for localhost (blocked in prod)', async () => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const svc = new (AssistConfigService as never)(...Array(7).fill(null));
-    // No assertion on result — just confirm it doesn't throw and returns the shape
     const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://localhost:11434');
-    expect(result).toHaveProperty('models');
-    expect(Array.isArray(result.models)).toBe(true);
+    expect(result).toEqual({ models: [] });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('AssistConfigService.listOllamaModels — dev mode (NODE_ENV !== production)', () => {
+  const prevEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'development';
+  });
+  afterAll(() => {
+    process.env.NODE_ENV = prevEnv;
+  });
+
+  it('attempts to fetch from localhost when not in production', async () => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ models: [{ name: 'gemma4:latest' }] }), { status: 200 }));
+    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
+    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://localhost:11434');
+    expect(fetchSpy).toHaveBeenCalledWith('http://localhost:11434/api/tags', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(result).toEqual({ models: ['gemma4:latest'] });
+    fetchSpy.mockRestore();
   });
 });

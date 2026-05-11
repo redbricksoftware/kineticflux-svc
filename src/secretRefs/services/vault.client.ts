@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import type { VaultTokenProvider } from './vaultTokenProvider';
 
@@ -31,9 +31,22 @@ export class VaultClient {
 
   constructor(private readonly deps: VaultClientDeps) {}
 
+  // ---------------------------------------------------------------------------
+  // KV v2 high-level methods
+  //
+  // `path` is the SUFFIX under the `secret/` KV mount — e.g. `orgs/<orgId>/<refId>`.
+  // The `secret/data/` (KV v2 data endpoint) prefix is added internally so callers
+  // never embed it in stored paths. This matches the contract of the lower-level
+  // kv* helpers below and keeps DB rows independent of the mount name.
+  //
+  // These methods auto-emit a SecretAccessLog entry via deps.recordAccess; use
+  // them when audit logging is desired. Use the kvReadVersion/kvWriteVersion/
+  // kvDelete helpers when audit is handled separately or not needed.
+  // ---------------------------------------------------------------------------
+
   async read(path: string, ctx: AccessContext): Promise<string> {
     return this.execute<string>(path, ctx, SecretAccessActionENUM.READ, async (token) => {
-      const res = await fetch(`${this.deps.baseUrl}/v1/${path}`, {
+      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
         headers: { 'X-Vault-Token': token },
       });
       if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
@@ -45,7 +58,7 @@ export class VaultClient {
 
   async write(path: string, value: string, ctx: AccessContext): Promise<void> {
     await this.execute<void>(path, ctx, SecretAccessActionENUM.WRITE, async (token) => {
-      const res = await fetch(`${this.deps.baseUrl}/v1/${path}`, {
+      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ data: { value } }),
@@ -58,7 +71,7 @@ export class VaultClient {
 
   async delete(path: string, ctx: AccessContext): Promise<void> {
     await this.execute<void>(path, ctx, SecretAccessActionENUM.DELETE, async (token) => {
-      const res = await fetch(`${this.deps.baseUrl}/v1/${path}`, {
+      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
         method: 'DELETE',
         headers: { 'X-Vault-Token': token },
       });
@@ -154,6 +167,10 @@ export class VaultClient {
       method: 'GET',
       headers: { 'X-Vault-Token': token },
     });
+    // 404 is semantically distinct from a transient failure: Vault has no data
+    // at this path. Callers (e.g. resolveSecretsForRun) catch this and surface
+    // a clearer SECRET_VALUE_MISSING error instead of a generic 500.
+    if (res.status === 404) throw new NotFoundException(`Vault has no data at path "${path}"`);
     if (!res.ok) throw new InternalServerErrorException(`Vault kvReadVersion failed (${res.status})`);
     const body = (await res.json()) as { data: { data: { value: string }; metadata: { version: number } } };
     return { value: body.data.data.value, version: body.data.metadata.version };

@@ -262,7 +262,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       organization: undefined as any,
       name: 'test-secret',
       kind: SecretKindENUM.API_KEY,
-      vaultPath: `secret/data/${orgId}/test-secret`,
+      vaultPath: `orgs/${orgId}/test-secret`,
       isActive: true,
       standardFields: undefined as any,
       wrappedDek: 'vault:v1:WRAPPED_DEK',

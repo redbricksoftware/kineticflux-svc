@@ -83,7 +83,10 @@ export class SecretRefService {
 
   async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     const secretRefId = uuidv7();
-    const vaultPath = `secret/data/orgs/${organizationId}/${secretRefId}`;
+    // Suffix-only path under the `secret/` KV mount. The `secret/data/` (KV v2
+    // data endpoint) prefix is added by the VaultClient — stored paths must
+    // NOT include it. See svc/src/secretRefs/services/vault.client.ts.
+    const vaultPath = `orgs/${organizationId}/${secretRefId}`;
 
     // Determine if this org has Phase 2 vault initialized.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });

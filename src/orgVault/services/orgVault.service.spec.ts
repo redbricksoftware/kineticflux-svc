@@ -1596,14 +1596,14 @@ describe('OrgVaultService', () => {
         migrationState: 'PHASE1' as any,
         wrappedDek: null as any,
         kekVersion: null as any,
-        vaultPath: 'secret/data/org/ref1',
+        vaultPath: 'orgs/org/ref1',
       });
       const ref2 = h.seedSecretRef(ORG_ID, {
         secretRefId: 'ref-fail-2',
         migrationState: 'PHASE1' as any,
         wrappedDek: null as any,
         kekVersion: null as any,
-        vaultPath: 'secret/data/org/ref2',
+        vaultPath: 'orgs/org/ref2',
       });
       h.repos.secretRefRead.find.mockResolvedValue([ref1, ref2] as any);
 
@@ -1789,7 +1789,7 @@ describe('OrgVaultService', () => {
           migrationState: 'PHASE2' as any,
           wrappedDek: `vault:v1:WRAPPED_${i}`,
           kekVersion: KEK_VERSION,
-          vaultPath: `secret/data/${ORG_ID}/ref-${i}`,
+          vaultPath: `${ORG_ID}/ref-${i}`,
         }),
       );
 
@@ -1880,7 +1880,7 @@ describe('OrgVaultService', () => {
         migrationState: 'PHASE1' as any,
         wrappedDek: null as any,
         kekVersion: null as any,
-        vaultPath: `secret/data/${ORG_ID}/ref-phase1`,
+        vaultPath: `${ORG_ID}/ref-phase1`,
       });
 
       h.vaultClient.kvReadVersion.mockResolvedValueOnce({ value: 'plaintext-phase1', version: 1 });
@@ -1966,6 +1966,113 @@ describe('OrgVaultService', () => {
       const result = await h.service.resolveSecretsForRun(RUN_ID, [], { boundOrganizationId: null });
 
       expect(result).toEqual({ secrets: {} });
+    });
+
+    // -----------------------------------------------------------------------
+    // 9. MissingOrgFilter guard contract — bootstrap FlowRun lookup carries
+    //    the @cross-org: marker; SecretRef lookup is scoped by orgId.
+    // -----------------------------------------------------------------------
+    it('FlowRun lookup carries the @cross-org: marker so the MissingOrgFilter guard allows it', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await h.service.resolveSecretsForRun(RUN_ID, [], {});
+
+      expect(h.repos.flowRunRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { flowRunId: RUN_ID },
+          comment: expect.stringMatching(/@cross-org:/),
+        }),
+      );
+    });
+
+    it('SecretRef lookup is scoped by organizationId (defense-in-depth)', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+
+      await h.service.resolveSecretsForRun(RUN_ID, ['ref-x'], {});
+
+      expect(h.repos.secretRefRead.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ organizationId: ORG_ID }),
+        }),
+      );
+    });
+
+    // -----------------------------------------------------------------------
+    // 10. Vault has no data at the SecretRef's vaultPath →
+    //     422 SECRET_VALUE_MISSING with the offending secretRefId.
+    // -----------------------------------------------------------------------
+    it('PHASE1 ref: Vault 404 → 422 SECRET_VALUE_MISSING with secretRefId, audits failure', async () => {
+      const { NotFoundException } = require('@nestjs/common');
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase1-missing',
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+        vaultPath: `${ORG_ID}/ref-phase1-missing`,
+      });
+
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({
+        status: 422,
+        response: expect.objectContaining({
+          code: 'SECRET_VALUE_MISSING',
+          secretRefId: 'ref-phase1-missing',
+        }),
+      });
+
+      h.expectAuditLog({
+        action: 'PHASE1_FALLBACK',
+        secretRefId: ref.secretRefId,
+        succeeded: false,
+        errorReason: 'vault-path-missing',
+      });
+    });
+
+    it('PHASE2 ref: Vault 404 on value read → 422 SECRET_VALUE_MISSING (not 503 VAULT_UNREACHABLE)', async () => {
+      const { NotFoundException } = require('@nestjs/common');
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: K_DERIVED,
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase2-missing',
+        migrationState: 'PHASE2' as any,
+        wrappedDek: 'vault:v1:WRAPPED',
+        kekVersion: KEK_VERSION,
+        vaultPath: `${ORG_ID}/ref-phase2-missing`,
+      });
+
+      // transitDecrypt succeeds (returns a buffer), kvReadVersion 404s.
+      h.vaultClient.transitDecrypt.mockResolvedValueOnce(Buffer.from(buildInnerBlob(Buffer.alloc(32, 0xaa), K_DERIVED), 'utf8'));
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({
+        status: 422,
+        response: expect.objectContaining({
+          code: 'SECRET_VALUE_MISSING',
+          secretRefId: 'ref-phase2-missing',
+        }),
+      });
+
+      h.expectAuditLog({
+        action: 'DEK_UNWRAP',
+        secretRefId: ref.secretRefId,
+        succeeded: false,
+        errorReason: 'vault-path-missing',
+      });
     });
   });
 });
