@@ -1,8 +1,10 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, CreateConnectorInstanceDTO, SecretRef, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, CreateConnectorInstanceDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { StringUtil } from '../../utils/string.util';
 
@@ -63,6 +65,11 @@ export class ConnectorInstanceService {
       });
     }
 
+    // Validate credentials shape when credsJson is provided
+    if (dto.credsJson !== undefined) {
+      await this.validateCredsShape(connector.authType, dto.credsJson);
+    }
+
     const instance = await this.instanceWrite.save(
       this.instanceWrite.create({
         organizationId,
@@ -105,6 +112,13 @@ export class ConnectorInstanceService {
       instance.name = dto.name;
     }
 
+    // Validate credentials shape when credsJson is provided
+    if (dto.credsJson !== undefined) {
+      const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
+      if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
+      await this.validateCredsShape(connector.authType, dto.credsJson);
+    }
+
     if (dto.secretRefId !== undefined) instance.secretRefId = dto.secretRefId;
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
@@ -131,5 +145,29 @@ export class ConnectorInstanceService {
       organizationId,
       actorUserId,
     });
+  }
+
+  /**
+   * Validates the shape of credsJson against the per-authType DTO.
+   * Currently only SFTP is validated; other auth types are no-ops until
+   * their corresponding credential DTOs are added (e.g., S3_ACCESS_KEY in Spec C).
+   */
+  private async validateCredsShape(authType: string, credsJson: Record<string, unknown>): Promise<void> {
+    switch (authType) {
+      case ConnectorAuthTypeENUM.SFTP: {
+        const instance = plainToInstance(SftpCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid SFTP credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      default:
+        // No validation yet for other auth types
+        break;
+    }
   }
 }

@@ -4,6 +4,8 @@ import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } fro
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ConnectorInstanceService } from './connectorInstance.service';
 
+const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const ACTOR = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
@@ -20,6 +22,22 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
     docsUrl: 'https://developers.adp.com/',
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: {} as any,
+    ...overrides,
+  };
+}
+
+function buildSftpConnector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: SFTP_CONNECTOR_ID,
+    vendor: 'sftp',
+    displayName: 'SFTP',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'server',
+    authType: ConnectorAuthTypeENUM.SFTP,
+    docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
     standardFields: {} as any,
@@ -170,6 +188,53 @@ describe('ConnectorInstanceService', () => {
       const { svc } = build([], [buildConnector()]);
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: '   ' };
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    describe('SFTP credsJson validation', () => {
+      it('rejects credsJson missing required SFTP fields', async () => {
+        const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: SFTP_CONNECTOR_ID,
+          name: 'New SFTP',
+          credsJson: { host: 'sftp.example.com' }, // missing username + authMode
+        };
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('accepts a well-formed password-mode credsJson', async () => {
+        const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: SFTP_CONNECTOR_ID,
+          name: 'New SFTP',
+          credsJson: {
+            host: 'sftp.example.com',
+            username: 'svc',
+            authMode: 'password',
+            password: 'hunter2',
+          },
+        };
+        const result = await svc.create(ORG_A, dto, ACTOR);
+        expect(result).toBeDefined();
+      });
+
+      it('rejects ssh_key_with_passphrase missing passphrase', async () => {
+        const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: SFTP_CONNECTOR_ID,
+          name: 'New SFTP',
+          credsJson: {
+            host: 'sftp.example.com',
+            username: 'svc',
+            authMode: 'ssh_key_with_passphrase',
+            privateKey: '-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----',
+            // passphrase missing → should reject
+          },
+        };
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      });
     });
   });
 
