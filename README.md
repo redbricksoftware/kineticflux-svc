@@ -59,6 +59,26 @@ You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 `openssl rand -hex 32` and set it identically in both files. See CLAUDE.md
 "`SVC_INTERNAL_TOKEN` rotation" for the rotation procedure.
 
+## Performance monitoring
+
+Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
+
+**Start Jaeger:**
+```bash
+docker compose --profile perf up -d jaeger
+```
+
+**Run svc with tracing on:**
+```bash
+OTEL_ENABLED=true npm run start:dev
+```
+
+**Open Jaeger UI:** http://localhost:16686
+
+Select the `kf-svc` service to see all HTTP requests, TypeORM queries, BullMQ jobs, and Redis calls with exact durations. Sort traces by duration to find bottlenecks.
+
+The `OTEL_EXPORTER_OTLP_ENDPOINT` env var overrides the default `http://localhost:4317` if Jaeger is running elsewhere.
+
 ## Compile and run the project
 
 ```bash
