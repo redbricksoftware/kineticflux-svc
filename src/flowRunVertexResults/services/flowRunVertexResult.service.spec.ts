@@ -19,6 +19,41 @@ function makeRepoMock() {
   };
 }
 
+/**
+ * Builds a Repository mock for FlowRunSnapshotCache. Models the chained
+ * QueryBuilder shape FlowRunSnapshotCache.loadRun uses (createQueryBuilder →
+ * comment → select → where → getOne) — the @cross-org marker requires the
+ * QueryBuilder path because TypeORM's findOne can't emit a SQL comment.
+ *
+ * The resolver is called per-where() with the bound `flowRunId` and decides
+ * what `getOne()` will return for that lookup.
+ */
+function makeSnapshotRunsMock(
+  resolverOrValue: unknown | ((flowRunId: string) => unknown),
+): {
+  createQueryBuilder: jest.Mock;
+  setResolver: (next: unknown | ((flowRunId: string) => unknown)) => void;
+} {
+  let resolver = resolverOrValue;
+  const where = jest.fn().mockImplementation((_clause: string, params: { flowRunId: string }) => {
+    const value = typeof resolver === 'function'
+      ? (resolver as (id: string) => unknown)(params.flowRunId)
+      : resolver;
+    qb.getOne.mockResolvedValueOnce(value);
+    return qb;
+  });
+  const qb = {
+    comment: jest.fn().mockReturnThis(),
+    select: jest.fn().mockReturnThis(),
+    where,
+    getOne: jest.fn(),
+  };
+  return {
+    createQueryBuilder: jest.fn(() => qb),
+    setResolver: (next) => { resolver = next; },
+  };
+}
+
 describe('mapEventToUpsert', () => {
   const ts = '2026-05-08T12:00:00.000Z';
   const orgId = 'org-uuid';
@@ -98,68 +133,60 @@ describe('mapEventToUpsert', () => {
 
 describe('FlowRunSnapshotCache', () => {
   it('hits the DB on first lookup, caches subsequent lookups for same run', async () => {
-    const runs = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'run-1',
-        organizationId: 'org-1',
-        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
-      }),
-    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
-    const cache = new FlowRunSnapshotCache(runs);
+    const runs = makeSnapshotRunsMock({
+      flowRunId: 'run-1',
+      organizationId: 'org-1',
+      flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
+    });
+    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
     expect(await cache.getComponentId('run-1', 'v1')).toBe('slack.postMessage');
     expect(await cache.getComponentId('run-1', 'v1')).toBe('slack.postMessage');
-    // findOne is called once for the initial load.
-    expect(runs.findOne as jest.Mock).toHaveBeenCalledTimes(1);
+    // QueryBuilder is created once for the initial load; subsequent lookups hit the cache.
+    expect(runs.createQueryBuilder).toHaveBeenCalledTimes(1);
   });
 
   it('returns null for unknown vertex within a known run (no DB re-hit)', async () => {
-    const runs = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'run-1',
-        organizationId: 'org-1',
-        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
-      }),
-    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
-    const cache = new FlowRunSnapshotCache(runs);
+    const runs = makeSnapshotRunsMock({
+      flowRunId: 'run-1',
+      organizationId: 'org-1',
+      flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
+    });
+    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
     await cache.getComponentId('run-1', 'v1');
     expect(await cache.getComponentId('run-1', 'unknown')).toBeNull();
-    expect(runs.findOne as jest.Mock).toHaveBeenCalledTimes(1);
+    expect(runs.createQueryBuilder).toHaveBeenCalledTimes(1);
   });
 
   it('returns null for unknown run', async () => {
-    const runs = { findOne: jest.fn().mockResolvedValue(null) } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
-    const cache = new FlowRunSnapshotCache(runs);
+    const runs = makeSnapshotRunsMock(null);
+    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
     expect(await cache.getComponentId('missing', 'v1')).toBeNull();
   });
 
   it('exposes organizationId for the cached run', async () => {
-    const runs = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'r',
-        organizationId: 'org-x',
-        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
-      }),
-    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
-    const cache = new FlowRunSnapshotCache(runs);
+    const runs = makeSnapshotRunsMock({
+      flowRunId: 'r',
+      organizationId: 'org-x',
+      flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
+    });
+    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
     await cache.getComponentId('r', 'v1');
     expect(await cache.getOrganizationId('r')).toBe('org-x');
   });
 
   it('evicts the oldest entry when capacity is exceeded', async () => {
-    const runs = {
-      findOne: jest.fn(async ({ where }: { where: { flowRunId: string } }) => ({
-        flowRunId: where.flowRunId,
-        organizationId: `org-${where.flowRunId}`,
-        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
-      })),
-    } as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0];
-    const cache = new FlowRunSnapshotCache(runs, 2);
+    const runs = makeSnapshotRunsMock((flowRunId: string) => ({
+      flowRunId,
+      organizationId: `org-${flowRunId}`,
+      flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
+    }));
+    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0], 2);
     await cache.getComponentId('r1', 'v1');
     await cache.getComponentId('r2', 'v1');
     await cache.getComponentId('r3', 'v1'); // evicts r1
     // Re-asking for r1 must hit the DB again
     await cache.getComponentId('r1', 'v1');
-    expect(runs.findOne as jest.Mock).toHaveBeenCalledTimes(4);
+    expect(runs.createQueryBuilder).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -167,13 +194,22 @@ describe('FlowRunVertexResultService', () => {
   let svc: FlowRunVertexResultService;
   let writeRepo: ReturnType<typeof makeRepoMock>;
   let readRepo: ReturnType<typeof makeRepoMock>;
-  let writeRuns: { findOne: jest.Mock };
+  let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: unknown | ((id: string) => unknown)) => void };
   let readRuns: { findOne: jest.Mock };
 
   beforeEach(async () => {
     writeRepo = makeRepoMock();
     readRepo = makeRepoMock();
-    writeRuns = { findOne: jest.fn() };
+    // writeRuns is consumed by FlowRunSnapshotCache (which uses createQueryBuilder
+    // with a @cross-org marker — see FlowRunSnapshotCache.loadRun). Provide a
+    // helper `setSnapshotResolver` for the upsertFromEvent tests so they can
+    // stage the row the cache will see for subsequent lookups.
+    const snapshotMock = makeSnapshotRunsMock(null);
+    writeRuns = {
+      findOne: jest.fn(),
+      createQueryBuilder: snapshotMock.createQueryBuilder,
+      setSnapshotResolver: snapshotMock.setResolver,
+    };
     readRuns = { findOne: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -220,7 +256,7 @@ describe('FlowRunVertexResultService', () => {
 
   describe('upsertFromEvent', () => {
     it('runs the upsert when componentId + orgId are resolved', async () => {
-      writeRuns.findOne.mockResolvedValue({
+      writeRuns.setSnapshotResolver({
         flowRunId: 'r1',
         organizationId: 'org-1',
         flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
@@ -239,7 +275,7 @@ describe('FlowRunVertexResultService', () => {
     });
 
     it('skips events whose vertex is not in the snapshot', async () => {
-      writeRuns.findOne.mockResolvedValue({
+      writeRuns.setSnapshotResolver({
         flowRunId: 'r1',
         organizationId: 'org-1',
         flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },

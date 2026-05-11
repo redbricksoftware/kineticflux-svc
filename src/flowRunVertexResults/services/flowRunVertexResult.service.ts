@@ -183,10 +183,20 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     const cached = this.cache.get(flowRunId);
     if (cached) return cached;
 
-    const run = await this.runs.findOne({
-      where: { flowRunId },
-      select: { flowRunId: true, organizationId: true, flowSnapshot: true as never },
-    });
+    // Genuinely cross-org by design: the consumer reads RunEvents from a
+    // Redis stream that spans every tenant, and the event payload does NOT
+    // carry organizationId — the whole point of this lookup is to resolve it
+    // from the FlowRun row so we can derive a per-tenant FlowRunVertexResult.
+    // The dev-only installMissingOrgFilterGuard otherwise throws on this PK
+    // lookup; the @cross-org marker opts out. The structural fix would be to
+    // include organizationId in the runner's RunEvent payload so this DB
+    // lookup goes away entirely.
+    const run = await this.runs
+      .createQueryBuilder('r')
+      .comment('@cross-org: runEventsConsumer resolves orgId from FlowRun row; payload lacks orgId.')
+      .select(['r.flowRunId', 'r.organizationId', 'r.flowSnapshot'])
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .getOne();
     if (!run) return null;
 
     const componentByVertex = new Map<string, string>();
