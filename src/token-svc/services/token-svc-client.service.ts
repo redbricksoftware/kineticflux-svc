@@ -1,6 +1,7 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
+import http from 'node:http';
 
 @Injectable()
 export class TokenSvcClientService {
@@ -15,6 +16,7 @@ export class TokenSvcClientService {
       baseURL,
       timeout: Number(timeoutRaw),
       validateStatus: (status) => status >= 200 && status < 500,
+      httpAgent: new http.Agent({ keepAlive: true }),
     });
   }
 

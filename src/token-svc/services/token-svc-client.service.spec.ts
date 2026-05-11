@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException } from '@nestjs/common';
 import nock from 'nock';
+import * as http from 'node:http';
 import { TokenSvcClientService } from './token-svc-client.service';
 
 describe('TokenSvcClientService', () => {
@@ -27,6 +28,12 @@ describe('TokenSvcClientService', () => {
     svc = new TokenSvcClientService(config);
   });
   afterEach(() => nock.cleanAll());
+
+  it('creates axios instance with http keep-alive agent', () => {
+    const axiosInstance = (svc as any).client;
+    expect(axiosInstance.defaults.httpAgent).toBeInstanceOf(http.Agent);
+    expect((axiosInstance.defaults.httpAgent as any).keepAlive).toBe(true);
+  });
 
   it('attaches X-Admin-Key on adminGet', async () => {
     nock(baseUrl).get('/v1/admin/organizations').matchHeader('x-admin-key', adminKey).reply(200, { items: [] });
