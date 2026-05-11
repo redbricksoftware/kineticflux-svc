@@ -37,6 +37,16 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://docs.anthropic.com/',
     deprecationNote: null,
   },
+  {
+    vendor: 'sftp',
+    displayName: 'SFTP',
+    category: ConnectorCategoryENUM.STORAGE,
+    icon: 'server',
+    authType: ConnectorAuthTypeENUM.SFTP,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://www.rfc-editor.org/rfc/rfc4253',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
