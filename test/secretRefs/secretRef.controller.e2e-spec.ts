@@ -149,7 +149,10 @@ describe('SecretRef CRUD (e2e)', () => {
     expect(res.status).toBe(201);
     expect(res.body.secretRefId).toMatch(/^[0-9a-f-]{36}$/);
     expect(res.body).not.toHaveProperty('value');
-    expect(vaultWriteMock).toHaveBeenCalledWith(`secret/data/orgs/${org.org.organizationId}/${res.body.secretRefId}`, 'plaintext', expect.any(Object));
+    // The service passes the suffix-only path to VaultClient.write(); the
+    // client internally prepends `secret/data/` when calling the Vault HTTP API.
+    // The mock sits at the VaultClient boundary, so it receives the suffix only.
+    expect(vaultWriteMock).toHaveBeenCalledWith(`orgs/${org.org.organizationId}/${res.body.secretRefId}`, 'plaintext', expect.any(Object));
   });
 
   it('POST creates a SecretRef and writes a SecretAccessLog WRITE row', async () => {
