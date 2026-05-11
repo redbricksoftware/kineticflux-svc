@@ -7,9 +7,10 @@ import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
 
 /**
  * Provisions a svc organization into token-svc by:
- *   1. Generating two per-org HMAC secrets (alert + billing).
- *   2. Upserting a `TokenWebhookConfig` row so the secrets survive.
- *   3. Calling token-svc `PUT /v1/admin/organizations/:id/webhooks` so
+ *   1. Creating the org in token-svc via POST /v1/admin/organizations (idempotent — 409 is treated as "already exists").
+ *   2. Generating two per-org HMAC secrets (alert + billing).
+ *   3. Upserting a `TokenWebhookConfig` row so the secrets survive restarts.
+ *   4. Calling token-svc `PUT /v1/admin/organizations/:id/webhooks` so
  *      token-svc knows where to POST and what secret to sign with.
  *
  * Called fire-and-forget from `OrganizationService.create`. Failures are
@@ -25,7 +26,7 @@ export class TokenSvcProvisioningService {
   ) {}
 
   /**
-   * Provisions webhook configuration for a newly created organization.
+   * Provisions a newly created organization into token-svc.
    * Never throws — failures are logged so the caller (org create) is unaffected.
    */
   async provisionOrg(org: Organization): Promise<void> {
@@ -34,14 +35,13 @@ export class TokenSvcProvisioningService {
       const alertWebhookSecret = randomBytes(32).toString('hex');
       const billingWebhookSecret = randomBytes(32).toString('hex');
 
-      // Persist secrets first so we can verify webhooks even if the HTTP call
-      // to token-svc fails this time. An upsert is used for idempotency in
-      // case provisionOrg is ever called again for the same org.
+      // Persist secrets first so we can verify webhooks even if the HTTP calls
+      // to token-svc fail this time. Upsert is used for idempotency.
       await this.configRepo.upsert(
         [
           {
             organizationId: orgId,
-            tokenSvcOrgId: orgId, // token-svc uses svc's orgId as its org identifier
+            tokenSvcOrgId: orgId,
             alertWebhookSecret,
             billingWebhookSecret,
           },
@@ -51,35 +51,47 @@ export class TokenSvcProvisioningService {
 
       const adminKey = process.env.TOKEN_SVC_ADMIN_KEY;
       if (!adminKey) {
-        this.log.warn(`provisionOrg: TOKEN_SVC_ADMIN_KEY not set; skipping token-svc HTTP call for org=${orgId}`);
+        this.log.warn(`provisionOrg: TOKEN_SVC_ADMIN_KEY not set; skipping token-svc HTTP calls for org=${orgId}`);
         return;
       }
 
       const baseUrl = (process.env.TOKEN_SVC_BASE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
       const callbackBase = (process.env.TOKEN_SVC_CALLBACK_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+      const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey };
 
-      const alertWebhookUrl = `${callbackBase}/webhooks/token-svc/${orgId}/alert`;
-      const billingWebhookUrl = `${callbackBase}/webhooks/token-svc/${orgId}/billing`;
+      // Step 1: create the org record in token-svc. A 409 means the org already
+      // exists (idempotent re-provision), so we skip the error and continue.
+      const createRes = await fetch(`${baseUrl}/v1/admin/organizations`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ id: orgId, name: org.name }),
+      });
+      if (!createRes.ok && createRes.status !== 409) {
+        const body = await createRes.text().catch(() => '');
+        this.log.error(`provisionOrg: token-svc POST /organizations returned ${createRes.status} for org=${orgId}: ${body}`);
+        return;
+      }
+      if (createRes.status === 409) {
+        this.log.log(`provisionOrg: org=${orgId} already exists in token-svc, continuing to webhook update`);
+      }
 
-      const response = await fetch(`${baseUrl}/v1/admin/organizations/${orgId}/webhooks`, {
+      // Step 2: register webhook endpoints and signing secrets.
+      const webhookRes = await fetch(`${baseUrl}/v1/admin/organizations/${orgId}/webhooks`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Admin-Key': adminKey,
-        },
+        headers,
         body: JSON.stringify({
-          alertWebhookUrl,
+          alertWebhookUrl: `${callbackBase}/webhooks/token-svc/${orgId}/alert`,
           alertWebhookSecret,
-          billingWebhookUrl,
+          billingWebhookUrl: `${callbackBase}/webhooks/token-svc/${orgId}/billing`,
           billingWebhookSecret,
         }),
       });
 
-      if (!response.ok) {
-        const body = await response.text().catch(() => '');
-        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${response.status} for org=${orgId}: ${body}`);
+      if (!webhookRes.ok) {
+        const body = await webhookRes.text().catch(() => '');
+        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${body}`);
       } else {
-        this.log.log(`provisionOrg: registered webhooks with token-svc for org=${orgId}`);
+        this.log.log(`provisionOrg: successfully provisioned token-svc for org=${orgId}`);
       }
     } catch (err) {
       this.log.error(`provisionOrg: failed to provision token-svc for org=${orgId}: ${(err as Error).message}`);
