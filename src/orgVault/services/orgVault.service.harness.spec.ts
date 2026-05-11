@@ -37,7 +37,10 @@ type RepoMock<T extends ObjectLiteral> = {
 function makeRepoMock<T extends ObjectLiteral>(): RepoMock<T> {
   return {
     findOne: jest.fn(),
-    find: jest.fn(),
+    // Default find to [] so callers that immediately .length / .map the
+    // result don't crash when a test forgets to seed a value (matches the
+    // semantics of TypeORM's actual find — it never returns undefined).
+    find: jest.fn().mockResolvedValue([]),
     count: jest.fn().mockResolvedValue(0),
     save: jest.fn(),
     update: jest.fn(),

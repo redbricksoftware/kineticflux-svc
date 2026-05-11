@@ -67,6 +67,15 @@ export interface RecoverOrgVaultResult {
   kekVersion: number;
   /** Generated token returned once when caller did not supply newToken. Undefined otherwise. */
   generatedToken?: string;
+  /**
+   * Freshly regenerated recovery shares (one per holder) — issued once and
+   * never persisted server-side. Recover atomically replaces the old shares
+   * with new ones derived from the new K_derived so the org never enters a
+   * "no recovery shares" state. Same threshold + totalShares + holderHints
+   * as before recovery. Empty when the org had no recovery shares configured
+   * pre-recover.
+   */
+  newShares?: string[];
   /** Warning about invalidated shares and cache state after recovery. */
   warning?: string;
 }
@@ -626,13 +635,55 @@ export class OrgVaultService {
         errorReason: 'recovery-initiated',
       });
 
+      // Step 8 — Atomically regenerate recovery shares so the org never
+      // enters a "no recovery shares" state after recover (the previous
+      // shares are mathematically useless once K_derived rotates). Use the
+      // same threshold + totalShares + holderHints the org had configured
+      // before recovery. If the org had no shares configured pre-recover
+      // (degenerate case — recover would be impossible), skip silently.
+      // See meta task #36.
+      const oldShareRows = await this.recoveryShareWrite.find({
+        where: { organizationId: orgId },
+        order: { shareIndex: 'ASC' },
+      });
+      let newShares: string[] | undefined;
+      if (oldShareRows.length > 0) {
+        const { totalShares, threshold } = oldShareRows[0];
+        const holderHints = oldShareRows.map((r) => r.holderHint ?? undefined);
+
+        const rawNewShares: Uint8Array[] = await split(
+          new Uint8Array(kDerivedNew.buffer, kDerivedNew.byteOffset, kDerivedNew.byteLength),
+          totalShares,
+          threshold,
+        );
+        newShares = rawNewShares.map((s) => Buffer.from(s).toString('base64'));
+
+        // Replace metadata rows in a single transaction so no observer can
+        // see a "0 shares" intermediate state.
+        await this.dataSource.transaction(async (m) => {
+          await m.delete(this.recoveryShareWrite.target, { organizationId: orgId });
+          for (let i = 0; i < totalShares; i++) {
+            await m.save(this.recoveryShareWrite.target, {
+              organizationId: orgId,
+              shareIndex: i,
+              totalShares,
+              threshold,
+              holderHint: holderHints[i] ?? undefined,
+            });
+          }
+        });
+      }
+
       return {
         orgVaultId: orgVault.orgVaultId,
         organizationId: orgId,
         status: OrgVaultStatusENUM.ACTIVE,
         kekVersion: newKekVersion,
         generatedToken,
-        warning: 'Recovery completed. The previous T_org is invalidated; recovery shares (if any) must be re-issued.',
+        newShares,
+        warning: newShares
+          ? 'Recovery completed. The previous T_org and old recovery shares are invalidated; new recovery shares are returned in this response — save them now (they cannot be retrieved again).'
+          : 'Recovery completed. The previous T_org is invalidated.',
       };
     } finally {
       await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
