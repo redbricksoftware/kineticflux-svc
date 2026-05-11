@@ -362,20 +362,22 @@ describe('FlowGraphValidator — edges (component-only)', () => {
     });
   });
 
-  it('rejects edge from HANDLE output into a STRING input -> INPUT_TYPE_INCOMPATIBLE', async () => {
-    // PRODUCER's `out` is a HANDLE-typed output. test.full's `sReq` is a STRING
-    // (data) input. After the per-input-handle spec (2026-05-08), HANDLE→data
-    // is rejected as type-incompatible because typed handle values must not be
-    // coerced into raw data inputs. (DATA→data is allowed; tested elsewhere.)
+  it('rejects edge from HANDLE output with incompatible handleType into a STRING input -> HANDLE_TYPE_MISMATCH', async () => {
+    // PRODUCER's `out` is a HANDLE-typed output (handleType 'X' — not in the
+    // STRING input's effective accepts list ['string','json','number','boolean']).
+    // After the per-input-handle-override expansion, HANDLE→non-HANDLE is now
+    // allowed when handleTypes are compatible — so an INCOMPATIBLE handleType
+    // surfaces as HANDLE_TYPE_MISMATCH (more informative) rather than the old
+    // blanket INPUT_TYPE_INCOMPATIBLE.
     const g = emptyGraph();
     g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 'ok' })];
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({
-      code: 'INPUT_TYPE_INCOMPATIBLE',
+      code: 'HANDLE_TYPE_MISMATCH',
       edgeId: 'e',
-      targetNodeId: 'c',
-      targetHandle: 'sReq',
+      sourceHandleType: 'X',
+      targetAccepts: ['string', 'json', 'number', 'boolean'],
     });
   });
 });
@@ -610,7 +612,12 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
     expect(errs).toEqual([]);
   });
 
-  it('rejects an edge from HANDLE output into a STRING input', async () => {
+  it('rejects an edge from HANDLE output with incompatible handleType into a STRING input', async () => {
+    // 'LlmClient' is an opaque domain handle — not in STRING input's effective
+    // accepts list. After the per-input-handle-override expansion, this surfaces
+    // as HANDLE_TYPE_MISMATCH (informative) rather than the old blanket
+    // INPUT_TYPE_INCOMPATIBLE. A compatible handleType (e.g. 'json') would be
+    // accepted and runtime-coerced to string via JSON.stringify.
     const producer = baseManifest('producer', {
       inputs: [],
       outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }],
@@ -621,7 +628,42 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
     });
     const v = new FlowGraphValidator([producer, consumer]);
     const errs = await v.validate(buildGraph('llm', 'in'), ORG, buildEntityManager([]));
-    expect(errs).toEqual([expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' })]);
+    expect(errs).toEqual([expect.objectContaining({ code: 'HANDLE_TYPE_MISMATCH', edgeId: 'e' })]);
+  });
+
+  it('accepts an edge from json HANDLE output into a STRING input (per-input override)', async () => {
+    // Webhook.body (handleType 'json') wired into Agent.input (multilineString)
+    // — the canonical use case for the per-input-handle-override pattern.
+    // Runtime coerces the json value via JSON.stringify before passing to the
+    // component (see runner gatherInputsForVertex).
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'HANDLE', name: 'body', displayName: 'Body', handleType: 'json' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.MULTILINE_STRING, name: 'in', displayName: 'In' }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('body', 'in'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
+  });
+
+  it('accepts an edge from DATA output into a HANDLE input that accepts json', async () => {
+    // Agent.response (Output.data → defaults to handleType 'json') wired into
+    // Logger.data (Input.handle accepts 'json'). Closes the second leg of the
+    // per-input-handle-override pattern.
+    const producer = baseManifest('producer', {
+      inputs: [],
+      outputs: [{ type: 'DATA', name: 'response', displayName: 'Response', handleType: 'json' }],
+    });
+    const consumer = baseManifest('consumer', {
+      inputs: [{ type: InputTypeENUM.HANDLE, name: 'data', displayName: 'Data', accepts: 'json' }],
+      outputs: [],
+    });
+    const v = new FlowGraphValidator([producer, consumer]);
+    const errs = await v.validate(buildGraph('response', 'data'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
   });
 
   it('rejects an edge into a noHandle: true input', async () => {

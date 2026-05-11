@@ -357,43 +357,60 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       continue;
     }
 
+    // Per-input-handle-override pattern (langflow-style): every input has
+    // an effective accepts list. DATA outputs default to handleType 'json'
+    // so they're wirable to compatible inputs; runtime coerces (see runner
+    // gatherInputsForVertex). HANDLE inputs use their declared accepts;
+    // non-HANDLE inputs fall back to the per-type table below. SECRET +
+    // noHandle are still excluded (handled above).
+    const sourceHandleType = out.type === 'HANDLE'
+      ? out.handleType
+      : (out.handleType ?? 'json');
+
+    let accepts: string[];
     if (inputIsHandle) {
-      // Strict typed-handle rule (unchanged from prior behavior).
-      if (out.type !== 'HANDLE') {
-        errors.push({
-          code: 'INPUT_TYPE_INCOMPATIBLE',
-          edgeId: edge.id,
-          targetNodeId: edge.target,
-          targetHandle: String(edge.targetHandle),
-        });
-        continue;
-      }
-      const accepts: string[] = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
-      if (!accepts.includes(out.handleType)) {
-        errors.push({
-          code: 'HANDLE_TYPE_MISMATCH',
-          edgeId: edge.id,
-          sourceHandleType: out.handleType,
-          targetAccepts: accepts,
-        });
-      }
-      continue;
+      accepts = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
+    } else {
+      accepts = effectiveAcceptsForNonHandleInput(inp.type);
     }
 
-    // Data input (string / json / int / number / boolean / dropdown / multiselect / data / tab):
-    // require source to be a DATA output. Typed handle outputs may not be coerced into data inputs.
-    if (out.type !== 'DATA') {
+    if (!accepts.includes(sourceHandleType)) {
       errors.push({
-        code: 'INPUT_TYPE_INCOMPATIBLE',
+        code: 'HANDLE_TYPE_MISMATCH',
         edgeId: edge.id,
-        targetNodeId: edge.target,
-        targetHandle: String(edge.targetHandle),
+        sourceHandleType,
+        targetAccepts: accepts,
       });
-      continue;
     }
     // No further check at edit time — runtime Zod will coerce/fail per-vertex.
   }
   return errors;
+}
+
+/**
+ * Per-input-type compatibility table for the per-input-handle-override
+ * pattern. Mirrors web/src/pages/FlowsCanvasPage/canvasHelpers.ts —
+ * keep in sync. Returns an empty array for non-wirable input types
+ * (TABLE / DATA_MAPPER_CONFIG / TAB) so any wire is rejected as
+ * HANDLE_TYPE_MISMATCH instead of throwing.
+ */
+function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM): string[] {
+  switch (inputType) {
+    case InputTypeENUM.STRING:
+    case InputTypeENUM.MULTILINE_STRING:
+      return ['string', 'json', 'number', 'boolean'];
+    case InputTypeENUM.INTEGER:
+      return ['number', 'string'];
+    case InputTypeENUM.BOOLEAN:
+      return ['boolean', 'string'];
+    case InputTypeENUM.DROPDOWN:
+    case InputTypeENUM.MULTISELECT:
+      return ['string', 'json'];
+    case InputTypeENUM.DATA:
+      return ['json', 'string', 'number', 'boolean'];
+    default:
+      return [];
+  }
 }
 
 // ----- secret-ref binding -----
