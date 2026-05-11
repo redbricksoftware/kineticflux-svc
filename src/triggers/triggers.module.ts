@@ -12,6 +12,7 @@ import { WebhooksController } from './controllers/webhooks.controller';
 import { WebhookRateLimitGuard } from './guards/webhook-rate-limit.guard';
 import { TriggerCrudService } from './services/triggerCrud.service';
 import { TriggerSignatureService } from './services/triggerSignature.service';
+import { TriggerSyncService } from './services/triggerSync.service';
 import { WebhookDeliveryService } from './services/webhookDelivery.service';
 import { WebhookIngressService } from './services/webhookIngress.service';
 import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy';
@@ -31,6 +32,7 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, SecretRef];
     WebhookDeliveryService,
     WebhookIngressService,
     TriggerCrudService,
+    TriggerSyncService,
     KFEventEmitterV2,
     WebhookRateLimitGuard,
     {
@@ -42,6 +44,6 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, SecretRef];
         }),
     },
   ],
-  exports: [TriggerCrudService, WebhookIngressService],
+  exports: [TriggerCrudService, TriggerSyncService, WebhookIngressService],
 })
 export class TriggersModule {}

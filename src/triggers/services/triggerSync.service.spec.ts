@@ -1,0 +1,186 @@
+import { Trigger, TriggerKindENUM, type FlowGraph } from '@kineticflux/shared-dto';
+import { EntityManager, Repository } from 'typeorm';
+import { TriggerCrudService } from './triggerCrud.service';
+import { TriggerSyncService } from './triggerSync.service';
+
+const ORG_A = '11111111-1111-1111-1111-111111111111';
+const FLOW_ID = '33333333-3333-3333-3333-333333333333';
+const ACTOR_ID = '44444444-4444-4444-4444-444444444444';
+
+function graphWith(nodes: Array<{ id: string; componentId: string }>): FlowGraph {
+  return {
+    nodes: nodes.map((n) => ({
+      id: n.id,
+      type: 'component',
+      position: { x: 0, y: 0 },
+      data: { componentId: n.componentId },
+    })) as FlowGraph['nodes'],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
+
+function makeRow(overrides: Partial<Trigger>): Trigger {
+  return {
+    triggerId: 'tr-' + (overrides.vertexId ?? 'x'),
+    organizationId: ORG_A,
+    flowId: FLOW_ID,
+    vertexId: overrides.vertexId ?? 'v1',
+    kind: TriggerKindENUM.WEBHOOK,
+    name: null,
+    enabled: true,
+    config: {},
+    signingSecretRefId: 'sref-' + (overrides.vertexId ?? 'x'),
+    ...overrides,
+  } as unknown as Trigger;
+}
+
+describe('TriggerSyncService', () => {
+  let sync: TriggerSyncService;
+  let crud: jest.Mocked<TriggerCrudService>;
+  let triggersRepo: jest.Mocked<Repository<Trigger>>;
+  let em: jest.Mocked<EntityManager>;
+  let existingRows: Trigger[];
+  let savedRows: Trigger[];
+
+  function newPlaintext(): string {
+    return Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  }
+
+  beforeEach(() => {
+    existingRows = [];
+    savedRows = [];
+
+    // crud.createForVertex inserts a row and returns plaintext.
+    crud = {
+      createForVertex: jest.fn(async (_em, _org, _flow, vertexId, _actor) => {
+        const plaintext = newPlaintext();
+        const row = makeRow({ vertexId });
+        existingRows.push(row);
+        return { row, plaintext };
+      }),
+    } as unknown as jest.Mocked<TriggerCrudService>;
+
+    triggersRepo = {} as jest.Mocked<Repository<Trigger>>;
+
+    em = {
+      find: jest.fn(async (_cls, _opts) => existingRows.slice()),
+      save: jest.fn(async (_cls, row: Trigger) => {
+        savedRows.push(row);
+        // mutate the existingRows in-place to reflect save
+        const idx = existingRows.findIndex((r) => r.vertexId === row.vertexId);
+        if (idx >= 0) existingRows[idx] = row;
+        return row;
+      }),
+    } as unknown as jest.Mocked<EntityManager>;
+
+    sync = new TriggerSyncService(triggersRepo, crud);
+  });
+
+  it('returns empty array for graph with no webhook vertices', async () => {
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    expect(res).toEqual([]);
+    expect(crud.createForVertex).not.toHaveBeenCalled();
+  });
+
+  it('inserts a Trigger row for each new webhook vertex and returns plaintext', async () => {
+    const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    expect(res).toHaveLength(1);
+    expect(res[0].vertexId).toBe('v1');
+    expect(res[0].signingSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v1', ACTOR_ID);
+  });
+
+  it('is idempotent for unchanged graphs', async () => {
+    const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    const second = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    expect(second).toEqual([]);
+    expect(crud.createForVertex).toHaveBeenCalledTimes(1);
+  });
+
+  it('soft-deletes orphan rows when their vertex disappears from the graph', async () => {
+    const graph1 = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph1, ACTOR_ID);
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    expect(res).toEqual([]);
+    expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'v1', enabled: false }));
+  });
+
+  it('handles vertex rename as soft-delete-old + insert-new', async () => {
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v2', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+    expect(res).toHaveLength(1);
+    expect(res[0].vertexId).toBe('v2');
+    // v1 soft-deleted
+    expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'v1', enabled: false }));
+    // v2 inserted via crud
+    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v2', ACTOR_ID);
+  });
+
+  it('handles mixed: new + existing + orphan in one call', async () => {
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([
+      { id: 'a', componentId: 'generic.webhook_trigger' },
+      { id: 'b', componentId: 'generic.webhook_trigger' },
+    ]), ACTOR_ID);
+
+    crud.createForVertex.mockClear();
+    em.save.mockClear();
+
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([
+      { id: 'a', componentId: 'generic.webhook_trigger' },
+      { id: 'c', componentId: 'generic.webhook_trigger' },
+    ]), ACTOR_ID);
+
+    expect(res).toHaveLength(1);
+    expect(res[0].vertexId).toBe('c');
+    // a was kept (no new insert, no save)
+    expect(crud.createForVertex).not.toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'a', ACTOR_ID);
+    // c was inserted
+    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'c', ACTOR_ID);
+    // b was soft-deleted
+    expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'b', enabled: false }));
+  });
+
+  it('does not touch other orgs rows', async () => {
+    // Pre-populate existing rows for org B (different org). EM.find is filtered
+    // by where: { organizationId, flowId } which is the contract the service
+    // relies on; we simulate the filter ourselves.
+    const orgBRow = makeRow({ vertexId: 'orgBV1', organizationId: '22222222-2222-2222-2222-222222222222' });
+    existingRows.push(orgBRow);
+
+    em.find = jest.fn(async (_cls, opts: { where: { organizationId: string; flowId: string } }) => {
+      return existingRows.filter((r) => r.organizationId === opts.where.organizationId && r.flowId === opts.where.flowId);
+    }) as unknown as jest.Mocked<EntityManager>['find'];
+
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    // org B row not touched
+    expect(em.save).not.toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'orgBV1' }));
+  });
+
+  it('ignores non-webhook vertices', async () => {
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([
+      { id: 'v1', componentId: 'generic.http_request' },
+      { id: 'v2', componentId: 'openai.llm' },
+    ]), ACTOR_ID);
+    expect(res).toEqual([]);
+    expect(crud.createForVertex).not.toHaveBeenCalled();
+  });
+
+  it('propagates errors from createForVertex (so wrapping tx can roll back)', async () => {
+    crud.createForVertex.mockRejectedValueOnce(new Error('vault down'));
+    await expect(
+      sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID),
+    ).rejects.toThrow('vault down');
+  });
+
+  it('skips em.save for orphan rows that are already disabled', async () => {
+    // Pre-existing row already disabled
+    existingRows.push(makeRow({ vertexId: 'old', enabled: false }));
+    em.save.mockClear();
+
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    expect(em.save).not.toHaveBeenCalled();
+  });
+});
