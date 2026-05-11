@@ -34,8 +34,10 @@ interface RecordingQb<T> {
   leftJoin: jest.Mock;
   groupBy: jest.Mock;
   setParameters: jest.Mock;
+  comment: jest.Mock;
   getQuery: jest.Mock;
   getParameters: jest.Mock;
+  getMany: jest.Mock;
   getManyAndCount: jest.Mock;
   getRawMany: jest.Mock;
 }
@@ -67,8 +69,10 @@ function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
   self.leftJoin = jest.fn(() => self);
   self.groupBy = jest.fn(() => self);
   self.setParameters = jest.fn(() => self);
+  self.comment = jest.fn(() => self);
   self.getQuery = jest.fn(() => '(SUBQUERY)');
   self.getParameters = jest.fn(() => ({}));
+  self.getMany = jest.fn(async () => self.result.rows);
   self.getManyAndCount = jest.fn(async () => [self.result.rows, self.result.total] as const);
   self.getRawMany = jest.fn(async () => self.result.raw ?? []);
   return self;
@@ -146,7 +150,9 @@ describe('OrganizationService', () => {
 
   it('list returns ONLY orgs the user has active membership in', async () => {
     const memberships: RoleMembership[] = [{ userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership];
-    const { sut, orgReadRepo } = build(orgs, memberships, [{ rows: [orgs[1]], total: 1 }], [{ rows: [], total: 0, raw: [] }]);
+    // Two membership-repo qb calls: first is the user-membership lookup (getMany),
+    // second is the member-count aggregation (getRawMany). Supply both.
+    const { sut, orgReadRepo } = build(orgs, memberships, [{ rows: [orgs[1]], total: 1 }], [{ rows: memberships, total: 1 }, { rows: [], total: 0, raw: [] }]);
     const out = await sut.list({
       sub: 'u1',
       username: 'a@b',
