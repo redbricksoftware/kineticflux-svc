@@ -162,15 +162,18 @@ describe('Webhook ingress (e2e)', () => {
     expect(res.body.error).toBe('unauthorized');
   });
 
-  it('unknown trigger UUID returns 404 + NOT_FOUND delivery', async () => {
+  it('unknown trigger UUID returns 401 + NOT_FOUND delivery', async () => {
+    // SECURITY (audit I4, commit b21786c): the HTTP response is 401 (not 404)
+    // so callers cannot enumerate valid (flowId, triggerId) pairs. The delivery
+    // log still records NOT_FOUND so operators can debug missing triggers.
     const fakeTriggerId = '00000000-0000-4000-8000-000000000999';
     const res = await request(app.getHttpServer())
       .post(`/webhooks/${org.flow.flowId}/${fakeTriggerId}`)
       .set('Content-Type', 'application/json')
       .set('X-Kf-Signature', 'sha256=anything')
       .send(JSON.stringify({ x: 1 }))
-      .expect(404);
-    expect(res.body.error).toBe('not_found');
+      .expect(401);
+    expect(res.body.error).toBe('unauthorized');
 
     const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { result: WebhookDeliveryResultENUM.NOT_FOUND } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
