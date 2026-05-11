@@ -48,9 +48,18 @@ export class OrganizationService {
 
     let visibleOrgIds: string[] | null = null; // null = unrestricted (platform admin)
     if (!isPlatform) {
-      const memberships = await this.membershipReadRepo.find({
-        where: { userId: user.sub, isActive: true },
-      });
+      // Identity-layer roll-up: "which orgs is THIS user a member of?" is
+      // inherently cross-org — a single user can belong to many orgs and the
+      // whole point of the lookup is to enumerate them. Use the @cross-org
+      // marker so the dev-only installMissingOrgFilterGuard doesn't reject
+      // this PK-on-userId SELECT against the tenant-scoped role_memberships
+      // table. See meta task on org-filter-guard PK-lookup pattern (4th
+      // instance in this audit; same fix shape as RunEventsConsumer).
+      const memberships = await this.membershipReadRepo
+        .createQueryBuilder('rm')
+        .comment('@cross-org: user-scoped membership roll-up; identity layer enumerates orgs the user belongs to.')
+        .where('rm.userId = :userId AND rm.isActive = :isActive', { userId: user.sub, isActive: true })
+        .getMany();
       visibleOrgIds = Array.from(new Set(memberships.map((m) => m.organizationId).filter((id): id is string => typeof id === 'string')));
       if (visibleOrgIds.length === 0) {
         return { items: [], total: 0, page, pageSize };
