@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateTriggerDTO, PermissionENUM, Trigger, TriggerWithSecretDTO, UpdateTriggerDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -96,23 +96,41 @@ export class TriggersAdminController {
   @Patch('by-vertex/:vertexId/rotate')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary: 'Rotate a webhook trigger\'s signing secret by canvas vertexId',
+    summary: 'Rotate a webhook trigger\'s signing or polling secret by canvas vertexId',
     description:
-      'Convenience wrapper for the canvas Rotate button. Looks up the Trigger by (orgId, flowId, vertexId) and rotates its signing secret. Returns the new plaintext exactly once. Old secret stops working immediately. Requires FLOW_EDIT on the org.',
+      'Convenience wrapper for the canvas Rotate button. Looks up the Trigger by (orgId, flowId, vertexId) and rotates the requested credential. Returns the new plaintext exactly once. Old secret stops working immediately. Requires FLOW_EDIT on the org.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
   @ApiParam({ name: 'vertexId', type: String, description: 'Canvas node id matching Trigger.vertexId.' })
-  @ApiOkResponse({ type: TriggerWithSecretDTO, description: 'Rotated Trigger; signingSecret is the new plaintext.' })
+  @ApiBody({
+    description: 'Optional. Which credential to rotate. Default `signing` preserves the existing canvas rotate-button behavior.',
+    required: false,
+    schema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', enum: ['signing', 'polling', 'all'], default: 'signing' },
+      },
+    },
+  })
+  @ApiOkResponse({ type: TriggerWithSecretDTO, description: 'Rotated Trigger; signingSecret and/or pollingSecret are the new plaintexts.' })
   @ApiNotFoundResponse({ description: 'No Trigger exists for this (org, flow, vertex).' })
   async rotateByVertex(
     @Param('orgId', ParseUUIDPipe) organizationId: string,
     @Param('flowId', ParseUUIDPipe) flowId: string,
     @Param('vertexId') vertexId: string,
+    @Body() body: { target?: 'signing' | 'polling' | 'all' } | undefined,
     @CurrentUser() user: RequestUser,
   ): Promise<TriggerWithSecretDTO> {
+    const target = body?.target ?? 'signing';
+    if (target !== 'signing' && target !== 'polling' && target !== 'all') {
+      throw new BadRequestException({ error: 'invalid_target' });
+    }
     const trigger = await this.crud.findByVertex(organizationId, flowId, vertexId);
-    return this.crud.update(organizationId, flowId, trigger.triggerId, { rotateSecret: true }, user.sub);
+    return this.crud.update(organizationId, flowId, trigger.triggerId, {
+      rotateSecret: target === 'signing' || target === 'all',
+      rotatePollingSecret: target === 'polling' || target === 'all',
+    }, user.sub);
   }
 
   @Delete(':triggerId')
