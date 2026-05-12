@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
-import { Flow, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { RunsModule } from '../runs/runs.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
@@ -9,6 +9,10 @@ import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service';
 import { TriggersAdminController } from './controllers/triggersAdmin.controller';
 import { WebhooksController } from './controllers/webhooks.controller';
+import { WebhookRunsController } from './controllers/webhook-runs.controller';
+import { WebhookPollApiKeyGuard } from './guards/webhook-poll-api-key.guard';
+import { WebhookPollRateLimitGuard } from './guards/webhook-poll-rate-limit.guard';
+import { WebhookRunsService } from './services/webhook-runs.service';
 import { WebhookRateLimitGuard } from './guards/webhook-rate-limit.guard';
 import { TriggerCrudService } from './services/triggerCrud.service';
 import { TriggerSignatureService } from './services/triggerSignature.service';
@@ -16,15 +20,17 @@ import { TriggerSyncService } from './services/triggerSync.service';
 import { WebhookDeliveryService } from './services/webhookDelivery.service';
 import { WebhookIngressService } from './services/webhookIngress.service';
 import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy';
+import { ApiKeyStrategy } from './strategies/apiKey.strategy';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy';
 import { NoneStrategy } from './strategies/none.strategy';
 
-const ENTITIES = [Trigger, WebhookDelivery, Flow, SecretRef];
+const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowRun, SecretRef];
 
 @Module({
   imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [TriggersAdminController, WebhooksController],
+  controllers: [TriggersAdminController, WebhooksController, WebhookRunsController],
   providers: [
+    ApiKeyStrategy,
     HmacSha256Strategy,
     AdpSharedSecretStrategy,
     NoneStrategy,
@@ -35,6 +41,9 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, SecretRef];
     TriggerSyncService,
     KFEventEmitterV2,
     WebhookRateLimitGuard,
+    WebhookPollApiKeyGuard,
+    WebhookPollRateLimitGuard,
+    WebhookRunsService,
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>

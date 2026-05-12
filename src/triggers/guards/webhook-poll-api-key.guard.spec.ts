@@ -39,6 +39,7 @@ describe('WebhookPollApiKeyGuard', () => {
     expect(vault.read).toHaveBeenCalledWith('vault/path', expect.objectContaining({
       organizationId: ORG_ID,
       actorType: SecretAccessActorTypeENUM.SYSTEM,
+      actorId: 'webhook-poll',
       source: SecretAccessSourceENUM.SVC,
     }));
     const req = (ctx.switchToHttp().getRequest() as any);

@@ -77,6 +77,7 @@ export class WebhookPollApiKeyGuard implements CanActivate {
         organizationId: trigger.organizationId,
         secretRefId: ref.secretRefId,
         actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'webhook-poll',
         source: SecretAccessSourceENUM.SVC,
       });
     } catch (err) {
