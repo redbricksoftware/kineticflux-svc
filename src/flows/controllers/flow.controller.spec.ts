@@ -138,17 +138,21 @@ describe('FlowController', () => {
       const flow = buildFlow();
       const sec1 = 'a'.repeat(64);
       const sec2 = 'b'.repeat(64);
+      const poll1 = 'c'.repeat(64);
       service.update.mockResolvedValueOnce({
         flow,
         triggerSecrets: [
-          { vertexId: 'wh1', signingSecret: sec1 },
+          { vertexId: 'wh1', signingSecret: sec1, pollingSecret: poll1 },
           { vertexId: 'wh2', signingSecret: sec2 },
         ],
       });
 
-      const result = (await controller.patch(ORG, FLOW_ID, { data: {} as any }, USER)) as Flow & { triggerSecrets?: Record<string, string> };
+      const result = (await controller.patch(ORG, FLOW_ID, { data: {} as any }, USER)) as Flow & { triggerSecrets?: Record<string, { signingSecret?: string; pollingSecret?: string }> };
 
-      expect(result.triggerSecrets).toEqual({ wh1: sec1, wh2: sec2 });
+      expect(result.triggerSecrets).toEqual({
+        wh1: { signingSecret: sec1, pollingSecret: poll1 },
+        wh2: { signingSecret: sec2, pollingSecret: undefined },
+      });
     });
   });
 

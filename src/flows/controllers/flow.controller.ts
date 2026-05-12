@@ -79,7 +79,9 @@ export class FlowController {
     if (triggerSecrets.length === 0) {
       return flow as FlowWithTriggerSecretsDTO;
     }
-    const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, s.signingSecret]));
+    const triggerSecretsMap = Object.fromEntries(
+      triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]),
+    );
     return Object.assign(flow, { triggerSecrets: triggerSecretsMap }) as FlowWithTriggerSecretsDTO;
   }
 

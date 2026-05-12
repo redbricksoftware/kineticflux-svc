@@ -1,4 +1,4 @@
-import { Trigger, TriggerKindENUM, type FlowGraph } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService } from './triggerCrud.service';
 import { TriggerSyncService } from './triggerSync.service';
@@ -7,13 +7,13 @@ const ORG_A = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = '33333333-3333-3333-3333-333333333333';
 const ACTOR_ID = '44444444-4444-4444-4444-444444444444';
 
-function graphWith(nodes: Array<{ id: string; componentId: string }>): FlowGraph {
+function graphWith(nodes: Array<{ id: string; componentId: string; requireSignature?: boolean }>): FlowGraph {
   return {
     nodes: nodes.map((n) => ({
       id: n.id,
       type: 'component',
       position: { x: 0, y: 0 },
-      data: { componentId: n.componentId },
+      data: { componentId: n.componentId, ...(n.requireSignature !== undefined ? { requireSignature: n.requireSignature } : {}) },
     })) as FlowGraph['nodes'],
     edges: [],
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -29,7 +29,7 @@ function makeRow(overrides: Partial<Trigger>): Trigger {
     kind: TriggerKindENUM.WEBHOOK,
     name: null,
     enabled: true,
-    config: {},
+    config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG } as unknown as Record<string, unknown>,
     signingSecretRefId: 'sref-' + (overrides.vertexId ?? 'x'),
     ...overrides,
   } as unknown as Trigger;
@@ -51,13 +51,17 @@ describe('TriggerSyncService', () => {
     existingRows = [];
     savedRows = [];
 
-    // crud.createForVertex inserts a row and returns plaintext.
+    // crud.createForVertex inserts a row and returns signing+polling plaintexts.
     crud = {
-      createForVertex: jest.fn(async (_em, _org, _flow, vertexId, _actor) => {
-        const plaintext = newPlaintext();
-        const row = makeRow({ vertexId });
+      createForVertex: jest.fn(async (_em, _org, _flow, vertexId, _actor, config) => {
+        const signingSecret = newPlaintext();
+        const pollingSecret = newPlaintext();
+        const row = makeRow({
+          vertexId,
+          config: ((config as WebhookTriggerConfig | undefined) ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG) as unknown as Record<string, unknown>,
+        });
         existingRows.push(row);
-        return { row, plaintext };
+        return { row, signingSecret, pollingSecret };
       }),
     } as unknown as jest.Mocked<TriggerCrudService>;
 
@@ -89,7 +93,7 @@ describe('TriggerSyncService', () => {
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('v1');
     expect(res[0].signingSecret).toMatch(/^[0-9a-f]{64}$/);
-    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v1', ACTOR_ID);
+    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v1', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Api-Key' }));
   });
 
   it('is idempotent for unchanged graphs', async () => {
@@ -116,7 +120,7 @@ describe('TriggerSyncService', () => {
     // v1 soft-deleted
     expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'v1', enabled: false }));
     // v2 inserted via crud
-    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v2', ACTOR_ID);
+    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v2', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.API_KEY }));
   });
 
   it('handles mixed: new + existing + orphan in one call', async () => {
@@ -136,9 +140,9 @@ describe('TriggerSyncService', () => {
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('c');
     // a was kept (no new insert, no save)
-    expect(crud.createForVertex).not.toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'a', ACTOR_ID);
+    expect(crud.createForVertex).not.toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'a', ACTOR_ID, expect.anything());
     // c was inserted
-    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'c', ACTOR_ID);
+    expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'c', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.API_KEY }));
     // b was soft-deleted
     expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'b', enabled: false }));
   });
@@ -175,6 +179,79 @@ describe('TriggerSyncService', () => {
     ).rejects.toThrow('vault down');
   });
 
+  it('creates a new webhook trigger with HMAC config when requireSignature=true', async () => {
+    const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger', requireSignature: true }]);
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    expect(crud.createForVertex).toHaveBeenCalledWith(
+      em,
+      ORG_A,
+      FLOW_ID,
+      'v1',
+      ACTOR_ID,
+      expect.objectContaining({
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: null,
+      }),
+    );
+  });
+
+  it('reconciles an existing HMAC row down to API_KEY when the toggle is off', async () => {
+    // Pre-existing HMAC row simulates a trigger created before the API_KEY default.
+    existingRows.push(
+      makeRow({
+        vertexId: 'v1',
+        config: {
+          ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+          signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+          signatureHeader: 'X-Kf-Signature',
+          timestampHeader: 'X-Kf-Timestamp',
+        } as unknown as Record<string, unknown>,
+      }),
+    );
+    em.save.mockClear();
+
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Trigger,
+      expect.objectContaining({
+        vertexId: 'v1',
+        config: expect.objectContaining({
+          signatureStrategy: SignatureStrategyENUM.API_KEY,
+          signatureHeader: 'X-Api-Key',
+          timestampHeader: null,
+        }),
+      }),
+    );
+  });
+
+  it('reconciles an existing API_KEY row up to HMAC when the toggle is flipped on', async () => {
+    existingRows.push(makeRow({ vertexId: 'v1' }));
+    em.save.mockClear();
+
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger', requireSignature: true }]), ACTOR_ID);
+
+    expect(em.save).toHaveBeenCalledWith(
+      Trigger,
+      expect.objectContaining({
+        vertexId: 'v1',
+        config: expect.objectContaining({
+          signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+          signatureHeader: 'X-Kf-Signature',
+        }),
+      }),
+    );
+  });
+
+  it('leaves an existing row untouched when the toggle matches current config', async () => {
+    existingRows.push(makeRow({ vertexId: 'v1' }));
+    em.save.mockClear();
+
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger', requireSignature: false }]), ACTOR_ID);
+    expect(em.save).not.toHaveBeenCalled();
+  });
+
   it('skips em.save for orphan rows that are already disabled', async () => {
     // Pre-existing row already disabled
     existingRows.push(makeRow({ vertexId: 'old', enabled: false }));
@@ -182,5 +259,21 @@ describe('TriggerSyncService', () => {
 
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
     expect(em.save).not.toHaveBeenCalled();
+  });
+
+  it('returns both signing and polling secrets for newly created webhook vertices', async () => {
+    crud.createForVertex.mockResolvedValueOnce({
+      row: makeRow({ vertexId: 'wh1' }),
+      signingSecret: 'sig-plaintext-aaa',
+      pollingSecret: 'poll-plaintext-bbb',
+    } as any);
+
+    const result = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'wh1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+
+    expect(result).toContainEqual({
+      vertexId: 'wh1',
+      signingSecret: 'sig-plaintext-aaa',
+      pollingSecret: 'poll-plaintext-bbb',
+    });
   });
 });

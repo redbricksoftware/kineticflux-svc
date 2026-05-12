@@ -26,7 +26,7 @@ export interface RevertResult {
 
 export interface UpdateFlowResult {
   flow: Flow;
-  triggerSecrets: { vertexId: string; signingSecret: string }[];
+  triggerSecrets: { vertexId: string; signingSecret?: string; pollingSecret?: string }[];
 }
 
 @Injectable()
@@ -225,7 +225,7 @@ export class FlowService {
       if (patch.gradient !== undefined) flow.gradient = patch.gradient;
       if (patch.flowFailureContact !== undefined) flow.flowFailureContact = patch.flowFailureContact;
 
-      let triggerSecrets: { vertexId: string; signingSecret: string }[] = [];
+      let triggerSecrets: { vertexId: string; signingSecret?: string; pollingSecret?: string }[] = [];
 
       if (patch.data !== undefined) {
         // Lock check: reject if locked by someone else.

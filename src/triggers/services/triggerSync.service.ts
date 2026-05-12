@@ -1,10 +1,31 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, type ComponentNodeData, type FlowGraph, Trigger } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, SignatureStrategyENUM, Trigger, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { TriggerCrudService } from './triggerCrud.service';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
+
+/**
+ * Derive the auth-related slice of WebhookTriggerConfig from the canvas
+ * `requireSignature` toggle. The toggle is the only UI surface; header
+ * names + replay flags are implied by the mode. Future spec may expose
+ * a richer Advanced section.
+ */
+function configFromToggle(requireSignature: boolean): Pick<WebhookTriggerConfig, 'signatureStrategy' | 'signatureHeader' | 'timestampHeader'> {
+  if (requireSignature) {
+    return {
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+      signatureHeader: 'X-Kf-Signature',
+      timestampHeader: null,
+    };
+  }
+  return {
+    signatureStrategy: SignatureStrategyENUM.API_KEY,
+    signatureHeader: 'X-Api-Key',
+    timestampHeader: null,
+  };
+}
 
 /**
  * Synchronizes Trigger rows with the webhook vertices in a flow graph.
@@ -31,25 +52,45 @@ export class TriggerSyncService {
     flowId: string,
     graph: FlowGraph,
     actorUserId: string,
-  ): Promise<{ vertexId: string; signingSecret: string }[]> {
-    const webhookVertexIds = this.extractWebhookVertexIds(graph);
+  ): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
+    const webhookVertices = this.extractWebhookVertices(graph);
 
     const existingRows = await em.find(Trigger, {
       where: { organizationId, flowId },
     });
     const existingByVertex = new Map(existingRows.map((r) => [r.vertexId, r]));
 
-    const result: { vertexId: string; signingSecret: string }[] = [];
+    const result: { vertexId: string; signingSecret?: string; pollingSecret?: string }[] = [];
 
-    // Insert rows for new vertices.
-    for (const vertexId of webhookVertexIds) {
-      if (existingByVertex.has(vertexId)) continue;
-      const { plaintext } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId);
-      if (plaintext) result.push({ vertexId, signingSecret: plaintext });
+    // For each webhook vertex: insert a new row if missing, or reconcile the
+    // existing row's auth-config slice with the canvas toggle.
+    for (const { vertexId, requireSignature } of webhookVertices) {
+      const desired = configFromToggle(requireSignature);
+      const existing = existingByVertex.get(vertexId);
+
+      if (!existing) {
+        const initialConfig: WebhookTriggerConfig = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, ...desired };
+        const { signingSecret, pollingSecret } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
+        const entry: { vertexId: string; signingSecret?: string; pollingSecret?: string } = { vertexId };
+        if (signingSecret) entry.signingSecret = signingSecret;
+        if (pollingSecret) entry.pollingSecret = pollingSecret;
+        result.push(entry);
+        continue;
+      }
+
+      const currentCfg = (existing.config as unknown as WebhookTriggerConfig | null) ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG;
+      if (
+        currentCfg.signatureStrategy !== desired.signatureStrategy ||
+        currentCfg.signatureHeader !== desired.signatureHeader ||
+        currentCfg.timestampHeader !== desired.timestampHeader
+      ) {
+        existing.config = { ...currentCfg, ...desired } as unknown as Record<string, unknown>;
+        await em.save(Trigger, existing);
+      }
     }
 
     // Soft-delete rows whose vertex is gone from the graph.
-    const presentVertexIds = new Set(webhookVertexIds);
+    const presentVertexIds = new Set(webhookVertices.map((v) => v.vertexId));
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {
@@ -61,15 +102,15 @@ export class TriggerSyncService {
     return result;
   }
 
-  private extractWebhookVertexIds(graph: FlowGraph): string[] {
-    const ids: string[] = [];
+  private extractWebhookVertices(graph: FlowGraph): Array<{ vertexId: string; requireSignature: boolean }> {
+    const vertices: Array<{ vertexId: string; requireSignature: boolean }> = [];
     for (const node of graph.nodes ?? []) {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
       const data = node.data as ComponentNodeData;
-      if (data?.componentId === WEBHOOK_TRIGGER_COMPONENT_ID) {
-        ids.push(node.id);
-      }
+      if (data?.componentId !== WEBHOOK_TRIGGER_COMPONENT_ID) continue;
+      const raw = (data as Record<string, unknown>).requireSignature;
+      vertices.push({ vertexId: node.id, requireSignature: raw === true });
     }
-    return ids;
+    return vertices;
   }
 }
