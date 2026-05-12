@@ -48,26 +48,41 @@ export class TriggerCrudService {
     vertexId: string,
     actorUserId: string,
     config: WebhookTriggerConfig = DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-  ): Promise<{ row: Trigger; plaintext: string | null }> {
+  ): Promise<{ row: Trigger; signingSecret: string | null; pollingSecret: string | null }> {
     const mergedConfig: WebhookTriggerConfig = {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
       ...config,
     };
 
     let signingSecretRefId: string | null = null;
-    let plaintext: string | null = null;
+    let signingPlaintext: string | null = null;
+    let pollingSecretRefId: string | null = null;
+    let pollingPlaintext: string | null = null;
+
     if (mergedConfig.signatureStrategy !== SignatureStrategyENUM.NONE) {
-      plaintext = randomBytes(SECRET_BYTES).toString('hex');
-      const ref = await this.secretRefs.create(
+      signingPlaintext = randomBytes(SECRET_BYTES).toString('hex');
+      const signingRef = await this.secretRefs.create(
         organizationId,
         {
           name: `webhook-signing-${flowId}-${vertexId}-${Date.now()}`,
           kind: SecretKindENUM.WEBHOOK_SECRET,
-          value: plaintext,
+          value: signingPlaintext,
         },
         actorUserId,
       );
-      signingSecretRefId = ref.secretRefId;
+      signingSecretRefId = signingRef.secretRefId;
+
+      pollingPlaintext = randomBytes(SECRET_BYTES).toString('hex');
+      const pollingRef = await this.secretRefs.create(
+        organizationId,
+        {
+          name: `webhook-polling-${flowId}-${vertexId}-${Date.now()}`,
+          kind: SecretKindENUM.POLLING_SECRET,
+          value: pollingPlaintext,
+        },
+        actorUserId,
+      );
+      pollingSecretRefId = pollingRef.secretRefId;
     }
 
     const saved = await em.save(Trigger, {
@@ -79,6 +94,7 @@ export class TriggerCrudService {
       enabled: true,
       config: mergedConfig as unknown as Record<string, unknown>,
       signingSecretRefId,
+      pollingSecretRefId,
     });
 
     await this.events.sendMessage('trigger.created', {
@@ -87,7 +103,7 @@ export class TriggerCrudService {
       flowId,
     });
 
-    return { row: saved, plaintext };
+    return { row: saved, signingSecret: signingPlaintext, pollingSecret: pollingPlaintext };
   }
 
   async create(organizationId: string, flowId: string, dto: CreateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
@@ -118,7 +134,7 @@ export class TriggerCrudService {
       ...(dto.config ?? {}),
     };
 
-    const { row, plaintext } = await this.dataSource.transaction(async (em) => {
+    const { row, signingSecret: signingPlaintext, pollingSecret: pollingPlaintext } = await this.dataSource.transaction(async (em) => {
       return this.createForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, config);
     });
 
@@ -129,7 +145,7 @@ export class TriggerCrudService {
       await this.triggers.save(row);
     }
 
-    return this.toResponse(row, plaintext);
+    return this.toResponse(row, signingPlaintext, pollingPlaintext);
   }
 
   async list(organizationId: string, flowId: string): Promise<Trigger[]> {
@@ -178,34 +194,61 @@ export class TriggerCrudService {
       };
     }
 
-    let plaintext: string | null = null;
-    if (dto.rotateSecret) {
+    let signingPlaintextOut: string | null = null;
+    let pollingPlaintextOut: string | null = null;
+
+    if (dto.rotateSecret === true) {
       const cfg = row.config as unknown as WebhookTriggerConfig;
       if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
-        throw new BadRequestException({
-          code: 'CANNOT_ROTATE_NONE_STRATEGY',
-          message: 'Cannot rotate signing secret on a NONE strategy trigger.',
-        });
+        throw new BadRequestException({ error: 'cannot_rotate_none_strategy' });
       }
-      plaintext = randomBytes(SECRET_BYTES).toString('hex');
+      const newPlaintext = randomBytes(SECRET_BYTES).toString('hex');
       const newRef = await this.secretRefs.create(
         organizationId,
         {
           name: `webhook-signing-${flowId}-${row.vertexId}-rot-${Date.now()}`,
           kind: SecretKindENUM.WEBHOOK_SECRET,
-          value: plaintext,
+          value: newPlaintext,
         },
         actorUserId,
       );
       const oldRefId = row.signingSecretRefId;
       row.signingSecretRefId = newRef.secretRefId;
+      signingPlaintextOut = newPlaintext;
       // Soft-archive the old SecretRef. Hard delete is unsafe — there could be
       // an in-flight ingress request still resolving the old SecretRef.
       if (oldRefId) {
         try {
           await this.secretRefs.softDelete(organizationId, oldRefId, actorUserId);
         } catch (err) {
-          this.logger.warn(`Failed to soft-delete rotated SecretRef ${oldRefId}: ${(err as Error).message}`);
+          this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${oldRefId}: ${(err as Error).message}`);
+        }
+      }
+    }
+
+    if (dto.rotatePollingSecret === true) {
+      const cfg = row.config as unknown as WebhookTriggerConfig;
+      if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
+        throw new BadRequestException({ error: 'cannot_rotate_none_strategy' });
+      }
+      const newPlaintext = randomBytes(SECRET_BYTES).toString('hex');
+      const newRef = await this.secretRefs.create(
+        organizationId,
+        {
+          name: `webhook-polling-${flowId}-${row.vertexId}-rot-${Date.now()}`,
+          kind: SecretKindENUM.POLLING_SECRET,
+          value: newPlaintext,
+        },
+        actorUserId,
+      );
+      const oldRefId = row.pollingSecretRefId;
+      row.pollingSecretRefId = newRef.secretRefId;
+      pollingPlaintextOut = newPlaintext;
+      if (oldRefId) {
+        try {
+          await this.secretRefs.softDelete(organizationId, oldRefId, actorUserId);
+        } catch (err) {
+          this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${oldRefId}: ${(err as Error).message}`);
         }
       }
     }
@@ -216,7 +259,7 @@ export class TriggerCrudService {
       organizationId,
       flowId,
     });
-    return this.toResponse(saved, plaintext);
+    return this.toResponse(saved, signingPlaintextOut, pollingPlaintextOut);
   }
 
   async softDelete(organizationId: string, flowId: string, triggerId: string): Promise<void> {

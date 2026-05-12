@@ -1,0 +1,182 @@
+import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import {
+  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+  Flow,
+  SecretKindENUM,
+  SignatureStrategyENUM,
+  Trigger,
+  TriggerKindENUM,
+  TriggerWithSecretDTO,
+} from '@kineticflux/shared-dto';
+import { TriggerCrudService } from './triggerCrud.service';
+
+const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const TRIGGER_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const ACTOR_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+function makeRow(overrides: Partial<Trigger> = {}): Trigger {
+  return {
+    triggerId: TRIGGER_ID,
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    vertexId: 'v1',
+    kind: TriggerKindENUM.WEBHOOK,
+    name: null,
+    enabled: true,
+    config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.API_KEY } as unknown as Record<string, unknown>,
+    signingSecretRefId: 'sig-ref-1',
+    pollingSecretRefId: null,
+    ...overrides,
+  } as unknown as Trigger;
+}
+
+describe('TriggerCrudService', () => {
+  let service: TriggerCrudService;
+  let triggers: jest.Mocked<Repository<Trigger>>;
+  let triggersRead: jest.Mocked<Repository<Trigger>>;
+  let flowsRead: jest.Mocked<Repository<Flow>>;
+  let secretRefsService: { create: jest.Mock; softDelete: jest.Mock };
+  let events: { sendMessage: jest.Mock };
+  let dataSource: jest.Mocked<DataSource>;
+  let em: jest.Mocked<EntityManager>;
+
+  const existingRow = makeRow();
+
+  beforeEach(() => {
+    em = {
+      save: jest.fn().mockImplementation((_cls: any, data: any) => Promise.resolve({ ...makeRow(), ...data })),
+    } as unknown as jest.Mocked<EntityManager>;
+
+    triggers = {
+      findOne: jest.fn().mockResolvedValue(existingRow),
+      save: jest.fn().mockImplementation((row: Trigger) => Promise.resolve(row)),
+    } as unknown as jest.Mocked<Repository<Trigger>>;
+
+    triggersRead = {
+      findOne: jest.fn().mockResolvedValue(null),
+      find: jest.fn().mockResolvedValue([]),
+    } as unknown as jest.Mocked<Repository<Trigger>>;
+
+    flowsRead = {
+      findOne: jest.fn().mockResolvedValue({ flowId: FLOW_ID, organizationId: ORG_ID } as Flow),
+    } as unknown as jest.Mocked<Repository<Flow>>;
+
+    secretRefsService = {
+      create: jest.fn().mockResolvedValue({ secretRefId: 'new-ref-1' }),
+      softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
+    };
+
+    events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+
+    dataSource = {
+      transaction: jest.fn().mockImplementation((cb: (em: EntityManager) => Promise<any>) => cb(em)),
+    } as unknown as jest.Mocked<DataSource>;
+
+    service = new TriggerCrudService(
+      triggers as any,
+      triggersRead as any,
+      flowsRead as any,
+      secretRefsService as any,
+      events as any,
+      dataSource as any,
+    );
+  });
+
+  describe('createForVertex', () => {
+    it('mints both signing AND polling secrets when signatureStrategy is API_KEY', async () => {
+      secretRefsService.create
+        .mockResolvedValueOnce({ secretRefId: 'signing-ref-1' } as any)
+        .mockResolvedValueOnce({ secretRefId: 'polling-ref-1' } as any);
+
+      const result = await service.createForVertex(em as any, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+
+      expect(result.signingSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.pollingSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.signingSecret).not.toBe(result.pollingSecret);
+      expect(result.row.signingSecretRefId).toBe('signing-ref-1');
+      expect(result.row.pollingSecretRefId).toBe('polling-ref-1');
+
+      const calls = secretRefsService.create.mock.calls;
+      expect(calls[0][1].kind).toBe(SecretKindENUM.WEBHOOK_SECRET);
+      expect(calls[1][1].kind).toBe(SecretKindENUM.POLLING_SECRET);
+    });
+
+    it('mints NEITHER secret when signatureStrategy is NONE', async () => {
+      const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.NONE };
+      const result = await service.createForVertex(em as any, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      expect(result.signingSecret).toBeNull();
+      expect(result.pollingSecret).toBeNull();
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('update', () => {
+    it('rotates only the signing secret when rotateSecret=true and rotatePollingSecret omitted', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: 'poll-old' }) as any);
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-new' } as any);
+
+      const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID);
+
+      expect(secretRefsService.create).toHaveBeenCalledTimes(1);
+      expect(secretRefsService.create.mock.calls[0][1].kind).toBe(SecretKindENUM.WEBHOOK_SECRET);
+      expect(secretRefsService.softDelete).toHaveBeenCalledWith(ORG_ID, 'sig-old', ACTOR_ID);
+      expect(result.signingSecret).toBeTruthy();
+      expect(result.pollingSecret).toBeNull();
+    });
+
+    it('rotates only the polling secret when rotatePollingSecret=true and rotateSecret omitted', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: 'poll-old' }) as any);
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'poll-new' } as any);
+
+      const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID);
+
+      expect(secretRefsService.create).toHaveBeenCalledTimes(1);
+      expect(secretRefsService.create.mock.calls[0][1].kind).toBe(SecretKindENUM.POLLING_SECRET);
+      expect(secretRefsService.softDelete).toHaveBeenCalledWith(ORG_ID, 'poll-old', ACTOR_ID);
+      expect(result.signingSecret).toBeNull();
+      expect(result.pollingSecret).toBeTruthy();
+    });
+
+    it('rotates both when both flags are true', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: 'poll-old' }) as any);
+      secretRefsService.create
+        .mockResolvedValueOnce({ secretRefId: 'sig-new' } as any)
+        .mockResolvedValueOnce({ secretRefId: 'poll-new' } as any);
+
+      const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true, rotatePollingSecret: true }, ACTOR_ID);
+
+      expect(secretRefsService.create).toHaveBeenCalledTimes(2);
+      expect(secretRefsService.softDelete).toHaveBeenCalledWith(ORG_ID, 'sig-old', ACTOR_ID);
+      expect(secretRefsService.softDelete).toHaveBeenCalledWith(ORG_ID, 'poll-old', ACTOR_ID);
+      expect(result.signingSecret).toBeTruthy();
+      expect(result.pollingSecret).toBeTruthy();
+    });
+
+    it('rotates the polling secret on a row whose pollingSecretRefId is null (existing pre-feature trigger)', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: null }) as any);
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'poll-new' } as any);
+
+      const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID);
+
+      expect(secretRefsService.softDelete).not.toHaveBeenCalled();
+      expect(result.pollingSecret).toBeTruthy();
+    });
+
+    it('throws cannot_rotate_none_strategy when rotating either flag on a NONE trigger', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({
+        config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.NONE } as unknown as Record<string, unknown>,
+        signingSecretRefId: null,
+        pollingSecretRefId: null,
+      }) as any);
+
+      await expect(
+        service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID),
+      ).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
+      await expect(
+        service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID),
+      ).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
+    });
+  });
+});
