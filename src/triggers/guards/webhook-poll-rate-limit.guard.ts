@@ -1,0 +1,49 @@
+import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import type Redis from 'ioredis';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
+
+export const WEBHOOK_POLL_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_POLL_RATE_LIMIT_PER_MIN ?? 120);
+const WINDOW_SECONDS = 60;
+
+/**
+ * Per-trigger Redis INCR+EXPIRE rate limiter for the run-status polling endpoint
+ * (GET /webhooks/:flowId/:triggerId/runs/:flowRunId).
+ *
+ * Separate Redis key namespace and counter from WebhookRateLimitGuard so polling
+ * traffic does not consume the inbound POST budget (or vice versa). Default cap
+ * is higher (120 req/min vs 60) because polling is the dominant pattern: a
+ * single run can be polled dozens of times before terminating, while POST is
+ * one hit per run.
+ *
+ * Fail-open on Redis error: a Redis blip must not turn polling into a hard
+ * outage. WARN-log and allow the request through. Same policy as the inbound
+ * webhook rate limiter.
+ */
+@Injectable()
+export class WebhookPollRateLimitGuard implements CanActivate {
+  private readonly logger = new Logger(WebhookPollRateLimitGuard.name);
+
+  constructor(@Inject(IB_REDIS_CLIENT) private readonly redis: Redis) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const req = ctx.switchToHttp().getRequest<{ params?: { triggerId?: string } }>();
+    const triggerId = req.params?.triggerId;
+    if (!triggerId || typeof triggerId !== 'string') {
+      // Guards run before ParseUUIDPipe, so do a basic shape check.
+      throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
+    }
+    const key = `kf:whpoll:${triggerId}:rl`;
+    let count: number;
+    try {
+      count = await this.redis.incr(key);
+      if (count === 1) await this.redis.expire(key, WINDOW_SECONDS);
+    } catch (err) {
+      this.logger.warn(`webhook poll rate limit redis error: ${(err as Error).message}`);
+      return true;
+    }
+    if (count > WEBHOOK_POLL_RATE_LIMIT_PER_MIN) {
+      throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
+    return true;
+  }
+}
