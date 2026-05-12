@@ -40,9 +40,11 @@ describe('FlowExecutionController', () => {
       flowId: 'flow-1',
       actorUserId: 'user-1',
       triggeredBy: RunTriggerENUM.API,
+      triggerId: null,
       inputs: { hello: 'world' },
       timeoutSeconds: undefined,
       maxRetries: undefined,
+      mode: undefined,
     });
     expect(out).toEqual({ flowRunId: 'fr-1' });
   });

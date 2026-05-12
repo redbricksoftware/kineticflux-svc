@@ -63,6 +63,7 @@ describe('RunsRerunService', () => {
       actorUserId: undefined,
       inputs: { hello: 'world' },
       triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+      triggerId: null,
       parentFlowRunId: 'fr-orig',
     });
     expect(out.flowRunId).toBe('fr-new');
