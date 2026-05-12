@@ -233,7 +233,7 @@ export class TriggerCrudService {
     });
   }
 
-  private toResponse(row: Trigger, signingSecret: string | null): TriggerWithSecretDTO {
+  private toResponse(row: Trigger, signingSecret: string | null, pollingSecret: string | null = null): TriggerWithSecretDTO {
     return {
       triggerId: row.triggerId,
       organizationId: row.organizationId,
@@ -245,6 +245,8 @@ export class TriggerCrudService {
       config: row.config,
       signingSecretRefId: row.signingSecretRefId,
       signingSecret,
+      pollingSecret,
+      pollingSecretRefId: row.pollingSecretRefId ?? null,
     };
   }
 }
