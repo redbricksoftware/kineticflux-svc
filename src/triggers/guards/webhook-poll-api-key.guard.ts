@@ -24,10 +24,25 @@ import { VaultClient } from '../../secretRefs/services/vault.client';
  *      the credential-management surface for operators with no security win
  *      while TLS is in force on every kineticflux deployment.
  *
- * Operators who need a stronger boundary (e.g. compliance environments where
- * the HMAC secret must never appear in proxy access logs) should track the
- * follow-up in the design spec §10 (`pollingApiKey` field on the trigger
- * config) rather than weakening this guard.
+ * OPERATIONAL RISK — access-log capture of `X-Api-Key`:
+ * Most HTTP proxies / load balancers will log all request headers by default
+ * or with one-line config (nginx `$http_x_api_key`, AWS ALB access logs with
+ * headers enabled, Istio/Envoy access logs with full header capture, etc.).
+ * Once enabled, every poll writes the plaintext signing secret into access
+ * logs at rest. An attacker with log read access can extract the secret and
+ * replay inbound webhook POSTs, bypassing HMAC body-signing entirely. This
+ * is NOT a compliance-only concern — it is the default posture on most
+ * deployments unless operators explicitly suppress `X-Api-Key` from log
+ * config (e.g. nginx `proxy_set_header X-Api-Key ""` in logs, or per-
+ * request-header redaction policy). Treat the signing secret as exposed at
+ * the log tier and rotate accordingly.
+ *
+ * The right long-term fix is a dedicated `pollingApiKey` field on the
+ * trigger config (spec §10, P1 follow-up): a separate credential that can
+ * be rotated without invalidating inbound webhook deliveries, and whose
+ * exposure scope is bounded to read-only polling rather than full inbound
+ * authn. Do NOT weaken this guard in the interim — strengthen by suppressing
+ * the header at the log tier, or by landing the `pollingApiKey` work.
  *
  * The header read is fixed to `X-Api-Key` regardless of the trigger's
  * `webhookConfig.signatureHeader` (which configures the *inbound* header).
