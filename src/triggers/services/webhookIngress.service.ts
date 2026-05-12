@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -24,6 +24,12 @@ export interface WebhookIngressResult {
   organizationId: string;
   flowId: string;
   triggerId: string;
+  status: RunStatusENUM;
+  enqueuedAt: string; // ISO-8601
+  links: {
+    self: string;
+    status: string;
+  };
 }
 
 const SIG_HEADER_LOG_PREFIX_LEN = 12; // sha256=abcdef…
@@ -272,7 +278,8 @@ export class WebhookIngressService {
     }
 
     // Enqueue.
-    let runId: string;
+    let runId!: string;
+    let enqueuedRun!: { status: RunStatusENUM; enqueuedAt: Date; flowRunId: string };
     try {
       const run = await this.enqueue.enqueue({
         organizationId: trigger.organizationId,
@@ -288,6 +295,7 @@ export class WebhookIngressService {
         },
       });
       runId = run.flowRunId;
+      enqueuedRun = run;
     } catch (err) {
       const status = err instanceof HttpException ? err.getStatus() : 500;
       await this.recordReject({
@@ -330,11 +338,18 @@ export class WebhookIngressService {
       flowRunId: runId,
     });
 
+    const links = {
+      self:   `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
+      status: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
+    };
     return {
       flowRunId: runId,
       organizationId: trigger.organizationId,
       flowId: trigger.flowId,
       triggerId: trigger.triggerId,
+      status: enqueuedRun.status,
+      enqueuedAt: enqueuedRun.enqueuedAt.toISOString(),
+      links,
     };
   }
 

@@ -1,6 +1,7 @@
 import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
+import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard';
 import { WebhookIngressService } from '../services/webhookIngress.service';
 
@@ -70,12 +71,22 @@ export class WebhooksController {
     schema: {
       type: 'object',
       properties: {
-        flowRunId: { type: 'string', format: 'uuid' },
-        flowId: { type: 'string', format: 'uuid' },
-        triggerId: { type: 'string', format: 'uuid' },
+        flowRunId:      { type: 'string', format: 'uuid' },
+        flowId:         { type: 'string', format: 'uuid' },
+        triggerId:      { type: 'string', format: 'uuid' },
         organizationId: { type: 'string', format: 'uuid' },
+        status:         { type: 'string', enum: ['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED'] },
+        enqueuedAt:     { type: 'string', format: 'date-time' },
+        links: {
+          type: 'object',
+          properties: {
+            self:   { type: 'string', example: '/webhooks/<flowId>/<triggerId>/runs/<flowRunId>' },
+            status: { type: 'string', example: '/webhooks/<flowId>/<triggerId>/runs/<flowRunId>' },
+          },
+          required: ['self', 'status'],
+        },
       },
-      required: ['flowRunId', 'flowId', 'triggerId', 'organizationId'],
+      required: ['flowRunId', 'flowId', 'triggerId', 'organizationId', 'status', 'enqueuedAt', 'links'],
     },
   })
   @ApiBadRequestResponse({ description: 'Body missing/malformed, or required signature/timestamp headers absent.' })
@@ -92,6 +103,9 @@ export class WebhooksController {
     flowId: string;
     triggerId: string;
     organizationId: string;
+    status: RunStatusENUM;
+    enqueuedAt: string;
+    links: { self: string; status: string };
   }> {
     // Header-key normalization: Express delivers headers lowercased.
     const headers: Record<string, string> = {};

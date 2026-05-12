@@ -54,21 +54,34 @@ function makeHappyTrigger() {
   };
 }
 
+const FLOW_ID_HAPPY  = 'flow-1';
+const TRIGGER_ID_HAPPY = 'trigger-1';
+const RUN_ID_HAPPY   = 'run-1';
+const ORG_ID_HAPPY   = 'org-1';
+
 describe('WebhookIngressService — triggerId threading', () => {
   it('passes trigger.triggerId to enqueue', async () => {
     const trigger = makeHappyTrigger();
-    const mockEnqueue = jest.fn().mockResolvedValue({ flowRunId: 'run-1' });
+    const mockEnqueue = jest.fn().mockResolvedValue({
+      flowRunId: RUN_ID_HAPPY,
+      enqueuedAt: new Date('2026-05-12T18:23:11.482Z'),
+      status: 'QUEUED',
+    });
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
       triggers: { update: jest.fn() },
       enqueue: { enqueue: mockEnqueue },
     });
-    await svc.ingress(baseArgs);
+    const result = await svc.ingress(baseArgs);
     expect(mockEnqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         triggerId: TRIGGER_ID,
       }),
     );
+    expect(result.status).toBe('QUEUED');
+    expect(result.enqueuedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(result.links.self).toBe(`/webhooks/${FLOW_ID_HAPPY}/${TRIGGER_ID_HAPPY}/runs/${RUN_ID_HAPPY}`);
+    expect(result.links.status).toBe(result.links.self);
   });
 });
 
