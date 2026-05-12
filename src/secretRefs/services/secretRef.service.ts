@@ -324,7 +324,7 @@ export class SecretRefService {
     if (!ref) throw new NotFoundException('SecretRef not found');
 
     const bindingCount = await this.bindingRepo.count({
-      where: { secretRefId },
+      where: { secretRefId, organizationId },
     });
     if (bindingCount > 0) {
       ref.isActive = false;
