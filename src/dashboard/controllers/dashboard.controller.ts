@@ -1,6 +1,6 @@
 import { Controller, Get, Header, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { ConnectorHealthDTO, ConnectorStatusRowDTO, DashboardAlertDTO, DashboardKpisDTO, DashboardThroughputDTO, PermissionENUM, TimeRangeENUM, TopFlowsRowDTO } from '@kineticflux/shared-dto';
+import { ConnectorHealthDTO, ConnectorStatusRowDTO, DashboardAlertDTO, DashboardKpisDTO, DashboardThroughputDTO, PermissionENUM, SuccessHeatmapDTO, TimeRangeENUM, TopFlowsRowDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -8,6 +8,7 @@ import { DashboardRangeQueryDTO, TopFlowsQueryDTO } from '../dto/dashboardQuery.
 import { DashboardAlertsService } from '../services/dashboardAlerts.service';
 import { DashboardConnectorHealthService } from '../services/dashboardConnectorHealth.service';
 import { DashboardConnectorStatusService } from '../services/dashboardConnectorStatus.service';
+import { DashboardHeatmapService } from '../services/dashboardHeatmap.service';
 import { DashboardKpisService } from '../services/dashboardKpis.service';
 import { DashboardThroughputService } from '../services/dashboardThroughput.service';
 import { DashboardTopFlowsService } from '../services/dashboardTopFlows.service';
@@ -28,6 +29,7 @@ export class DashboardController {
     private readonly status: DashboardConnectorStatusService,
     private readonly alerts: DashboardAlertsService,
     private readonly topFlows: DashboardTopFlowsService,
+    private readonly heatmap: DashboardHeatmapService,
   ) {}
 
   @Get('kpis')
@@ -88,5 +90,15 @@ export class DashboardController {
   @ApiOkResponse({ type: [TopFlowsRowDTO] })
   getTopFlows(@Param('orgId', ParseUUIDPipe) orgId: string, @Query() q: TopFlowsQueryDTO): Promise<TopFlowsRowDTO[]> {
     return this.topFlows.get(orgId, q.range ?? TimeRangeENUM.LAST_24H, q.limit ?? 10);
+  }
+
+  @Get('heatmap')
+  @RequirePermissions(PermissionENUM.DASHBOARD_VIEW)
+  @Header('Cache-Control', CACHE_HEADER)
+  @ApiOperation({ summary: 'Execution success heatmap', description: 'Per-flow × day success rate over a fixed last-30-days window. The widget greys the global range selector.' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: SuccessHeatmapDTO })
+  getHeatmap(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<SuccessHeatmapDTO> {
+    return this.heatmap.get(orgId);
   }
 }

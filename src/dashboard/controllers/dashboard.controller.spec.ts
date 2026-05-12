@@ -5,6 +5,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { DashboardAlertsService } from '../services/dashboardAlerts.service';
 import { DashboardConnectorHealthService } from '../services/dashboardConnectorHealth.service';
 import { DashboardConnectorStatusService } from '../services/dashboardConnectorStatus.service';
+import { DashboardHeatmapService } from '../services/dashboardHeatmap.service';
 import { DashboardKpisService } from '../services/dashboardKpis.service';
 import { DashboardThroughputService } from '../services/dashboardThroughput.service';
 import { DashboardTopFlowsService } from '../services/dashboardTopFlows.service';
@@ -20,9 +21,10 @@ describe('DashboardController', () => {
   const status = { get: jest.fn() };
   const alerts = { get: jest.fn() };
   const topFlows = { get: jest.fn() };
+  const heatmap = { get: jest.fn() };
 
   beforeEach(async () => {
-    [kpis, throughput, health, status, alerts, topFlows].forEach((m) => Object.values(m).forEach((fn) => (fn as jest.Mock).mockReset()));
+    [kpis, throughput, health, status, alerts, topFlows, heatmap].forEach((m) => Object.values(m).forEach((fn) => (fn as jest.Mock).mockReset()));
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [DashboardController],
       providers: [
@@ -32,6 +34,7 @@ describe('DashboardController', () => {
         { provide: DashboardConnectorStatusService, useValue: status },
         { provide: DashboardAlertsService, useValue: alerts },
         { provide: DashboardTopFlowsService, useValue: topFlows },
+        { provide: DashboardHeatmapService, useValue: heatmap },
       ],
     })
       .overrideGuard(AccessTokenGuard)
@@ -88,5 +91,11 @@ describe('DashboardController', () => {
     topFlows.get.mockResolvedValueOnce([] as never);
     await controller.getTopFlows(ORG, { range: TimeRangeENUM.LAST_7D, limit: 25 });
     expect(topFlows.get).toHaveBeenCalledWith(ORG, TimeRangeENUM.LAST_7D, 25);
+  });
+
+  it('GET /heatmap calls heatmap service with org only (range ignored)', async () => {
+    heatmap.get.mockResolvedValueOnce({ flowIds: [], flowNames: {}, cells: [] } as never);
+    await controller.getHeatmap(ORG);
+    expect(heatmap.get).toHaveBeenCalledWith(ORG);
   });
 });
