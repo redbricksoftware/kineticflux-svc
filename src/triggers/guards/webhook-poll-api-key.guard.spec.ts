@@ -28,10 +28,10 @@ function buildGuard({ trigger, secretRef, vaultValue, vaultThrows }: {
 }
 
 describe('WebhookPollApiKeyGuard', () => {
-  it('passes when X-Api-Key matches the vault plaintext', async () => {
+  it('passes when X-Api-Key matches the vault plaintext (polling ref)', async () => {
     const { guard, vault } = buildGuard({
-      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: 'secret-ref-1' },
-      secretRef: { secretRefId: 'secret-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
+      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1', signingSecretRefId: 'sign-ref-1' },
+      secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
       vaultValue: SECRET,
     });
     const ctx = mockCtx({ 'x-api-key': SECRET });
@@ -58,9 +58,9 @@ describe('WebhookPollApiKeyGuard', () => {
     await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('throws 401 polling_not_enabled when signingSecretRefId is null', async () => {
+  it('throws 401 polling_not_enabled when pollingSecretRefId is null', async () => {
     const { guard } = buildGuard({
-      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: null },
+      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: 'sign-ref-1', pollingSecretRefId: null },
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SECRET }))).rejects.toMatchObject({
       response: { error: 'polling_not_enabled' },
@@ -69,7 +69,7 @@ describe('WebhookPollApiKeyGuard', () => {
 
   it('throws 401 polling_not_enabled when SecretRef row is missing', async () => {
     const { guard } = buildGuard({
-      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: 'gone' },
+      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'gone' },
       secretRef: null,
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SECRET }))).rejects.toBeInstanceOf(UnauthorizedException);
@@ -77,8 +77,8 @@ describe('WebhookPollApiKeyGuard', () => {
 
   it('throws 500 secret_resolve_failed when vault read rejects', async () => {
     const { guard } = buildGuard({
-      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: 'secret-ref-1' },
-      secretRef: { secretRefId: 'secret-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
+      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1' },
+      secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
       vaultThrows: new Error('vault unreachable'),
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SECRET }))).rejects.toBeInstanceOf(InternalServerErrorException);
@@ -86,8 +86,8 @@ describe('WebhookPollApiKeyGuard', () => {
 
   it('throws 401 missing_api_key when X-Api-Key header is absent', async () => {
     const { guard } = buildGuard({
-      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: 'secret-ref-1' },
-      secretRef: { secretRefId: 'secret-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
+      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1' },
+      secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
       vaultValue: SECRET,
     });
     await expect(guard.canActivate(mockCtx({}))).rejects.toMatchObject({ response: { error: 'missing_api_key' } });
@@ -95,8 +95,8 @@ describe('WebhookPollApiKeyGuard', () => {
 
   it('throws 401 invalid_api_key when X-Api-Key does not match', async () => {
     const { guard } = buildGuard({
-      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, signingSecretRefId: 'secret-ref-1' },
-      secretRef: { secretRefId: 'secret-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
+      trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1' },
+      secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
       vaultValue: SECRET,
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': 'wrong' }))).rejects.toMatchObject({ response: { error: 'invalid_api_key' } });
@@ -110,15 +110,44 @@ describe('WebhookPollApiKeyGuard', () => {
         triggerId: TRIGGER_ID,
         flowId: FLOW_ID,
         organizationId: ORG_ID,
-        signingSecretRefId: 'secret-ref-1',
+        pollingSecretRefId: 'poll-ref-1',
         config: { signatureHeader: 'X-Kf-Signature' } as any,
       },
-      secretRef: { secretRefId: 'secret-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
+      secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
       vaultValue: SECRET,
     });
     await expect(guard.canActivate(mockCtx({ 'x-kf-signature': SECRET }))).rejects.toMatchObject({
       response: { error: 'missing_api_key' },
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SECRET }))).resolves.toBe(true);
+  });
+
+  it('SEV-M REGRESSION — rejects X-Api-Key equal to the SIGNING secret', async () => {
+    const SIGNING = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const POLLING = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const { guard } = buildGuard({
+      trigger: {
+        triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID,
+        signingSecretRefId: 'sig-ref', pollingSecretRefId: 'poll-ref',
+      },
+      secretRef: { secretRefId: 'poll-ref', organizationId: ORG_ID, vaultPath: 'vault/polling' },
+      vaultValue: POLLING, // vault returns the POLLING plaintext for poll-ref
+    });
+    // Caller still has only the signing secret — must fail.
+    await expect(guard.canActivate(mockCtx({ 'x-api-key': SIGNING }))).rejects.toMatchObject({
+      response: { error: 'invalid_api_key' },
+    });
+  });
+
+  it('throws polling_not_enabled when pollingSecretRefId is null even if signing exists', async () => {
+    const { guard } = buildGuard({
+      trigger: {
+        triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID,
+        signingSecretRefId: 'sig-ref', pollingSecretRefId: null,
+      },
+    });
+    await expect(guard.canActivate(mockCtx({ 'x-api-key': 'anything' }))).rejects.toMatchObject({
+      response: { error: 'polling_not_enabled' },
+    });
   });
 });

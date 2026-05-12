@@ -8,45 +8,35 @@ import { VaultClient } from '../../secretRefs/services/vault.client';
 /**
  * Authenticates polling GETs against /webhooks/:flowId/:triggerId/runs/:flowRunId.
  *
- * SECURITY NOTE — reusing the inbound signing secret as a polling X-Api-Key:
- * For triggers whose inbound `signatureStrategy` is HMAC_SHA256 (or any HMAC
- * variant), the signing secret would normally never leave the caller — only an
- * HMAC of the request body crosses the wire. By accepting that same secret as
- * a literal `X-Api-Key` header on polling GETs, we cause it to appear in plain
- * header form on every poll. The trade-off was accepted deliberately because:
+ * SECURITY MODEL — dedicated polling key (not the inbound signing secret):
+ * Each webhook trigger holds TWO secrets: an inbound signing secret (used by
+ * POST .../webhooks/:flowId/:triggerId to authenticate the *upstream caller*
+ * that sends the webhook body) and a polling API key (used here, by the
+ * downstream caller that polls run status). They are independent SecretRef
+ * rows backed by independent Vault entries; rotating one does not affect the
+ * other.
  *
- *   1. Polling has no body, so HMAC-over-body offers nothing to protect.
- *   2. The data returned by polling (status + final result envelope) is the
- *      same payload the caller already receives via their own downstream
- *      processing, so a leaked polling response is not strictly higher-impact
- *      than a leaked inbound webhook delivery.
- *   3. Adding a separate polling-only secret to the trigger config doubles
- *      the credential-management surface for operators with no security win
- *      while TLS is in force on every kineticflux deployment.
+ * This split limits blast radius. If the polling key leaks (e.g. into proxy
+ * access logs, which capture `X-Api-Key` headers by default on most
+ * deployments), an attacker can read run status for that trigger but
+ * CANNOT forge inbound webhook deliveries — those still require the signing
+ * secret, which is never sent on the wire as a plaintext header (HMAC
+ * strategy) or is sent only on inbound POST calls (API_KEY strategy).
  *
- * OPERATIONAL RISK — access-log capture of `X-Api-Key`:
- * Most HTTP proxies / load balancers will log all request headers by default
- * or with one-line config (nginx `$http_x_api_key`, AWS ALB access logs with
- * headers enabled, Istio/Envoy access logs with full header capture, etc.).
- * Once enabled, every poll writes the plaintext signing secret into access
- * logs at rest. An attacker with log read access can extract the secret and
- * replay inbound webhook POSTs, bypassing HMAC body-signing entirely. This
- * is NOT a compliance-only concern — it is the default posture on most
- * deployments unless operators explicitly suppress `X-Api-Key` from log
- * config (e.g. nginx `proxy_set_header X-Api-Key ""` in logs, or per-
- * request-header redaction policy). Treat the signing secret as exposed at
- * the log tier and rotate accordingly.
- *
- * The right long-term fix is a dedicated `pollingApiKey` field on the
- * trigger config (spec §10, P1 follow-up): a separate credential that can
- * be rotated without invalidating inbound webhook deliveries, and whose
- * exposure scope is bounded to read-only polling rather than full inbound
- * authn. Do NOT weaken this guard in the interim — strengthen by suppressing
- * the header at the log tier, or by landing the `pollingApiKey` work.
+ * Operators rotate the polling key independently via
+ *   PATCH /organizations/:orgId/flows/:flowId/triggers/by-vertex/:vertexId/rotate
+ *   Body: { "target": "polling" }
+ * The canvas exposes this as a separate "Rotate" button on the polling-key
+ * reveal block in the webhook node UI.
  *
  * The header read is fixed to `X-Api-Key` regardless of the trigger's
  * `webhookConfig.signatureHeader` (which configures the *inbound* header).
  * That keeps the polling contract uniform across signature strategies.
+ *
+ * History: this guard previously authenticated against the inbound signing
+ * secret. That model leaked HMAC signing material into access logs at the
+ * proxy / LB tier. The 2026-05-12 trigger-polling-api-key spec replaced it
+ * with the dedicated-key model documented here.
  */
 @Injectable()
 export class WebhookPollApiKeyGuard implements CanActivate {
@@ -75,12 +65,12 @@ export class WebhookPollApiKeyGuard implements CanActivate {
     const trigger = await this.triggers.findOne({ where: { triggerId, flowId } });
     if (!trigger) throw new NotFoundException({ error: 'not_found' });
 
-    if (!trigger.signingSecretRefId) {
+    if (!trigger.pollingSecretRefId) {
       throw new UnauthorizedException({ error: 'polling_not_enabled' });
     }
 
     const ref = await this.secretRefs.findOne({
-      where: { secretRefId: trigger.signingSecretRefId, organizationId: trigger.organizationId },
+      where: { secretRefId: trigger.pollingSecretRefId, organizationId: trigger.organizationId },
     });
     if (!ref) {
       throw new UnauthorizedException({ error: 'polling_not_enabled' });
