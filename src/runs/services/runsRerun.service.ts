@@ -27,6 +27,7 @@ export class RunsRerunService {
       actorUserId,
       inputs: body.inputs ?? original.inputs,
       triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+      triggerId: null,
       parentFlowRunId: original.flowRunId,
     });
   }

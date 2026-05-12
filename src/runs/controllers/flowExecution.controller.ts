@@ -54,6 +54,7 @@ export class FlowExecutionController {
       flowId,
       actorUserId: user?.sub,
       triggeredBy: body.triggeredBy ?? RunTriggerENUM.API,
+      triggerId: null,
       inputs: body.inputs,
       timeoutSeconds: body.timeoutSeconds,
       maxRetries: body.maxRetries,

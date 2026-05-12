@@ -278,6 +278,7 @@ export class WebhookIngressService {
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
+        triggerId: trigger.triggerId,
         inputs: {
           [trigger.vertexId]: {
             body,

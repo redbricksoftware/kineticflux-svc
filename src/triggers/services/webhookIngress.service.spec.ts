@@ -40,6 +40,38 @@ function makeSvc(
   };
 }
 
+const TRIGGER_ID = 'trigger-1';
+
+function makeHappyTrigger() {
+  return {
+    triggerId: TRIGGER_ID,
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    config: {},
+    signingSecretRefId: null,
+  };
+}
+
+describe('WebhookIngressService — triggerId threading', () => {
+  it('passes trigger.triggerId to enqueue', async () => {
+    const trigger = makeHappyTrigger();
+    const mockEnqueue = jest.fn().mockResolvedValue({ flowRunId: 'run-1' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
+      triggers: { update: jest.fn() },
+      enqueue: { enqueue: mockEnqueue },
+    });
+    await svc.ingress(baseArgs);
+    expect(mockEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: TRIGGER_ID,
+      }),
+    );
+  });
+});
+
 describe('WebhookIngressService — webhook ingress error response uniformity (I4)', () => {
   it('throws UnauthorizedException (not NotFoundException) when trigger not found', async () => {
     const { svc, triggersRead } = makeSvc();
