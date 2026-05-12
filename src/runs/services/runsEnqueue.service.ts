@@ -44,6 +44,8 @@ export interface EnqueueRunInput {
   organizationId: string;
   flowId: string;
   triggeredBy: RunTriggerENUM;
+  /** Trigger that initiated this run; null/omitted for manual or scheduled runs. */
+  triggerId?: string | null;
   actorUserId?: string;
   inputs?: object;
   priorityTier?: RunPriorityTierENUM;
@@ -85,6 +87,8 @@ export interface KickoffTransactionInput {
   organizationId: string;
   flowId: string;
   triggeredBy: RunTriggerENUM;
+  /** Trigger that initiated this run; null for manual or scheduled runs. */
+  triggerId?: string | null;
   actorUserId?: string;
   parentFlowRunId?: string;
   inputs?: object;
@@ -173,6 +177,7 @@ export class RunsEnqueueService {
         organizationId: input.organizationId,
         flowId: input.flowId,
         triggeredBy: input.triggeredBy,
+        triggerId: input.triggerId ?? null,
         actorUserId: input.actorUserId,
         parentFlowRunId: input.parentFlowRunId,
         inputs: input.inputs,
@@ -213,6 +218,7 @@ export class RunsEnqueueService {
         flowId: input.flowId,
         actorUserId: input.actorUserId ?? null,
         parentFlowRunId: input.parentFlowRunId ?? null,
+        triggerId: input.triggerId ?? null,
         status: RunStatusENUM.QUEUED,
         triggeredBy: input.triggeredBy,
         priorityTier: input.priorityTier,

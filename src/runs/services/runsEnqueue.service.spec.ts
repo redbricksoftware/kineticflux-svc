@@ -427,6 +427,31 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('triggerId threading', () => {
+    it('persists the optional triggerId onto the FlowRun row', async () => {
+      const triggerId = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';
+      const run = await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        triggerId,
+      });
+      const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+      expect(saved.triggerId).toBe(triggerId);
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('defaults triggerId to null when omitted', async () => {
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL,
+      });
+      const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+      expect(saved.triggerId).toBeNull();
+    });
+  });
+
   describe('kickoffWithinTransaction', () => {
     it('returns a run + queueDescriptor without touching any queue', async () => {
       // Arrange: em that proxies save() to our mock runsRepo
