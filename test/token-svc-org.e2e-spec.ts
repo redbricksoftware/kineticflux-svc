@@ -85,7 +85,35 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     await request(app.getHttpServer()).get(`/organizations/${orgAId}/token-svc/usage?cursor=c1`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
   });
 
-  it('returns 403 when verifyOrgKnown reports the org is unknown', async () => {
+  it('lazy-provisions and proceeds when verifyOrgKnown is initially false but org exists in svc DB', async () => {
+    // First verify: unknown.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
+    // Lazy provision call chain: POST /organizations, PUT /webhooks.
+    tokenSvcAdminNock().post(`/v1/admin/organizations`).reply(200, { id: orgAId });
+    tokenSvcAdminNock().put(`/v1/admin/organizations/${orgAId}/webhooks`).reply(200, {});
+    // Re-verify: now known.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
+    // Actual budget check.
+    tokenSvcAdminNock()
+      .post(`/v1/admin/organizations/${orgAId}/budget/check`)
+      .reply(200, {
+        canProceed: true,
+        warningTriggered: false,
+        blockedBy: null,
+        currency: 'USD',
+        estimatedCostCents: '0',
+        remaining: { day: null, week: null, month: null, year: '10000000' },
+      });
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(200);
+    expect(res.body.canProceed).toBe(true);
+  });
+
+  it('returns 403 when org is unknown and lazy provision still leaves it unknown', async () => {
+    // First verify: unknown.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
+    // Lazy provision: POST succeeds, PUT succeeds (no-throw guarantee).
+    tokenSvcAdminNock().post(`/v1/admin/organizations`).reply(500, 'upstream broken');
+    // Re-verify: still unknown.
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
     await request(app.getHttpServer()).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(403);
   });

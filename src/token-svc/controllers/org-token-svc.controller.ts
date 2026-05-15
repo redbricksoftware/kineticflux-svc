@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -6,6 +6,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
+import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
 import { BudgetCheckDTO, BudgetVerdictDTO, UsageBalancesDTO } from '../dto';
 
 /**
@@ -19,13 +20,23 @@ import { BudgetCheckDTO, BudgetVerdictDTO, UsageBalancesDTO } from '../dto';
 @Controller('organizations/:orgId/token-svc')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class OrgTokenSvcController {
+  private readonly log = new Logger(OrgTokenSvcController.name);
+
   constructor(
     protected readonly client: TokenSvcClientService,
     protected readonly resolver: OrgKeyResolverService,
+    protected readonly provisioning: TokenSvcProvisioningService,
   ) {}
 
   private async assertOrgKnown(orgId: string): Promise<void> {
-    if (!(await this.resolver.verifyOrgKnown(orgId))) {
+    if (await this.resolver.verifyOrgKnown(orgId)) return;
+
+    // Org is unknown to token-svc. The on-create provisioning is fire-and-forget,
+    // so it can be lost when token-svc is down or env is missing at create time.
+    // Self-heal by re-running provisioning, then re-check.
+    this.log.warn(`assertOrgKnown: org=${orgId} not in token-svc; attempting lazy provision`);
+    const result = await this.provisioning.provisionByOrgId(orgId);
+    if (result === 'org_not_found' || !(await this.resolver.verifyOrgKnown(orgId))) {
       throw new ForbiddenException({ code: 'ORG_NOT_IN_TOKEN_SVC' }, 'Org is not registered with token-svc');
     }
   }

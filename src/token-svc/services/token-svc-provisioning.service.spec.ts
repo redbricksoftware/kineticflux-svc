@@ -18,6 +18,7 @@ function makeOrg(): Organization {
 describe('TokenSvcProvisioningService', () => {
   let service: TokenSvcProvisioningService;
   let configRepo: jest.Mocked<Pick<Repository<TokenWebhookConfig>, 'findOneBy' | 'create' | 'save'>>;
+  let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
   let fetchMock: jest.SpyInstance;
 
   beforeEach(() => {
@@ -26,7 +27,10 @@ describe('TokenSvcProvisioningService', () => {
       create: jest.fn().mockImplementation((data) => ({ ...data })),
       save: jest.fn().mockImplementation(async (entity) => entity),
     };
-    service = new TokenSvcProvisioningService(configRepo);
+    orgReadRepo = {
+      findOne: jest.fn().mockResolvedValue(makeOrg()),
+    };
+    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>);
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
     process.env.TOKEN_SVC_BASE_URL = 'http://token-svc:3001';
     process.env.TOKEN_SVC_ADMIN_KEY = 'tok_admin_testkey';
@@ -127,5 +131,23 @@ describe('TokenSvcProvisioningService', () => {
       .mockResolvedValueOnce(new Response('{}', { status: 200 })) // POST succeeds
       .mockRejectedValueOnce(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
     await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
+  });
+
+  describe('provisionByOrgId', () => {
+    it('returns org_not_found when the org is not in svc DB', async () => {
+      orgReadRepo.findOne.mockResolvedValueOnce(null);
+      const result = await service.provisionByOrgId(ORG_ID);
+      expect(result).toBe('org_not_found');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('looks up the org and provisions it when found', async () => {
+      const result = await service.provisionByOrgId(ORG_ID);
+      expect(result).toBe('provisioned');
+      expect(orgReadRepo.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID } });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const [createUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(createUrl).toBe(`http://token-svc:3001/v1/admin/organizations`);
+    });
   });
 });

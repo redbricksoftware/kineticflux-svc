@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { AlertsModule } from '../alerts/alerts.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
@@ -17,7 +18,14 @@ import { PublicCatalogController } from './controllers/public-catalog.controller
 const ENTITIES = [TokenWebhookConfig];
 
 @Module({
-  imports: [AuthModule, AlertsModule, ConfigModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [
+    AuthModule,
+    AlertsModule,
+    ConfigModule,
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+    TypeOrmModule.forFeature([Organization], 'read'),
+  ],
   controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController],
   providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService, TokenWebhookSignatureGuard],
   exports: [TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService],

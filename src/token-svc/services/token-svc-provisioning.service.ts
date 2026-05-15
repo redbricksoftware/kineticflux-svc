@@ -5,6 +5,8 @@ import { Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
 
+export type ProvisionByOrgIdResult = 'provisioned' | 'org_not_found';
+
 /**
  * Provisions a svc organization into token-svc by:
  *   1. Creating the org in token-svc via POST /v1/admin/organizations (idempotent — 409 is treated as "already exists").
@@ -23,7 +25,24 @@ export class TokenSvcProvisioningService {
   constructor(
     @InjectRepository(TokenWebhookConfig)
     private readonly configRepo: Repository<TokenWebhookConfig>,
+    @InjectRepository(Organization, 'read')
+    private readonly orgReadRepo: Repository<Organization>,
   ) {}
+
+  /**
+   * Looks up the org from svc DB and provisions it into token-svc.
+   * Used for lazy provisioning when a proxy route discovers an org is not
+   * known to token-svc (e.g., the create-time fire-and-forget call was lost
+   * because token-svc was down or env was missing).
+   *
+   * Inherits `provisionOrg`'s no-throw guarantee — failures are logged.
+   */
+  async provisionByOrgId(orgId: string): Promise<ProvisionByOrgIdResult> {
+    const org = await this.orgReadRepo.findOne({ where: { organizationId: orgId } });
+    if (!org) return 'org_not_found';
+    await this.provisionOrg(org);
+    return 'provisioned';
+  }
 
   /**
    * Provisions a newly created organization into token-svc.
