@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z.object({}).strict();
@@ -23,6 +23,8 @@ export const listUserVariablesTool: AssistToolDefinition<z.infer<typeof Input>, 
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.FLOW_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   surface: 'flow',
   handler: async (_args, ctx) => {
     const svc = ctx.services.secretRefs as { listVariableNamesForFlow: ListVariableNamesForFlow };
