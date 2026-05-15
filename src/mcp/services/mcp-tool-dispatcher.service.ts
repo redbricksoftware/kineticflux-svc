@@ -1,0 +1,180 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ZodObject, ZodType } from 'zod';
+import type { Request } from 'express';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator';
+import { McpAuditService } from './mcp-audit.service';
+import { McpToolInvokedPayload, McpToolOutcome } from '../events/mcp.events';
+
+export const MCP_TOOLS_TOKEN = 'MCP_TOOLS';
+export const MCP_TOOL_SERVICES_TOKEN = 'MCP_TOOL_SERVICES';
+
+interface MembershipServiceLike {
+  isMember(userId: string, organizationId: string): Promise<boolean>;
+}
+interface FlowsServiceLike {
+  getOwningOrgId(flowId: string): Promise<string | null>;
+}
+
+export interface McpListedTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpCallResult {
+  content?: Array<{ type: 'text'; text: string }>;
+  isError: boolean;
+  error?: { code: number; message: string; data?: Record<string, unknown> };
+}
+
+const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext']);
+
+function deepScanForbiddenKeys(value: unknown): string | null {
+  if (value === null || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const v of value) {
+      const hit = deepScanForbiddenKeys(v);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const k of Object.keys(value as Record<string, unknown>)) {
+    if (FORBIDDEN_OUTPUT_KEYS.has(k)) return k;
+    const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k]);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function zodToJsonSchema(schema: ZodType<unknown>): Record<string, unknown> {
+  if (schema instanceof ZodObject) {
+    const shape = schema.shape as Record<string, ZodType<unknown>>;
+    const properties: Record<string, unknown> = {};
+    const required: string[] = [];
+    for (const [key] of Object.entries(shape)) {
+      properties[key] = { type: 'string' };
+      required.push(key);
+    }
+    return { type: 'object', properties, required, additionalProperties: false };
+  }
+  return { type: 'object', additionalProperties: true };
+}
+
+@Injectable()
+export class McpToolDispatcher {
+  private readonly logger = new Logger(McpToolDispatcher.name);
+
+  constructor(
+    private readonly audit: McpAuditService,
+    @Inject(MCP_TOOLS_TOKEN) private readonly tools: ReadonlyArray<AssistToolDefinition>,
+    @Inject(MCP_TOOL_SERVICES_TOKEN) private readonly toolServices: AssistToolServices,
+    @Inject('MembershipService') private readonly membership: MembershipServiceLike,
+    @Inject('FlowsService') private readonly flows: FlowsServiceLike,
+  ) {}
+
+  validateRegistry(): void {
+    for (const t of this.tools) {
+      if (t.mcpReadOnly !== true) continue;
+      if (!t.mcpPermissions) throw new Error(`MCP registry invariant: tool '${t.name}' is mcpReadOnly but missing mcpPermissions`);
+      if (!t.mcpExtraInputSchema) throw new Error(`MCP registry invariant: tool '${t.name}' is mcpReadOnly but missing mcpExtraInputSchema`);
+    }
+  }
+
+  listForMcp(): McpListedTool[] {
+    return this.tools
+      .filter((t) => t.mcpReadOnly === true)
+      .map((t) => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: zodToJsonSchema(this.wrap(t)),
+      }));
+  }
+
+  private wrap(t: AssistToolDefinition): ZodType<unknown> {
+    if (!t.mcpExtraInputSchema) return t.inputSchema as ZodType<unknown>;
+    return (t.inputSchema as ZodType<unknown>).and(t.mcpExtraInputSchema);
+  }
+
+  async dispatch(req: Pick<Request, 'user'>, params: { name: string; arguments?: Record<string, unknown> }): Promise<McpCallResult> {
+    const started = Date.now();
+    const user = (req as { user?: { sub: string; userPermissions?: { organizationId: string | null; permissions: PermissionENUM[] }[] } }).user;
+    const args = params.arguments ?? {};
+
+    const tool = this.tools.find((t) => t.name === params.name && t.mcpReadOnly === true);
+    if (!tool) {
+      this.audit.record({ userId: user?.sub ?? '', organizationId: null, toolName: params.name, outcome: 'not_found', durationMs: Date.now() - started });
+      return notFound(`unknown tool: ${params.name}`);
+    }
+
+    const parsed = this.wrap(tool).safeParse(args);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+      this.audit.record({ userId: user?.sub ?? '', organizationId: null, toolName: tool.name, outcome: 'invalid_params', durationMs: Date.now() - started });
+      return invalidParams(issues);
+    }
+
+    const orgId = (parsed.data as { organizationId: string }).organizationId;
+    const flowId = (parsed.data as { flowId?: string }).flowId;
+
+    if (!user) return this.deny(tool.name, null, started);
+
+    const required = Array.isArray(tool.mcpPermissions) ? tool.mcpPermissions : [tool.mcpPermissions as PermissionENUM];
+    const hasPerm = evaluateUserPermissions(user, orgId, { requireAll: required });
+    if (!hasPerm) return this.deny(tool.name, orgId, started, user.sub);
+
+    const isMember = await this.membership.isMember(user.sub, orgId);
+    if (!isMember) return this.deny(tool.name, orgId, started, user.sub);
+
+    if (flowId !== undefined) {
+      const owningOrg = await this.flows.getOwningOrgId(flowId);
+      if (owningOrg !== orgId) return this.deny(tool.name, orgId, started, user.sub);
+    }
+
+    const ctx: AssistToolContext = {
+      organizationId: orgId,
+      actorUserId: user.sub,
+      flowId: flowId ?? '',
+      conversationId: '',
+      messageId: '',
+      workingFlowData: { nodes: [], edges: [] },
+      emit: () => undefined,
+      services: this.toolServices,
+    };
+
+    try {
+      const result = await tool.handler(parsed.data as never, ctx);
+      const leaked = deepScanForbiddenKeys(result);
+      if (leaked) {
+        const errorId = randomUUID();
+        this.logger.error(`MCP tool '${tool.name}' output contained forbidden key '${leaked}'. errorId=${errorId}`);
+        this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'internal_error', durationMs: Date.now() - started, errorId });
+        return serverError('internal error', { kind: 'internal', errorId });
+      }
+      this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'success', durationMs: Date.now() - started });
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(result) }] };
+    } catch (err) {
+      const errorId = randomUUID();
+      this.logger.error(`MCP tool '${tool.name}' threw. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
+      this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'internal_error', durationMs: Date.now() - started, errorId });
+      return serverError('internal error', { kind: 'internal', errorId });
+    }
+  }
+
+  private deny(toolName: string, orgId: string | null, started: number, userId = ''): McpCallResult {
+    this.audit.record({ userId, organizationId: orgId, toolName, outcome: 'forbidden', durationMs: Date.now() - started });
+    return serverError('forbidden', { kind: 'forbidden' });
+  }
+}
+
+function notFound(message: string): McpCallResult {
+  return { isError: true, error: { code: -32601, message } };
+}
+function invalidParams(message: string): McpCallResult {
+  return { isError: true, error: { code: -32602, message } };
+}
+function serverError(message: string, data: Record<string, unknown>): McpCallResult {
+  return { isError: true, error: { code: -32000, message, data } };
+}

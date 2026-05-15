@@ -1,0 +1,277 @@
+import { z } from 'zod';
+import { Test } from '@nestjs/testing';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolDefinition } from '../../assist/tools/types';
+import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service';
+import { McpAuditService } from './mcp-audit.service';
+
+const orgA = '00000000-0000-4000-8000-000000000001';
+const orgB = '00000000-0000-4000-8000-000000000002';
+const flowA = '00000000-0000-4000-8000-000000000010';
+const flowB = '00000000-0000-4000-8000-000000000020';
+
+function userWith(perms: PermissionENUM[], organizationId: string | null = orgA) {
+  return { sub: 'u1', username: 'u1', tokenVersion: 1, userPermissions: [{ organizationId, permissions: perms }] };
+}
+
+function reqFor(user: unknown) {
+  return { user } as unknown as Parameters<McpToolDispatcher['dispatch']>[0];
+}
+
+function fakeAudit() {
+  const calls: unknown[] = [];
+  return { service: { record: (p: unknown) => calls.push(p) } as unknown as McpAuditService, calls };
+}
+
+const okTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefinition => ({
+  name: AssistToolNameENUM.LIST_CATEGORIES,
+  description: 'desc',
+  inputSchema: z.object({}).strict(),
+  outputSchema: z.object({ ok: z.boolean() }),
+  mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.ORGANIZATION_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
+  surface: 'flow',
+  handler: async () => ({ ok: true }) as never,
+  ...overrides,
+});
+
+const flowTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefinition => ({
+  name: AssistToolNameENUM.LIST_USER_VARIABLES,
+  description: 'desc',
+  inputSchema: z.object({}).strict(),
+  outputSchema: z.object({ variables: z.array(z.unknown()) }),
+  mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.FLOW_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
+  surface: 'flow',
+  handler: async () => ({ variables: [] }) as never,
+  ...overrides,
+});
+
+const memberOk = { isMember: async () => true };
+const memberDeny = { isMember: async () => false };
+const flowOwnerOk = (orgId: string) => ({ getOwningOrgId: async () => orgId });
+
+describe('McpToolDispatcher', () => {
+  // Boot invariant
+  it('boot-time invariant: mcpReadOnly:true without mcpPermissions throws on module init', async () => {
+    const broken = okTool({ mcpPermissions: undefined });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: fakeAudit().service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [broken] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    expect(() => m.get(McpToolDispatcher).validateRegistry()).toThrow(/mcpReadOnly.*missing mcpPermissions/);
+  });
+
+  it('boot-time invariant: mcpReadOnly:true without mcpExtraInputSchema throws', async () => {
+    const broken = okTool({ mcpExtraInputSchema: undefined });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: fakeAudit().service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [broken] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    expect(() => m.get(McpToolDispatcher).validateRegistry()).toThrow(/mcpExtraInputSchema/);
+  });
+
+  // listForMcp
+  it('listForMcp returns only mcpReadOnly: true tools', async () => {
+    const audit = fakeAudit();
+    const writeTool: AssistToolDefinition = okTool({ name: AssistToolNameENUM.ADD_NODE, mcpReadOnly: false, mcpPermissions: undefined, mcpExtraInputSchema: undefined });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool(), writeTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const list = d.listForMcp();
+    expect(list.map((t) => t.name)).toEqual([AssistToolNameENUM.LIST_CATEGORIES]);
+  });
+
+  it('unknown tool name → MethodNotFound', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: 'nonexistent', arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(true);
+    expect(res.error?.code).toBe(-32601);
+    expect(audit.calls[0]).toMatchObject({ outcome: 'not_found' });
+  });
+
+  it('mcpReadOnly:false tool name → MethodNotFound (NOT Forbidden)', async () => {
+    const audit = fakeAudit();
+    const writeTool = okTool({ name: AssistToolNameENUM.ADD_NODE, mcpReadOnly: false, mcpPermissions: undefined, mcpExtraInputSchema: undefined });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool(), writeTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.ADD_NODE, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32601);
+  });
+
+  it('input missing organizationId → InvalidParams', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: {} });
+    expect(res.error?.code).toBe(-32602);
+    expect(audit.calls[0]).toMatchObject({ outcome: 'invalid_params', organizationId: null });
+  });
+
+  it('user lacking ORGANIZATION_READ → ServerError(forbidden)', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'forbidden' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'forbidden' });
+  });
+
+  it('not a member of organizationId → ServerError(forbidden)', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberDeny },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'forbidden' });
+  });
+
+  it('flowId belonging to a different org → ServerError(forbidden)', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [flowTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: { getOwningOrgId: async () => orgB } },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.FLOW_READ])), { name: AssistToolNameENUM.LIST_USER_VARIABLES, arguments: { organizationId: orgA, flowId: flowA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'forbidden' });
+  });
+
+  it('handler exception → ServerError(internal) with errorId; message scrubbed', async () => {
+    const audit = fakeAudit();
+    const throwingTool = okTool({ handler: async () => { throw new Error('boom — secret config: 42'); } });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [throwingTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.message).toBe('internal error');
+    expect(JSON.stringify(res.error)).not.toContain('boom');
+    expect((res.error?.data as { errorId?: string }).errorId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expect((audit.calls[0] as { errorId?: string }).errorId).toBeDefined();
+  });
+
+  it('successful dispatch returns content: [{ type: text, text: JSON }]', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(false);
+    expect(res.content?.[0]).toEqual({ type: 'text', text: JSON.stringify({ ok: true }) });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success', organizationId: orgA, toolName: AssistToolNameENUM.LIST_CATEGORIES });
+  });
+
+  it('output containing a "value" key triggers an assertion error (defensive)', async () => {
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: async () => ({ variables: [{ name: 'x', value: 'leak' }] }) as never });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+});
