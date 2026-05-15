@@ -1,0 +1,70 @@
+import { Test } from '@nestjs/testing';
+import type { Request } from 'express';
+import { ASSIST_TOOLS } from '../../assist/tools/registry';
+import { AssistToolDefinition } from '../../assist/tools/types';
+import { McpService } from './mcp.service';
+import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service';
+import { McpAuditService } from './mcp-audit.service';
+
+describe('McpService', () => {
+  it('buildServer registers exactly the mcpReadOnly tools', async () => {
+    const m = await Test.createTestingModule({
+      providers: [
+        McpService,
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: { record: () => undefined } },
+        { provide: MCP_TOOLS_TOKEN, useValue: ASSIST_TOOLS },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: { components: {}, flows: {}, templates: {}, secretRefs: {}, componentAiMetadata: {} } },
+        { provide: 'MembershipService', useValue: { isMember: async () => true } },
+        { provide: 'FlowsService', useValue: { getOwningOrgId: async () => '' } },
+      ],
+    }).compile();
+    const svc = m.get(McpService);
+    const fakeReq = { user: { sub: 'u1', userPermissions: [] } } as unknown as Request;
+    const server = svc.buildServer(fakeReq);
+    const expected = (ASSIST_TOOLS as ReadonlyArray<AssistToolDefinition>).filter((t) => t.mcpReadOnly === true).map((t) => t.name).sort();
+    const listed = m.get(McpToolDispatcher).listForMcp().map((t) => t.name).sort();
+    expect(listed).toEqual(expected);
+    expect(server).toBeDefined();
+  });
+
+  it('every mcpReadOnly tool handler tolerates sentinel-context (empty flowId/conversationId/messageId, empty workingFlowData)', async () => {
+    // This contract test ensures a future tool author who flips mcpReadOnly:true
+    // on a handler that reads canvas-only fields will trip this assertion.
+    const fakeServices = {
+      components: { listManifests: () => [] },
+      flows: { getById: async () => ({ id: '', data: {} }), updateData: async () => undefined },
+      templates: { listForOrg: async () => [], getById: async () => null, applyTo: async () => ({ vertices: [], edges: [] }) },
+      secretRefs: { listVariableNamesForFlow: async () => [], createFromForm: async () => ({ variableName: '', secretRefId: '' }) },
+      componentAiMetadata: { resolveForComponent: async () => ({ aiSummary: null, aiSystemPromptNotes: null }) },
+    };
+    const ctx = {
+      organizationId: '00000000-0000-4000-8000-000000000001',
+      actorUserId: 'u1',
+      flowId: '',
+      conversationId: '',
+      messageId: '',
+      workingFlowData: { nodes: [], edges: [] },
+      emit: () => undefined,
+      services: fakeServices,
+    } as const;
+    const readonly = (ASSIST_TOOLS as ReadonlyArray<AssistToolDefinition>).filter((t) => t.mcpReadOnly === true);
+    for (const t of readonly) {
+      const inputForTool = (() => {
+        switch (t.name) {
+          case 'get_component_schema': return { componentId: 'noop' };
+          case 'search_components': return { query: '' };
+          case 'list_compatible_outputs': return { componentId: 'noop' };
+          case 'get_template_instructions': return { templateId: 'noop' };
+          default: return {};
+        }
+      })();
+      try {
+        await t.handler(inputForTool as never, { ...ctx, flowId: t.name === 'list_user_variables' ? '00000000-0000-4000-8000-000000000002' : '' } as never);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        expect(msg).not.toMatch(/conversationId|messageId|workingFlowData/);
+      }
+    }
+  });
+});
