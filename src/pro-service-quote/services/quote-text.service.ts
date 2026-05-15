@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import {
-  PRO_SERVICE_LLM_PROVIDER,
+import { PRO_SERVICE_LLM_PROVIDER } from './pro-service-llm-provider.interface';
+import type {
   ProServiceLLMProvider,
   QuoteText,
   QuoteTextInput,

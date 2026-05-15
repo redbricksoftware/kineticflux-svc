@@ -3,7 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types';
+import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator';
 import { RequestUser } from '../../auth/decorators/user.decorator';
 import { McpAuditService } from './mcp-audit.service';
