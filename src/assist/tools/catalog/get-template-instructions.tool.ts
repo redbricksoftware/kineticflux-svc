@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z.object({ templateId: z.string().min(1) }).strict();
@@ -16,6 +16,8 @@ export const getTemplateInstructionsTool: AssistToolDefinition<z.infer<typeof In
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.FLOW_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
   handler: async (args, ctx) => {
     const tpls = await (ctx.services.templates as { listForOrg: (orgId: string) => Promise<Array<{ id: string; name: string; aiSummary?: string | null; aiUsageNotes?: string | null }>> }).listForOrg(ctx.organizationId);

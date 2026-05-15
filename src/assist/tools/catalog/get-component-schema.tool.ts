@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z.object({ componentId: z.string().min(1) }).strict();
@@ -19,6 +19,8 @@ export const getComponentSchemaTool: AssistToolDefinition<z.infer<typeof Input>,
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.ORGANIZATION_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
   handler: async (args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName: string; category?: string; inputs: unknown[]; outputs: unknown[]; aiSummary?: string }> }).listManifests();
