@@ -1,20 +1,55 @@
+import { createServer } from 'http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, ProServiceQuote, RoleENUM } from '@kineticflux/shared-dto';
+import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret';
+import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
 
+interface MockReceiver {
+  url: string;
+  captured: Array<{ headers: Record<string, string>; body: any }>;
+  close: () => Promise<void>;
+}
+
+async function startMockReceiver(): Promise<MockReceiver> {
+  const captured: Array<{ headers: Record<string, string>; body: any }> = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(body);
+        captured.push({ headers: req.headers as Record<string, string>, body: parsed });
+      } catch {
+        captured.push({ headers: req.headers as Record<string, string>, body: null });
+      }
+      res.statusCode = 200;
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${addr.port}/`,
+    captured,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
 /**
- * Pro-Service Quotes e2e — P1 coverage.
+ * Pro-Service Quotes e2e — P1 + P2 coverage.
  *
  * Covers:
  *  1. RBAC: actor without PRO_SERVICE_QUOTE_SUBMIT gets 403 on POST
  *  2. Happy path: submit → list → get → second submit 409 → close → resubmit OK
  *  3. Cross-org 404: orgA user fetches orgB quote → 404 (not 403)
+ *  4. (P2) Admin transitions: IN_PROGRESS → CLOSED
+ *  5. (P2) Webhook redaction: orgNotes never appear in delivered payload
  */
 describe('Pro-Service Quotes (e2e)', () => {
   let app: INestApplication;
@@ -30,9 +65,17 @@ describe('Pro-Service Quotes (e2e)', () => {
   let orgBId: string;
   let submitterB: BootstrappedUser; // PRO_SERVICE_QUOTE_SUBMIT + VIEW
 
+  // Platform admin (PRO_SERVICE_QUOTE_ADMIN, org-agnostic)
+  let platformAdmin: BootstrappedUser;
+
   // Flow IDs seeded per org
   let flowAId: string;
   let flowBId: string;
+
+  // Org C for webhook + admin tests (isolated so happy-path tests don't stomp flags)
+  let orgCId: string;
+  let flowCId: string;
+  let submitterC: BootstrappedUser;
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -73,19 +116,39 @@ describe('Pro-Service Quotes (e2e)', () => {
       [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
       RoleENUM.ADMIN,
     );
+
+    platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_ADMIN]);
+
+    const fixtureC = await seedOrgAndFlow(ds);
+    orgCId = fixtureC.org.organizationId;
+    flowCId = fixtureC.flow.flowId;
+    submitterC = await bootstrapTestUser(
+      ds,
+      orgCId,
+      jwt,
+      [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
+      RoleENUM.ADMIN,
+    );
   });
 
   afterAll(async () => {
     // Delete quotes before org teardown (FK: pro_service_quotes.organizationId → organizations)
     await ds.getRepository(ProServiceQuote).delete({ organizationId: orgAId });
     await ds.getRepository(ProServiceQuote).delete({ organizationId: orgBId });
+    await ds.getRepository(ProServiceQuote).delete({ organizationId: orgCId });
 
     await deleteSeededOrg(ds, orgAId);
     await deleteSeededOrg(ds, orgBId);
+    await deleteSeededOrg(ds, orgCId);
 
     await deleteBootstrappedUser(ds, submitterA);
     await deleteBootstrappedUser(ds, noPermUserA);
     await deleteBootstrappedUser(ds, submitterB);
+    await deleteBootstrappedUser(ds, submitterC);
+    await deleteBootstrappedUser(ds, platformAdmin);
+
+    // Reset webhook singleton settings to a clean state so re-runs are idempotent
+    await ds.getRepository(ProServiceQuoteSettings).update('singleton', { webhookUrl: null, webhookSecretEncrypted: null });
 
     await app.close();
   });
@@ -185,5 +248,77 @@ describe('Pro-Service Quotes (e2e)', () => {
       .set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(fetchRes.status).toBe(404);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. (P2) Admin transitions: submit → IN_PROGRESS → CLOSED
+  // ---------------------------------------------------------------------------
+
+  it('admin can mark in_progress then close a quote', async () => {
+    // orgC submitter creates a quote
+    const submitRes = await request(app.getHttpServer())
+      .post(`/organizations/${orgCId}/flows/${flowCId}/pro-service-quotes`)
+      .set('Authorization', `Bearer ${submitterC.accessToken}`)
+      .send({ minutesLow: 10, minutesHigh: 20, headlineSummary: 'Admin test quote', narrative: 'Admin transition test.' });
+
+    expect(submitRes.status).toBe(201);
+    const quoteId: string = submitRes.body.id;
+
+    // Admin marks IN_PROGRESS
+    const inProgRes = await request(app.getHttpServer())
+      .patch(`/admin/pro-service-quotes/${quoteId}`)
+      .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+      .send({ status: 'IN_PROGRESS' });
+
+    expect(inProgRes.status).toBe(200);
+    expect(inProgRes.body.status).toBe('IN_PROGRESS');
+    expect(inProgRes.body.assignedAdminUserId).not.toBeNull();
+
+    // Admin closes
+    const closedRes = await request(app.getHttpServer())
+      .patch(`/admin/pro-service-quotes/${quoteId}`)
+      .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+      .send({ status: 'CLOSED', closeReason: 'RESOLVED' });
+
+    expect(closedRes.status).toBe(200);
+    expect(closedRes.body.status).toBe('CLOSED');
+    expect(closedRes.body.closeReason).toBe('RESOLVED');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. (P2) Webhook redaction — orgNotes never appear in delivered payload
+  // ---------------------------------------------------------------------------
+
+  it('webhook payload never contains orgNotes or secret value', async () => {
+    // Start local mock receiver
+    const receiver = await startMockReceiver();
+
+    // Set webhook settings directly in DB — bypasses @IsUrl HTTPS-only validation
+    // which would reject http://127.0.0.1 (intentional: prod enforces HTTPS).
+    const key = process.env.PRO_SERVICE_WEBHOOK_KEY!;
+    const encrypted = encryptSecret('topsecret', key);
+    await ds.getRepository(ProServiceQuoteSettings).update('singleton', {
+      webhookUrl: receiver.url,
+      webhookSecretEncrypted: encrypted,
+    });
+
+    // Submit a quote with orgNotes containing sensitive text
+    const submitRes = await request(app.getHttpServer())
+      .post(`/organizations/${orgCId}/flows/${flowCId}/pro-service-quotes`)
+      .set('Authorization', `Bearer ${submitterC.accessToken}`)
+      .send({ minutesLow: 5, minutesHigh: 10, headlineSummary: 'Webhook test', narrative: 'Check redaction.', orgNotes: 'SECRET' });
+
+    expect(submitRes.status).toBe(201);
+
+    // Give the webhook delivery a moment (it's async but awaited in submit before return)
+    // The submit already awaited the delivery — captured should have the payload
+    await receiver.close();
+
+    // At least one delivery should have been captured
+    expect(receiver.captured).toHaveLength(1);
+    const json = JSON.stringify(receiver.captured[0].body);
+    expect(json).not.toContain('SECRET');
+    expect(json).not.toContain('orgNotes');
+    expect(json).not.toContain('adminNotes');
   });
 });

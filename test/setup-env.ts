@@ -20,3 +20,6 @@ process.env.TOKEN_SVC_BASE_URL ??= 'http://token-svc.test';
 process.env.TOKEN_SVC_ADMIN_KEY ??= 'admin-test-key-with-enough-entropy-for-prod-check';
 process.env.TOKEN_SVC_USE_PER_ORG_KEYS ??= 'false';
 process.env.TOKEN_SVC_TIMEOUT_MS ??= '10000';
+// Pro-service webhook encryption key — 32-byte hex. In dev/CI, .env provides
+// the real key; this fallback is only for isolated unit/e2e runs without .env.
+process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);

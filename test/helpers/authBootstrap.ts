@@ -83,6 +83,49 @@ export async function bootstrapTestUser(ds: DataSource, organizationId: string, 
 }
 
 export async function deleteBootstrappedUser(ds: DataSource, b: BootstrappedUser): Promise<void> {
-  await ds.getRepository(RoleMembership).delete({ roleMembershipId: b.roleMembershipId });
+  if (b.roleMembershipId) {
+    await ds.getRepository(RoleMembership).delete({ roleMembershipId: b.roleMembershipId });
+  }
   await ds.getRepository(User).delete({ userId: b.user.userId });
+}
+
+/**
+ * Creates a platform-scoped user (organizationId: null in JWT) with the
+ * given permissions. Used to test admin endpoints that require PLATFORM_ADMIN
+ * or PRO_SERVICE_QUOTE_ADMIN permissions.
+ *
+ * No RoleMembership row is created in the DB — the guard relies solely on
+ * the JWT payload, so we can skip the FK-constrained membership insert for
+ * platform-level test users. The returned `roleMembershipId` is an empty
+ * string; `deleteBootstrappedUser` handles that gracefully (no-op delete).
+ */
+export async function bootstrapPlatformUser(ds: DataSource, jwt: JwtService, perms: PermissionENUM[]): Promise<BootstrappedUser> {
+  const userRepo = ds.getRepository(User);
+
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const user = await userRepo.save(
+    userRepo.create({
+      emailOrUserName: `e2e-platform-${stamp}@e2e.test`,
+      name: `e2e-platform-${stamp}`,
+      isAccountActive: true,
+      tokenVersion: 1,
+    }),
+  );
+
+  // JWT carries organizationId: null so the permission evaluator treats this
+  // as a platform-wide grant (applies to every org's routes + admin routes).
+  const accessToken = jwt.sign(
+    {
+      sub: user.userId,
+      username: user.emailOrUserName,
+      tokenVersion: user.tokenVersion,
+      userPermissions: [{ organizationId: null, permissions: perms }],
+    },
+    {
+      secret: process.env.JWT_ACCESS_SECRET ?? 'e2e-access-secret-with-enough-entropy-for-prod-check',
+      expiresIn: '15m',
+    },
+  );
+
+  return { user, roleMembershipId: '', accessToken };
 }
