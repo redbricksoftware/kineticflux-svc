@@ -72,6 +72,7 @@ export class ProServiceQuoteService {
     const text = await this.quoteText.generate({
       flowName: flow.name,
       componentBreakdown: aggregate.breakdown,
+      organizationId: args.organizationId,
     });
     return {
       minutesLow: aggregate.low,
