@@ -1,0 +1,13 @@
+import { Injectable } from '@nestjs/common';
+import { ProServiceLLMProvider, QuoteTextInput, QuoteText } from './pro-service-llm-provider.interface';
+
+@Injectable()
+export class StubProServiceLLMProvider implements ProServiceLLMProvider {
+  async generateQuoteText(_input: QuoteTextInput): Promise<QuoteText> {
+    return {
+      headlineSummary: 'Pro-service estimate (preview).',
+      narrative: '<placeholder — Assist provider not configured>',
+      conversationSummary: null,
+    };
+  }
+}
