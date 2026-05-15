@@ -183,4 +183,35 @@ describe('MembershipService', () => {
       roleMembershipId: 'm1',
     });
   });
+
+  describe('isMember', () => {
+    it('returns true when an active membership exists for userId + orgId', async () => {
+      const m = {
+        roleMembershipId: 'm1',
+        userId: 'u1',
+        organizationId: 'org-A',
+        roleId: 'r-member',
+        isActive: true,
+      } as RoleMembership;
+      const { sut } = build([m]);
+      await expect(sut.isMember('u1', 'org-A')).resolves.toBe(true);
+    });
+
+    it('returns false when no membership row matches userId + orgId', async () => {
+      const { sut } = build([]);
+      await expect(sut.isMember('u-unknown', 'org-A')).resolves.toBe(false);
+    });
+
+    it('returns false when the matching membership is inactive', async () => {
+      const m = {
+        roleMembershipId: 'm1',
+        userId: 'u1',
+        organizationId: 'org-A',
+        roleId: 'r-member',
+        isActive: false,
+      } as RoleMembership;
+      const { sut } = build([m]);
+      await expect(sut.isMember('u1', 'org-A')).resolves.toBe(false);
+    });
+  });
 });

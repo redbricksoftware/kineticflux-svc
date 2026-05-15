@@ -14,5 +14,6 @@ const ENTITIES = [Organization, RoleMembership, Role, User];
   imports: [AuthModule, TokenSvcModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   providers: [OrganizationService, MembershipService],
   controllers: [OrganizationController, MembershipController],
+  exports: [MembershipService, OrganizationService],
 })
 export class OrganizationModule {}

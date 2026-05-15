@@ -150,4 +150,15 @@ export class MembershipService {
     }
     await this.membershipRepo.delete({ roleMembershipId });
   }
+
+  /**
+   * Returns true if the user has an active membership in the given org.
+   * Used by McpToolDispatcher to confirm org membership before serving MCP tool results.
+   */
+  async isMember(userId: string, organizationId: string): Promise<boolean> {
+    const m = await this.membershipReadRepo.findOne({
+      where: { userId, organizationId, isActive: true },
+    });
+    return m !== null;
+  }
 }

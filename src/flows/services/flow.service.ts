@@ -406,6 +406,19 @@ export class FlowService {
     });
   }
 
+  /**
+   * Returns the organizationId that owns the given flow, or null if not found.
+   * Used by McpToolDispatcher to verify that a flowId argument belongs to the
+   * organization the caller passed in their request context.
+   */
+  async getOwningOrgId(flowId: string): Promise<string | null> {
+    const flow = await this.flowReadRepo.findOne({
+      where: { flowId },
+      select: { organizationId: true },
+    });
+    return flow?.organizationId ?? null;
+  }
+
   private async validateGraph(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
     this.enforceSizeLimits(data);
     const errors = await this.validator.validate(data, organizationId, em);

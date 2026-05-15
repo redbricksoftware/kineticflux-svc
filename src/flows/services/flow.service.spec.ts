@@ -566,3 +566,22 @@ describe('FlowService.update — triggerSecrets', () => {
     expect(triggerSync.rebuildForFlow).toHaveBeenCalledTimes(1);
   });
 });
+
+// ─── FlowService.getOwningOrgId ───────────────────────────────────────────────
+
+describe('FlowService.getOwningOrgId', () => {
+  it('returns the organizationId for an existing flow', async () => {
+    const flow = buildFlow({ flowId: FLOW_ID, organizationId: ORG });
+    const { sut } = build(flow);
+    const result = await sut.getOwningOrgId(FLOW_ID);
+    expect(result).toBe(ORG);
+  });
+
+  it('returns null when the flow does not exist', async () => {
+    const flow = buildFlow();
+    const { sut, flowReadRepo } = build(flow);
+    (flowReadRepo.findOne as jest.Mock).mockResolvedValueOnce(null);
+    const result = await sut.getOwningOrgId('nonexistent-id');
+    expect(result).toBeNull();
+  });
+});
