@@ -264,12 +264,14 @@ describe('FlowGraphValidator — per-input-type validation', () => {
       const g = emptyGraph();
       g.nodes = [node('n', 'test.dep', { provider: 'openai', model: 'claude-x' })];
       const errs = await vDep.validate(g, ORG, buildEntityManager([]));
-      expect(errs).toContainEqual(expect.objectContaining({
-        code: 'INVALID_ENUM_VALUE',
-        inputName: 'model',
-        value: 'claude-x',
-        allowed: ['gpt-x'],
-      }));
+      expect(errs).toContainEqual(
+        expect.objectContaining({
+          code: 'INVALID_ENUM_VALUE',
+          inputName: 'model',
+          value: 'claude-x',
+          allowed: ['gpt-x'],
+        }),
+      );
     });
 
     it('accepts any non-empty string when loadOptions.activeWhen matches (ollama → llama3.1:8b)', async () => {

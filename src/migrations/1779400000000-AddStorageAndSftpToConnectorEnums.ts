@@ -23,19 +23,13 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 export class AddStorageAndSftpToConnectorEnums1779400000000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
     // Add 'STORAGE' to the category enum if not already present.
-    await queryRunner.query(
-      `ALTER TYPE "public"."connectors_category_enum" ADD VALUE IF NOT EXISTS 'STORAGE'`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."connectors_category_enum" ADD VALUE IF NOT EXISTS 'STORAGE'`);
 
     // Add 'SFTP' to the authtype enum if not already present.
-    await queryRunner.query(
-      `ALTER TYPE "public"."connectors_authtype_enum" ADD VALUE IF NOT EXISTS 'SFTP'`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."connectors_authtype_enum" ADD VALUE IF NOT EXISTS 'SFTP'`);
 
     // Add 'S3_ACCESS_KEY' to the authtype enum if not already present.
-    await queryRunner.query(
-      `ALTER TYPE "public"."connectors_authtype_enum" ADD VALUE IF NOT EXISTS 'S3_ACCESS_KEY'`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."connectors_authtype_enum" ADD VALUE IF NOT EXISTS 'S3_ACCESS_KEY'`);
   }
 
   public async down(_queryRunner: QueryRunner): Promise<void> {

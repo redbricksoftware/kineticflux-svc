@@ -4,9 +4,7 @@ export class AddFlowFailureContactsToOrganizations1779300000000 implements Migra
   name = 'AddFlowFailureContactsToOrganizations1779300000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TABLE "organizations" ADD COLUMN "flowFailureContacts" text[] NOT NULL DEFAULT '{}'`,
-    );
+    await queryRunner.query(`ALTER TABLE "organizations" ADD COLUMN "flowFailureContacts" text[] NOT NULL DEFAULT '{}'`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

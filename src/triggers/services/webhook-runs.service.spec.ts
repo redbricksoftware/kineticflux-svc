@@ -2,10 +2,10 @@ import { NotFoundException } from '@nestjs/common';
 import { RunStatusENUM, type FlowRun } from '@kineticflux/shared-dto';
 import { projectRun, WebhookRunsService } from './webhook-runs.service';
 
-const FLOW_ID    = '019e1711-ef2a-7935-9374-bb1d0389b913';
+const FLOW_ID = '019e1711-ef2a-7935-9374-bb1d0389b913';
 const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';
-const RUN_ID     = '019e1c2e-5df4-7677-9bac-bed2516120a5';
-const ORG_ID     = '1c7ca961-89cc-4407-9945-a53d5cce15f4';
+const RUN_ID = '019e1c2e-5df4-7677-9bac-bed2516120a5';
+const ORG_ID = '1c7ca961-89cc-4407-9945-a53d5cce15f4';
 
 function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
   return {
@@ -34,10 +34,7 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
 describe('projectRun', () => {
   it('returns only the whitelisted fields', () => {
     const out = projectRun(makeRun(), { flowId: FLOW_ID, triggerId: TRIGGER_ID });
-    expect(Object.keys(out).sort()).toEqual([
-      'durationMs', 'enqueuedAt', 'error', 'finishedAt', 'flowId', 'flowRunId',
-      'links', 'result', 'startedAt', 'status', 'triggerId',
-    ]);
+    expect(Object.keys(out).sort()).toEqual(['durationMs', 'enqueuedAt', 'error', 'finishedAt', 'flowId', 'flowRunId', 'links', 'result', 'startedAt', 'status', 'triggerId']);
   });
 
   it('does not leak flowSnapshot, inputs, internal columns', () => {
@@ -70,10 +67,7 @@ describe('projectRun', () => {
   });
 
   it('echoes FlowRun.error on FAILED', () => {
-    const out = projectRun(
-      makeRun({ status: RunStatusENUM.FAILED, error: { code: 'BOOM', message: 'oops' } }),
-      { flowId: FLOW_ID, triggerId: TRIGGER_ID },
-    );
+    const out = projectRun(makeRun({ status: RunStatusENUM.FAILED, error: { code: 'BOOM', message: 'oops' } }), { flowId: FLOW_ID, triggerId: TRIGGER_ID });
     expect(out.status).toBe(RunStatusENUM.FAILED);
     expect(out.error).toEqual({ code: 'BOOM', message: 'oops' });
     expect(out.result).toBeNull();
@@ -98,8 +92,6 @@ describe('WebhookRunsService.getRunStatus', () => {
   it('throws 404 when no row matches the tuple', async () => {
     const findOne = jest.fn().mockResolvedValue(null);
     const svc = new WebhookRunsService({ findOne } as any);
-    await expect(
-      svc.getRunStatus({ flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID }),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(svc.getRunStatus({ flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID })).rejects.toBeInstanceOf(NotFoundException);
   });
 });

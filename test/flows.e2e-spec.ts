@@ -359,51 +359,26 @@ describe('Flows CRUD (e2e)', () => {
   describe('flowFailureContact (per-flow notification recipient)', () => {
     it('round-trips on create + PATCH + null-clear', async () => {
       // 1. Create flow with the field set
-      const created = await request(app.getHttpServer())
-        .post(`/organizations/${orgAId}/flows`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ name: 'NotifyFlow', flowFailureContact: 'owner@acme.com' })
-        .expect(201);
+      const created = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'NotifyFlow', flowFailureContact: 'owner@acme.com' }).expect(201);
       expect(created.body.flowFailureContact).toBe('owner@acme.com');
 
       // 2. GET returns it
-      const fetched = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/flows/${created.body.flowId}`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .expect(200);
+      const fetched = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
       expect(fetched.body.flowFailureContact).toBe('owner@acme.com');
 
       // 3. PATCH to new value
-      await request(app.getHttpServer())
-        .patch(`/organizations/${orgAId}/flows/${created.body.flowId}`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ flowFailureContact: 'new@acme.com' })
-        .expect(200);
-      const afterPatch = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/flows/${created.body.flowId}`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .expect(200);
+      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ flowFailureContact: 'new@acme.com' }).expect(200);
+      const afterPatch = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
       expect(afterPatch.body.flowFailureContact).toBe('new@acme.com');
 
       // 4. PATCH null clears
-      await request(app.getHttpServer())
-        .patch(`/organizations/${orgAId}/flows/${created.body.flowId}`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ flowFailureContact: null })
-        .expect(200);
-      const afterClear = await request(app.getHttpServer())
-        .get(`/organizations/${orgAId}/flows/${created.body.flowId}`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .expect(200);
+      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ flowFailureContact: null }).expect(200);
+      const afterClear = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
       expect(afterClear.body.flowFailureContact).toBeNull();
     });
 
     it('rejects invalid email on create', async () => {
-      await request(app.getHttpServer())
-        .post(`/organizations/${orgAId}/flows`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ name: 'Bad', flowFailureContact: 'not-an-email' })
-        .expect(400);
+      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Bad', flowFailureContact: 'not-an-email' }).expect(400);
     });
   });
 });

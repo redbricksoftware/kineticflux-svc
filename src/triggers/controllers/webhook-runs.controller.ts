@@ -10,9 +10,7 @@ interface AuthedPollRequest extends Request {
   organizationId?: string;
 }
 
-const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([
-  RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED,
-]);
+const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
  * Run-status polling for webhook callers. Caller authenticates with the same
@@ -35,7 +33,7 @@ export class WebhookRunsController {
   @ApiOperation({
     summary: 'Poll run status (public, X-Api-Key authed)',
     description: [
-      '**Public route — no JWT auth.** Authenticates with `X-Api-Key` equal to the trigger\'s signing-secret value (the same secret used on inbound POST).',
+      "**Public route — no JWT auth.** Authenticates with `X-Api-Key` equal to the trigger's signing-secret value (the same secret used on inbound POST).",
       '',
       'Always returns 200; branch on the JSON `status` field. Terminal statuses populate `result` (on SUCCEEDED) or `error` (on FAILED/TIMED_OUT/CANCELLED).',
       '',
@@ -62,7 +60,7 @@ export class WebhookRunsController {
   @ApiTooManyRequestsResponse({ description: 'Per-trigger polling rate limit exceeded.' })
   @ApiInternalServerErrorResponse({ description: 'Vault read failed while resolving the trigger secret.' })
   async getRunStatus(
-    @Param('flowId',    ParseUUIDPipe) flowId:    string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
     @Param('triggerId', ParseUUIDPipe) triggerId: string,
     @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
     @Req() req: AuthedPollRequest,

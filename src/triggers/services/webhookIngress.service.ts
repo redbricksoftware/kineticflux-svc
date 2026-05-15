@@ -339,7 +339,7 @@ export class WebhookIngressService {
     });
 
     const links = {
-      self:   `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
+      self: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
       status: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
     };
     return {

@@ -1,23 +1,8 @@
-import {
-  Body,
-  Controller,
-  HttpCode,
-  Logger,
-  NotFoundException,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, HttpCode, Logger, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  FlowRun,
-  PostRunTerminalDTO,
-  RunTerminalEventPayload,
-  TerminalStatusString,
-} from '@kineticflux/shared-dto';
+import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload, TerminalStatusString } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
@@ -45,10 +30,7 @@ export class InternalRunTerminalController {
   @Post(':flowRunId/terminal')
   @HttpCode(204)
   @ApiOperation({ summary: 'Runner posts a terminal status; svc emits the event.' })
-  async postTerminal(
-    @Param('flowRunId', new ParseUUIDPipe()) flowRunId: string,
-    @Body() body: PostRunTerminalDTO,
-  ): Promise<void> {
+  async postTerminal(@Param('flowRunId', new ParseUUIDPipe()) flowRunId: string, @Body() body: PostRunTerminalDTO): Promise<void> {
     const row = await this.runsRead.findOne({
       where: { flowRunId, organizationId: body.organizationId },
     });
@@ -66,9 +48,7 @@ export class InternalRunTerminalController {
       errorMessage: body.errorMessage ?? null,
     };
 
-    this.log.log(
-      `terminal POST: flowRunId=${flowRunId} status=${body.status} → emit ${eventName}`,
-    );
+    this.log.log(`terminal POST: flowRunId=${flowRunId} status=${body.status} → emit ${eventName}`);
     await this.events.sendMessage(eventName, payload);
   }
 }

@@ -255,8 +255,12 @@ describe('ConnectorInstanceService', () => {
 
       describe('SSRF host blocklist (NODE_ENV=production)', () => {
         const originalNodeEnv = process.env.NODE_ENV;
-        beforeEach(() => { process.env.NODE_ENV = 'production'; });
-        afterEach(() => { process.env.NODE_ENV = originalNodeEnv; });
+        beforeEach(() => {
+          process.env.NODE_ENV = 'production';
+        });
+        afterEach(() => {
+          process.env.NODE_ENV = originalNodeEnv;
+        });
 
         const PRIVATE_HOSTS = ['localhost', '127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1'];
         for (const host of PRIVATE_HOSTS) {
@@ -291,36 +295,57 @@ describe('ConnectorInstanceService', () => {
       it('rejects S3 credsJson missing accessKeyId', async () => {
         const { svc, instanceWrite } = build([], [buildS3Connector()]);
         instanceWrite.findOne.mockResolvedValue(null);
-        await expect(svc.create(ORG_A, {
-          connectorId: S3_CONNECTOR_ID, name: 'New S3',
-          credsJson: { secretAccessKey: 'x'.repeat(40), region: 'us-east-1', bucket: 'b' },
-        }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          svc.create(
+            ORG_A,
+            {
+              connectorId: S3_CONNECTOR_ID,
+              name: 'New S3',
+              credsJson: { secretAccessKey: 'x'.repeat(40), region: 'us-east-1', bucket: 'b' },
+            },
+            ACTOR,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
       });
 
       it('rejects S3 credsJson with malformed bucket name', async () => {
         const { svc, instanceWrite } = build([], [buildS3Connector()]);
         instanceWrite.findOne.mockResolvedValue(null);
-        await expect(svc.create(ORG_A, {
-          connectorId: S3_CONNECTOR_ID, name: 'New S3',
-          credsJson: {
-            accessKeyId: 'AKIA' + 'X'.repeat(16), secretAccessKey: 'x'.repeat(40),
-            region: 'us-east-1', bucket: 'Bad_Bucket',
-          },
-        }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          svc.create(
+            ORG_A,
+            {
+              connectorId: S3_CONNECTOR_ID,
+              name: 'New S3',
+              credsJson: {
+                accessKeyId: 'AKIA' + 'X'.repeat(16),
+                secretAccessKey: 'x'.repeat(40),
+                region: 'us-east-1',
+                bucket: 'Bad_Bucket',
+              },
+            },
+            ACTOR,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
       });
 
       it('accepts a well-formed S3 credsJson', async () => {
         const { svc, instanceWrite } = build([], [buildS3Connector()]);
         instanceWrite.findOne.mockResolvedValue(null);
-        const res = await svc.create(ORG_A, {
-          connectorId: S3_CONNECTOR_ID, name: 'New S3',
-          credsJson: {
-            accessKeyId: 'AKIA' + 'X'.repeat(16),
-            secretAccessKey: 'x'.repeat(40),
-            region: 'us-east-1',
-            bucket: 'kineticflux-test',
+        const res = await svc.create(
+          ORG_A,
+          {
+            connectorId: S3_CONNECTOR_ID,
+            name: 'New S3',
+            credsJson: {
+              accessKeyId: 'AKIA' + 'X'.repeat(16),
+              secretAccessKey: 'x'.repeat(40),
+              region: 'us-east-1',
+              bucket: 'kineticflux-test',
+            },
           },
-        }, ACTOR);
+          ACTOR,
+        );
         expect(res).toBeDefined();
       });
     });

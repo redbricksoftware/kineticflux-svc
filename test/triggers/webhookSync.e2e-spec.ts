@@ -72,12 +72,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
     org = await seedOrgAndFlow(ds);
-    userEdit = await bootstrapTestUser(
-      ds,
-      org.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.SECRET_MANAGE],
-    );
+    userEdit = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.SECRET_MANAGE]);
   }, 60_000);
 
   afterAll(async () => {
@@ -113,21 +108,14 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     const graph = makeWebhookGraph(vertexId);
 
     // 1. PATCH /flows with a webhook vertex — triggerSecrets returned once.
-    const saveRes = await request(app.getHttpServer())
-      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data: graph })
-      .expect(200);
+    const saveRes = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
 
     expect(saveRes.body.triggerSecrets).toBeDefined();
     const secret1: string = saveRes.body.triggerSecrets[vertexId];
     expect(secret1).toMatch(/^[0-9a-f]{64}$/);
 
     // 2. Resolve triggerId via list endpoint.
-    const listRes = await request(app.getHttpServer())
-      .get(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .expect(200);
+    const listRes = await request(app.getHttpServer()).get(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(200);
     const trigger = (listRes.body as Array<{ vertexId: string; triggerId: string }>).find((t) => t.vertexId === vertexId);
     expect(trigger).toBeDefined();
     const triggerId = trigger!.triggerId;
@@ -135,19 +123,10 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     // 3. POST signed with secret1 → 202.
     const body1 = JSON.stringify({ hello: 'world' });
     const { sig: sig1, ts: ts1 } = signWithTimestamp(secret1, body1);
-    await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sig1)
-      .set('X-Kf-Timestamp', ts1)
-      .send(body1)
-      .expect(202);
+    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig1).set('X-Kf-Timestamp', ts1).send(body1).expect(202);
 
     // 4. Rotate via by-vertex endpoint.
-    const rotateRes = await request(app.getHttpServer())
-      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/${vertexId}/rotate`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .expect(200);
+    const rotateRes = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/${vertexId}/rotate`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(200);
     const secret2: string = rotateRes.body.signingSecret;
     expect(secret2).toMatch(/^[0-9a-f]{64}$/);
     expect(secret2).not.toBe(secret1);
@@ -155,41 +134,21 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     // 5. POST signed with secret1 (old) → 401.
     const body2 = JSON.stringify({ post: 'rotate' });
     const { sig: sigOld, ts: tsOld } = signWithTimestamp(secret1, body2);
-    await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sigOld)
-      .set('X-Kf-Timestamp', tsOld)
-      .send(body2)
-      .expect(401);
+    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sigOld).set('X-Kf-Timestamp', tsOld).send(body2).expect(401);
 
     // 6. POST signed with secret2 (new) → 202.
     const { sig: sigNew, ts: tsNew } = signWithTimestamp(secret2, body2);
-    await request(app.getHttpServer())
-      .post(`/webhooks/${org.flow.flowId}/${triggerId}`)
-      .set('Content-Type', 'application/json')
-      .set('X-Kf-Signature', sigNew)
-      .set('X-Kf-Timestamp', tsNew)
-      .send(body2)
-      .expect(202);
+    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sigNew).set('X-Kf-Timestamp', tsNew).send(body2).expect(202);
   });
 
   it('second save with same graph returns no new secrets', async () => {
     const vertexId = `wh-${Date.now()}-2`;
     const graph = makeWebhookGraph(vertexId);
 
-    const first = await request(app.getHttpServer())
-      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data: graph })
-      .expect(200);
+    const first = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
     expect(first.body.triggerSecrets?.[vertexId]).toMatch(/^[0-9a-f]{64}$/);
 
-    const second = await request(app.getHttpServer())
-      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data: graph })
-      .expect(200);
+    const second = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
     expect(second.body.triggerSecrets).toBeUndefined();
   });
 
@@ -197,11 +156,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     const vertexId = `wh-${Date.now()}-3`;
     const graph = makeWebhookGraph(vertexId);
 
-    const saveRes = await request(app.getHttpServer())
-      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .send({ data: graph })
-      .expect(200);
+    const saveRes = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
     expect(saveRes.body.triggerSecrets?.[vertexId]).toMatch(/^[0-9a-f]{64}$/);
 
     // Remove the vertex.
@@ -219,9 +174,6 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
   });
 
   it('rotate-by-vertex 404s when no trigger exists for the vertex', async () => {
-    await request(app.getHttpServer())
-      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/does-not-exist/rotate`)
-      .set('Authorization', `Bearer ${userEdit.accessToken}`)
-      .expect(404);
+    await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/does-not-exist/rotate`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(404);
   });
 });

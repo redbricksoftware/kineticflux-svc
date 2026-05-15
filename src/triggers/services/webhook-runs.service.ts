@@ -29,9 +29,7 @@ export function projectRun(run: FlowRun, path: ProjectionPathContext): WebhookRu
   const enqueuedAt = run.enqueuedAt.toISOString();
   const startedAt = run.startedAt ? run.startedAt.toISOString() : null;
   const finishedAt = run.finishedAt ? run.finishedAt.toISOString() : null;
-  const durationMs = run.startedAt && run.finishedAt
-    ? run.finishedAt.getTime() - run.startedAt.getTime()
-    : null;
+  const durationMs = run.startedAt && run.finishedAt ? run.finishedAt.getTime() - run.startedAt.getTime() : null;
   return {
     flowRunId: run.flowRunId,
     flowId: run.flowId,
@@ -53,9 +51,7 @@ export function projectRun(run: FlowRun, path: ProjectionPathContext): WebhookRu
 
 @Injectable()
 export class WebhookRunsService {
-  constructor(
-    @InjectRepository(FlowRun, 'read') private readonly flowRuns: Repository<FlowRun>,
-  ) {}
+  constructor(@InjectRepository(FlowRun, 'read') private readonly flowRuns: Repository<FlowRun>) {}
 
   async getRunStatus(args: GetRunStatusArgs): Promise<WebhookRunStatusResponseDTO> {
     // Triple-match where clause: every component of the tuple must match.

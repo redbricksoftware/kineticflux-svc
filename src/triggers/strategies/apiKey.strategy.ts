@@ -20,8 +20,6 @@ export class ApiKeyStrategy implements SignatureStrategy {
   verify(args: VerifyArgs): VerifyResult {
     const presented = args.headers[args.signatureHeader.toLowerCase()];
     if (!presented) return { ok: false, reason: 'SIGNATURE_INVALID' };
-    return constantTimeStringEqual(args.secret, presented)
-      ? { ok: true }
-      : { ok: false, reason: 'SIGNATURE_INVALID' };
+    return constantTimeStringEqual(args.secret, presented) ? { ok: true } : { ok: false, reason: 'SIGNATURE_INVALID' };
   }
 }

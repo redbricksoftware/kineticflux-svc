@@ -93,7 +93,7 @@ export class WebhookPollApiKeyGuard implements CanActivate {
     // Always read X-Api-Key — polling header is fixed, independent of the
     // trigger's webhookConfig.signatureHeader (which is the *inbound* header).
     const headers = req.headers ?? {};
-    const provided = typeof headers['x-api-key'] === 'string' ? (headers['x-api-key'] as string) : '';
+    const provided = typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : '';
     if (!provided) throw new UnauthorizedException({ error: 'missing_api_key' });
     if (!constantTimeStringEqual(expected, provided)) {
       throw new UnauthorizedException({ error: 'invalid_api_key' });

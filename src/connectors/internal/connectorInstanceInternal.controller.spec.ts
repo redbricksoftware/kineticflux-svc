@@ -2,10 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller';
-import {
-  ConnectorInstanceInternalService,
-  type ResolvedConnectorCredentialsEnvelope,
-} from './connectorInstanceInternal.service';
+import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service';
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
@@ -74,7 +71,7 @@ describe('ConnectorInstanceInternalController', () => {
   it('resolveCredentials propagates the optional endpoint inside creds', async () => {
     const withEndpoint: ResolvedConnectorCredentialsEnvelope = {
       authType: 'S3_ACCESS_KEY',
-      creds: { ...S3_ENVELOPE.creds, endpoint: 'https://minio.example.com' } as ResolvedConnectorCredentialsEnvelope['creds'],
+      creds: { ...S3_ENVELOPE.creds, endpoint: 'https://minio.example.com' },
     };
     const module = await buildModule(withEndpoint);
     const controller = module.get(ConnectorInstanceInternalController);
@@ -122,9 +119,7 @@ describe('ConnectorInstanceInternalController', () => {
         {
           provide: ConnectorInstanceInternalService,
           useValue: {
-            resolveCredentialsEnvelope: jest.fn().mockRejectedValue(
-              new BadRequestException(`Credential resolution is not supported for connector authType='API_KEY'`),
-            ),
+            resolveCredentialsEnvelope: jest.fn().mockRejectedValue(new BadRequestException(`Credential resolution is not supported for connector authType='API_KEY'`)),
           },
         },
       ],

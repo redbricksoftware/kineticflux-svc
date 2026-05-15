@@ -94,7 +94,7 @@ describe('DashboardController', () => {
   });
 
   it('GET /heatmap calls heatmap service with org only (range ignored)', async () => {
-    heatmap.get.mockResolvedValueOnce({ flowIds: [], flowNames: {}, cells: [] } as never);
+    heatmap.get.mockResolvedValueOnce({ flowIds: [], flowNames: {}, cells: [] });
     await controller.getHeatmap(ORG);
     expect(heatmap.get).toHaveBeenCalledWith(ORG);
   });

@@ -1,25 +1,7 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import {
-  ApiBadRequestResponse,
-  ApiBearerAuth,
-  ApiExtraModels,
-  ApiNotFoundResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiProperty,
-  ApiPropertyOptional,
-  ApiTags,
-  ApiUnauthorizedResponse,
-  getSchemaPath,
-} from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiExtraModels, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import {
-  ConnectorInstanceInternalService,
-  type ResolvedConnectorCredentialsEnvelope,
-  type ResolvedS3Credentials,
-  type ResolvedSftpCredentials,
-} from './connectorInstanceInternal.service';
+import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   @ApiProperty({ description: 'AWS access key id', example: 'AKIAIOSFODNN7EXAMPLE' })
@@ -81,10 +63,7 @@ class ResolvedCredentialsEnvelopeResponse {
 
   @ApiProperty({
     description: 'Credential payload — shape depends on `authType`.',
-    oneOf: [
-      { $ref: getSchemaPath(ResolvedS3CredentialsResponse) },
-      { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) },
-    ],
+    oneOf: [{ $ref: getSchemaPath(ResolvedS3CredentialsResponse) }, { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) }],
   })
   creds: ResolvedS3Credentials | ResolvedSftpCredentials;
 }
@@ -132,9 +111,7 @@ export class ConnectorInstanceInternalController {
   })
   @ApiNotFoundResponse({ description: 'ConnectorInstance or its SecretRef not found.' })
   @ApiBadRequestResponse({ description: 'AuthType is not supported, or secret is malformed.' })
-  async resolveCredentials(
-    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
-  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+  async resolveCredentials(@Param('id', ParseUUIDPipe) connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
     return this.service.resolveCredentialsEnvelope(connectorInstanceId);
   }
 }

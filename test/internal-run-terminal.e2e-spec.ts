@@ -42,14 +42,16 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
         maxRetries: 3,
         autoRetry: false,
         inputs: {},
-        flowSnapshot: (flow as FlowRun['flowSnapshot'] & object) as FlowRun['flowSnapshot'],
+        flowSnapshot: flow as FlowRun['flowSnapshot'] & object,
       }),
     );
     flowRunId = run.flowRunId;
   });
 
   afterAll(async () => {
-    await deleteSeededOrg(ds, orgId).catch(() => {/* best-effort */});
+    await deleteSeededOrg(ds, orgId).catch(() => {
+      /* best-effort */
+    });
     await app?.close();
   });
 
@@ -67,10 +69,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   }
 
   it('401 without bearer token', async () => {
-    await request(app.getHttpServer())
-      .post(`/internal/runs/${flowRunId}/terminal`)
-      .send(body())
-      .expect(401);
+    await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/terminal`).send(body()).expect(401);
   });
 
   it('204 with valid token; inserts a RUN_FAILED alert via the listener', async () => {
@@ -106,11 +105,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   });
 
   it('404 when flowRunId does not exist', async () => {
-    await request(app.getHttpServer())
-      .post(`/internal/runs/00000000-0000-0000-0000-000000000099/terminal`)
-      .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .send(body())
-      .expect(404);
+    await request(app.getHttpServer()).post(`/internal/runs/00000000-0000-0000-0000-000000000099/terminal`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).send(body()).expect(404);
   });
 
   it('400 on unknown status string', async () => {

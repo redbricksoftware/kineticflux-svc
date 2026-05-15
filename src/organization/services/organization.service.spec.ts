@@ -152,7 +152,15 @@ describe('OrganizationService', () => {
     const memberships: RoleMembership[] = [{ userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership];
     // Two membership-repo qb calls: first is the user-membership lookup (getMany),
     // second is the member-count aggregation (getRawMany). Supply both.
-    const { sut, orgReadRepo } = build(orgs, memberships, [{ rows: [orgs[1]], total: 1 }], [{ rows: memberships, total: 1 }, { rows: [], total: 0, raw: [] }]);
+    const { sut, orgReadRepo } = build(
+      orgs,
+      memberships,
+      [{ rows: [orgs[1]], total: 1 }],
+      [
+        { rows: memberships, total: 1 },
+        { rows: [], total: 0, raw: [] },
+      ],
+    );
     const out = await sut.list({
       sub: 'u1',
       username: 'a@b',
@@ -259,10 +267,7 @@ describe('OrganizationService', () => {
 
     await sut.update('org-A', { flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] });
 
-    expect(orgRepo.update).toHaveBeenCalledWith(
-      { organizationId: 'org-A' },
-      expect.objectContaining({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] }),
-    );
+    expect(orgRepo.update).toHaveBeenCalledWith({ organizationId: 'org-A' }, expect.objectContaining({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] }));
   });
 
   it('update does not include flowFailureContacts in patch when field is absent from dto', async () => {

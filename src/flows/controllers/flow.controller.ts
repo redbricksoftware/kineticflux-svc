@@ -69,20 +69,13 @@ export class FlowController {
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async patch(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: UpdateFlowDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<FlowWithTriggerSecretsDTO> {
+  async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO, @CurrentUser() user: RequestUser): Promise<FlowWithTriggerSecretsDTO> {
     const { flow, triggerSecrets } = await this.flowService.update(organizationId, flowId, body, user.sub);
     if (triggerSecrets.length === 0) {
-      return flow as FlowWithTriggerSecretsDTO;
+      return flow;
     }
-    const triggerSecretsMap = Object.fromEntries(
-      triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]),
-    );
-    return Object.assign(flow, { triggerSecrets: triggerSecretsMap }) as FlowWithTriggerSecretsDTO;
+    const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]));
+    return Object.assign(flow, { triggerSecrets: triggerSecretsMap });
   }
 
   @Post(':flowId/disable')

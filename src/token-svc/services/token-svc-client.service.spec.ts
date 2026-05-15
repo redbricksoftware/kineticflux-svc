@@ -32,7 +32,7 @@ describe('TokenSvcClientService', () => {
   it('creates axios instance with http keep-alive agent', () => {
     const axiosInstance = (svc as any).client;
     expect(axiosInstance.defaults.httpAgent).toBeInstanceOf(http.Agent);
-    expect((axiosInstance.defaults.httpAgent as any).keepAlive).toBe(true);
+    expect(axiosInstance.defaults.httpAgent.keepAlive).toBe(true);
   });
 
   it('attaches X-Admin-Key on adminGet', async () => {

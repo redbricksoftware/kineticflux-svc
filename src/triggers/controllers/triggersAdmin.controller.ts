@@ -96,7 +96,7 @@ export class TriggersAdminController {
   @Patch('by-vertex/:vertexId/rotate')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
-    summary: 'Rotate a webhook trigger\'s signing or polling secret by canvas vertexId',
+    summary: "Rotate a webhook trigger's signing or polling secret by canvas vertexId",
     description:
       'Convenience wrapper for the canvas Rotate button. Looks up the Trigger by (orgId, flowId, vertexId) and rotates the requested credential. Returns the new plaintext exactly once. Old secret stops working immediately. Requires FLOW_EDIT on the org.',
   })
@@ -127,10 +127,16 @@ export class TriggersAdminController {
       throw new BadRequestException({ error: 'invalid_target' });
     }
     const trigger = await this.crud.findByVertex(organizationId, flowId, vertexId);
-    return this.crud.update(organizationId, flowId, trigger.triggerId, {
-      rotateSecret: target === 'signing' || target === 'all',
-      rotatePollingSecret: target === 'polling' || target === 'all',
-    }, user.sub);
+    return this.crud.update(
+      organizationId,
+      flowId,
+      trigger.triggerId,
+      {
+        rotateSecret: target === 'signing' || target === 'all',
+        rotatePollingSecret: target === 'polling' || target === 'all',
+      },
+      user.sub,
+    );
   }
 
   @Delete(':triggerId')

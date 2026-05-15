@@ -46,13 +46,7 @@ export class TriggerSyncService {
     private readonly crud: TriggerCrudService,
   ) {}
 
-  async rebuildForFlow(
-    em: EntityManager,
-    organizationId: string,
-    flowId: string,
-    graph: FlowGraph,
-    actorUserId: string,
-  ): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
+  async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
     const webhookVertices = this.extractWebhookVertices(graph);
 
     const existingRows = await em.find(Trigger, {
@@ -79,12 +73,8 @@ export class TriggerSyncService {
       }
 
       const currentCfg = (existing.config as unknown as WebhookTriggerConfig | null) ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG;
-      if (
-        currentCfg.signatureStrategy !== desired.signatureStrategy ||
-        currentCfg.signatureHeader !== desired.signatureHeader ||
-        currentCfg.timestampHeader !== desired.timestampHeader
-      ) {
-        existing.config = { ...currentCfg, ...desired } as unknown as Record<string, unknown>;
+      if (currentCfg.signatureStrategy !== desired.signatureStrategy || currentCfg.signatureHeader !== desired.signatureHeader || currentCfg.timestampHeader !== desired.timestampHeader) {
+        existing.config = { ...currentCfg, ...desired };
         await em.save(Trigger, existing);
       }
     }

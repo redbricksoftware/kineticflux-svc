@@ -36,13 +36,7 @@ describe('Organization flowFailureContacts (e2e)', () => {
     const fixture = await seedOrgAndFlow(ds);
     orgId = fixture.org.organizationId;
 
-    admin = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {
@@ -59,18 +53,12 @@ describe('Organization flowFailureContacts (e2e)', () => {
         .send({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] })
         .expect(200);
 
-      const got = await request(app.getHttpServer())
-        .get(`/organizations/${orgId}`)
-        .set('Authorization', `Bearer ${admin.accessToken}`)
-        .expect(200);
+      const got = await request(app.getHttpServer()).get(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
       expect(got.body.flowFailureContacts).toEqual(['oncall@acme.com', 'eng@acme.com']);
     });
 
     it('defaults to empty array on freshly-created org', async () => {
-      const got = await request(app.getHttpServer())
-        .get(`/organizations/${orgId}`)
-        .set('Authorization', `Bearer ${admin.accessToken}`)
-        .expect(200);
+      const got = await request(app.getHttpServer()).get(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
       expect(Array.isArray(got.body.flowFailureContacts)).toBe(true);
     });
 
@@ -84,11 +72,7 @@ describe('Organization flowFailureContacts (e2e)', () => {
 
     it('rejects an array of 21 emails', async () => {
       const tooMany = Array.from({ length: 21 }, (_, i) => `u${i}@acme.com`);
-      await request(app.getHttpServer())
-        .patch(`/organizations/${orgId}`)
-        .set('Authorization', `Bearer ${admin.accessToken}`)
-        .send({ flowFailureContacts: tooMany })
-        .expect(400);
+      await request(app.getHttpServer()).patch(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ flowFailureContacts: tooMany }).expect(400);
     });
   });
 });

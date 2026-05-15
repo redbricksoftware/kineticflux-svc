@@ -136,11 +136,7 @@ export class TemplateTestRunService {
   async onRunTerminal(payload: RunTerminalPayload): Promise<void> {
     if (!payload?.flowId) return;
 
-    const flow = await this.flowRead
-      .createQueryBuilder('flow')
-      .comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK')
-      .where('flow."flowId" = :flowId', { flowId: payload.flowId })
-      .getOne();
+    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK').where('flow."flowId" = :flowId', { flowId: payload.flowId }).getOne();
 
     if (!flow || !flow.isEphemeralTestRun) return;
 
@@ -153,11 +149,7 @@ export class TemplateTestRunService {
    * the isEphemeralTestRun flag.
    */
   async findFlowOrThrow(flowId: string): Promise<Flow> {
-    const flow = await this.flowRead
-      .createQueryBuilder('flow')
-      .comment('@cross-org: ephemeral DELETE route; controller post-verifies flow.organizationId')
-      .where('flow."flowId" = :flowId', { flowId })
-      .getOne();
+    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: ephemeral DELETE route; controller post-verifies flow.organizationId').where('flow."flowId" = :flowId', { flowId }).getOne();
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found`);
     }
@@ -171,11 +163,7 @@ export class TemplateTestRunService {
    */
   async deleteEphemeralFlow(flowId: string): Promise<void> {
     await this.dataSource.transaction(async (em) => {
-      const flow = await em
-        .createQueryBuilder(Flow, 'flow')
-        .comment('@cross-org: ephemeral flow PK lookup; ephemeral flag re-checked before delete')
-        .where('flow."flowId" = :flowId', { flowId })
-        .getOne();
+      const flow = await em.createQueryBuilder(Flow, 'flow').comment('@cross-org: ephemeral flow PK lookup; ephemeral flag re-checked before delete').where('flow."flowId" = :flowId', { flowId }).getOne();
       if (!flow || !flow.isEphemeralTestRun) return;
 
       // Delete child rows first (FK constraints), then the flow itself.

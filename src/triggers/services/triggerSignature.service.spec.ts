@@ -6,12 +6,7 @@ import { NoneStrategy } from '../strategies/none.strategy';
 import { TriggerSignatureService } from './triggerSignature.service';
 
 describe('TriggerSignatureService', () => {
-  const svc = new TriggerSignatureService(
-    new ApiKeyStrategy(),
-    new HmacSha256Strategy(),
-    new AdpSharedSecretStrategy(),
-    new NoneStrategy(),
-  );
+  const svc = new TriggerSignatureService(new ApiKeyStrategy(), new HmacSha256Strategy(), new AdpSharedSecretStrategy(), new NoneStrategy());
   const baseArgs = {
     secret: 'x',
     rawBody: Buffer.from(''),

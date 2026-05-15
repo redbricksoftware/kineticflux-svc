@@ -88,7 +88,7 @@ describe('TriggersAdminController', () => {
       crud.findByVertex.mockResolvedValueOnce(trigger);
       crud.update.mockResolvedValueOnce(makeWithSecret(newSecret));
 
-      const result = await controller.rotateByVertex(ORG, FLOW_ID, 'wh1', undefined as any, USER);
+      const result = await controller.rotateByVertex(ORG, FLOW_ID, 'wh1', undefined, USER);
 
       expect(crud.findByVertex).toHaveBeenCalledWith(ORG, FLOW_ID, 'wh1');
       expect(crud.update).toHaveBeenCalledWith(ORG, FLOW_ID, TRIGGER_ID, { rotateSecret: true, rotatePollingSecret: false }, ACTOR);
@@ -98,7 +98,7 @@ describe('TriggersAdminController', () => {
     it('propagates NotFoundException when no trigger exists for the vertex', async () => {
       crud.findByVertex.mockRejectedValueOnce(new NotFoundException('No trigger for vertex missing in flow ' + FLOW_ID));
 
-      await expect(controller.rotateByVertex(ORG, FLOW_ID, 'missing', undefined as any, USER)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(controller.rotateByVertex(ORG, FLOW_ID, 'missing', undefined, USER)).rejects.toBeInstanceOf(NotFoundException);
       expect(crud.update).not.toHaveBeenCalled();
     });
 
@@ -107,12 +107,8 @@ describe('TriggersAdminController', () => {
       crud.findByVertex.mockResolvedValueOnce(trigger);
       crud.update.mockResolvedValueOnce(makeWithSecret('a'.repeat(64)));
 
-      await controller.rotateByVertex(ORG, FLOW_ID, 'wh1', undefined as any, USER);
-      expect(crud.update).toHaveBeenCalledWith(
-        expect.anything(), expect.anything(), expect.anything(),
-        expect.objectContaining({ rotateSecret: true, rotatePollingSecret: false }),
-        expect.anything(),
-      );
+      await controller.rotateByVertex(ORG, FLOW_ID, 'wh1', undefined, USER);
+      expect(crud.update).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ rotateSecret: true, rotatePollingSecret: false }), expect.anything());
     });
 
     it('with {target: "polling"}, rotates only the polling secret', async () => {
@@ -121,11 +117,7 @@ describe('TriggersAdminController', () => {
       crud.update.mockResolvedValueOnce(makeWithSecret('a'.repeat(64)));
 
       await controller.rotateByVertex(ORG, FLOW_ID, 'wh1', { target: 'polling' }, USER);
-      expect(crud.update).toHaveBeenCalledWith(
-        expect.anything(), expect.anything(), expect.anything(),
-        expect.objectContaining({ rotateSecret: false, rotatePollingSecret: true }),
-        expect.anything(),
-      );
+      expect(crud.update).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ rotateSecret: false, rotatePollingSecret: true }), expect.anything());
     });
 
     it('with {target: "all"}, rotates both secrets', async () => {
@@ -134,20 +126,14 @@ describe('TriggersAdminController', () => {
       crud.update.mockResolvedValueOnce(makeWithSecret('a'.repeat(64)));
 
       await controller.rotateByVertex(ORG, FLOW_ID, 'wh1', { target: 'all' }, USER);
-      expect(crud.update).toHaveBeenCalledWith(
-        expect.anything(), expect.anything(), expect.anything(),
-        expect.objectContaining({ rotateSecret: true, rotatePollingSecret: true }),
-        expect.anything(),
-      );
+      expect(crud.update).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ rotateSecret: true, rotatePollingSecret: true }), expect.anything());
     });
 
     it('rejects an unknown target with 400', async () => {
       const trigger = makeTrigger();
       crud.findByVertex.mockResolvedValueOnce(trigger);
 
-      await expect(
-        controller.rotateByVertex(ORG, FLOW_ID, 'wh1', { target: 'banana' as any }, USER),
-      ).rejects.toMatchObject({ status: 400 });
+      await expect(controller.rotateByVertex(ORG, FLOW_ID, 'wh1', { target: 'banana' as any }, USER)).rejects.toMatchObject({ status: 400 });
     });
   });
 });

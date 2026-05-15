@@ -1,11 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import {
-  ConnectorAuthTypeENUM,
-  ConnectorInstance,
-  SecretRef,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service';
 
@@ -70,12 +64,7 @@ function build(
     vaultError?: Error;
   } = {},
 ) {
-  const {
-    instance = buildS3Instance(),
-    secretRef = buildSecretRef(),
-    vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }),
-    vaultError,
-  } = opts;
+  const { instance = buildS3Instance(), secretRef = buildSecretRef(), vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }), vaultError } = opts;
 
   const instanceRead = {
     findOne: jest.fn().mockResolvedValue(instance),
@@ -124,18 +113,14 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, instanceRead } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(instanceRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }),
-      );
+      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }));
     });
 
     it('uses the read replica for secretRef lookup', async () => {
       const { svc, secretRefRead } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }),
-      );
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }));
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {

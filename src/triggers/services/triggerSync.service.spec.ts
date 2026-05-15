@@ -14,7 +14,7 @@ function graphWith(nodes: Array<{ id: string; componentId: string; requireSignat
       type: 'component',
       position: { x: 0, y: 0 },
       data: { componentId: n.componentId, ...(n.requireSignature !== undefined ? { requireSignature: n.requireSignature } : {}) },
-    })) as FlowGraph['nodes'],
+    })),
     edges: [],
     viewport: { x: 0, y: 0, zoom: 1 },
   };
@@ -63,7 +63,7 @@ describe('TriggerSyncService', () => {
         existingRows.push(row);
         return { row, signingSecret, pollingSecret };
       }),
-    } as unknown as jest.Mocked<TriggerCrudService>;
+    };
 
     triggersRepo = {} as jest.Mocked<Repository<Trigger>>;
 
@@ -76,7 +76,7 @@ describe('TriggerSyncService', () => {
         if (idx >= 0) existingRows[idx] = row;
         return row;
       }),
-    } as unknown as jest.Mocked<EntityManager>;
+    };
 
     sync = new TriggerSyncService(triggersRepo, crud);
   });
@@ -124,18 +124,30 @@ describe('TriggerSyncService', () => {
   });
 
   it('handles mixed: new + existing + orphan in one call', async () => {
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([
-      { id: 'a', componentId: 'generic.webhook_trigger' },
-      { id: 'b', componentId: 'generic.webhook_trigger' },
-    ]), ACTOR_ID);
+    await sync.rebuildForFlow(
+      em,
+      ORG_A,
+      FLOW_ID,
+      graphWith([
+        { id: 'a', componentId: 'generic.webhook_trigger' },
+        { id: 'b', componentId: 'generic.webhook_trigger' },
+      ]),
+      ACTOR_ID,
+    );
 
     crud.createForVertex.mockClear();
     em.save.mockClear();
 
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([
-      { id: 'a', componentId: 'generic.webhook_trigger' },
-      { id: 'c', componentId: 'generic.webhook_trigger' },
-    ]), ACTOR_ID);
+    const res = await sync.rebuildForFlow(
+      em,
+      ORG_A,
+      FLOW_ID,
+      graphWith([
+        { id: 'a', componentId: 'generic.webhook_trigger' },
+        { id: 'c', componentId: 'generic.webhook_trigger' },
+      ]),
+      ACTOR_ID,
+    );
 
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('c');
@@ -156,7 +168,7 @@ describe('TriggerSyncService', () => {
 
     em.find = jest.fn(async (_cls, opts: { where: { organizationId: string; flowId: string } }) => {
       return existingRows.filter((r) => r.organizationId === opts.where.organizationId && r.flowId === opts.where.flowId);
-    }) as unknown as jest.Mocked<EntityManager>['find'];
+    });
 
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
     // org B row not touched
@@ -164,19 +176,23 @@ describe('TriggerSyncService', () => {
   });
 
   it('ignores non-webhook vertices', async () => {
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([
-      { id: 'v1', componentId: 'generic.http_request' },
-      { id: 'v2', componentId: 'openai.llm' },
-    ]), ACTOR_ID);
+    const res = await sync.rebuildForFlow(
+      em,
+      ORG_A,
+      FLOW_ID,
+      graphWith([
+        { id: 'v1', componentId: 'generic.http_request' },
+        { id: 'v2', componentId: 'openai.llm' },
+      ]),
+      ACTOR_ID,
+    );
     expect(res).toEqual([]);
     expect(crud.createForVertex).not.toHaveBeenCalled();
   });
 
   it('propagates errors from createForVertex (so wrapping tx can roll back)', async () => {
     crud.createForVertex.mockRejectedValueOnce(new Error('vault down'));
-    await expect(
-      sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID),
-    ).rejects.toThrow('vault down');
+    await expect(sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID)).rejects.toThrow('vault down');
   });
 
   it('creates a new webhook trigger with HMAC config when requireSignature=true', async () => {
@@ -206,7 +222,7 @@ describe('TriggerSyncService', () => {
           signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
           signatureHeader: 'X-Kf-Signature',
           timestampHeader: 'X-Kf-Timestamp',
-        } as unknown as Record<string, unknown>,
+        },
       }),
     );
     em.save.mockClear();

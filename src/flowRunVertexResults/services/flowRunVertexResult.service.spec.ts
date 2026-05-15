@@ -28,17 +28,13 @@ function makeRepoMock() {
  * The resolver is called per-where() with the bound `flowRunId` and decides
  * what `getOne()` will return for that lookup.
  */
-function makeSnapshotRunsMock(
-  resolverOrValue: unknown | ((flowRunId: string) => unknown),
-): {
+function makeSnapshotRunsMock(resolverOrValue: unknown | ((flowRunId: string) => unknown)): {
   createQueryBuilder: jest.Mock;
   setResolver: (next: unknown | ((flowRunId: string) => unknown)) => void;
 } {
   let resolver = resolverOrValue;
   const where = jest.fn().mockImplementation((_clause: string, params: { flowRunId: string }) => {
-    const value = typeof resolver === 'function'
-      ? (resolver as (id: string) => unknown)(params.flowRunId)
-      : resolver;
+    const value = typeof resolver === 'function' ? (resolver as (id: string) => unknown)(params.flowRunId) : resolver;
     qb.getOne.mockResolvedValueOnce(value);
     return qb;
   });
@@ -50,7 +46,9 @@ function makeSnapshotRunsMock(
   };
   return {
     createQueryBuilder: jest.fn(() => qb),
-    setResolver: (next) => { resolver = next; },
+    setResolver: (next) => {
+      resolver = next;
+    },
   };
 }
 

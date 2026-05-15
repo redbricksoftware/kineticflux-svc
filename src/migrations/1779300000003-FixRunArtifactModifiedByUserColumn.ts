@@ -20,9 +20,7 @@ export class FixRunArtifactModifiedByUserColumn1779300000003 implements Migratio
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`ALTER TABLE "run_artifact" DROP COLUMN IF EXISTS "modifiedByUser"`);
     await queryRunner.query(`ALTER TABLE "run_artifact" ADD COLUMN "modifiedByUserId" uuid NULL`);
-    await queryRunner.query(
-      `ALTER TABLE "run_artifact" ADD CONSTRAINT "FK_run_artifact_modifiedByUser" FOREIGN KEY ("modifiedByUserId") REFERENCES "users"("userId") ON DELETE SET NULL ON UPDATE NO ACTION`,
-    );
+    await queryRunner.query(`ALTER TABLE "run_artifact" ADD CONSTRAINT "FK_run_artifact_modifiedByUser" FOREIGN KEY ("modifiedByUserId") REFERENCES "users"("userId") ON DELETE SET NULL ON UPDATE NO ACTION`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

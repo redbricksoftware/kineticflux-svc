@@ -71,16 +71,16 @@ export class WebhooksController {
     schema: {
       type: 'object',
       properties: {
-        flowRunId:      { type: 'string', format: 'uuid' },
-        flowId:         { type: 'string', format: 'uuid' },
-        triggerId:      { type: 'string', format: 'uuid' },
+        flowRunId: { type: 'string', format: 'uuid' },
+        flowId: { type: 'string', format: 'uuid' },
+        triggerId: { type: 'string', format: 'uuid' },
         organizationId: { type: 'string', format: 'uuid' },
-        status:         { type: 'string', enum: ['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED'] },
-        enqueuedAt:     { type: 'string', format: 'date-time' },
+        status: { type: 'string', enum: ['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED'] },
+        enqueuedAt: { type: 'string', format: 'date-time' },
         links: {
           type: 'object',
           properties: {
-            self:   { type: 'string', example: '/webhooks/<flowId>/<triggerId>/runs/<flowRunId>' },
+            self: { type: 'string', example: '/webhooks/<flowId>/<triggerId>/runs/<flowRunId>' },
             status: { type: 'string', example: '/webhooks/<flowId>/<triggerId>/runs/<flowRunId>' },
           },
           required: ['self', 'status'],

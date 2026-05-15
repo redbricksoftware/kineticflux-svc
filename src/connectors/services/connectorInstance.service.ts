@@ -172,18 +172,7 @@ export class ConnectorInstanceService {
         // hostname-only string match — a public DNS name resolving to a
         // private IP still bypasses (DNS-rebinding hole tracked platform-wide).
         if (process.env.NODE_ENV === 'production' && typeof instance.host === 'string') {
-          const blocked = [
-            /^localhost$/i,
-            /^127\./,
-            /^169\.254\./,
-            /^10\./,
-            /^172\.(1[6-9]|2\d|3[01])\./,
-            /^192\.168\./,
-            /^0\./,
-            /^\[?::1\]?$/,
-            /^\[?fe[89ab][0-9a-f]:/i,
-            /^\[?f[cd][0-9a-f]{2}:/i,
-          ];
+          const blocked = [/^localhost$/i, /^127\./, /^169\.254\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^0\./, /^\[?::1\]?$/, /^\[?fe[89ab][0-9a-f]:/i, /^\[?f[cd][0-9a-f]{2}:/i];
           if (blocked.some((p) => p.test(instance.host))) {
             throw new BadRequestException({
               message: 'Invalid SFTP credentials',

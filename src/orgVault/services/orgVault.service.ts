@@ -55,7 +55,7 @@ export interface OrgVaultStatusResult {
   status: OrgVaultStatusENUM;
   kekVersion: number | null;
   cacheState: 'cached' | 'locked';
-  migrationPending: boolean;        // backward-compat boolean
+  migrationPending: boolean; // backward-compat boolean
   migrationPendingCount: number;
   pendingKekVersion: number | null;
 }
@@ -651,11 +651,7 @@ export class OrgVaultService {
         const { totalShares, threshold } = oldShareRows[0];
         const holderHints = oldShareRows.map((r) => r.holderHint ?? undefined);
 
-        const rawNewShares: Uint8Array[] = await split(
-          new Uint8Array(kDerivedNew.buffer, kDerivedNew.byteOffset, kDerivedNew.byteLength),
-          totalShares,
-          threshold,
-        );
+        const rawNewShares: Uint8Array[] = await split(new Uint8Array(kDerivedNew.buffer, kDerivedNew.byteOffset, kDerivedNew.byteLength), totalShares, threshold);
         newShares = rawNewShares.map((s) => Buffer.from(s).toString('base64'));
 
         // Replace metadata rows in a single transaction so no observer can

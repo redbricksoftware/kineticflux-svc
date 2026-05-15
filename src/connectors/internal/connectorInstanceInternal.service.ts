@@ -1,13 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  ConnectorAuthTypeENUM,
-  ConnectorInstance,
-  SecretRef,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 
 /**
@@ -59,9 +53,7 @@ export interface ResolvedSftpCredentials {
  *
  * Spec: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
  */
-export type ResolvedConnectorCredentialsEnvelope =
-  | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
-  | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials };
+export type ResolvedConnectorCredentialsEnvelope = { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials } | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials };
 
 /**
  * Expected shape of `ConnectorInstance.metadata` for an S3 connector.
@@ -88,10 +80,7 @@ interface S3VaultSecret {
  * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
  * forward-compatible avoids a build-order coupling.
  */
-const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
-  'S3_ACCESS_KEY',
-  ConnectorAuthTypeENUM.SFTP,
-]);
+const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set(['S3_ACCESS_KEY', ConnectorAuthTypeENUM.SFTP]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
 // without fighting the typecheck.
@@ -148,12 +137,8 @@ export class ConnectorInstanceInternalService {
     // knows about. Any other type returns 400.
     const authType = instance.connector?.authType as string | undefined;
     if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
-      this.logger.warn(
-        `ConnectorInstanceInternalService: refused credential resolution for unsupported authType='${authType}' connectorInstanceId=${connectorInstanceId}`,
-      );
-      throw new BadRequestException(
-        `Credential resolution is not supported for connector authType='${authType}'`,
-      );
+      this.logger.warn(`ConnectorInstanceInternalService: refused credential resolution for unsupported authType='${authType}' connectorInstanceId=${connectorInstanceId}`);
+      throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
     }
 
     if (!instance.secretRefId) {
@@ -192,7 +177,7 @@ export class ConnectorInstanceInternalService {
     }
 
     if (authType === 'S3_ACCESS_KEY') {
-      const creds = this.materialiseS3(connectorInstanceId, instance, parsed as S3VaultSecret);
+      const creds = this.materialiseS3(connectorInstanceId, instance, parsed);
       return { authType: 'S3_ACCESS_KEY', creds };
     }
 
@@ -213,18 +198,12 @@ export class ConnectorInstanceInternalService {
   async resolveS3Credentials(connectorInstanceId: string): Promise<ResolvedS3Credentials> {
     const envelope = await this.resolveCredentialsEnvelope(connectorInstanceId);
     if (envelope.authType !== 'S3_ACCESS_KEY') {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId} authType='${envelope.authType}', not S3_ACCESS_KEY`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} authType='${envelope.authType}', not S3_ACCESS_KEY`);
     }
     return envelope.creds;
   }
 
-  private materialiseS3(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: S3VaultSecret,
-  ): ResolvedS3Credentials {
+  private materialiseS3(connectorInstanceId: string, instance: ConnectorInstance, parsed: S3VaultSecret): ResolvedS3Credentials {
     if (typeof parsed.accessKeyId !== 'string' || typeof parsed.secretAccessKey !== 'string') {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId or secretAccessKey`);
     }
@@ -253,10 +232,7 @@ export class ConnectorInstanceInternalService {
     return result;
   }
 
-  private materialiseSftp(
-    connectorInstanceId: string,
-    parsed: Record<string, unknown>,
-  ): ResolvedSftpCredentials {
+  private materialiseSftp(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSftpCredentials {
     const host = parsed.host;
     const username = parsed.username;
     const authMode = parsed.authMode;
@@ -274,10 +250,7 @@ export class ConnectorInstanceInternalService {
       host,
       username,
       authMode,
-      hostKeyFingerprint:
-        typeof parsed.hostKeyFingerprint === 'string'
-          ? parsed.hostKeyFingerprint
-          : null,
+      hostKeyFingerprint: typeof parsed.hostKeyFingerprint === 'string' ? parsed.hostKeyFingerprint : null,
     };
 
     if (typeof parsed.port === 'number' && Number.isInteger(parsed.port)) {

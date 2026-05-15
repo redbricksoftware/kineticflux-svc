@@ -134,7 +134,11 @@ export class TriggerCrudService {
       ...(dto.config ?? {}),
     };
 
-    const { row, signingSecret: signingPlaintext, pollingSecret: pollingPlaintext } = await this.dataSource.transaction(async (em) => {
+    const {
+      row,
+      signingSecret: signingPlaintext,
+      pollingSecret: pollingPlaintext,
+    } = await this.dataSource.transaction(async (em) => {
       return this.createForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, config);
     });
 

@@ -1,14 +1,6 @@
 import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import {
-  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-  Flow,
-  SecretKindENUM,
-  SignatureStrategyENUM,
-  Trigger,
-  TriggerKindENUM,
-  TriggerWithSecretDTO,
-} from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO } from '@kineticflux/shared-dto';
 import { TriggerCrudService } from './triggerCrud.service';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -47,21 +39,21 @@ describe('TriggerCrudService', () => {
   beforeEach(() => {
     em = {
       save: jest.fn().mockImplementation((_cls: any, data: any) => Promise.resolve({ ...makeRow(), ...data })),
-    } as unknown as jest.Mocked<EntityManager>;
+    };
 
     triggers = {
       findOne: jest.fn().mockResolvedValue(existingRow),
       save: jest.fn().mockImplementation((row: Trigger) => Promise.resolve(row)),
-    } as unknown as jest.Mocked<Repository<Trigger>>;
+    };
 
     triggersRead = {
       findOne: jest.fn().mockResolvedValue(null),
       find: jest.fn().mockResolvedValue([]),
-    } as unknown as jest.Mocked<Repository<Trigger>>;
+    };
 
     flowsRead = {
-      findOne: jest.fn().mockResolvedValue({ flowId: FLOW_ID, organizationId: ORG_ID } as Flow),
-    } as unknown as jest.Mocked<Repository<Flow>>;
+      findOne: jest.fn().mockResolvedValue({ flowId: FLOW_ID, organizationId: ORG_ID }),
+    };
 
     secretRefsService = {
       create: jest.fn().mockResolvedValue({ secretRefId: 'new-ref-1' }),
@@ -72,23 +64,14 @@ describe('TriggerCrudService', () => {
 
     dataSource = {
       transaction: jest.fn().mockImplementation((cb: (em: EntityManager) => Promise<any>) => cb(em)),
-    } as unknown as jest.Mocked<DataSource>;
+    };
 
-    service = new TriggerCrudService(
-      triggers as any,
-      triggersRead as any,
-      flowsRead as any,
-      secretRefsService as any,
-      events as any,
-      dataSource as any,
-    );
+    service = new TriggerCrudService(triggers as any, triggersRead as any, flowsRead as any, secretRefsService as any, events as any, dataSource as any);
   });
 
   describe('createForVertex', () => {
     it('mints both signing AND polling secrets when signatureStrategy is API_KEY', async () => {
-      secretRefsService.create
-        .mockResolvedValueOnce({ secretRefId: 'signing-ref-1' } as any)
-        .mockResolvedValueOnce({ secretRefId: 'polling-ref-1' } as any);
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' } as any).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' } as any);
 
       const result = await service.createForVertex(em as any, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
@@ -141,9 +124,7 @@ describe('TriggerCrudService', () => {
 
     it('rotates both when both flags are true', async () => {
       triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: 'poll-old' }) as any);
-      secretRefsService.create
-        .mockResolvedValueOnce({ secretRefId: 'sig-new' } as any)
-        .mockResolvedValueOnce({ secretRefId: 'poll-new' } as any);
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-new' } as any).mockResolvedValueOnce({ secretRefId: 'poll-new' } as any);
 
       const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true, rotatePollingSecret: true }, ACTOR_ID);
 
@@ -165,18 +146,16 @@ describe('TriggerCrudService', () => {
     });
 
     it('throws cannot_rotate_none_strategy when rotating either flag on a NONE trigger', async () => {
-      triggers.findOne.mockResolvedValue(makeRow({
-        config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.NONE } as unknown as Record<string, unknown>,
-        signingSecretRefId: null,
-        pollingSecretRefId: null,
-      }) as any);
+      triggers.findOne.mockResolvedValue(
+        makeRow({
+          config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.NONE } as unknown as Record<string, unknown>,
+          signingSecretRefId: null,
+          pollingSecretRefId: null,
+        }) as any,
+      );
 
-      await expect(
-        service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID),
-      ).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
-      await expect(
-        service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID),
-      ).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
     });
   });
 });

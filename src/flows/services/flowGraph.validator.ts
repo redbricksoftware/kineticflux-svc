@@ -187,15 +187,12 @@ function detectCycles(graph: FlowGraph): ValidationError[] {
  * this helper diverges from those, save-time validation will reject values
  * that the load-options endpoint and runtime actually accept.
  */
-function effectiveDropdownAllowed(
-  input: InputDefinitionDTO,
-  data: Record<string, unknown>,
-): readonly string[] | null {
+function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string, unknown>): readonly string[] | null {
   if (input.type !== InputTypeENUM.DROPDOWN) {
     // TAB has no optionsByDep / loadOptions today — fall through to options.
     return (input as { options: readonly string[] }).options;
   }
-  const dd = input as DropdownInputDTO;
+  const dd = input;
 
   if (dd.loadOptions) {
     const aw = dd.loadOptions.activeWhen;
@@ -410,9 +407,7 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // override expansion (shared-dto commit b2941a7). Cast until the local
     // shared-dto dist is rebuilt + npm-updated in svc; the runtime field is
     // present (runner Output.data factory always sets it).
-    const sourceHandleType = out.type === 'HANDLE'
-      ? out.handleType
-      : ((out as { handleType?: string }).handleType ?? 'json');
+    const sourceHandleType = out.type === 'HANDLE' ? out.handleType : ((out as { handleType?: string }).handleType ?? 'json');
 
     let accepts: string[];
     if (inputIsHandle) {

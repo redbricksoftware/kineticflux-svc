@@ -90,9 +90,7 @@ describe('TokenSvcProvisioningService', () => {
   });
 
   it('treats a 409 on POST /organizations as already-exists and continues to PUT /webhooks', async () => {
-    fetchMock
-      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'conflict' }), { status: 409 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'conflict' }), { status: 409 })).mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
     await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [webhookUrl] = fetchMock.mock.calls[1] as [string, RequestInit];

@@ -153,7 +153,7 @@ describe('RunsCancelService', () => {
         flow: { flowId, name: 'Demo Flow' } as never,
       }),
     );
-    runsRepo.update.mockResolvedValueOnce({ affected: 1 } as never);
+    runsRepo.update.mockResolvedValueOnce({ affected: 1 });
 
     await service.cancel(organizationId, flowRunId);
 

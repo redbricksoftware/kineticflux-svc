@@ -43,8 +43,7 @@ function repoStub<T>(rows: T[]): Repository<T> & {
   // Match top-level fields with strict equality and one level of nested
   // object fields with shallow equality, mirroring TypeORM's `where`
   // semantics for relation predicates like `{ user: { userId } }`.
-  const matches = (row: any, where: any): boolean =>
-    Object.entries(where).every(([k, v]) => (v !== null && typeof v === 'object' ? Object.entries(v).every(([k2, v2]) => row[k]?.[k2] === v2) : row[k] === v));
+  const matches = (row: any, where: any): boolean => Object.entries(where).every(([k, v]) => (v !== null && typeof v === 'object' ? Object.entries(v).every(([k2, v2]) => row[k]?.[k2] === v2) : row[k] === v));
   out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matches(r, opts.where)) ?? null);
   out.find = jest.fn(async () => rows);
   out.save = jest.fn(async (entity: any) => {
