@@ -11,6 +11,7 @@ import {
   AssistOrgConfig,
   AssistPlatformConfig,
   Category,
+  ComponentIntegrationMinutes,
   Connector,
   ConnectorInstance,
   Flow,
@@ -20,8 +21,11 @@ import {
   FlowVersion,
   Organization,
   OrganizationVault,
+  OrgProServiceConfig,
   OrgVaultRecoveryShare,
   Permission,
+  ProServiceQuote,
+  ProServiceQuoteSettings,
   RefreshTokenSession,
   Role,
   RoleMembership,
@@ -67,6 +71,7 @@ import { TriggersModule } from './triggers/triggers.module';
 import { ArtifactsModule } from './artifacts/artifacts.module';
 import { OrgVaultModule } from './orgVault/orgVault.module';
 import { KDerivedCacheModule } from './orgVault/kDerivedCache.module';
+import { ProServiceQuoteModule } from './pro-service-quote/pro-service-quote.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
@@ -77,6 +82,7 @@ const ENTITIES = [
   AssistPlatformConfig,
   Category,
   ComponentAIMetadata,
+  ComponentIntegrationMinutes,
   Connector,
   ConnectorInstance,
   ConnectorRateLimit,
@@ -87,8 +93,11 @@ const ENTITIES = [
   FlowVersion,
   Organization,
   OrganizationVault,
+  OrgProServiceConfig,
   OrgVaultRecoveryShare,
   Permission,
+  ProServiceQuote,
+  ProServiceQuoteSettings,
   RefreshTokenSession,
   Role,
   RoleMembership,
@@ -182,6 +191,7 @@ const ENTITIES = [
     ArtifactsModule,
     KDerivedCacheModule,
     OrgVaultModule,
+    ProServiceQuoteModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
