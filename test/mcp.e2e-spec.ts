@@ -322,10 +322,7 @@ describe('MCP /mcp (e2e)', () => {
       });
 
       expect(res.status).toBe(401);
-      // NOTE: NestJS passport-jwt does not add WWW-Authenticate: Bearer by
-      // default. If that header is required (e.g. to comply with RFC 6750),
-      // the McpAuthBridgeGuard or a custom exception filter would need to
-      // inject it. Tracked as a follow-up concern for the security review.
+      expect(res.headers.get('www-authenticate') ?? '').toMatch(/Bearer/i);
     });
   });
 });
