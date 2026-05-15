@@ -5,6 +5,7 @@ import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool } from '
 import { requestUserInputTool } from './inline-form';
 import { listUserVariablesTool } from './secrets';
 import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool';
+import { suggestProServiceQuoteTool } from './pro-service-quote/suggest-pro-service-quote.tool';
 
 /**
  * Single source of truth for Assist tools. Tasks 13-16 + 34 populate the
@@ -25,4 +26,5 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   requestUserInputTool,
   listUserVariablesTool,
   proposeConfigUpdateTool,
+  suggestProServiceQuoteTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;
