@@ -46,6 +46,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AssistConfigModule } from './assist-config/assist-config.module';
 import { AssistModule } from './assist/assist.module';
+import { McpModule } from './mcp/mcp.module';
 import { AuthModule } from './auth/auth.module';
 import { ConnectorsModule } from './connectors/connectors.module';
 import { CategoriesModule } from './categories/categories.module';
@@ -160,6 +161,7 @@ const ENTITIES = [
     AssistConfigModule,
     RateLimitsModule,
     AssistModule,
+    McpModule,
     AuthModule,
     ConnectorsModule,
     CategoriesModule,
