@@ -127,9 +127,11 @@ export class ProServiceQuoteController {
     @CurrentUser() user: RequestUser,
   ): Promise<ProServiceQuoteRead> {
     // org-surface PATCH only accepts orgNotes + status=CLOSED
+    // Check only keys that are present and non-undefined (ValidationPipe may
+    // leave undefined properties on the DTO instance for declared-but-absent fields)
     const allowedKeys = new Set(['orgNotes', 'status']);
     for (const key of Object.keys(body)) {
-      if (!allowedKeys.has(key)) {
+      if ((body as Record<string, unknown>)[key] !== undefined && !allowedKeys.has(key)) {
         throw new BadRequestException(`field_not_allowed_on_org_surface: ${key}`);
       }
     }
