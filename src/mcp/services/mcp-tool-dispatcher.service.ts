@@ -31,7 +31,28 @@ export interface McpCallResult {
   error?: { code: number; message: string; data?: Record<string, unknown> };
 }
 
-const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext']);
+/**
+ * Keys that must never appear in MCP tool output. Any hit causes the
+ * dispatcher to short-circuit with an internal_error rather than leak
+ * sensitive data to the MCP client.
+ *
+ * Conservative set — we intentionally omit `key` and `authorization`:
+ *   - `key`           — too generic; catalog tools return component input
+ *                       descriptors where `key` means "input field name".
+ *   - `authorization` — too generic; headers/policies can surface this
+ *                       innocuously (e.g. OAuth scope names).
+ * If future tools are added that carry these fields with sensitive meaning,
+ * revisit then with a focused audit of all mcpReadOnly handler outputs.
+ */
+const FORBIDDEN_OUTPUT_KEYS = new Set([
+  'value',
+  'secret',
+  'plaintext',
+  'password',
+  'token',
+  'apiKey',
+  'credential',
+]);
 
 function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
   if (value === null || typeof value !== 'object') return null;

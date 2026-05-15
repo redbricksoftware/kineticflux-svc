@@ -300,4 +300,44 @@ describe('McpToolDispatcher', () => {
     expect(res.error?.code).toBe(-32000);
     expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
   });
+
+  it('output containing a nested "password" key → internal_error (forbidden key extension)', async () => {
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', password: 'p@ssw0rd' } }) as never });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('output containing a nested "token" key → internal_error (forbidden key extension)', async () => {
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', token: 'tok_abc123' } }) as never });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
 });
