@@ -161,6 +161,21 @@ const PERMISSION_DEFS: Array<{
     name: 'View Org Vault Status',
     description: "View the org's vault key status, rotation history, and health indicators. Read-only; does not expose key material.",
   },
+  {
+    permissionENUM: PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
+    name: 'Submit Pro Service Quote',
+    description: 'Submit a pro-service quote request',
+  },
+  {
+    permissionENUM: PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
+    name: 'View Pro Service Quote',
+    description: 'View own/org pro-service quotes',
+  },
+  {
+    permissionENUM: PermissionENUM.PRO_SERVICE_QUOTE_ADMIN,
+    name: 'Admin Pro Service Quotes',
+    description: 'Cross-tenant admin for pro-service quotes',
+  },
 ];
 
 /**
@@ -184,8 +199,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.VIEW_ORG_VAULT_STATUS],
-  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW],
+  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
+  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -200,6 +215,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.DASHBOARD_VIEW,
     PermissionENUM.MANAGE_ORG_VAULT,
     PermissionENUM.VIEW_ORG_VAULT_STATUS,
+    PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
+    PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -216,6 +233,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.DASHBOARD_VIEW,
     PermissionENUM.MANAGE_ORG_VAULT,
     PermissionENUM.VIEW_ORG_VAULT_STATUS,
+    PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
+    PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -237,6 +256,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
     PermissionENUM.ASSIST_ORG_CONFIGURE,
     PermissionENUM.DASHBOARD_VIEW,
+    PermissionENUM.PRO_SERVICE_QUOTE_ADMIN,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };
