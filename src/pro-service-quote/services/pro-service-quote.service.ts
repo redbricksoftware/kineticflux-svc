@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Repository, FindOptionsWhere } from 'typeorm';
+import { Repository, FindOptionsWhere, LessThan } from 'typeorm';
 import {
   CreateProServiceQuoteDTO,
   Flow,
@@ -124,12 +124,13 @@ export class ProServiceQuoteService {
   }
 
   async list(args: { organizationId: string; status?: QuoteStatusENUM; limit: number; cursor?: string }) {
-    const where: FindOptionsWhere<ProServiceQuote> = { organizationId: args.organizationId };
+    const where: any = { organizationId: args.organizationId };
     if (args.status) where.status = args.status;
+    if (args.cursor) where.id = LessThan(args.cursor);
     const limit = Math.min(Math.max(args.limit, 1), 200);
     const items = await this.readRepo.find({
       where,
-      order: { createdAt: 'DESC' },
+      order: { id: 'DESC' }, // UUIDv7 monotonic — equivalent to createdAt DESC
       take: limit + 1,
     });
     const hasMore = items.length > limit;

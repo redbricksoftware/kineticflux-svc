@@ -19,7 +19,7 @@ import { ProServiceQuoteService } from './services/pro-service-quote.service';
   imports: [
     TypeOrmModule.forFeature([ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion]),
     TypeOrmModule.forFeature(
-      [ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, FlowVersion],
+      [ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion],
       'read',
     ),
   ],
