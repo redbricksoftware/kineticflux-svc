@@ -14,6 +14,7 @@ import { StubProServiceLLMProvider } from './services/stub-pro-service-llm.provi
 import { PRO_SERVICE_LLM_PROVIDER } from './services/pro-service-llm-provider.interface';
 import { QuoteTextService } from './services/quote-text.service';
 import { ProServiceQuoteService } from './services/pro-service-quote.service';
+import { ProServiceQuoteController } from './controllers/pro-service-quote.controller';
 
 @Module({
   imports: [
@@ -31,7 +32,7 @@ import { ProServiceQuoteService } from './services/pro-service-quote.service';
     QuoteTextService,
     ProServiceQuoteService,
   ],
-  controllers: [],
+  controllers: [ProServiceQuoteController],
   exports: [ProServiceQuoteService],
 })
 export class ProServiceQuoteModule {}
