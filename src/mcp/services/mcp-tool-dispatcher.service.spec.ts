@@ -256,6 +256,32 @@ describe('McpToolDispatcher', () => {
     expect(audit.calls[0]).toMatchObject({ outcome: 'success', organizationId: orgA, toolName: AssistToolNameENUM.LIST_CATEGORIES });
   });
 
+  it('handler output with circular reference does not loop forever', async () => {
+    const audit = fakeAudit();
+    type Cyc = Record<string, unknown> & { ok: boolean; self?: Cyc };
+    const cyc: Cyc = { ok: true };
+    cyc.self = cyc;
+    const cyclicTool = okTool({ handler: async () => cyc as never });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [cyclicTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    // The handler returns a circular object. The scanner must NOT loop forever.
+    // We do not assert success vs internal_error here — JSON.stringify will throw
+    // on the cycle, which is correctly handled by the catch block as internal_error.
+    // The point of the test is the scan completes (does not time out).
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    // Either path is acceptable; what matters is that we reached a response.
+    expect(res).toBeDefined();
+  });
+
   it('output containing a "value" key triggers an assertion error (defensive)', async () => {
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: async () => ({ variables: [{ name: 'x', value: 'leak' }] }) as never });

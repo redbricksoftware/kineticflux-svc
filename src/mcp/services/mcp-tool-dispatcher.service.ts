@@ -5,6 +5,7 @@ import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator';
+import { RequestUser } from '../../auth/decorators/user.decorator';
 import { McpAuditService } from './mcp-audit.service';
 import { McpToolInvokedPayload, McpToolOutcome } from '../events/mcp.events';
 
@@ -32,18 +33,20 @@ export interface McpCallResult {
 
 const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext']);
 
-function deepScanForbiddenKeys(value: unknown): string | null {
+function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
   if (value === null || typeof value !== 'object') return null;
+  if (seen.has(value as object)) return null;
+  seen.add(value as object);
   if (Array.isArray(value)) {
     for (const v of value) {
-      const hit = deepScanForbiddenKeys(v);
+      const hit = deepScanForbiddenKeys(v, seen);
       if (hit) return hit;
     }
     return null;
   }
   for (const k of Object.keys(value as Record<string, unknown>)) {
     if (FORBIDDEN_OUTPUT_KEYS.has(k)) return k;
-    const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k]);
+    const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k], seen);
     if (hit) return hit;
   }
   return null;
@@ -100,7 +103,7 @@ export class McpToolDispatcher {
 
   async dispatch(req: Pick<Request, 'user'>, params: { name: string; arguments?: Record<string, unknown> }): Promise<McpCallResult> {
     const started = Date.now();
-    const user = (req as { user?: { sub: string; userPermissions?: { organizationId: string | null; permissions: PermissionENUM[] }[] } }).user;
+    const user = (req as { user?: RequestUser }).user;
     const args = params.arguments ?? {};
 
     const tool = this.tools.find((t) => t.name === params.name && t.mcpReadOnly === true);
