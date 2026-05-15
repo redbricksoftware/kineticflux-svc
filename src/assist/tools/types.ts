@@ -1,6 +1,6 @@
 // svc/src/assist/tools/types.ts
-import { ZodType } from 'zod';
-import { AssistStreamEvent, AssistToolNameENUM, FlowEdge, FlowNode } from '@kineticflux/shared-dto';
+import { ZodObject, ZodType } from 'zod';
+import { AssistStreamEvent, AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM } from '@kineticflux/shared-dto';
 
 export interface AssistToolDeferredResult {
   __deferred: true;
@@ -46,8 +46,22 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   description: string;
   inputSchema: ZodType<I>;
   outputSchema?: ZodType<O>;
-  /** True when the tool is safe to expose via the read-only MCP server (Phase 2). */
+  /** True when the tool is safe to expose via the read-only MCP server. */
   mcpReadOnly: boolean;
+  /**
+   * Permission(s) the MCP caller must hold. REQUIRED whenever
+   * mcpReadOnly === true. Boot-time invariant in McpToolDispatcher enforces this.
+   * Canvas Assist ignores this field — RBAC for in-canvas calls is handled at the
+   * REST route level by PermissionsRESTGuard on the Assist controller.
+   */
+  mcpPermissions?: PermissionENUM | PermissionENUM[];
+  /**
+   * Extra schema intersected onto `inputSchema` when invoked via MCP — typically
+   * `{ organizationId: z.string().uuid() }` and optionally `{ flowId }`. Source
+   * inputSchema stays untouched so canvas Assist continues sourcing org/flow
+   * from AssistToolContext.
+   */
+  mcpExtraInputSchema?: ZodObject<Record<string, ZodType<unknown>>>;
   /** Which dispatcher loads the tool. */
   surface: 'flow' | 'popover';
   handler(args: I, ctx: AssistToolContext): Promise<O | AssistToolDeferredResult>;
