@@ -10,6 +10,7 @@ import { ProServiceQuoteSettingsService } from './services/pro-service-quote-set
 import { EstimateService } from './services/estimate.service';
 import { StubProServiceLLMProvider } from './services/stub-pro-service-llm.provider';
 import { PRO_SERVICE_LLM_PROVIDER } from './services/pro-service-llm-provider.interface';
+import { QuoteTextService } from './services/quote-text.service';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { PRO_SERVICE_LLM_PROVIDER } from './services/pro-service-llm-provider.in
     EstimateService,
     StubProServiceLLMProvider,
     { provide: PRO_SERVICE_LLM_PROVIDER, useExisting: StubProServiceLLMProvider },
+    QuoteTextService,
   ],
   controllers: [],
   exports: [],
