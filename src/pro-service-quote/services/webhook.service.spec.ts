@@ -1,0 +1,55 @@
+import { WebhookService } from './webhook.service';
+
+describe('WebhookService.buildPayload', () => {
+  const svc = new WebhookService();
+
+  it('NEVER includes orgNotes or adminNotes', () => {
+    const payload = svc.buildPayload({
+      quote: {
+        id: 'q1',
+        organizationId: 'o1',
+        flowId: 'f1',
+        requesterUserId: 'u1',
+        estimatedMinutesLow: 30,
+        estimatedMinutesHigh: 60,
+        rateLowPerHour: '10.00',
+        rateHighPerHour: '20.00',
+        headlineSummary: 'h',
+        narrative: 'n',
+        conversationSummary: 'c',
+        orgNotes: 'SECRET ORG NOTE',
+        adminNotes: 'SECRET ADMIN NOTE',
+      } as any,
+      orgName: 'Org',
+      requesterEmail: 'e@x.com',
+      baseUrl: 'https://app.example',
+    });
+    const json = JSON.stringify(payload);
+    expect(json).not.toContain('SECRET ORG NOTE');
+    expect(json).not.toContain('SECRET ADMIN NOTE');
+    expect(json).not.toContain('orgNotes');
+    expect(json).not.toContain('adminNotes');
+  });
+
+  it('includes flow url when baseUrl + flowId both present', () => {
+    const payload = svc.buildPayload({
+      quote: {
+        id: 'q',
+        organizationId: 'o',
+        flowId: 'f',
+        requesterUserId: 'u',
+        estimatedMinutesLow: 0,
+        estimatedMinutesHigh: 0,
+        rateLowPerHour: null,
+        rateHighPerHour: null,
+        headlineSummary: '',
+        narrative: '',
+        conversationSummary: null,
+      } as any,
+      orgName: 'O',
+      requesterEmail: null,
+      baseUrl: 'https://app.example',
+    });
+    expect(payload.flow.url).toBe('https://app.example/flow/f');
+  });
+});

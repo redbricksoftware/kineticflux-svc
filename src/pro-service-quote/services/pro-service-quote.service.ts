@@ -6,18 +6,22 @@ import {
   CreateProServiceQuoteDTO,
   Flow,
   FlowVersion,
+  Organization,
   ProServiceQuote,
   ProServiceQuoteRead,
   PreviewProServiceQuoteDTO,
   QuoteCloseReasonENUM,
   QuoteStatusENUM,
   UpdateProServiceQuoteDTO,
+  User,
 } from '@kineticflux/shared-dto';
 import { ActiveRequestError } from '../errors';
 import { assertValidTransition } from './state-machine';
 import { EstimateService } from './estimate.service';
 import { QuoteTextService } from './quote-text.service';
 import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service';
+import { WebhookService } from './webhook.service';
+import { decryptSecret } from '../utils/encrypt-secret';
 
 interface SubmitArgs {
   organizationId: string;
@@ -43,9 +47,12 @@ export class ProServiceQuoteService {
     @InjectRepository(Flow) private readonly flowWriteRepo: Repository<Flow>,
     @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versionReadRepo: Repository<FlowVersion>,
+    @InjectRepository(Organization, 'read') private readonly orgReadRepo: Repository<Organization>,
+    @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
     private readonly estimate: EstimateService,
     private readonly quoteText: QuoteTextService,
     private readonly settings: ProServiceQuoteSettingsService,
+    private readonly webhook: WebhookService,
     private readonly events: EventEmitter2,
   ) {}
 
@@ -120,6 +127,29 @@ export class ProServiceQuoteService {
       rateLowPerHour: saved.rateLowPerHour,
       rateHighPerHour: saved.rateHighPerHour,
     });
+
+    // Webhook delivery — fire-and-forget; failure must never surface to the caller
+    try {
+      const settingsRow = await this.settings.readSingleton();
+      if (settingsRow.webhookUrl && settingsRow.webhookSecretEncrypted) {
+        const secret = decryptSecret(settingsRow.webhookSecretEncrypted, process.env.PRO_SERVICE_WEBHOOK_KEY!);
+        const [org, user] = await Promise.all([
+          this.orgReadRepo.findOne({ where: { organizationId: args.organizationId } }),
+          this.userReadRepo.findOne({ where: { userId: args.requesterUserId } }),
+        ]);
+        await this.webhook.deliver({
+          quote: saved,
+          orgName: org?.name ?? '',
+          requesterEmail: user?.emailOrUserName ?? null,
+          baseUrl: process.env.WEB_BASE_URL ?? '',
+          webhookUrl: settingsRow.webhookUrl,
+          secret,
+        });
+      }
+    } catch {
+      // Webhook errors must not affect the submit response
+    }
+
     return saved;
   }
 
@@ -196,6 +226,114 @@ export class ProServiceQuoteService {
         actorUserId: args.actorUserId,
         quoteId: saved.id,
         field: 'orgNotes',
+      });
+    }
+    return saved;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin surface
+  // ---------------------------------------------------------------------------
+
+  async listAll(args: { status?: QuoteStatusENUM; orgId?: string; limit: number; cursor?: string }) {
+    const where: any = {};
+    if (args.status) where.status = args.status;
+    if (args.orgId) where.organizationId = args.orgId;
+    if (args.cursor) where.id = LessThan(args.cursor);
+    const limit = Math.min(Math.max(args.limit, 1), 200);
+    const items = await this.readRepo.find({
+      where,
+      order: { id: 'DESC' },
+      take: limit + 1,
+    });
+    const hasMore = items.length > limit;
+    const trimmed = hasMore ? items.slice(0, limit) : items;
+    const nextCursor = hasMore ? trimmed[trimmed.length - 1].id : null;
+    return { items: trimmed.map((q) => this.toRead(q, null, null, null)), nextCursor };
+  }
+
+  async getAny(quoteId: string): Promise<ProServiceQuote | null> {
+    return this.readRepo.findOne({ where: { id: quoteId } as FindOptionsWhere<ProServiceQuote> });
+  }
+
+  async patchAdmin(args: { quoteId: string; actorUserId: string; body: UpdateProServiceQuoteDTO }): Promise<ProServiceQuote> {
+    const quote = await this.writeRepo.findOne({ where: { id: args.quoteId } as FindOptionsWhere<ProServiceQuote> });
+    if (!quote) throw new Error('quote_not_found');
+
+    let changedAdminNotes = false;
+    let changedAssigned = false;
+    let statusTo: QuoteStatusENUM | null = null;
+
+    if (args.body.adminNotes !== undefined) {
+      quote.adminNotes = args.body.adminNotes;
+      changedAdminNotes = true;
+    }
+    if (args.body.assignedAdminUserId !== undefined) {
+      quote.assignedAdminUserId = args.body.assignedAdminUserId;
+      changedAssigned = true;
+    }
+    const bodyAny = args.body as Record<string, any>;
+    if (bodyAny['headlineSummary'] !== undefined) {
+      quote.headlineSummary = bodyAny['headlineSummary'];
+    }
+    if (bodyAny['narrative'] !== undefined) {
+      quote.narrative = bodyAny['narrative'];
+    }
+
+    if (args.body.status !== undefined && args.body.status !== quote.status) {
+      assertValidTransition(quote.status, args.body.status);
+      statusTo = args.body.status;
+      quote.status = args.body.status;
+      if (args.body.status === QuoteStatusENUM.IN_PROGRESS) {
+        quote.inProgressAt = new Date();
+        if (!quote.assignedAdminUserId) {
+          quote.assignedAdminUserId = args.actorUserId;
+          changedAssigned = true;
+        }
+      } else if (args.body.status === QuoteStatusENUM.CLOSED) {
+        quote.closedAt = new Date();
+        quote.closedByUserId = args.actorUserId;
+        quote.closeReason = args.body.closeReason ?? QuoteCloseReasonENUM.RESOLVED;
+      }
+    }
+
+    const saved = await this.writeRepo.save(quote);
+
+    if (statusTo === QuoteStatusENUM.IN_PROGRESS) {
+      this.events.emit('pro_service_quote.in_progress', {
+        organizationId: saved.organizationId,
+        actorUserId: args.actorUserId,
+        quoteId: saved.id,
+        assignedAdminUserId: saved.assignedAdminUserId,
+      });
+    }
+    if (statusTo === QuoteStatusENUM.CLOSED) {
+      if (saved.flowId) {
+        // Flow PK is flowId — use { flowId: ... } not { id: ... }
+        await this.flowWriteRepo.update({ flowId: saved.flowId }, { proServiceQuoteActive: false });
+      }
+      this.events.emit('pro_service_quote.closed', {
+        organizationId: saved.organizationId,
+        actorUserId: args.actorUserId,
+        quoteId: saved.id,
+        closeReason: saved.closeReason,
+        closedByUserId: saved.closedByUserId,
+      });
+    }
+    if (changedAdminNotes) {
+      this.events.emit('pro_service_quote.notes_updated', {
+        organizationId: saved.organizationId,
+        actorUserId: args.actorUserId,
+        quoteId: saved.id,
+        field: 'adminNotes',
+      });
+    }
+    if (changedAssigned) {
+      this.events.emit('pro_service_quote.assigned', {
+        organizationId: saved.organizationId,
+        actorUserId: args.actorUserId,
+        quoteId: saved.id,
+        assignedAdminUserId: saved.assignedAdminUserId,
       });
     }
     return saved;

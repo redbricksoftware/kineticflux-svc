@@ -2,10 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
-  ProServiceQuoteSettings,
-  OrgProServiceConfig,
   ComponentIntegrationMinutes,
+  OrgProServiceConfig,
+  ProServiceQuoteSettings,
+  UpdateOrgProServiceConfigDTO,
+  UpdateProServiceQuoteSettingsDTO,
+  UpsertComponentIntegrationMinutesDTO,
 } from '@kineticflux/shared-dto';
+import { encryptSecret } from '../utils/encrypt-secret';
 
 const SINGLETON_ID: 'singleton' = 'singleton';
 
@@ -47,5 +51,42 @@ export class ProServiceQuoteSettingsService {
   async readMinutesMap(): Promise<Map<string, { low: number; high: number }>> {
     const rows = await this.minutesRepo.find();
     return new Map(rows.map((r) => [r.componentName, { low: r.minutesLow, high: r.minutesHigh }]));
+  }
+
+  async updateSingleton(actorUserId: string, dto: UpdateProServiceQuoteSettingsDTO): Promise<ProServiceQuoteSettings> {
+    const row = await this.readSingleton();
+    if (dto.defaultRateLowPerHour !== undefined) row.defaultRateLowPerHour = dto.defaultRateLowPerHour;
+    if (dto.defaultRateHighPerHour !== undefined) row.defaultRateHighPerHour = dto.defaultRateHighPerHour;
+    if (dto.webhookUrl !== undefined) row.webhookUrl = dto.webhookUrl;
+    if (dto.webhookSecret !== undefined) {
+      row.webhookSecretEncrypted = encryptSecret(dto.webhookSecret, process.env.PRO_SERVICE_WEBHOOK_KEY!);
+    }
+    row.updatedByUserId = actorUserId;
+    return this.settingsRepo.save(row);
+  }
+
+  async upsertOrgConfig(orgId: string, dto: UpdateOrgProServiceConfigDTO): Promise<OrgProServiceConfig> {
+    let row = await this.readOrgConfig(orgId);
+    if (!row) row = this.orgConfigRepo.create({ organizationId: orgId });
+    if (dto.rateLowPerHour !== undefined) row.rateLowPerHour = dto.rateLowPerHour;
+    if (dto.rateHighPerHour !== undefined) row.rateHighPerHour = dto.rateHighPerHour;
+    return this.orgConfigRepo.save(row);
+  }
+
+  async upsertComponentMinutes(
+    componentName: string,
+    actorUserId: string,
+    dto: UpsertComponentIntegrationMinutesDTO,
+  ): Promise<ComponentIntegrationMinutes> {
+    let row = await this.minutesRepo.findOne({ where: { componentName } });
+    if (!row) row = this.minutesRepo.create({ componentName });
+    row.minutesLow = dto.minutesLow;
+    row.minutesHigh = dto.minutesHigh;
+    row.updatedByUserId = actorUserId;
+    return this.minutesRepo.save(row);
+  }
+
+  async listComponentMinutes(): Promise<ComponentIntegrationMinutes[]> {
+    return this.minutesRepo.find({ order: { componentName: 'ASC' } });
   }
 }

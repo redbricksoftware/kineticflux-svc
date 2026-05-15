@@ -8,6 +8,8 @@ import {
   ComponentIntegrationMinutes,
   Flow,
   FlowVersion,
+  Organization,
+  User,
   QuoteStatusENUM,
 } from '@kineticflux/shared-dto';
 import { ProServiceQuoteService } from './pro-service-quote.service';
@@ -15,6 +17,7 @@ import { ActiveRequestError } from '../errors';
 import { EstimateService } from './estimate.service';
 import { QuoteTextService } from './quote-text.service';
 import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service';
+import { WebhookService } from './webhook.service';
 
 const repoMock = () => ({
   findOne: jest.fn(),
@@ -46,9 +49,12 @@ describe('ProServiceQuoteService.submit', () => {
         { provide: getRepositoryToken(Flow), useValue: flowRepo },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
+        { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
-        { provide: ProServiceQuoteSettingsService, useValue: { readSingleton: jest.fn().mockResolvedValue({}), readOrgConfig: jest.fn().mockResolvedValue(null), readMinutesMap: jest.fn().mockResolvedValue(new Map()), resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }) } },
+        { provide: ProServiceQuoteSettingsService, useValue: { readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }), readOrgConfig: jest.fn().mockResolvedValue(null), readMinutesMap: jest.fn().mockResolvedValue(new Map()), resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }) } },
+        { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
         { provide: EventEmitter2, useValue: eventEmitter },
       ],
     }).compile();
