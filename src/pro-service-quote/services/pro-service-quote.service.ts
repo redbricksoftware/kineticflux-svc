@@ -272,13 +272,6 @@ export class ProServiceQuoteService {
       quote.assignedAdminUserId = args.body.assignedAdminUserId;
       changedAssigned = true;
     }
-    const bodyAny = args.body as Record<string, any>;
-    if (bodyAny['headlineSummary'] !== undefined) {
-      quote.headlineSummary = bodyAny['headlineSummary'];
-    }
-    if (bodyAny['narrative'] !== undefined) {
-      quote.narrative = bodyAny['narrative'];
-    }
 
     if (args.body.status !== undefined && args.body.status !== quote.status) {
       assertValidTransition(quote.status, args.body.status);
