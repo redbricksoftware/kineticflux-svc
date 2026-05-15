@@ -193,7 +193,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // DASHBOARD_VIEW is granted everywhere FLOW_READ is granted — the dashboard
   // shows aggregate health derived from runs, which is a strict superset of
   // what FLOW_READ already exposes via the runs list endpoint.
-  [RoleENUM.VIEWER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.DASHBOARD_VIEW],
+  [RoleENUM.VIEWER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
   // v1: PLATFORM_ADMIN-only template authorship.
   // TEMPLATE_CREATE_ORG / TEMPLATE_EDIT / TEMPLATE_DELETE are intentionally absent
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and

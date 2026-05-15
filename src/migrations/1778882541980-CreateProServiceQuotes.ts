@@ -176,6 +176,14 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
     await queryRunner.query(`DROP TYPE "quote_close_reason_enum"`);
     await queryRunner.query(`DROP TYPE "quote_status_enum"`);
 
+    // Remove role_permissions grants first (FK is ON DELETE NO ACTION)
+    await queryRunner.query(
+      `DELETE FROM "role_permissions" WHERE "permissionId" IN (
+        SELECT "permissionId" FROM "permissions"
+        WHERE "permissionENUM" IN ('PRO_SERVICE_QUOTE_SUBMIT', 'PRO_SERVICE_QUOTE_VIEW', 'PRO_SERVICE_QUOTE_ADMIN')
+      )`,
+    );
+
     // Remove seeded permissions (RbacSeedService grants flow from them)
     await queryRunner.query(
       `DELETE FROM "permissions" WHERE "permissionENUM" IN ('PRO_SERVICE_QUOTE_SUBMIT', 'PRO_SERVICE_QUOTE_VIEW', 'PRO_SERVICE_QUOTE_ADMIN')`,
