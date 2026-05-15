@@ -3,15 +3,11 @@ import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { StringUtil } from '../../utils/string.util';
 import { PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator';
-
-interface UserPermissionEntry {
-  organizationId: string | null;
-  permissions: PermissionENUM[];
-}
+import { evaluateUserPermissions } from '../services/permission-evaluator';
 
 interface RequestUser {
   sub: string;
-  userPermissions?: UserPermissionEntry[];
+  userPermissions?: { organizationId: string | null; permissions: PermissionENUM[] }[];
 }
 
 @Injectable()
@@ -24,10 +20,10 @@ export class PermissionsRESTGuard implements CanActivate {
     const controllerName = context.getClass().name;
     const handlerName = context.getHandler().name;
 
-    const requiredAny = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
-    const requiredAll = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_ALL_KEY, [context.getHandler(), context.getClass()]);
+    const requireAny = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
+    const requireAll = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_ALL_KEY, [context.getHandler(), context.getClass()]);
 
-    if ((!requiredAny || requiredAny.length === 0) && (!requiredAll || requiredAll.length === 0)) {
+    if ((!requireAny || requireAny.length === 0) && (!requireAll || requireAll.length === 0)) {
       return false;
     }
 
@@ -39,18 +35,10 @@ export class PermissionsRESTGuard implements CanActivate {
     }
 
     const orgIdFromPath = request.params?.orgId ?? null;
+    const allowed = evaluateUserPermissions(user, orgIdFromPath, { requireAny, requireAll });
 
-    const effective = (user.userPermissions ?? []).filter((entry) => entry.organizationId === null || (orgIdFromPath !== null && entry.organizationId === orgIdFromPath)).flatMap((entry) => entry.permissions ?? []);
-
-    const isSuperAdmin = effective.includes(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN);
-    if (isSuperAdmin) return true;
-
-    const anyOk = !requiredAny || requiredAny.length === 0 || effective.some((p) => requiredAny.includes(p));
-    const allOk = !requiredAll || requiredAll.length === 0 || requiredAll.every((p) => effective.includes(p));
-
-    const allowed = anyOk && allOk;
     if (!allowed) {
-      const required = [...(requiredAny ?? []), ...(requiredAll ?? [])];
+      const required = [...(requireAny ?? []), ...(requireAll ?? [])];
       this.logger.warn(`User ${user.sub} missing permissions for ${controllerName}.${handlerName}: ${required.join(', ')}`);
     }
     return allowed;
