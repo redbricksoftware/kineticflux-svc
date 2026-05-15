@@ -83,6 +83,23 @@ describe('FlowGraphValidator — structural primitives', () => {
     expect(await v.validate(emptyGraph(), ORG, buildEntityManager([]))).toEqual([]);
   });
 
+  it('accepts optional flow-level authProfiles metadata on the graph payload', async () => {
+    const g: FlowGraph = {
+      nodes: [],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      authProfiles: [
+        {
+          profileId: '8f61d4f4-b8c5-4a89-ad8f-c00587f39029',
+          connectorVendor: 'slack',
+          name: 'Slack Auth',
+          secretRefId: '9c76f63b-0a1a-4f7a-9749-2d94490e6dae',
+        },
+      ],
+    };
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
   it('detects DUPLICATE_NODE_ID', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.producer'), node('n', 'test.producer')];
