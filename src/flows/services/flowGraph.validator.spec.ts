@@ -217,6 +217,16 @@ describe('FlowGraphValidator — per-node component validation', () => {
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs.find((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'componentId')).toBeUndefined();
   });
+
+  it('does not flag componentVersion as UNKNOWN_INPUT for any component', async () => {
+    // Every saved component vertex carries componentVersion (stamped on insert
+    // and by normalizeFlowForSave for legacy rows). It's per-node metadata for
+    // the upgrade pipeline, not an input.
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', componentVersion: 1 })];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'componentVersion')).toEqual([]);
+  });
 });
 
 describe('FlowGraphValidator — per-input-type validation', () => {
