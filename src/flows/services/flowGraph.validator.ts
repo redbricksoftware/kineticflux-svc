@@ -40,7 +40,13 @@ export class FlowGraphValidator {
     return { ...graph, nodes };
   }
 
-  async validate(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
+  /**
+   * Structural pass — runs on save AND publish.
+   * Errors here indicate a corrupt graph payload that the canvas itself
+   * shouldn't produce (cycles, dangling edges, unknown components, unknown
+   * input keys, malformed component config, handle-wiring mismatches).
+   */
+  validateStructure(graph: FlowGraph): ValidationError[] {
     const errors: ValidationError[] = [];
 
     errors.push(...detectDuplicateNodeIds(graph));
@@ -69,14 +75,42 @@ export class FlowGraphValidator {
         continue;
       }
       componentNodeIds.add(node.id);
-      errors.push(...validateInputValues(node, manifest));
+      errors.push(...validateInputKeys(node, manifest));
       errors.push(...validateComponentConfig(node, manifest));
     }
 
     errors.push(...validateEdges(graph, componentNodeIds, this.manifestById));
+
+    return errors;
+  }
+
+  /**
+   * Completeness pass — runs on publish only.
+   * Errors here are things the user can fix by typing into a field:
+   * missing required inputs, invalid type/enum values, missing or
+   * inactive secret refs.
+   */
+  async validateCompleteness(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
+    const errors: ValidationError[] = [];
+
+    for (const node of graph.nodes) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      const componentId = (node.data as ComponentNodeData)?.componentId;
+      const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
+      if (!manifest) continue;
+      errors.push(...validateInputCompleteness(node, manifest));
+    }
+
     errors.push(...(await validateSecretBindings(graph, this.manifestById, em, organizationId)));
 
     return errors;
+  }
+
+  async validate(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
+    return [
+      ...this.validateStructure(graph),
+      ...(await this.validateCompleteness(graph, organizationId, em)),
+    ];
   }
 }
 
@@ -211,7 +245,7 @@ function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string
   return dd.options;
 }
 
-function validateInputValues(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+function validateInputKeys(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
   const inputByName = new Map(manifest.inputs.map((i) => [i.name, i]));
@@ -227,6 +261,13 @@ function validateInputValues(node: FlowGraph['nodes'][number], manifest: Compone
       errors.push({ code: 'UNKNOWN_INPUT', nodeId: node.id, inputName: key });
     }
   }
+
+  return errors;
+}
+
+function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const data = (node.data ?? {}) as Record<string, unknown>;
 
   for (const input of manifest.inputs) {
     if (input.type === InputTypeENUM.HANDLE) continue;

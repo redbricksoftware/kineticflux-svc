@@ -805,3 +805,79 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
     expect(errs).toEqual([]);
   });
 });
+
+describe('FlowGraphValidator — split passes', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('validateStructure returns only structural codes for a mixed-error graph', async () => {
+    const g: FlowGraph = {
+      nodes: [node('n1', 'test.full', {})],
+      edges: [{ id: 'e1', source: 'missing', target: 'n1', sourceHandle: 'out', targetHandle: 'hand' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = v.validateStructure(g);
+    expect(errs.find((e) => e.code === 'EDGE_DANGLING_SOURCE')).toBeDefined();
+    expect(errs.find((e) => e.code === 'MISSING_REQUIRED_INPUT')).toBeUndefined();
+    expect(errs.find((e) => e.code === 'INVALID_TYPE')).toBeUndefined();
+    expect(errs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
+  });
+
+  it('validateCompleteness returns only completeness codes for the same graph', async () => {
+    const g: FlowGraph = {
+      nodes: [node('n1', 'test.full', {})],
+      edges: [{ id: 'e1', source: 'missing', target: 'n1', sourceHandle: 'out', targetHandle: 'hand' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n1', inputName: 'sReq' });
+    expect(errs.find((e) => e.code === 'EDGE_DANGLING_SOURCE')).toBeUndefined();
+    expect(errs.find((e) => e.code === 'UNKNOWN_COMPONENT_ID')).toBeUndefined();
+  });
+
+  it('validate() returns the union of structure + completeness (structure first)', async () => {
+    const g: FlowGraph = {
+      nodes: [node('n1', 'test.full', {})],
+      edges: [{ id: 'e1', source: 'missing', target: 'n1', sourceHandle: 'out', targetHandle: 'hand' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const all = await v.validate(g, ORG, buildEntityManager([]));
+    const structIdx = all.findIndex((e) => e.code === 'EDGE_DANGLING_SOURCE');
+    const compIdx = all.findIndex((e) => e.code === 'MISSING_REQUIRED_INPUT');
+    expect(structIdx).toBeGreaterThanOrEqual(0);
+    expect(compIdx).toBeGreaterThan(structIdx);
+  });
+
+  it('UNKNOWN_INPUT (stray key) is structural', () => {
+    const g: FlowGraph = {
+      nodes: [node('n1', 'test.full', { sReq: 'ok', strayKey: 'whoops' })],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = v.validateStructure(g);
+    expect(errs).toContainEqual({ code: 'UNKNOWN_INPUT', nodeId: 'n1', inputName: 'strayKey' });
+  });
+
+  it('UNKNOWN_COMPONENT_ID is structural', () => {
+    const g: FlowGraph = {
+      nodes: [node('n1', 'no.such.component', {})],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = v.validateStructure(g);
+    expect(errs).toContainEqual({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1', componentId: 'no.such.component' });
+  });
+
+  it('SECRET_REF_NOT_FOUND is completeness', async () => {
+    const g: FlowGraph = {
+      nodes: [node('n1', 'test.full', { sReq: 'ok', sec: 'dead-secret-id' })],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const structErrs = v.validateStructure(g);
+    expect(structErrs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
+    const compErrs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(compErrs).toContainEqual(
+      expect.objectContaining({ code: 'SECRET_REF_NOT_FOUND', nodeId: 'n1', inputName: 'sec' }),
+    );
+  });
+});
