@@ -7,6 +7,8 @@ import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVerte
 import { propagateSizes, type SizePropagationResult } from './size-propagation';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers';
 import type { CostRangeStringified } from './handlers/types';
+import { estimateTokensFromSchema } from './estimate-tokens-from-schema';
+import { estimateLlmCallCost } from './estimate-llm-call-cost';
 import { PricingCacheService } from './pricing-cache.service';
 import { charsToTokens, countTokens } from './tokenizer';
 
@@ -188,6 +190,61 @@ export class CostEstimatorService {
         case 'apiCall':
           cost = estimateApiCallCost({ pricePerCallUsd: contract.pricePerCallUsd });
           break;
+        case 'llmCall': {
+          const upstream = findUpstreamLlm(node.id, flowData, this.manifestById);
+          if (!upstream) {
+            cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+            warnings.push(`LlmExtract vertex ${node.id}: no LlmComponent connected; cost not estimated`);
+            break;
+          }
+          const upstreamData = nodeData(upstream.node);
+          const llmContract = upstream.manifest.costContract as Extract<ComponentCostContractDTO, { kind: 'llmHandle' }>;
+          const modelIdRaw = upstreamData[llmContract.modelFrom];
+          resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
+
+          // Compute base input tokens from promptInputs (literal strings or upstream char sizes).
+          let baseTokens = 0;
+          if (resolvedModelId) {
+            const inboundByTargetHandle = new Map<string, string[]>();
+            for (const e of flowData.edges ?? []) {
+              if (e.target !== node.id) continue;
+              const handle = String(e.targetHandle ?? '');
+              const list = inboundByTargetHandle.get(handle) ?? [];
+              list.push(e.source);
+              inboundByTargetHandle.set(handle, list);
+            }
+            const data = nodeData(node);
+            for (const inputName of contract.promptInputs) {
+              const sources = inboundByTargetHandle.get(inputName) ?? [];
+              if (sources.length > 0) {
+                for (const s of sources) {
+                  baseTokens += charsToTokens(sizes.outputCharSize.get(s) ?? 0, resolvedModelId);
+                }
+              } else {
+                const literal = data[inputName];
+                if (typeof literal === 'string') baseTokens += countTokens(literal, resolvedModelId);
+              }
+            }
+          }
+
+          const schemaVal = nodeData(node)[contract.schemaInput];
+          const outputTokensEst = estimateTokensFromSchema(schemaVal);
+
+          cost = estimateLlmCallCost({
+            modelId: resolvedModelId,
+            inputTokens: baseTokens,
+            outputTokens: outputTokensEst,
+            retryFactor: contract.retryFactor,
+            lookupPricing: (id) => this.pricingCache.lookup(id),
+          });
+          if (cost.warning) {
+            warnings.push(`LlmExtract vertex ${node.id}: ${cost.warning}`);
+          }
+          llmVendor = upstream.manifest.vendor ?? null;
+          inputTokens = String(Math.floor(baseTokens));
+          outputTokens = String(outputTokensEst);
+          break;
+        }
         default: {
           const _exhaustive: never = contract;
           void _exhaustive;
