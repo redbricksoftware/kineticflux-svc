@@ -117,6 +117,37 @@ describe('mutation tools', () => {
       await expect(addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)).rejects.toThrow(/duplicate edge/i);
     });
 
+    it('rejects unknown sourceOutput with a structured "Valid output handles" hint', async () => {
+      // Regression for #16: model invented sourceHandle "output" on Slack
+      // PostMessage (real outputs: ts / channel). add_edge used to accept the
+      // bogus handle in-memory and the end-of-turn FlowGraph validator
+      // rejected the WHOLE flow with UNKNOWN_OUTPUT_HANDLE. Now the tool
+      // rejects synchronously so the model self-corrects on next iteration.
+      const ctx = buildCtx();
+      pushNode(ctx, 'v-1', 'http.request');
+      pushNode(ctx, 'v-2', 'http.request');
+      await expect(
+        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'output', targetVertexId: 'v-2', targetInput: 'url' }, ctx),
+      ).rejects.toThrow(/unknown output handle "output".*Valid output handles: \[body\]/);
+    });
+
+    it('rejects unknown targetInput with a structured "Valid input handles" hint', async () => {
+      const ctx = buildCtx();
+      pushNode(ctx, 'v-1', 'http.request');
+      pushNode(ctx, 'v-2', 'http.request');
+      await expect(
+        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'input' }, ctx),
+      ).rejects.toThrow(/unknown input handle "input".*Valid input handles:/);
+    });
+
+    it('still allows valid handles after the new validation', async () => {
+      const ctx = buildCtx();
+      pushNode(ctx, 'v-1', 'http.request');
+      pushNode(ctx, 'v-2', 'http.request');
+      const r = (await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)) as { edgeId: string };
+      expect(typeof r.edgeId).toBe('string');
+    });
+
     it('allows fan-in: different source into the same target handle', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
