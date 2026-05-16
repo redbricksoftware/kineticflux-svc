@@ -94,6 +94,8 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   };
   const validator = {
     validate: jest.fn().mockResolvedValue([]),
+    validateStructure: jest.fn().mockReturnValue([]),
+    validateCompleteness: jest.fn().mockResolvedValue([]),
     sanitizeForTemplate: jest.fn().mockImplementation((d) => d),
   } as unknown as FlowGraphValidator;
   const events = {

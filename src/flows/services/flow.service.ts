@@ -50,7 +50,7 @@ export class FlowService {
     const flow = await this.dataSource.transaction(async (em) => {
       const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
-      await this.validateGraph(graphData, organizationId, em);
+      await this.validateGraphStructure(graphData, organizationId, em);
 
       const created: Flow = await em.save(Flow, {
         organizationId,
@@ -238,7 +238,7 @@ export class FlowService {
           });
         }
 
-        await this.validateGraph(patch.data, organizationId, em);
+        await this.validateGraphStructure(patch.data, organizationId, em);
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
@@ -420,9 +420,9 @@ export class FlowService {
     return flow?.organizationId ?? null;
   }
 
-  private async validateGraph(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
+  private async validateGraphStructure(data: FlowGraph, _organizationId: string, _em: EntityManager): Promise<void> {
     this.enforceSizeLimits(data);
-    const errors = await this.validator.validate(data, organizationId, em);
+    const errors = this.validator.validateStructure(data);
     if (errors.length) {
       throw new UnprocessableEntityException({
         message: 'Flow graph invalid',
@@ -442,10 +442,19 @@ export class FlowService {
     }
     if (artifactResult.warnings.length > 0) {
       for (const warn of artifactResult.warnings) {
-        // Flow is saved but marked as having unrunnable destinations (Phase 3).
-        // For Phase 1, just log.
-        void warn; // warnings are structural metadata for Phase 3 unrunnable flag
+        void warn; // Phase 3 unrunnable-flag carrier
       }
+    }
+  }
+
+  private async validateGraphFull(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
+    await this.validateGraphStructure(data, organizationId, em);
+    const completenessErrors = await this.validator.validateCompleteness(data, organizationId, em);
+    if (completenessErrors.length) {
+      throw new UnprocessableEntityException({
+        message: 'Flow graph invalid',
+        errors: completenessErrors,
+      });
     }
   }
 
