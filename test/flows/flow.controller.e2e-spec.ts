@@ -219,4 +219,120 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   // DataSource.transaction() wrapper in FlowService.update() and exercised indirectly
   // through the secret-ref binding tests above. Restore with a DB-trigger approach when
   // the component-era seed is stable.
+
+  describe('draft saves + publish completeness gate', () => {
+    // Pick a manifest whose first required, non-secret, non-handle input is a
+    // simple scalar type we can populate from a test (STRING / MULTILINE_STRING /
+    // BOOLEAN / INTEGER / MULTISELECT / DATA / DROPDOWN / TAB). This avoids
+    // TABLE / DATA_MAPPER_CONFIG / SECRET* which have richer shapes.
+    const PUBLISHABLE_TYPES = new Set<InputTypeENUM>([
+      InputTypeENUM.STRING,
+      InputTypeENUM.MULTILINE_STRING,
+      InputTypeENUM.BOOLEAN,
+      InputTypeENUM.INTEGER,
+      InputTypeENUM.MULTISELECT,
+      InputTypeENUM.DATA,
+      InputTypeENUM.DROPDOWN,
+      InputTypeENUM.TAB,
+    ]);
+
+    // Produce a valid value for a non-handle, non-secret required input. For
+    // DROPDOWN/TAB this picks the first allowed option so the value-validity
+    // check inside validateCompleteness passes.
+    function valueForInput(input: { type: InputTypeENUM; options?: readonly string[] }): unknown {
+      switch (input.type) {
+        case InputTypeENUM.INTEGER:
+          return 1;
+        case InputTypeENUM.BOOLEAN:
+          return true;
+        case InputTypeENUM.MULTISELECT:
+          return [];
+        case InputTypeENUM.DATA:
+          return {};
+        case InputTypeENUM.DROPDOWN:
+        case InputTypeENUM.TAB:
+          return (input.options ?? [])[0] ?? 'placeholder';
+        default:
+          return 'placeholder';
+      }
+    }
+
+    // Predicate: a required input we can populate from the test.
+    function pickRequired(input: unknown): boolean {
+      const i = input as { type: InputTypeENUM; required?: boolean };
+      return i.required === true && PUBLISHABLE_TYPES.has(i.type);
+    }
+
+    // Manifests where every required non-handle, non-secret input is
+    // populate-able. The first required input drives the MISSING_REQUIRED_INPUT
+    // assertion; all required inputs get filled for the publish-accepts case.
+    const candidateManifest = ALL_MANIFESTS.find((m) => {
+      const requireds = m.inputs.filter((i) => 'required' in i && i.required === true && i.type !== InputTypeENUM.HANDLE && i.type !== InputTypeENUM.SECRET && i.type !== InputTypeENUM.SECRET_FILE);
+      if (requireds.length === 0) return false;
+      return requireds.every((i) => PUBLISHABLE_TYPES.has(i.type));
+    });
+
+    it('PATCH accepts a draft with MISSING_REQUIRED_INPUT (200)', async () => {
+      if (!candidateManifest) return; // registry has no suitable manifest — skip gracefully
+
+      const data = {
+        nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: candidateManifest.componentId } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+      expect(res.status).toBe(200);
+    });
+
+    it('POST /publish rejects an incomplete draft (422 + MISSING_REQUIRED_INPUT)', async () => {
+      if (!candidateManifest) return;
+      const firstRequired = candidateManifest.inputs.find(pickRequired) as { name: string } | undefined;
+      if (!firstRequired) return;
+
+      // Save the incomplete draft.
+      const draftData = {
+        nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: candidateManifest.componentId } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      const patchRes = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: draftData });
+      expect(patchRes.status).toBe(200);
+
+      // Publish must fail. userEdit was granted FLOW_PUBLISH at setup.
+      const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+      expect(publishRes.status).toBe(422);
+      const errs = publishRes.body.errors ?? publishRes.body;
+      expect(errs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n1', inputName: firstRequired.name }),
+        ]),
+      );
+    });
+
+    it('POST /publish accepts a complete draft (200)', async () => {
+      if (!candidateManifest) return;
+
+      // Fill every required non-handle, non-secret input so completeness
+      // validation has nothing to flag. Secret inputs are deliberately allowed
+      // to be empty at publish time (run-time concern only — see validator
+      // comment around isSecretInput).
+      const nodeData: Record<string, unknown> = { componentId: candidateManifest.componentId };
+      for (const inp of candidateManifest.inputs) {
+        if (!('required' in inp) || inp.required !== true) continue;
+        if (inp.type === InputTypeENUM.HANDLE) continue;
+        if (inp.type === InputTypeENUM.SECRET || inp.type === InputTypeENUM.SECRET_FILE) continue;
+        nodeData[inp.name] = valueForInput(inp as { type: InputTypeENUM; options?: readonly string[] });
+      }
+
+      const draftData = {
+        nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: nodeData }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: draftData }).expect(200);
+
+      const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+      expect(publishRes.status).toBe(200);
+    });
+  });
 });
