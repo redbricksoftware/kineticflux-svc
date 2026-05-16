@@ -7,6 +7,7 @@ import { AssistStreamService } from './assist-stream.service';
 import { CostCalculatorService } from './cost-calculator.service';
 import { CanvasSummaryService } from './canvas-summary.service';
 import { PricingCacheService } from '../../cost/pricing-cache.service';
+import { ASSIST_EVENTS } from '../events/assist.events';
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
@@ -452,6 +453,57 @@ describe('AssistService — sendUserMessage', () => {
     const formPrompt = sink.events.find((e) => e.type === 'form-prompt') as { form: { fields: unknown[] } } | undefined;
     expect(formPrompt).toBeTruthy();
     expect(formPrompt!.form.fields).toEqual(fields);
+  });
+
+  it('persists workingFlowData BEFORE suspending on request_user_input', async () => {
+    // Regression for the connector-build bug: if the model adds a node and
+    // then requests user input, the suspend path was returning without
+    // persisting. The resumed turn would reload flow.data, lose the added
+    // node, and every set_field_value targeting it would silently no-op.
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-1',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+      ]),
+    );
+    const flowsService = {
+      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
+      updateData: jest.fn().mockResolvedValue(undefined),
+    };
+    const svc2 = new AssistService(
+      repos.conv as never,
+      repos.conv as never,
+      repos.msg as never,
+      repos.msg as never,
+      eventEmitter as never,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      flowsService as never,
+      fakeTemplatesService(),
+      {} as never,
+      {} as never,
+      {} as never,
+      defaultOkResolver,
+    );
+    jest.spyOn(svc2, 'buildClient').mockReturnValue(anthropicMock as never);
+    const sink = fakeSink();
+    await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to ADP' }, sink);
+    // updateData MUST have been called before the form-prompt suspend so that
+    // a subsequent resume turn can re-read the same workingFlowData.
+    expect(flowsService.updateData).toHaveBeenCalledTimes(1);
+    expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
+    // FLOW_MUTATED event must also fire on suspend (canvas + listeners refresh).
+    expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeTruthy();
   });
 
   it('suspends on request_user_input (deferred result)', async () => {

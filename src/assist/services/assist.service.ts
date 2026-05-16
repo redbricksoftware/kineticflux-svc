@@ -404,6 +404,12 @@ export class AssistService {
                 fields: form.fields,
               },
             });
+            // Persist any workingFlowData mutations made in THIS turn before
+            // the form suspends. Without this, the resume turn would reload
+            // flow.data from disk (line 194) and lose every pre-suspend
+            // add_node / set_field_value — set_field_value calls on the lost
+            // vertex then no-op and the model gives up on the in-flight node.
+            await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
             return;
           }
@@ -461,6 +467,15 @@ export class AssistService {
     }
 
     // Loop ended without deferral. Persist mutated flow if changed.
+    await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+  }
+
+  // Writes the in-memory workingFlowData back to the persisted draft and emits
+  // FLOW_MUTATED. Called both at end-of-turn AND immediately before a
+  // form-prompt suspend so the next turn's reload of flow.data preserves any
+  // mutations the model has already made.
+  private async persistWorkingFlow(orgId: string, flowId: string, workingFlowData: AssistToolWorkingFlowData, actorUserId: string, conversationId: string): Promise<void> {
     this.logger.log(
       `sendUserMessage: persisting workingFlowData nodes=${workingFlowData.nodes.length} edges=${workingFlowData.edges.length}` +
         ` nodeIds=[${workingFlowData.nodes.map((n) => n.id).join(',')}]` +
@@ -476,14 +491,12 @@ export class AssistService {
       throw e;
     }
     this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
-      conversationId: conv.id,
+      conversationId,
       flowId,
       organizationId: orgId,
       vertexCount: workingFlowData.nodes.length,
       edgeCount: workingFlowData.edges.length,
     });
-
-    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
   }
 
   // ─── helpers ─────────────────────────────────────────────────────────────────
