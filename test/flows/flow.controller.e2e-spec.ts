@@ -32,7 +32,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     orgA = await seedOrgAndFlow(ds);
     orgB = await seedOrgAndFlow(ds);
     // ADMIN role has FLOW_EDIT + FLOW_READ + FLOW_EXECUTE.
-    userEdit = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
+    userEdit = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH], RoleENUM.ADMIN);
     // OPERATOR role has FLOW_READ + FLOW_EXECUTE (no FLOW_EDIT) — for 403 tests.
     userRead = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
   });
@@ -87,6 +87,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     // is filtered out at the DB layer (org-scoped query) and surfaces as
     // SECRET_REF_NOT_FOUND — we deliberately do NOT leak that the ID exists
     // in another org via a WRONG_ORG diagnostic.
+    //
+    // Post-3dfe9a5: PATCH only runs validateGraphStructure() — secret-binding
+    // checks live in validateCompleteness(), which runs at publish time. So
+    // the cross-org ref is allowed as a draft (PATCH 200), but rejected when
+    // we POST /publish (422 + SECRET_REF_NOT_FOUND). The no-leak invariant
+    // (no SECRET_REF_WRONG_ORG code) holds at the publish boundary.
     const ref = await ds.getRepository(SecretRef).save({
       organizationId: orgB.org.organizationId,
       name: 'cross-org-secret',
@@ -101,8 +107,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       return;
     }
     const secretInput = componentWithSecret.inputs.find((i) => i.type === InputTypeENUM.SECRET)!;
-    // Build node data: set all required inputs to 'placeholder' to avoid
-    // MISSING_REQUIRED_INPUT masking the SECRET_REF_NOT_FOUND error.
+    // Build node data: set all required inputs to 'placeholder' so that when
+    // publish runs validateCompleteness, MISSING_REQUIRED_INPUT does not mask
+    // the SECRET_REF_NOT_FOUND error.
     const nodeData: Record<string, unknown> = {
       componentId: componentWithSecret.componentId,
       [secretInput.name]: ref.secretRefId,
@@ -121,9 +128,13 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
-    expect(res.status).toBe(422);
-    const errs = res.body.errors ?? res.body;
+    // PATCH: cross-org ref is allowed as a draft now — structural validation only.
+    const patchRes = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    expect(patchRes.status).toBe(200);
+    // POST /publish: completeness validation surfaces SECRET_REF_NOT_FOUND.
+    const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+    expect(publishRes.status).toBe(422);
+    const errs = publishRes.body.errors ?? publishRes.body;
     expect(errs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
