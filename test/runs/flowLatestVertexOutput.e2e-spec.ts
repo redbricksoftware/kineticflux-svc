@@ -106,19 +106,30 @@ describe('FlowLatestVertexOutput (e2e)', () => {
 
     it('does not leak across organizations', async () => {
       const { org: orgA, flow: flowA } = await seedOrgAndFlow(ds);
-      const { org: orgB } = await seedOrgAndFlow(ds);
+      const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_READ]);
-      // Different org's run that DOES have the vertex — must NOT be returned to org A
-      await seedRun(orgB.organizationId, flowA.flowId, {
+      // Different-org run on the OTHER org's flow. Same flowId would be a
+      // dangling cross-tenant ref the FK doesn't allow; the right negative
+      // test is that orgA querying orgB's flow returns nothing even when
+      // the caller knows orgB's flowId.
+      await seedRun(orgB.organizationId, flowB.flowId, {
         result: { outputs: { 'v-1': { secret: 'cross-org' } } },
       });
 
       try {
+        // orgA caller asking about orgB's flowId — server should reject path-
+        // params mismatch by returning the null envelope (org-scoped query).
         const res = await request(app.getHttpServer())
-          .get(`/organizations/${orgA.organizationId}/flows/${flowA.flowId}/vertices/v-1/latest-output`)
+          .get(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v-1/latest-output`)
           .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ flowRunId: null, output: null, capturedAt: null });
+        // Also assert: caller on its own org+flow sees null (no run exists).
+        const ownRes = await request(app.getHttpServer())
+          .get(`/organizations/${orgA.organizationId}/flows/${flowA.flowId}/vertices/v-1/latest-output`)
+          .set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        expect(ownRes.status).toBe(200);
+        expect(ownRes.body).toEqual({ flowRunId: null, output: null, capturedAt: null });
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
         await deleteSeededOrg(ds, orgB.organizationId);
