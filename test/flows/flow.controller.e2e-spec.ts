@@ -145,6 +145,10 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     );
     // And specifically: the WRONG_ORG diagnostic must not leak.
     expect(errs.find((e: { code: string }) => e.code === 'SECRET_REF_WRONG_ORG')).toBeUndefined();
+    // Cleanup: PATCH succeeded and rebuilt flow_secret_bindings to reference
+    // this ref, so the binding row must go before the SecretRef itself (FK is
+    // ON DELETE RESTRICT).
+    await ds.getRepository(FlowSecretBinding).delete({ secretRefId: ref.secretRefId });
     await ds.getRepository(SecretRef).delete({ secretRefId: ref.secretRefId });
   });
 

@@ -313,6 +313,17 @@ export class FlowService {
         };
       }
 
+      // Load the draft's graph and enforce completeness — drafts may be partial
+      // (FlowService.update only runs validateGraphStructure), so the publish
+      // gate is the first place every error code is checked.
+      const draftVersion = await em.findOne(FlowVersion, {
+        where: { flowVersionId: flow.draftVersionId, organizationId },
+      });
+      if (!draftVersion) {
+        throw new NotFoundException(`Draft FlowVersion ${flow.draftVersionId} not found`);
+      }
+      await this.validateGraphFull(draftVersion.data, organizationId, em);
+
       await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flow.draftVersionId });
       const now = new Date();
       await em.update(FlowVersion, { flowVersionId: flow.draftVersionId }, { publishedAt: now });
