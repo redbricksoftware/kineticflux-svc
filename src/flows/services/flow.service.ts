@@ -160,6 +160,7 @@ export class FlowService {
         isActive: true,
         basedOnTemplateId: true,
         flowFailureContact: true,
+        draftVersionId: true,
         standardFields: {
           createdDate: true,
           updatedDate: true,

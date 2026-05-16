@@ -494,7 +494,18 @@ describe('FlowService.listForOrg', () => {
   it('returns slim row metadata without data jsonb, uses draft version for componentIds', async () => {
     const flowA = buildFlow({ flowId: 'flow-a', name: 'A', description: null, draftVersionId: DRAFT_VERSION_ID });
     const flowB = buildFlow({ flowId: 'flow-b', name: 'B', description: 'desc', draftVersionId: null });
-    const draftV = buildVersion({ flowVersionId: DRAFT_VERSION_ID });
+    const draftV = buildVersion({
+      flowVersionId: DRAFT_VERSION_ID,
+      data: {
+        nodes: [
+          { id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } },
+          { id: 'v2', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.postMessage' } },
+          { id: 'v3', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } },
+        ],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      } as FlowGraph,
+    });
 
     const { dataSource } = makeDataSource(flowA);
     const flowReadRepo = {
@@ -514,12 +525,25 @@ describe('FlowService.listForOrg', () => {
 
     const rows = await sut.listForOrg(ORG);
 
-    expect(flowReadRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: ORG } }));
+    // The `select` clause MUST include draftVersionId — otherwise TypeORM
+    // returns it as undefined at runtime and componentIds is always [].
+    expect(flowReadRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: ORG },
+        select: expect.objectContaining({ draftVersionId: true }),
+      }),
+    );
+    expect(versionRead.findByIds).toHaveBeenCalledWith([DRAFT_VERSION_ID]);
     expect(rows).toHaveLength(2);
+
     const a = rows.find((r) => r.name === 'A')!;
     expect(a.description).toBeNull();
     expect(a.isActive).toBe(true);
     expect('data' in a).toBe(false);
+    expect(a.componentIds.sort()).toEqual(['http.request', 'slack.postMessage']);
+
+    const b = rows.find((r) => r.name === 'B')!;
+    expect(b.componentIds).toEqual([]);
   });
 });
 
