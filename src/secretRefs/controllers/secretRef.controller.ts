@@ -42,6 +42,7 @@ export class SecretRefController {
           kind: { type: 'string', enum: Object.values(SecretKindENUM) },
           vaultPath: { type: 'string' },
           isActive: { type: 'boolean' },
+          createdAt: { type: 'string', format: 'date-time', nullable: true },
         },
         required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
       },
@@ -55,6 +56,7 @@ export class SecretRefController {
       kind: r.kind,
       vaultPath: r.vaultPath,
       isActive: r.isActive,
+      createdAt: r.standardFields?.createdDate ?? null,
     }));
   }
 
@@ -76,6 +78,7 @@ export class SecretRefController {
         kind: { type: 'string', enum: Object.values(SecretKindENUM) },
         vaultPath: { type: 'string' },
         isActive: { type: 'boolean' },
+        createdAt: { type: 'string', format: 'date-time', nullable: true },
       },
       required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
     },
@@ -91,6 +94,7 @@ export class SecretRefController {
       kind: created.kind,
       vaultPath: created.vaultPath,
       isActive: created.isActive,
+      createdAt: created.standardFields?.createdDate ?? null,
     };
   }
 
