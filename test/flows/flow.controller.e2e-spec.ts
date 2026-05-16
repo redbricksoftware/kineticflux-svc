@@ -273,7 +273,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     });
 
     it('PATCH accepts a draft with MISSING_REQUIRED_INPUT (200)', async () => {
-      if (!candidateManifest) return; // registry has no suitable manifest — skip gracefully
+      if (!candidateManifest) {
+        throw new Error(
+          'ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' +
+            'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.',
+        );
+      }
 
       const data = {
         nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: candidateManifest.componentId } }],
@@ -285,9 +290,19 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     });
 
     it('POST /publish rejects an incomplete draft (422 + MISSING_REQUIRED_INPUT)', async () => {
-      if (!candidateManifest) return;
+      if (!candidateManifest) {
+        throw new Error(
+          'ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' +
+            'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.',
+        );
+      }
       const firstRequired = candidateManifest.inputs.find(pickRequired) as { name: string } | undefined;
-      if (!firstRequired) return;
+      if (!firstRequired) {
+        throw new Error(
+          'candidateManifest passed the populatable-required filter but pickRequired() found no input — ' +
+            'logic mismatch between candidateManifest filter and pickRequired predicate. Check the runner registry.',
+        );
+      }
 
       // Save the incomplete draft.
       const draftData = {
@@ -310,7 +325,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     });
 
     it('POST /publish accepts a complete draft (200)', async () => {
-      if (!candidateManifest) return;
+      if (!candidateManifest) {
+        throw new Error(
+          'ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' +
+            'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.',
+        );
+      }
 
       // Fill every required non-handle, non-secret input so completeness
       // validation has nothing to flag. Secret inputs are deliberately allowed
