@@ -188,6 +188,18 @@ describe('mutation tools', () => {
       await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }, ctx)).rejects.toThrow(/looks like a secret/i);
     });
 
+    it('rejects bare KF_VAR_* variable-name strings with a wrap-it hint', async () => {
+      // Regression for #17: model passed the variable name as a raw string
+      // for a SECRET field. The tool used to accept any string assuming it
+      // was a secretRefId UUID; Postgres then 22P02'd far downstream when
+      // casting to UUID. Now we reject inline with a hint.
+      const ctx = buildCtx();
+      pushNode(ctx, 'v-1', 'http.request');
+      await expect(
+        setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'KF_VAR_apiKey_abc' }, ctx),
+      ).rejects.toThrow(/bare variable-name string.*wrap it as \{ "variableName": "KF_VAR_apiKey_abc" \}/);
+    });
+
     it('rejects a fieldName that is not in the manifest', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');

@@ -67,8 +67,16 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
     case InputTypeENUM.SECRET_FILE: {
       // After the VarRef branch above, only a bare string would land here. The
       // upstream looksLikeSecret check already rejects raw secret-shaped strings,
-      // so a remaining string is presumed to be an existing secretRefId.
-      if (typeof value === 'string') return value;
+      // so a remaining string is presumed to be an existing secretRefId (UUID).
+      // Catch the common model mistake of passing a raw "KF_VAR_*" variable
+      // name instead of wrapping it in { variableName: "..." } — Postgres
+      // would otherwise 22P02 on the UUID cast far downstream.
+      if (typeof value === 'string') {
+        if (value.startsWith('KF_VAR_')) {
+          throw new Error(`field "${fieldName}" got a bare variable-name string "${value}"; wrap it as { "variableName": "${value}" } (returned by request_user_input)`);
+        }
+        return value;
+      }
       throw new Error(`field "${fieldName}" expects a SECRET reference (use request_user_input with kind: secret); got ${typeof value}`);
     }
     case InputTypeENUM.INTEGER: {
