@@ -1,0 +1,121 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+
+describe('Platform impersonation — three-bucket audit model (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let seeded: SeededMultiOrg;
+  let admin: BootstrappedUser;
+  let target: BootstrappedUser;
+  const membershipsToClean: string[] = [];
+  const usersToClean: string[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+
+    seeded = await seedMultiOrg(ds, jwt);
+
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE, PermissionENUM.FLOW_READ]);
+    const m1 = await ds.getRepository(RoleMembership).save(
+      ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
+    );
+    membershipsToClean.push(m1.roleMembershipId);
+    usersToClean.push(admin.user.userId);
+
+    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
+    membershipsToClean.push(target.roleMembershipId);
+    usersToClean.push(target.user.userId);
+  });
+
+  afterAll(async () => {
+    await ds.query(`DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`, [admin.user.userId]);
+    await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [admin.user.userId]);
+    await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
+    await ds.query(`DELETE FROM platform_event_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
+    await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
+    await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
+    await seeded.cleanup();
+    await app.close();
+  });
+
+  it('bucket 1: impersonated GET writes platform.impersonation.viewed', async () => {
+    const start = await request(app.getHttpServer())
+      .post('/platform/impersonate')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        targetUserId: target.user.userId,
+        targetOrgId: seeded.orgs[0].organizationId,
+        reason: 'bucket 1 audit verification (SUP-9007A)',
+      })
+      .expect(201);
+    const sessionId = start.body.id;
+
+    await request(app.getHttpServer())
+      .get(`/organizations/${seeded.orgs[0].organizationId}/flows`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+
+    // The interceptor's audit write fires via finalize after the handler. Wait for it.
+    await new Promise((r) => setTimeout(r, 200));
+
+    const rows = await ds.query(
+      `SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.viewed'`,
+      [sessionId],
+    );
+    expect(rows.length).toBeGreaterThan(0);
+
+    await request(app.getHttpServer())
+      .post('/platform/impersonate/end')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(204);
+  });
+
+  it('bucket 2: non-impersonated GET /platform/flows writes NO audit row', async () => {
+    const before = await ds.query(
+      `SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`,
+      [admin.user.userId],
+    );
+    await request(app.getHttpServer())
+      .get('/platform/flows')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+    await new Promise((r) => setTimeout(r, 200));
+    const after = await ds.query(
+      `SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`,
+      [admin.user.userId],
+    );
+    expect(after[0].c).toBe(before[0].c);
+  });
+
+  it('bucket 3: non-impersonated detail GET writes the decorator action', async () => {
+    const flowId = seeded.flowsByOrg[seeded.orgs[0].organizationId][0];
+
+    await request(app.getHttpServer())
+      .get(`/platform/flows/${seeded.orgs[0].organizationId}/${flowId}`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const rows = await ds.query(
+      `SELECT action, "targetResourceType", "targetResourceId" FROM platform_audit_logs
+       WHERE action = 'flow.viewed' AND "targetResourceId" = $1 AND "actorUserId" = $2`,
+      [flowId, admin.user.userId],
+    );
+    expect(rows.length).toBe(1);
+    expect(rows[0].targetResourceType).toBe('flow');
+  });
+});
