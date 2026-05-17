@@ -1,7 +1,7 @@
 // svc/src/assist/tools/registry.ts
 import { AssistToolDefinition } from './types';
-import { listCategoriesTool, searchComponentsTool, getComponentSchemaTool, listCompatibleOutputsTool, getTemplateInstructionsTool } from './catalog';
-import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool } from './mutation';
+import { listCategoriesTool, searchComponentsTool, getComponentSchemaTool, listCompatibleOutputsTool, getTemplateInstructionsTool, listConnectorInstancesTool } from './catalog';
+import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool, createConnectorInstanceTool } from './mutation';
 import { requestUserInputTool } from './inline-form';
 import { listUserVariablesTool } from './secrets';
 import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool';
@@ -27,4 +27,6 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   listUserVariablesTool,
   proposeConfigUpdateTool,
   suggestProServiceQuoteTool,
+  listConnectorInstancesTool,
+  createConnectorInstanceTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;

@@ -51,7 +51,8 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
     'Render an inline form in the chat to collect structured input from the user. Use for any deterministic value (IDs, file paths) AND for secrets (kind: "secret"). ' +
     'Secret-kind fields will be encrypted at rest; you will only ever receive a variable name back, never the raw value. ' +
     'NEVER ask for secret values in plain chat text. NEVER echo a secret value in your replies. ' +
-    "After the user submits, you will resume with the form values as this tool's result. Then call set_field_value with the appropriate variable names.",
+    "After the user submits, you will resume with the form values as this tool's result. Then call set_field_value with the appropriate variable names. " +
+    "NOTE: kind: 'connectorInstance' is RESERVED for a future connector-instance picker form (task 1.20). It is not yet functional — use list_connector_instances + create_connector_instance instead.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

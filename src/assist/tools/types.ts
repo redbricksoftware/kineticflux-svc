@@ -39,6 +39,8 @@ export interface AssistToolServices {
   templates: unknown;
   secretRefs: unknown;
   componentAiMetadata: unknown;
+  /** ConnectorInstanceService — injected by AssistService; used by list/create connector tools. */
+  connectorInstances: unknown;
 }
 
 export interface AssistToolDefinition<I = unknown, O = unknown> {

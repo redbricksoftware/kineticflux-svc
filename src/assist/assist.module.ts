@@ -12,6 +12,8 @@ import { TemplateService } from '../templates/services/template.service';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { AssistConfigModule } from '../assist-config/assist-config.module';
+import { ConnectorsModule } from '../connectors/connectors.module';
+import { ConnectorInstanceService } from '../connectors/services/connectorInstance.service';
 import { CostModule } from '../cost/cost.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { AssistController } from './controllers/assist.controller';
@@ -36,6 +38,7 @@ import { SecretFromFormService } from './services/secret-from-form.service';
     TypeOrmModule.forFeature([AssistConversation, AssistMessage]),
     TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
     forwardRef(() => AssistConfigModule),
+    ConnectorsModule,
     CostModule,
   ],
   controllers: [AssistController, SecretsFromFormController],
@@ -56,6 +59,7 @@ import { SecretFromFormService } from './services/secret-from-form.service';
     { provide: 'SecretRefsService', useExisting: SecretRefService },
     { provide: 'ComponentsService', useExisting: ComponentService },
     { provide: 'ComponentAIMetadataService', useExisting: ComponentAIMetadataService },
+    { provide: 'ConnectorInstanceService', useExisting: ConnectorInstanceService },
   ],
   exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService],
 })

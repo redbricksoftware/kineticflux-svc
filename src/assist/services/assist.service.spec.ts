@@ -182,6 +182,7 @@ describe('AssistService — greet/load/reset', () => {
       {} as never, // SecretRefsService — unused
       {} as never, // ComponentsService — unused
       {} as never, // ComponentAIMetadataService — unused
+      {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService
     );
   });
@@ -239,6 +240,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
@@ -263,6 +265,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
@@ -295,6 +298,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
@@ -319,6 +323,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
@@ -398,6 +403,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
@@ -493,6 +499,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never, // ConnectorInstanceService — unused
       defaultOkResolver,
     );
     jest.spyOn(svc2, 'buildClient').mockReturnValue(anthropicMock as never);
@@ -812,6 +819,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as never,
       { listManifests: () => [] },
       {} as never,
+      {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService
     );
 
@@ -901,6 +909,7 @@ describe('AssistService — config resolver gates', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService (will be overridden per test)
     );
   });

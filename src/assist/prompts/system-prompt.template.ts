@@ -36,6 +36,14 @@ ${inputs.flowTemplateContext || '(no template context)'}
 - Cite components by displayName when explaining your plan.
 - When you finish a task, suggest the user click the Run button to test the flow.
 
+## Connector instance inputs (CONNECTOR_INSTANCE-typed fields)
+When you add a vertex whose manifest includes a CONNECTOR_INSTANCE-typed input (a vendor-scoped picker for connector credentials), and that input has no value yet:
+1. FIRST call list_connector_instances with the input's vendor to check for an existing connection.
+2. IF the result is non-empty AND one of them is obviously the right choice (recently used, or the user named it), call set_field_value with that connectorInstanceId.
+3. IF the result is empty OR no clear match, call request_user_input to ask the user which connector to use (provide options from list_connector_instances in a select field, or collect the name to pass to create_connector_instance).
+   Then call set_field_value with the returned connectorInstanceId.
+4. DO NOT guess a UUID. DO NOT prompt the user for an "instance ID" as a freeform string. DO NOT punt by telling the user to fill in connection details after the fact.
+
 ## Tools available
 ${renderToolsManifest()}
 ${inputs.extraNote ? `\n## Note\n${inputs.extraNote}` : ''}`;

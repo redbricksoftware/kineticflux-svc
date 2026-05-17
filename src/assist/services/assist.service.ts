@@ -74,6 +74,11 @@ interface ComponentAIMetadataServiceLike {
   resolveForComponent: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>;
 }
 
+interface ConnectorInstanceServiceLike {
+  listForOrg: (organizationId: string) => Promise<unknown[]>;
+  create: (organizationId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
+}
+
 @Injectable()
 export class AssistService {
   private readonly logger = new Logger(AssistService.name);
@@ -93,6 +98,7 @@ export class AssistService {
     @Inject('SecretRefsService') private readonly secretRefsService: SecretRefsServiceLike,
     @Inject('ComponentsService') private readonly componentsService: ComponentsServiceLike,
     @Inject('ComponentAIMetadataService') private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
+    @Inject('ConnectorInstanceService') private readonly connectorInstanceService: ConnectorInstanceServiceLike,
     private readonly assistConfig: AssistConfigService,
   ) {}
 
@@ -750,6 +756,7 @@ export class AssistService {
         templates: this.templatesService,
         secretRefs: this.secretRefsService,
         componentAiMetadata: this.componentAiMetadataService,
+        connectorInstances: this.connectorInstanceService,
       },
     };
   }
