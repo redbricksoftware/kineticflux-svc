@@ -66,7 +66,7 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
       useFactory: (config: ConfigService): string => config.get<string>('WEB_BASE_URL') ?? 'http://localhost:5173',
     },
   ],
-  exports: [RolesAndPermissionService, UserService, JwtModule, AccessTokenGuard, RefreshTokenGuard, PermissionsRESTGuard],
+  exports: [RolesAndPermissionService, UserService, JwtModule, AccessTokenGuard, RefreshTokenGuard, PermissionsRESTGuard, ACCESS_TOKEN_SECRET_INJECT],
   controllers: [AuthController, AdminUserController, RoleController, PermissionController],
 })
 export class AuthModule {}
