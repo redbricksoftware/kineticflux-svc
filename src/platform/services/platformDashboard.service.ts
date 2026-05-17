@@ -30,7 +30,7 @@ export class PlatformDashboardService {
       .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
       .addSelect(`COUNT(DISTINCT r.organizationId)::int`, 'activeOrgs')
       .addSelect(
-        `COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.completedAt - r.startedAt)) * 1000), 0)::int`,
+        `COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`,
         'runP95Ms',
       )
       .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
@@ -58,7 +58,7 @@ export class PlatformDashboardService {
       .addSelect('COUNT(*)::int', 'runsTotal')
       .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
       .addSelect(
-        `COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.completedAt - r.startedAt)) * 1000), 0)::int`,
+        `COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`,
         'runP95Ms',
       )
       .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
