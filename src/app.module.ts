@@ -154,6 +154,12 @@ const ENTITIES = [
       synchronize: runLevel === 'LOCAL',
       migrationsRun: runLevel !== 'LOCAL',
       migrations: [`${__dirname}/migrations/*{.ts,.js}`],
+      // 'each' wraps every migration in its own transaction unless the migration
+      // explicitly sets `transaction = false` (e.g. ALTER TYPE … ADD VALUE which
+      // must commit before subsequent statements can reference the new enum value).
+      // TypeORM's default 'all' mode rejects any migration that overrides this,
+      // so we switch to 'each' to allow per-migration overrides.
+      migrationsTransactionMode: 'each',
       logging: false,
       extra: { min: 2 },
     }),
