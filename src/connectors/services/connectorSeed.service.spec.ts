@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
-      expect(saved).toHaveLength(13);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'google', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
+      expect(saved).toHaveLength(14);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +68,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, s3, slack, stripe, hubspot, pipedrive, calendly, azure-blob, salesforce, generic_http
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
-      expect(saved).toHaveLength(11);
+      // Phase 7 added `google` to the catalog seed.
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'google', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
+      expect(saved).toHaveLength(12);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {

@@ -96,6 +96,23 @@ export interface ResolvedSalesforceCredentials {
 }
 
 /**
+ * Credential shape for a Google ConnectorInstance (authType=GOOGLE_OAUTH2).
+ *
+ * Single vendor covers Gmail + Drive + future Sheets/Calendar/GCS — the
+ * runner picks the right client SDK based on the component, not on a
+ * per-product cred type. `grantedScopes` is authoritative for the
+ * `requiredScopes ⊆ grantedScopes` runtime check; the runner uses
+ * `refreshToken` to mint a fresh access token if `accessToken` is missing
+ * or `accessTokenExpiresAt` is in the past.
+ */
+export interface ResolvedGoogleOAuth2Credentials {
+  readonly refreshToken: string;
+  readonly accessToken?: string;
+  readonly accessTokenExpiresAt?: string;
+  readonly grantedScopes: ReadonlyArray<string>;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -145,6 +162,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
   | { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS; creds: ResolvedSalesforceCredentials }
+  // Phase 7: single Google vendor arm covers Gmail + Drive + future Google
+  // products. Components dispatch by their own static `vendor='google'` and
+  // their declared `requiredScopes`, not by sub-authType.
+  | { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2; creds: ResolvedGoogleOAuth2Credentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -195,6 +216,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
   ConnectorAuthTypeENUM.AZURE_BLOB_KEY,
   ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
+  ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -373,6 +395,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
+      const creds = this.materialiseGoogleOAuth2(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -498,6 +525,38 @@ export class ConnectorInstanceInternalService {
     const meta = (instance.metadata ?? {}) as { tokenUrl?: unknown };
     if (typeof meta.tokenUrl === 'string' && meta.tokenUrl) {
       return { ...result, tokenUrl: meta.tokenUrl };
+    }
+    return result;
+  }
+
+  private materialiseGoogleOAuth2(
+    connectorInstanceId: string,
+    parsed: Record<string, unknown>,
+  ): ResolvedGoogleOAuth2Credentials {
+    const refreshToken = parsed.refreshToken;
+    if (typeof refreshToken !== 'string' || !refreshToken) {
+      throw new BadRequestException(`Google vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
+    }
+    const rawScopes = parsed.grantedScopes;
+    if (!Array.isArray(rawScopes)) {
+      throw new BadRequestException(`Google vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid grantedScopes (expected array)`);
+    }
+    const grantedScopes: string[] = [];
+    for (const s of rawScopes) {
+      if (typeof s !== 'string' || !s) {
+        throw new BadRequestException(`Google vault secret for ConnectorInstance ${connectorInstanceId} has a non-string entry in grantedScopes`);
+      }
+      grantedScopes.push(s);
+    }
+    const result: { refreshToken: string; accessToken?: string; accessTokenExpiresAt?: string; grantedScopes: string[] } = {
+      refreshToken,
+      grantedScopes,
+    };
+    if (typeof parsed.accessToken === 'string' && parsed.accessToken) {
+      result.accessToken = parsed.accessToken;
+    }
+    if (typeof parsed.accessTokenExpiresAt === 'string' && parsed.accessTokenExpiresAt) {
+      result.accessTokenExpiresAt = parsed.accessTokenExpiresAt;
     }
     return result;
   }

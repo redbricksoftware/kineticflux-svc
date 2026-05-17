@@ -54,12 +54,33 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 's3',
     displayName: 'Amazon S3 (and S3-compatible)',
-    category: ConnectorCategoryENUM.STORAGE,
+    // Phase 7 cloud-giant re-categorization: was STORAGE; AMAZON now groups
+    // it with future AWS services (SES, Bedrock, etc). Migration
+    // 1780200000000 re-categorizes existing rows; this seed keeps fresh
+    // DBs aligned.
+    category: ConnectorCategoryENUM.AMAZON,
     icon: 's3-logo',
     authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.S3_ACCESS_KEY],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'google',
+    displayName: 'Google',
+    // One vendor row covers every Google product (Gmail, Drive, future
+    // Sheets/Calendar/GCS) — one OAuth consent flow grants any combination
+    // of Google scopes against the same Google account. Per-component
+    // catalog `category` (COMMUNICATIONS for Gmail, STORAGE for Gdrive) still
+    // drives the palette grid; this row's category is the connector-catalog
+    // grouping, which goes in the GOOGLE cloud-giant bucket.
+    category: ConnectorCategoryENUM.GOOGLE,
+    icon: 'google-logo',
+    authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.google.com/identity/protocols/oauth2',
     deprecationNote: null,
   },
   {
@@ -125,7 +146,11 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'azure-blob',
     displayName: 'Azure Blob Storage',
-    category: ConnectorCategoryENUM.STORAGE,
+    // Phase 7 cloud-giant re-categorization: was STORAGE; MICROSOFT now
+    // groups it with future Azure / Microsoft Graph services. Migration
+    // 1780200000000 re-categorizes existing rows; this seed keeps fresh
+    // DBs aligned.
+    category: ConnectorCategoryENUM.MICROSOFT,
     icon: 'azure-blob-logo',
     authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.AZURE_BLOB_KEY],

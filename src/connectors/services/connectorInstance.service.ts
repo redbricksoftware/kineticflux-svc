@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, GoogleOAuth2CredentialsInputDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -10,6 +10,7 @@ import { validate } from 'class-validator';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { StringUtil } from '../../utils/string.util';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { GoogleOauthService } from './googleOauth.service';
 
 @Injectable()
 export class ConnectorInstanceService {
@@ -30,6 +31,7 @@ export class ConnectorInstanceService {
     private readonly usageRead: Repository<ConnectorInstanceUsage>,
     private readonly events: KFEventEmitterV2,
     private readonly secretRefService: SecretRefService,
+    private readonly googleOauth: GoogleOauthService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -89,6 +91,15 @@ export class ConnectorInstanceService {
     // Validate credentials shape when credsJson is provided
     if (dto.credsJson !== undefined) {
       await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
+    }
+
+    // Google JSON-paste fallback: the user supplied (clientId, clientSecret,
+    // refreshToken) only. Exchange against Google's token endpoint to capture
+    // accessToken + grantedScopes BEFORE we persist. The popup OAuth path
+    // persists directly through GoogleOauthService.completeCallback and never
+    // reaches this method, so this hook only fires for the BYO path.
+    if (dto.credsJson !== undefined && effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
+      dto = { ...dto, credsJson: await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) };
     }
 
     // Persist credsJson to Vault and derive metadata split.
@@ -188,19 +199,28 @@ export class ConnectorInstanceService {
 
       await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
 
+      // Same Google expansion hook as create(). On update, the user pasted a
+      // fresh 3-field input; we exchange it for the full envelope before split.
+      // Bound to a local because reassigning dto loses the !== undefined
+      // narrowing TypeScript inferred at the if-statement.
+      const credsJsonForSplit: Record<string, unknown> =
+        effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2
+          ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson)
+          : dto.credsJson;
+
       const isNoneVaultlessMode =
         connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
 
       if (isNoneVaultlessMode) {
         // Switching to NONE mode (or persisting a NONE update): no Vault write.
         // The old SecretRef is left for the soft-delete pass below.
-        const { metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+        const { metadata } = this.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
         instance.secretRefId = null;
         if (dto.metadata === undefined) {
           instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
         }
       } else {
-        const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+        const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
 
         // Step 1: write new SecretRef to Vault — if this throws, abort (don't save row)
         const newSecretRef = await this.secretRefService.create(
@@ -602,6 +622,21 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.GOOGLE_OAUTH2: {
+        // The JSON-paste fallback hits this path; the OAuth popup never does
+        // (it bypasses ConnectorInstanceService.create entirely). Validate
+        // the 3-field input shape — expandGoogleOAuth2InputToEnvelope will
+        // convert it to the full 4-field envelope before split.
+        const instance = plainToInstance(GoogleOAuth2CredentialsInputDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Google credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -746,6 +781,30 @@ export class ConnectorInstanceService {
       };
     }
 
+    if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
+      // By the time we reach this method, expandGoogleOAuth2InputToEnvelope
+      // has already converted the user's 3-field input into the full envelope
+      // (refreshToken + accessToken + accessTokenExpiresAt + grantedScopes +
+      // googleAccountEmail). The full envelope goes to Vault. metadata holds
+      // googleAccountEmail (display only) and grantedScopes (to avoid a Vault
+      // read for the simple "what permissions does this connection have?"
+      // listing). Vault is still the source of truth for grantedScopes at
+      // resolver time.
+      const { refreshToken, accessToken, accessTokenExpiresAt, grantedScopes, googleAccountEmail } = credsJson as {
+        refreshToken: string;
+        accessToken?: string;
+        accessTokenExpiresAt?: string;
+        grantedScopes: string[];
+        googleAccountEmail?: string;
+      };
+      const vaultJson: Record<string, unknown> = { refreshToken, grantedScopes };
+      if (accessToken !== undefined) vaultJson.accessToken = accessToken;
+      if (accessTokenExpiresAt !== undefined) vaultJson.accessTokenExpiresAt = accessTokenExpiresAt;
+      const metadata: Record<string, unknown> = { grantedScopes };
+      if (googleAccountEmail !== undefined) metadata.googleAccountEmail = googleAccountEmail;
+      return { vaultJson, metadata };
+    }
+
     if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {
       // The 4 ADP fields are sensitive (PEM material + client_secret + client_id);
       // tokenUrl is non-sensitive metadata. The internal resolver (materialiseAdp)
@@ -823,6 +882,35 @@ export class ConnectorInstanceService {
       default:
         throw new BadRequestException(`splitGenericHttpCredsJson: unsupported authType='${authType}'`);
     }
+  }
+
+  /**
+   * Convert the 3-field GoogleOAuth2CredentialsInputDTO that arrives via the
+   * JSON-paste fallback into the full GoogleOAuth2CredentialsDTO envelope by
+   * performing a one-shot refresh→access exchange against Google's token
+   * endpoint. The full envelope is what splitCredsJson + Vault expect.
+   *
+   * The popup OAuth path persists directly via GoogleOauthService.completeCallback
+   * — that path never reaches this method.
+   */
+  private async expandGoogleOAuth2InputToEnvelope(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { clientId, clientSecret, refreshToken } = input as {
+      clientId: string;
+      clientSecret: string;
+      refreshToken: string;
+    };
+    const exchanged = await this.googleOauth.exchangeUserSuppliedRefresh({
+      clientId,
+      clientSecret,
+      refreshToken,
+    });
+    return {
+      refreshToken: exchanged.refreshToken,
+      accessToken: exchanged.accessToken,
+      accessTokenExpiresAt: exchanged.accessTokenExpiresAt,
+      grantedScopes: exchanged.grantedScopes,
+      googleAccountEmail: exchanged.accountEmail,
+    };
   }
 }
 

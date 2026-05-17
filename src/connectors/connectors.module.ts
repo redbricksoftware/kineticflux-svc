@@ -8,18 +8,20 @@ import { ConnectorCatalogController } from './controllers/connectorCatalog.contr
 import { ConnectorInstanceController } from './controllers/connectorInstance.controller';
 import { ConnectorInstanceInternalController } from './internal/connectorInstanceInternal.controller';
 import { SlackOauthController } from './controllers/slackOauth.controller';
+import { GoogleOauthController } from './controllers/googleOauth.controller';
 import { ConnectorCatalogService } from './services/connectorCatalog.service';
 import { ConnectorInstanceService } from './services/connectorInstance.service';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service';
 import { ConnectorSeedService } from './services/connectorSeed.service';
 import { SlackOauthService } from './services/slackOauth.service';
+import { GoogleOauthService } from './services/googleOauth.service';
 
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
 
 @Module({
   imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController],
-  providers: [ConnectorCatalogService, ConnectorInstanceService, ConnectorSeedService, ConnectorInstanceInternalService, SlackOauthService, KFEventEmitterV2],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController],
+  providers: [ConnectorCatalogService, ConnectorInstanceService, ConnectorSeedService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, KFEventEmitterV2],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService],
 })
 export class ConnectorsModule {}

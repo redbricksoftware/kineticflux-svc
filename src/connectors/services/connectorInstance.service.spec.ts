@@ -210,8 +210,23 @@ function build(
     softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
   } as unknown as SecretRefService;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService);
-  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService };
+  // GoogleOauthService is injected so the Google JSON-paste arm can call
+  // exchangeUserSuppliedRefresh. Most tests don't touch the Google path —
+  // this stub returns a canned envelope so any test that *does* hit it
+  // (the Google create-test below) gets a predictable expansion.
+  const googleOauth = {
+    isConfigured: jest.fn().mockReturnValue(false),
+    exchangeUserSuppliedRefresh: jest.fn().mockResolvedValue({
+      refreshToken: '1//abcRefresh',
+      accessToken: 'ya29.fresh',
+      accessTokenExpiresAt: '2026-12-31T00:00:00.000Z',
+      grantedScopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.send'],
+      accountEmail: 'user@example.com',
+    }),
+  } as any;
+
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth);
+  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth };
 }
 
 describe('ConnectorInstanceService', () => {
@@ -1497,6 +1512,72 @@ describe('ConnectorInstanceService', () => {
       const { svc, events } = build([buildInstance()], [buildConnector()], rawRows);
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeDefined();
       expect(events.emit).not.toHaveBeenCalledWith('connector_instance.deleted', expect.anything());
+    });
+  });
+
+  // ─── create — Google OAuth2 JSON-paste fallback ───────────────────────────
+  describe('create — GOOGLE_OAUTH2 (JSON-paste fallback)', () => {
+    const GOOGLE_CONNECTOR_ID = '77777777-7777-7777-7777-777777777777';
+    function buildGoogleConnector(): Connector {
+      return buildConnector({
+        connectorId: GOOGLE_CONNECTOR_ID,
+        vendor: 'google',
+        displayName: 'Google',
+        category: ConnectorCategoryENUM.GOOGLE,
+        icon: 'google-logo',
+        authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_OAUTH2],
+      });
+    }
+
+    it('exchanges the user-supplied refresh token and persists the full envelope to Vault', async () => {
+      const { svc, instanceWrite, secretRefService, googleOauth } = build([], [buildGoogleConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: GOOGLE_CONNECTOR_ID,
+        name: 'My Google',
+        credsJson: {
+          clientId: '12345-abc.apps.googleusercontent.com',
+          clientSecret: 'GOCSPX-shh-its-a-secret',
+          refreshToken: '1//abcRefresh',
+        },
+      };
+
+      await svc.create(ORG_A, dto, ACTOR);
+
+      // GoogleOauthService.exchangeUserSuppliedRefresh was called with the
+      // pasted 3 fields.
+      expect(googleOauth.exchangeUserSuppliedRefresh).toHaveBeenCalledWith(
+        expect.objectContaining({ clientId: '12345-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-shh-its-a-secret', refreshToken: '1//abcRefresh' }),
+      );
+
+      // Vault was written with the full envelope shape.
+      expect(secretRefService.create).toHaveBeenCalled();
+      const written = JSON.parse((secretRefService.create as jest.Mock).mock.calls[0][1].value) as Record<string, unknown>;
+      expect(written).toHaveProperty('refreshToken', '1//abcRefresh');
+      expect(written).toHaveProperty('accessToken', 'ya29.fresh');
+      expect(written).toHaveProperty('accessTokenExpiresAt');
+      expect(written).toHaveProperty('grantedScopes', expect.arrayContaining(['openid', 'email']));
+
+      // Row metadata carries googleAccountEmail + grantedScopes for display.
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect((saveArg.metadata as Record<string, unknown>)?.googleAccountEmail).toBe('user@example.com');
+      expect((saveArg.metadata as Record<string, unknown>)?.grantedScopes).toEqual(expect.arrayContaining(['openid', 'email']));
+    });
+
+    it('rejects the create when the input shape is missing refreshToken', async () => {
+      const { svc, googleOauth, secretRefService } = build([], [buildGoogleConnector()]);
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: GOOGLE_CONNECTOR_ID,
+        name: 'My Google',
+        credsJson: { clientId: 'short-id-too-short', clientSecret: 'GOCSPX-short' },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      // Critical: validation rejected the input BEFORE the live exchange ran.
+      expect(googleOauth.exchangeUserSuppliedRefresh).not.toHaveBeenCalled();
+      expect(secretRefService.create).not.toHaveBeenCalled();
     });
   });
 });

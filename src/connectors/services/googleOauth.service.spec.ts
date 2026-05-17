@@ -1,0 +1,289 @@
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { GoogleOauthService } from './googleOauth.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+const ENV_BACKUP: Record<string, string | undefined> = {};
+const ENV_KEYS = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH_STATE_SECRET', 'GOOGLE_OAUTH_REDIRECT_URI', 'WEB_ORIGIN'] as const;
+
+function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = {}) {
+  for (const k of ENV_KEYS) ENV_BACKUP[k] = process.env[k];
+  process.env.GOOGLE_CLIENT_ID = overrides.GOOGLE_CLIENT_ID ?? '12345-abc.apps.googleusercontent.com';
+  process.env.GOOGLE_CLIENT_SECRET = overrides.GOOGLE_CLIENT_SECRET ?? 'GOCSPX-shh-its-a-secret';
+  process.env.GOOGLE_OAUTH_STATE_SECRET = overrides.GOOGLE_OAUTH_STATE_SECRET ?? 'a'.repeat(64);
+  process.env.GOOGLE_OAUTH_REDIRECT_URI = overrides.GOOGLE_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/api/connectors/google/oauth/callback';
+  process.env.WEB_ORIGIN = overrides.WEB_ORIGIN ?? 'https://kineticflux.test';
+}
+
+function clearEnv() {
+  for (const k of ENV_KEYS) delete process.env[k];
+}
+
+function restoreEnv() {
+  for (const k of ENV_KEYS) {
+    if (ENV_BACKUP[k] === undefined) delete process.env[k];
+    else process.env[k] = ENV_BACKUP[k];
+  }
+}
+
+function build() {
+  const connectorRead = {
+    findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'google' } as Connector),
+  } as unknown as Repository<Connector>;
+
+  const instanceWrite = {
+    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+  } as unknown as Repository<ConnectorInstance>;
+
+  const secretRefRead = {} as Repository<SecretRef>;
+
+  const secretRefService = {
+    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Google OAuth — user@example.com' } as SecretRef),
+  } as unknown as SecretRefService;
+
+  const events = {
+    sendMessage: jest.fn().mockResolvedValue(undefined),
+    emit: jest.fn().mockReturnValue(true),
+  } as unknown as KFEventEmitterV2;
+
+  const svc = new GoogleOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events);
+  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events };
+}
+
+describe('GoogleOauthService', () => {
+  beforeEach(() => setEnv());
+  afterEach(() => restoreEnv());
+
+  describe('isConfigured', () => {
+    it('returns true when all four env vars are set', () => {
+      const { svc } = build();
+      expect(svc.isConfigured()).toBe(true);
+    });
+
+    it('returns false when GOOGLE_CLIENT_ID is missing', () => {
+      clearEnv();
+      setEnv({ GOOGLE_CLIENT_SECRET: 'x', GOOGLE_OAUTH_STATE_SECRET: 'y'.repeat(64), GOOGLE_OAUTH_REDIRECT_URI: 'https://x.test/cb' });
+      delete process.env.GOOGLE_CLIENT_ID;
+      const { svc } = build();
+      expect(svc.isConfigured()).toBe(false);
+    });
+  });
+
+  describe('computeScopeSuperset', () => {
+    it('always includes openid + email as baseline', () => {
+      const { svc } = build();
+      const scopes = svc.computeScopeSuperset();
+      expect(scopes).toEqual(expect.arrayContaining(['openid', 'email']));
+    });
+
+    it('deduplicates across components and returns sorted unique values', () => {
+      const { svc } = build();
+      const scopes = svc.computeScopeSuperset();
+      const unique = new Set(scopes);
+      expect(scopes.length).toBe(unique.size);
+      // sorted ascending
+      expect([...scopes].sort()).toEqual(scopes);
+    });
+  });
+
+  describe('buildAuthorizeUrl', () => {
+    it('builds a Google authorize URL with the right shape', () => {
+      const { svc } = build();
+      const url = svc.buildAuthorizeUrl(ORG, USER);
+      const parsed = new URL(url);
+      expect(parsed.origin + parsed.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+      expect(parsed.searchParams.get('client_id')).toBe('12345-abc.apps.googleusercontent.com');
+      expect(parsed.searchParams.get('response_type')).toBe('code');
+      expect(parsed.searchParams.get('access_type')).toBe('offline');
+      expect(parsed.searchParams.get('prompt')).toBe('consent');
+      expect(parsed.searchParams.get('include_granted_scopes')).toBe('true');
+      expect(parsed.searchParams.get('redirect_uri')).toBe('https://kineticflux.test/api/connectors/google/oauth/callback');
+      expect(parsed.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]+\.[a-f0-9]+$/);
+      // Scope should include the baseline values
+      expect(parsed.searchParams.get('scope')).toContain('openid');
+      expect(parsed.searchParams.get('scope')).toContain('email');
+    });
+
+    it('throws ServiceUnavailableException when env is not configured', () => {
+      clearEnv();
+      const { svc } = build();
+      expect(() => svc.buildAuthorizeUrl(ORG, USER)).toThrow(ServiceUnavailableException);
+    });
+
+    it('mints distinct state tokens across calls (nonce + expiresAt)', () => {
+      const { svc } = build();
+      const url1 = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const url2 = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      expect(url1.searchParams.get('state')).not.toBe(url2.searchParams.get('state'));
+    });
+  });
+
+  describe('completeCallback — state validation', () => {
+    it('rejects when state is missing', async () => {
+      const { svc } = build();
+      await expect(svc.completeCallback('code', '')).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects when state signature does not match', async () => {
+      const { svc } = build();
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const goodState = url.searchParams.get('state')!;
+      const tampered = goodState.replace(/[a-f0-9]$/, '0'); // flip last hex char
+      await expect(svc.completeCallback('code', tampered)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects when state was signed by a different secret', async () => {
+      const { svc } = build();
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const goodState = url.searchParams.get('state')!;
+      process.env.GOOGLE_OAUTH_STATE_SECRET = 'b'.repeat(64);
+      await expect(svc.completeCallback('code', goodState)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects when state has expired', async () => {
+      const { svc } = build();
+      jest.useFakeTimers().setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      jest.setSystemTime(new Date('2026-01-01T00:11:00Z')); // 11 minutes later
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_EXPIRED' } });
+      jest.useRealTimers();
+    });
+  });
+
+  describe('completeCallback — code exchange + persistence', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('exchanges the code, creates a SecretRef + ConnectorInstance, returns the new instance id + email', async () => {
+      const { svc, secretRefService, instanceWrite, events } = build();
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: 'ya29.a0AbCd',
+              refresh_token: '1//04abcdEFGHijkl',
+              expires_in: 3600,
+              scope: 'openid email https://www.googleapis.com/auth/gmail.send',
+              token_type: 'Bearer',
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes('userinfo')) {
+          return { ok: true, status: 200, json: async () => ({ email: 'user@example.com', verified_email: true, sub: '1' }) } as unknown as Response;
+        }
+        throw new Error(`unexpected fetch to ${url}`);
+      });
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      const result = await svc.completeCallback('auth-code', state);
+
+      expect(fetchSpy).toHaveBeenCalledWith('https://oauth2.googleapis.com/token', expect.objectContaining({ method: 'POST' }));
+      expect(secretRefService.create).toHaveBeenCalledWith(
+        ORG,
+        expect.objectContaining({
+          value: expect.stringContaining('1//04abcdEFGHijkl'),
+          name: expect.stringContaining('Google OAuth — user@example.com'),
+        }),
+        USER,
+      );
+      expect(instanceWrite.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: ORG,
+          connectorId: CONNECTOR_ID,
+          authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+          secretRefId: 'new-secret-id',
+          enabled: true,
+          metadata: expect.objectContaining({ googleAccountEmail: 'user@example.com', grantedScopes: expect.arrayContaining(['openid', 'email']) }),
+        }),
+      );
+      expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'google-oauth' }));
+      expect(result.connectorInstanceId).toBe('new-instance-id');
+      expect(result.accountEmail).toBe('user@example.com');
+    });
+
+    it('throws GOOGLE_OAUTH_EXCHANGE_FAILED when Google returns ok but no refresh_token', async () => {
+      const { svc, secretRefService, instanceWrite } = build();
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ access_token: 'ya29.a0', /* no refresh_token */ scope: 'openid' }),
+      } as unknown as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_EXCHANGE_FAILED' } });
+      expect(secretRefService.create).not.toHaveBeenCalled();
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('throws GOOGLE_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
+      const { svc } = build();
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => 'bad gateway', json: async () => ({}) } as unknown as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_EXCHANGE_FAILED' } });
+    });
+  });
+
+  describe('exchangeUserSuppliedRefresh', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it('returns refreshToken+accessToken+expiresAt+grantedScopes+email on success', async () => {
+      const { svc } = build();
+      jest.spyOn(global, 'fetch').mockImplementation(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('token')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: 'ya29.fresh', expires_in: 1800, scope: 'openid email https://www.googleapis.com/auth/drive.file' }),
+          } as unknown as Response;
+        }
+        return { ok: true, status: 200, json: async () => ({ email: 'byo@example.com' }) } as unknown as Response;
+      });
+
+      const result = await svc.exchangeUserSuppliedRefresh({ clientId: 'client', clientSecret: 'secret', refreshToken: '1//abcRefresh' });
+
+      expect(result.refreshToken).toBe('1//abcRefresh');
+      expect(result.accessToken).toBe('ya29.fresh');
+      expect(result.grantedScopes).toEqual(expect.arrayContaining(['openid', 'email', 'https://www.googleapis.com/auth/drive.file']));
+      expect(result.accountEmail).toBe('byo@example.com');
+      // expires roughly 1800s in the future
+      expect(new Date(result.accessTokenExpiresAt).getTime()).toBeGreaterThan(Date.now() + 1_700_000);
+    });
+
+    it('throws GOOGLE_OAUTH_REFRESH_FAILED on non-2xx', async () => {
+      const { svc } = build();
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 401, text: async () => '{"error":"invalid_grant"}', json: async () => ({}) } as unknown as Response);
+      await expect(
+        svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' }),
+      ).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_REFRESH_FAILED' } });
+    });
+
+    it('throws GOOGLE_OAUTH_REFRESH_FAILED when Google response carries an error field', async () => {
+      const { svc } = build();
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }),
+      } as unknown as Response);
+      await expect(
+        svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' }),
+      ).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_REFRESH_FAILED' } });
+    });
+  });
+});
