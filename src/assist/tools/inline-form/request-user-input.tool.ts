@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { AssistToolDefinition, AssistToolDeferredResult } from '../types';
+import { AssistToolDefinition } from '../types';
 
 // The "output" of request_user_input is the deferred result object. The form
 // submission values are fed back as the next user turn (not as a direct tool
@@ -34,6 +34,17 @@ const Field = z.discriminatedUnion('kind', [
     required: z.boolean().optional(),
     options: z.array(z.object({ value: z.string(), label: z.string() })).min(1),
   }),
+  z.object({
+    name: z.string().min(1),
+    label: z.string().min(1),
+    description: z.string().optional(),
+    kind: z.literal('connectorInstance'),
+    // Vendor slug the picker filters by, e.g. 's3', 'sftp', 'slack'. The
+    // form-prompt UI fetches the org's ConnectorInstance rows and presents
+    // only those whose connectorVendor matches.
+    vendor: z.string().min(1),
+    required: z.boolean().optional(),
+  }),
 ]);
 
 const Input = z
@@ -52,7 +63,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
     'Secret-kind fields will be encrypted at rest; you will only ever receive a variable name back, never the raw value. ' +
     'NEVER ask for secret values in plain chat text. NEVER echo a secret value in your replies. ' +
     "After the user submits, you will resume with the form values as this tool's result. Then call set_field_value with the appropriate variable names. " +
-    "NOTE: kind: 'connectorInstance' is RESERVED for a future connector-instance picker form (task 1.20). It is not yet functional — use list_connector_instances + create_connector_instance instead.",
+    "Use kind: 'connectorInstance' with `vendor: '<slug>'` (e.g. 's3', 'sftp', 'slack') when a node needs a connector binding — the form shows the user a picker over existing org-scoped connections of that vendor and returns the chosen connectorInstanceId for set_field_value. Prefer this over list_connector_instances + guessing.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

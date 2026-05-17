@@ -41,4 +41,34 @@ describe('request_user_input', () => {
   it('mcpReadOnly is false (mutation surface)', () => {
     expect(requestUserInputTool.mcpReadOnly).toBe(false);
   });
+
+  it('accepts a connectorInstance field-kind with vendor (via Zod schema)', async () => {
+    const parsed = await requestUserInputTool.inputSchema.parseAsync({
+      title: 'Pick an S3 connection',
+      fields: [
+        {
+          name: 'connectionId',
+          label: 'S3 connection',
+          kind: 'connectorInstance',
+          vendor: 's3',
+          required: true,
+        },
+      ],
+    });
+    expect(parsed.fields[0]).toMatchObject({ kind: 'connectorInstance', vendor: 's3' });
+  });
+
+  it('rejects a connectorInstance field-kind that omits vendor', async () => {
+    const emit = jest.fn();
+    await expect(
+      requestUserInputTool.inputSchema.parseAsync({
+        title: 'Pick',
+        fields: [
+          // @ts-expect-error — intentionally invalid for the test
+          { name: 'cId', label: 'Conn', kind: 'connectorInstance', required: true },
+        ],
+      }),
+    ).rejects.toThrow();
+    expect(emit).not.toHaveBeenCalled();
+  });
 });
