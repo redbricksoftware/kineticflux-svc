@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -26,6 +26,8 @@ export class ConnectorInstanceService {
     private readonly secretRefRead: Repository<SecretRef>,
     @InjectRepository(FlowVersion, 'read')
     private readonly flowVersionRead: Repository<FlowVersion>,
+    @InjectRepository(ConnectorInstanceUsage, 'read')
+    private readonly usageRead: Repository<ConnectorInstanceUsage>,
     private readonly events: KFEventEmitterV2,
     private readonly secretRefService: SecretRefService,
   ) {}
@@ -257,17 +259,14 @@ export class ConnectorInstanceService {
   /**
    * Returns usage information for connector instances in an org.
    *
-   * Implementation: JIT JSONB query (spec §3.2 option a). One SQL query that
-   * JOINs flow_versions on both publishedVersionId and draftVersionId, scans
-   * nodes[*].data.connectorInstanceId (the connectorInstanceId binding shape),
-   * and returns (connectorInstanceId, flowId, flowName, vertexName) tuples.
-   * Grouping is done in JS.
+   * Implementation: denormalized junction (spec §3.2 option b). JOINs
+   * connector_instance_usages → flows; filters junction rows to those whose
+   * flowVersionId matches the flow's publishedVersionId or draftVersionId
+   * (stale rows for orphaned versions are ignored). Grouping is done in JS.
    *
-   * If the query exceeds 250ms p95 on a real org, promote to a denormalized
-   * connector_instance_usages table (spec open Q1 / §3.2 option b).
-   *
-   * TODO: once org exceeds ~5k flows, add a GIN index on flow_versions.data and
-   * verify p95 stays below 250ms before removing this comment.
+   * Junction rows are maintained by FlowVersionService.createNewVersion in
+   * the same transaction as the version save, so this query is always
+   * consistent with the flow graph.
    */
   async listUsage(organizationId: string, connectorInstanceIds?: string[]): Promise<ConnectorInstanceUsageDTO[]> {
     // Resolve the set of instance IDs we're reporting on
@@ -280,49 +279,25 @@ export class ConnectorInstanceService {
 
     const instanceIdSet = instances.map((i) => i.connectorInstanceId);
 
-    // Single JSONB scan across both publishedVersionId and draftVersionId.
-    // Returns one row per (connectorInstanceId, flowId, vertexName) match.
-    // The query uses jsonb_array_elements to unnest the nodes array and
-    // matches on node.data->>'connectorInstanceId' (the connectorInstanceId
-    // binding shape introduced in Phase 2).
+    // Junction lookup keyed on (organizationId, connectorInstanceId). The
+    // flowVersionId filter prunes orphan-version rows whose flow no longer
+    // points at them (e.g., a flow that has been re-saved many times keeps
+    // junction rows for every historical draft version, but listUsage only
+    // surfaces those still referenced by publishedVersionId or draftVersionId).
     const sql = `
-      WITH
-        target_instances AS (
-          SELECT ci."connectorInstanceId"
-          FROM connector_instances ci
-          WHERE ci."organizationId" = $1
-            AND ci."connectorInstanceId" = ANY($2::uuid[])
-        ),
-        version_graphs AS (
-          SELECT DISTINCT
-            f."flowId",
-            f."name" AS "flowName",
-            fv."data"
-          FROM flows f
-          JOIN flow_versions fv
-            ON fv."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
-          WHERE f."organizationId" = $1
-            AND (f."publishedVersionId" IS NOT NULL OR f."draftVersionId" IS NOT NULL)
-        ),
-        unnested AS (
-          SELECT
-            vg."flowId",
-            vg."flowName",
-            node_elem AS node
-          FROM version_graphs vg,
-               jsonb_array_elements(vg."data"->'nodes') AS node_elem
-        )
-      SELECT DISTINCT
-        ti."connectorInstanceId",
+      SELECT
+        u."connectorInstanceId",
         u."flowId",
-        u."flowName",
-        COALESCE(u.node->'data'->>'label', u.node->>'id', 'Unknown vertex') AS "vertexName"
-      FROM unnested u
-      JOIN target_instances ti
-        ON u.node->'data'->>'connectorInstanceId' = ti."connectorInstanceId"
+        f."name" AS "flowName",
+        u."vertexName"
+      FROM connector_instance_usages u
+      JOIN flows f ON f."flowId" = u."flowId" AND f."organizationId" = u."organizationId"
+      WHERE u."organizationId" = $1
+        AND u."connectorInstanceId" = ANY($2::uuid[])
+        AND u."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
     `;
 
-    const rawRows = (await this.flowVersionRead.manager.query(sql, [organizationId, instanceIdSet])) as Array<{
+    const rawRows = (await this.usageRead.manager.query(sql, [organizationId, instanceIdSet])) as Array<{
       connectorInstanceId: string;
       flowId: string;
       flowName: string;

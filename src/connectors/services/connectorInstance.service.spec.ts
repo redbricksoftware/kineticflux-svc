@@ -175,24 +175,29 @@ function build(
 
   const secretRefRead = {} as any;
 
-  // flowVersionRead mock: manager.query returns filtered usageRawRows
+  // Query mock shared between flowVersionRead and usageRead.manager.query.
+  // After the Phase 1.3 → §3.2 (b) promotion, listUsage hits the
+  // connector_instance_usages junction via this.usageRead.manager.query.
+  // Tests still inject the raw rows as if returned by the SQL.
+  const queryMock = jest.fn().mockImplementation((_sql: string, params: unknown[]) => {
+    const orgId = params[0] as string;
+    const idsParam = params[1] as string[] | null;
+    let rows = usageRawRows.filter((r) => {
+      const inst = instances.find((i) => i.connectorInstanceId === r.connectorInstanceId);
+      return inst?.organizationId === orgId;
+    });
+    if (idsParam !== null && idsParam !== undefined) {
+      rows = rows.filter((r) => idsParam.includes(r.connectorInstanceId));
+    }
+    return Promise.resolve(rows);
+  });
+
   const flowVersionRead = {
-    manager: {
-      query: jest.fn().mockImplementation((_sql: string, params: unknown[]) => {
-        // params[0] = organizationId, params[1] = connectorInstanceId array (any[] cast from SQL)
-        // For the mock, filter usageRawRows by org (we encode orgId as params[0])
-        const orgId = params[0] as string;
-        const idsParam = params[1] as string[] | null;
-        let rows = usageRawRows.filter((r) => {
-          const inst = instances.find((i) => i.connectorInstanceId === r.connectorInstanceId);
-          return inst?.organizationId === orgId;
-        });
-        if (idsParam !== null && idsParam !== undefined) {
-          rows = rows.filter((r) => idsParam.includes(r.connectorInstanceId));
-        }
-        return Promise.resolve(rows);
-      }),
-    },
+    manager: { query: queryMock },
+  } as any;
+
+  const usageRead = {
+    manager: { query: queryMock },
   } as any;
 
   const events: KFEventEmitterV2 = {
@@ -205,8 +210,8 @@ function build(
     softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
   } as unknown as SecretRefService;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, events, secretRefService);
-  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, events, secretRefService };
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService);
+  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService };
 }
 
 describe('ConnectorInstanceService', () => {

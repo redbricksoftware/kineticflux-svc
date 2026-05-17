@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { FlowVersion } from '@kineticflux/shared-dto';
+import { ConnectorInstanceUsage, FlowVersion } from '@kineticflux/shared-dto';
 import { EntityManager } from 'typeorm';
 import { FlowVersionService } from './flowVersion.service';
 
@@ -48,6 +48,8 @@ function makeEm(overrides: Partial<EntityManager> = {}): EntityManager {
     create: jest.fn().mockImplementation((_cls, data) => data),
     save: jest.fn(),
     findOne: jest.fn(),
+    delete: jest.fn().mockResolvedValue({ affected: 0 }),
+    insert: jest.fn().mockResolvedValue({ identifiers: [] }),
     ...overrides,
   } as unknown as EntityManager;
 }
@@ -141,6 +143,113 @@ describe('FlowVersionService.findDetailScoped', () => {
 
     expect(result.flowVersionId).toBe(VERSION_ID);
     expect(result.data).toEqual(v.data);
+  });
+});
+
+describe('FlowVersionService.syncConnectorInstanceUsages', () => {
+  const INSTANCE_A = '11111111-aaaa-aaaa-aaaa-111111111111';
+  const INSTANCE_B = '22222222-bbbb-bbbb-bbbb-222222222222';
+
+  it('clears prior junction rows for the flowVersionId before inserting (idempotent re-sync)', async () => {
+    const em = makeEm();
+    const { sut } = buildSut();
+
+    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+
+    expect(em.delete).toHaveBeenCalledWith(ConnectorInstanceUsage, { flowVersionId: VERSION_ID });
+    expect(em.insert).not.toHaveBeenCalled();
+  });
+
+  it('extracts (vertexId, connectorInstanceId, label) tuples; falls back to vertexId when label is empty', async () => {
+    const em = makeEm();
+    const { sut } = buildSut();
+
+    const graph = {
+      nodes: [
+        { id: 'node-1', data: { connectorInstanceId: INSTANCE_A, label: 'S3 Upload' } as any },
+        { id: 'node-2', data: { connectorInstanceId: INSTANCE_B, label: '   ' } as any },
+        { id: 'node-3', data: {} as any },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, graph);
+
+    expect(em.insert).toHaveBeenCalledWith(
+      ConnectorInstanceUsage,
+      expect.arrayContaining([
+        expect.objectContaining({ vertexId: 'node-1', connectorInstanceId: INSTANCE_A, vertexName: 'S3 Upload' }),
+        expect.objectContaining({ vertexId: 'node-2', connectorInstanceId: INSTANCE_B, vertexName: 'node-2' }),
+      ]),
+    );
+    const inserted = (em.insert as jest.Mock).mock.calls[0][1] as unknown[];
+    expect(inserted).toHaveLength(2);
+  });
+
+  it('skips nodes whose connectorInstanceId is not a UUID (defensive — malformed graphs do not poison the table)', async () => {
+    const em = makeEm();
+    const { sut } = buildSut();
+
+    const graph = {
+      nodes: [
+        { id: 'good', data: { connectorInstanceId: INSTANCE_A } as any },
+        { id: 'bad', data: { connectorInstanceId: 'not-a-uuid' } as any },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, graph);
+
+    const inserted = (em.insert as jest.Mock).mock.calls[0][1] as { vertexId: string }[];
+    expect(inserted.map((r) => r.vertexId)).toEqual(['good']);
+  });
+
+  it('dedupes by vertexId so a duplicate node id in the graph cannot break the unique index', async () => {
+    const em = makeEm();
+    const { sut } = buildSut();
+
+    const graph = {
+      nodes: [
+        { id: 'dup', data: { connectorInstanceId: INSTANCE_A } as any },
+        { id: 'dup', data: { connectorInstanceId: INSTANCE_B } as any },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, graph);
+
+    const inserted = (em.insert as jest.Mock).mock.calls[0][1] as unknown[];
+    expect(inserted).toHaveLength(1);
+  });
+});
+
+describe('FlowVersionService.createNewVersion — junction wiring', () => {
+  it('syncs junction rows inside the same transaction as the version save', async () => {
+    const saved = buildVersion({ versionNumber: 1, flowVersionId: VERSION_ID });
+    const graph = {
+      nodes: [{ id: 'v1', data: { connectorInstanceId: '99999999-9999-9999-9999-999999999999' } as any }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const em = makeEm({
+      save: jest.fn().mockResolvedValue(saved),
+    });
+    const { sut } = buildSut();
+
+    await sut.createNewVersion(em, {
+      organizationId: ORG,
+      flowId: FLOW_ID,
+      createdByUserId: ACTOR,
+      data: graph,
+      overrideVersionNumber: 1,
+    });
+
+    expect(em.save).toHaveBeenCalled();
+    expect(em.delete).toHaveBeenCalledWith(ConnectorInstanceUsage, { flowVersionId: VERSION_ID });
+    expect(em.insert).toHaveBeenCalledWith(ConnectorInstanceUsage, expect.any(Array));
   });
 });
 

@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { EntityManager, Repository } from 'typeorm';
+
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -50,7 +52,62 @@ export class FlowVersionService {
       createdByUserId: input.createdByUserId,
     });
 
-    return em.save(FlowVersion, version);
+    const saved = await em.save(FlowVersion, version);
+
+    // Spec §3.2 (b): materialize connector_instance_usages for this version
+    // in the same transaction. listUsage joins against this table instead of
+    // re-scanning data.nodes on every read.
+    await this.syncConnectorInstanceUsages(em, input.organizationId, input.flowId, saved.flowVersionId, input.data);
+
+    return saved;
+  }
+
+  /**
+   * Replace junction rows for a given flowVersionId with the set extracted
+   * from the graph's nodes. Per-version rows are immutable in practice —
+   * this method exists primarily for re-runs during backfill or repair, but
+   * is also safe as an idempotent insert when called from createNewVersion.
+   *
+   * Inputs:
+   *  - em: open EntityManager (caller owns the transaction)
+   *  - flowVersionId: the just-saved flow_version row
+   *  - graph: the same FlowGraph that was persisted on the version
+   *
+   * Side effects: rewrites all junction rows whose flowVersionId matches.
+   */
+  async syncConnectorInstanceUsages(em: EntityManager, organizationId: string, flowId: string, flowVersionId: string, graph: FlowGraph): Promise<void> {
+    await em.delete(ConnectorInstanceUsage, { flowVersionId });
+
+    if (!graph?.nodes?.length) return;
+
+    type Row = { organizationId: string; connectorInstanceId: string; flowId: string; flowVersionId: string; vertexId: string; vertexName: string };
+    const rows: Row[] = [];
+    const seenVertexIds = new Set<string>();
+
+    for (const node of graph.nodes) {
+      const data = (node?.data ?? {}) as Record<string, unknown>;
+      const ci = data.connectorInstanceId;
+      if (typeof ci !== 'string' || !UUID_RE.test(ci)) continue;
+
+      const vertexId = typeof node.id === 'string' && node.id.length > 0 ? node.id : null;
+      if (!vertexId || seenVertexIds.has(vertexId)) continue;
+      seenVertexIds.add(vertexId);
+
+      const labelRaw = typeof data.label === 'string' ? data.label.trim() : '';
+      const vertexName = labelRaw.length > 0 ? labelRaw : vertexId;
+
+      rows.push({
+        organizationId,
+        connectorInstanceId: ci,
+        flowId,
+        flowVersionId,
+        vertexId,
+        vertexName,
+      });
+    }
+
+    if (rows.length === 0) return;
+    await em.insert(ConnectorInstanceUsage, rows);
   }
 
   /**
