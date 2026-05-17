@@ -1,4 +1,5 @@
 import { DataSource } from 'typeorm';
+import { isInPlatformContext } from '../../platform/helpers/withPlatformContext';
 
 export class MissingOrgFilterError extends Error {
   constructor(table: string, sql: string) {
@@ -87,7 +88,7 @@ export function installMissingOrgFilterGuard(ds: DataSource): void {
       const lower = sql.toLowerCase();
       const stripped = lower.replace(LEADING_COMMENTS_RX, '');
       const isMutativeOrSelect = stripped.startsWith('select') || stripped.startsWith('update') || stripped.startsWith('delete');
-      if (isMutativeOrSelect && !CROSS_ORG_MARKER_RX.test(sql) && !calledByTypeOrmInternalLoader()) {
+      if (isMutativeOrSelect && !CROSS_ORG_MARKER_RX.test(sql) && !isInPlatformContext() && !calledByTypeOrmInternalLoader()) {
         for (const table of TENANT_SCOPED_TABLES) {
           if (lower.includes(table)) {
             const hasPredicate = ORG_PREDICATE_RX.test(sql);

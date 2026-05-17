@@ -1,5 +1,6 @@
 import { DataSource } from 'typeorm';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from './missing-org-filter.guard';
+import { withPlatformContext } from '../../platform/helpers/withPlatformContext';
 
 type QueryFn = (sql: string, ...rest: unknown[]) => Promise<unknown>;
 
@@ -127,6 +128,29 @@ describe('installMissingOrgFilterGuard', () => {
       const qr = ds.createQueryRunner();
       // Same-shaped SQL but called directly (no TypeORM internal frame in the stack).
       const sql = 'SELECT "Flow"."flowId" FROM "flows" "Flow" WHERE "Flow"."flowId" IN ($1)';
+      await expect(qr.query(sql, ['f1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+    });
+  });
+
+  describe('withPlatformContext ALS bypass', () => {
+    it('does not throw on tenant-scoped query executed inside withPlatformContext', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      // No organizationId predicate — would normally throw MissingOrgFilterError.
+      const sql = 'SELECT * FROM "flows" WHERE "flowId" = $1';
+      await expect(
+        withPlatformContext({ actorUserId: 'u-admin', actorRole: 'PLATFORM_ADMIN' }, () =>
+          qr.query(sql, ['f1']) as Promise<unknown>,
+        ),
+      ).resolves.toEqual([]);
+    });
+
+    it('still throws outside the withPlatformContext boundary for the same SQL', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      const sql = 'SELECT * FROM "flows" WHERE "flowId" = $1';
       await expect(qr.query(sql, ['f1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
     });
   });
