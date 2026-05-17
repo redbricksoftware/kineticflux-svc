@@ -46,6 +46,22 @@ function buildSftpInstance(overrides: Partial<ConnectorInstance> = {}): Connecto
   } as ConnectorInstance;
 }
 
+function buildSlackInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+    name: 'Workspace bot',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: {},
+    connector: { vendor: 'slack', authType: ConnectorAuthTypeENUM.BOT_TOKEN } as any,
+    standardFields: {} as any,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
 function buildSecretRef(overrides: Partial<SecretRef> = {}): SecretRef {
   return {
     secretRefId: SECRET_REF_ID,
@@ -332,6 +348,40 @@ describe('ConnectorInstanceInternalService', () => {
         authMode: 'ssh_key_with_passphrase',
         privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----',
       });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('resolveCredentialsEnvelope (Slack / BOT_TOKEN)', () => {
+    it('returns a BOT_TOKEN envelope with the botToken for a valid Slack instance', async () => {
+      const instance = buildSlackInstance();
+      const vaultValue = JSON.stringify({ botToken: 'xoxb-1234567890-test' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('BOT_TOKEN');
+      expect(result.creds).toEqual({ botToken: 'xoxb-1234567890-test' });
+    });
+
+    it('throws BadRequestException when Slack vault secret is missing botToken', async () => {
+      const instance = buildSlackInstance();
+      const vaultValue = JSON.stringify({});
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when Slack vault secret botToken is empty', async () => {
+      const instance = buildSlackInstance();
+      const vaultValue = JSON.stringify({ botToken: '' });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when Slack vault secret botToken is not a string', async () => {
+      const instance = buildSlackInstance();
+      const vaultValue = JSON.stringify({ botToken: 12345 });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });

@@ -40,6 +40,15 @@ export interface ResolvedSftpCredentials {
 }
 
 /**
+ * Credential shape for a Slack ConnectorInstance (authType=BOT_TOKEN).
+ * Mirrors `SlackBotTokenCredentialsDTO` — the entire Vault payload is just
+ * the bot token; no metadata.
+ */
+export interface ResolvedSlackCredentials {
+  readonly botToken: string;
+}
+
+/**
  * Discriminated payload for the runner-facing
  * `GET /internal/connector-instances/:id/resolved-credentials` endpoint.
  *
@@ -53,7 +62,10 @@ export interface ResolvedSftpCredentials {
  *
  * Spec: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
  */
-export type ResolvedConnectorCredentialsEnvelope = { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials } | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials };
+export type ResolvedConnectorCredentialsEnvelope =
+  | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
+  | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
+  | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials };
 
 /**
  * Expected shape of `ConnectorInstance.metadata` for an S3 connector.
@@ -80,7 +92,7 @@ interface S3VaultSecret {
  * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
  * forward-compatible avoids a build-order coupling.
  */
-const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set(['S3_ACCESS_KEY', ConnectorAuthTypeENUM.SFTP]);
+const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set(['S3_ACCESS_KEY', ConnectorAuthTypeENUM.SFTP, ConnectorAuthTypeENUM.BOT_TOKEN]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
 // without fighting the typecheck.
@@ -186,6 +198,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.SFTP, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.BOT_TOKEN) {
+      const creds = this.materialiseSlack(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.BOT_TOKEN, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -230,6 +247,14 @@ export class ConnectorInstanceInternalService {
     }
 
     return result;
+  }
+
+  private materialiseSlack(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSlackCredentials {
+    const botToken = parsed.botToken;
+    if (typeof botToken !== 'string' || !botToken) {
+      throw new BadRequestException(`Slack vault secret for ConnectorInstance ${connectorInstanceId} is missing botToken`);
+    }
+    return { botToken };
   }
 
   private materialiseSftp(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSftpCredentials {
