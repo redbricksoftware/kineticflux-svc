@@ -1,7 +1,8 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
-import { ImpersonationSession, Organization, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { In, IsNull, Repository } from 'typeorm';
+import { ImpersonationElevation, ImpersonationSession, Organization, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import type { ImpersonationCurrentDTO, ImpersonationElevationDTO, ImpersonationHistoryListDTO, ImpersonationSessionDetailDTO, ImpersonationSessionDTO } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from './platformAuditLog.service';
 
 export interface StartImpersonationInput {
@@ -10,6 +11,21 @@ export interface StartImpersonationInput {
   targetUserId: string;
   targetOrgId: string;
   reason: string;
+}
+
+export interface EndImpersonationInput {
+  adminUserId: string;
+  adminRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN';
+  endReason: string;
+}
+
+export interface ListHistoryInput {
+  cursor?: string | null;
+  limit?: number;
+  adminUserId?: string;
+  targetOrgId?: string;
+  since?: string;
+  until?: string;
 }
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
@@ -22,6 +38,7 @@ export class PlatformImpersonationService {
     @InjectRepository(User, 'read')                 private readonly users: Repository<User>,
     @InjectRepository(RoleMembership, 'read')       private readonly memberships: Repository<RoleMembership>,
     @InjectRepository(Organization, 'read')         private readonly orgs: Repository<Organization>,
+    @InjectRepository(ImpersonationElevation, 'read') private readonly elevations: Repository<ImpersonationElevation>,
     private readonly audit: PlatformAuditLogService,
   ) {}
 
@@ -81,5 +98,157 @@ export class PlatformImpersonationService {
     });
 
     return session;
+  }
+
+  async end(input: EndImpersonationInput): Promise<void> {
+    const active = await this.sessionsReader
+      .createQueryBuilder('s')
+      .where('s.adminUserId = :adminUserId', { adminUserId: input.adminUserId })
+      .andWhere('s.endedAt IS NULL')
+      .getOne();
+    if (!active) return;                                    // idempotent
+
+    await this.sessionsWriter.update(active.id, {
+      endedAt: new Date(),
+      endReason: input.endReason,
+    });
+
+    await this.audit.auditPlatformAction({
+      actorUserId: input.adminUserId,
+      actorRole: input.adminRole,
+      action: 'platform.impersonation.ended',
+      targetOrgId: active.targetOrgId,
+      targetResourceType: 'user',
+      targetResourceId: active.targetUserId,
+      impersonationSessionId: active.id,
+      metadata: { endReason: input.endReason },
+    });
+  }
+
+  async getCurrent(adminUserId: string): Promise<ImpersonationCurrentDTO | null> {
+    const active = await this.sessionsReader
+      .createQueryBuilder('s')
+      .where('s.adminUserId = :adminUserId', { adminUserId })
+      .andWhere('s.endedAt IS NULL')
+      .getOne();
+    if (!active) return null;
+
+    const [target, org] = await Promise.all([
+      this.users.findOne({ where: { userId: active.targetUserId } }),
+      this.orgs.findOne({ where: { organizationId: active.targetOrgId } }),
+    ]);
+    if (!target || !org) return null;
+
+    return {
+      session: this.toSessionDTO(active),
+      targetUser: { emailOrUserName: target.emailOrUserName, name: target.name },
+      targetOrg: { name: org.name, externalOrgId: org.externalOrgId },
+    };
+  }
+
+  async listHistory(input: ListHistoryInput): Promise<ImpersonationHistoryListDTO> {
+    const limit = Math.min(input.limit ?? 50, 200);
+    const qb = this.sessionsReader.createQueryBuilder('s');
+    if (input.adminUserId) qb.andWhere('s.adminUserId = :a', { a: input.adminUserId });
+    if (input.targetOrgId) qb.andWhere('s.targetOrgId = :o', { o: input.targetOrgId });
+    if (input.since)       qb.andWhere('s.startedAt >= :since', { since: new Date(input.since) });
+    if (input.until)       qb.andWhere('s.startedAt <= :until', { until: new Date(input.until) });
+    if (input.cursor) {
+      const c = decodeStartedAtCursor(input.cursor);
+      if (c) qb.andWhere('(s.startedAt, s.id) < (:cAt, :cId)', { cAt: c.startedAt, cId: c.id });
+    }
+    qb.orderBy('s.startedAt', 'DESC').addOrderBy('s.id', 'DESC').limit(limit + 1);
+
+    const rows = await qb.getMany();
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    if (page.length === 0) return { items: [], nextCursor: null };
+
+    const userIds = [...new Set(page.flatMap((r) => [r.adminUserId, r.targetUserId]))];
+    const orgIds  = [...new Set(page.map((r) => r.targetOrgId))];
+    const sessionIds = page.map((r) => r.id);
+
+    const [users, orgs, elevCounts] = await Promise.all([
+      this.users.find({ where: { userId: In(userIds) } }),
+      this.orgs.find({ where: { organizationId: In(orgIds) } }),
+      this.elevations.createQueryBuilder('e')
+        .select('e.sessionId', 'sessionId')
+        .addSelect('COUNT(*)', 'count')
+        .where('e.sessionId IN (:...sessionIds)', { sessionIds })
+        .groupBy('e.sessionId')
+        .getRawMany<{ sessionId: string; count: string }>(),
+    ]);
+
+    const userMap = new Map(users.map((u) => [u.userId, { emailOrUserName: u.emailOrUserName, name: u.name }]));
+    const orgMap  = new Map(orgs.map((o) => [o.organizationId, { name: o.name, externalOrgId: o.externalOrgId }]));
+    const countMap = new Map(elevCounts.map((c) => [c.sessionId, Number(c.count)]));
+
+    const items = page.map((s) => ({
+      session: this.toSessionDTO(s),
+      admin: userMap.get(s.adminUserId) ?? { emailOrUserName: '<unknown>', name: '<unknown>' },
+      targetUser: userMap.get(s.targetUserId) ?? { emailOrUserName: '<unknown>', name: '<unknown>' },
+      targetOrg: orgMap.get(s.targetOrgId) ?? { name: '<unknown>', externalOrgId: null },
+      elevationCount: countMap.get(s.id) ?? 0,
+    }));
+
+    const last = page[page.length - 1];
+    const nextCursor = hasMore && last ? encodeStartedAtCursor(last.startedAt, last.id) : null;
+    return { items, nextCursor };
+  }
+
+  async getSessionDetail(sessionId: string): Promise<ImpersonationSessionDetailDTO> {
+    const session = await this.sessionsReader
+      .createQueryBuilder('s')
+      .where('s.id = :id', { id: sessionId })
+      .getOne();
+    if (!session) throw new NotFoundException({ code: 'IMPERSONATION_SESSION_NOT_FOUND' });
+
+    const elevations = await this.elevations.find({
+      where: { sessionId },
+      order: { requestedAt: 'ASC' },
+    });
+
+    return {
+      session: this.toSessionDTO(session) as unknown,
+      elevations: elevations.map((e): ImpersonationElevationDTO => ({
+        id: e.id,
+        sessionId: e.sessionId,
+        requestedAt: e.requestedAt.toISOString(),
+        method: e.method,
+        route: e.route,
+        routeParams: e.routeParams,
+        reason: e.reason,
+        outcome: e.outcome,
+      })),
+    };
+  }
+
+  private toSessionDTO(s: ImpersonationSession): ImpersonationSessionDTO {
+    return {
+      id: s.id,
+      adminUserId: s.adminUserId,
+      targetUserId: s.targetUserId,
+      targetOrgId: s.targetOrgId,
+      reason: s.reason,
+      startedAt: s.startedAt.toISOString(),
+      expiresAt: s.expiresAt.toISOString(),
+      lastActivityAt: s.lastActivityAt.toISOString(),
+      endedAt: s.endedAt?.toISOString() ?? null,
+      endReason: s.endReason,
+    };
+  }
+}
+
+function encodeStartedAtCursor(startedAt: Date, id: string): string {
+  return Buffer.from(JSON.stringify({ s: startedAt.toISOString(), i: id })).toString('base64url');
+}
+function decodeStartedAtCursor(cursor: string): { startedAt: Date; id: string } | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64url').toString('utf8');
+    const obj = JSON.parse(raw);
+    if (typeof obj?.s !== 'string' || typeof obj?.i !== 'string') return null;
+    return { startedAt: new Date(obj.s), id: obj.i };
+  } catch {
+    return null;
   }
 }
