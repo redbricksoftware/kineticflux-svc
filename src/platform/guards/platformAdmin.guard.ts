@@ -13,12 +13,12 @@ export class PlatformAdminGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<{ user?: { userId: string } }>();
-    if (!req.user?.userId) {
+    const req = context.switchToHttp().getRequest<{ user?: { sub: string } }>();
+    if (!req.user?.sub) {
       throw new UnauthorizedException('Authentication required.');
     }
     const membership = await this.memberships.findOne({
-      where: { userId: req.user.userId, organizationId: IsNull() },
+      where: { userId: req.user.sub, organizationId: IsNull() },
       relations: ['role'],
     });
     if (!membership || !membership.role || !PLATFORM_ROLES.has(membership.role.name)) {
