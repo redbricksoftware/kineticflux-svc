@@ -78,6 +78,24 @@ If a managed-Postgres provider blocks `CREATE EXTENSION`, the extension must be 
 | `PLATFORM_EVENT_LOG_SSE_MAX_PER_USER`   | 3       | Concurrent SSE connections per platform admin user |
 | `PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE`    | 200     | Per-consumer ring buffer size for SSE tail; overflow emits a gap marker |
 
+### Platform admin v2a — impersonation
+
+This service hosts the impersonation workflow under `/platform/impersonate/*`. Key operational facts:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `IMPERSONATION_INITIAL_DURATION_MIN` | 60   | Initial session lifetime (minutes) at start. Sliding window — each request extends to `now + this`, capped at `startedAt + IMPERSONATION_HARD_CAP_HOURS`. |
+| `IMPERSONATION_HARD_CAP_HOURS`       | 4    | Maximum session lifetime regardless of activity. |
+| `IMPERSONATION_IDLE_TIMEOUT_MIN`     | 15   | Inactivity threshold the sweeper uses to auto-end a session with `endReason='idle'`. |
+| `IMPERSONATION_SWEEPER_INTERVAL_MIN` | 5    | The `@Cron(EVERY_5_MINUTES)` interval; documented for ops, not read by the code today (changes require editing the decorator). |
+| `IMPERSONATION_LOG_SAMPLE_RATIO`     | 0.1  | Per-request structured-log sampling (10%) so high-traffic admin browsing doesn't flood pino. |
+
+The middleware adds one indexed read per authenticated request (partial index on `impersonation_sessions("adminUserId") WHERE "endedAt" IS NULL`). Cost is negligible — the index is small by construction (single-digit live rows).
+
+Active impersonation sessions can be terminated immediately via `POST /platform/impersonate/end` (admin-self) or by the sweeper. Idle / hard-cap end is single-transaction per session, so partial sweeper failure is safe.
+
+**Note on env parsing:** the four numeric env vars above are parsed via `Number(...)` with a fallback default. An unparseable non-numeric value (e.g., `IMPERSONATION_INITIAL_DURATION_MIN=abc`) yields `NaN`, which propagates to an invalid `expiresAt` Date. Always set these to numeric values in deployment configs. Validation hardening is tracked as a follow-up.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
