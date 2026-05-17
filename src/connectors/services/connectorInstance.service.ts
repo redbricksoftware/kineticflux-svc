@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -494,6 +494,17 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.BOT_TOKEN: {
+        const instance = plainToInstance(SlackBotTokenCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Slack credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BOT_TOKEN, MTLS_OAUTH2, BEARER, BASIC_AUTH, NONE, etc.).
@@ -553,6 +564,12 @@ export class ConnectorInstanceService {
       if (port !== undefined) metadata.port = port;
       if (hostKeyFingerprint !== undefined) metadata.hostKeyFingerprint = hostKeyFingerprint;
       return { vaultJson: { ...credsJson }, metadata };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.BOT_TOKEN) {
+      // botToken is sensitive — goes entirely to Vault. No non-sensitive defaults today.
+      const { botToken } = credsJson as { botToken: string };
+      return { vaultJson: { botToken }, metadata: {} };
     }
 
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called

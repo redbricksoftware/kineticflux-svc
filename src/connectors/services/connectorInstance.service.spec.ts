@@ -657,7 +657,45 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('rejects BOT_TOKEN credsJson with a "not yet supported" message', async () => {
+    // Phase 2 Wedge 2: BOT_TOKEN is now fully supported for inline credsJson.
+    it('persists BOT_TOKEN credsJson to Vault and returns the instance', async () => {
+      const botTokenConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'slack',
+        authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+      });
+      const { svc, instanceWrite, secretRefService } = build([], [botTokenConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Prod Slack',
+        credsJson: { botToken: 'xoxb-1234567890-1234567890-AbCdEfGhIjKlMnOpQrStUvWx' },
+      };
+
+      const result = await svc.create(ORG_A, dto, ACTOR);
+
+      // Vault was written with the full botToken
+      expect(secretRefService.create).toHaveBeenCalledWith(
+        ORG_A,
+        expect.objectContaining({ value: expect.stringContaining('botToken') }),
+        ACTOR,
+      );
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(written).toHaveProperty('botToken');
+
+      // Row was saved with the new secretRefId and empty metadata
+      expect(instanceWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
+      );
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saveArg.metadata).toEqual({});
+
+      expect(result).toBeDefined();
+    });
+
+    it('rejects malformed BOT_TOKEN botToken (wrong prefix) with BadRequestException on botToken property', async () => {
       const botTokenConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'slack',
@@ -668,12 +706,42 @@ describe('ConnectorInstanceService', () => {
 
       const dto: CreateConnectorInstanceDTO = {
         connectorId: CONNECTOR_ID,
-        name: 'Slack',
-        credsJson: { botToken: 'xoxb-123' },
+        name: 'Bad Slack',
+        credsJson: { botToken: 'xoxp-this-is-a-user-token-not-a-bot-token' },
       };
 
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({ message: expect.stringMatching(/not yet supported/i) }),
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid slack credentials/i),
+          errors: expect.arrayContaining([
+            expect.objectContaining({ property: 'botToken' }),
+          ]),
+        }),
+      });
+    });
+
+    it('rejects blank BOT_TOKEN botToken with BadRequestException on botToken property', async () => {
+      const botTokenConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'slack',
+        authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+      });
+      const { svc, instanceWrite } = build([], [botTokenConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Bad Slack',
+        credsJson: { botToken: '' },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid slack credentials/i),
+          errors: expect.arrayContaining([
+            expect.objectContaining({ property: 'botToken' }),
+          ]),
+        }),
       });
     });
   });
