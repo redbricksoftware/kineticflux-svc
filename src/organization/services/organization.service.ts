@@ -1,9 +1,11 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { InjectDataSource } from '@nestjs/typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
+import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;
@@ -28,6 +30,14 @@ function deriveSlug(name: string): string {
     .slice(0, 64);
 }
 
+function deriveActorPlatformRole(actor: RequestUser): 'PLATFORM_ADMIN' | 'SUPER_ADMIN' | undefined {
+  const platformEntry = (actor.userPermissions ?? []).find((e) => e.organizationId === null);
+  if (!platformEntry) return undefined;
+  if (platformEntry.permissions.includes(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)) return 'SUPER_ADMIN';
+  if (platformEntry.permissions.includes(PermissionENUM.PLATFORM_ADMIN)) return 'PLATFORM_ADMIN';
+  return undefined;
+}
+
 @Injectable()
 export class OrganizationService {
   constructor(
@@ -38,6 +48,9 @@ export class OrganizationService {
     @InjectRepository(RoleMembership, 'read')
     private readonly membershipReadRepo: Repository<RoleMembership>,
     private readonly tokenSvcProvisioning: TokenSvcProvisioningService,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
+    private readonly platformAuditLog: PlatformAuditLogService,
   ) {}
 
   async list(user: RequestUser, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
@@ -129,8 +142,18 @@ export class OrganizationService {
     return org;
   }
 
-  async update(organizationId: string, dto: UpdateOrganizationDTO): Promise<Organization> {
-    await this.get(organizationId);
+  async update(actor: RequestUser, organizationId: string, dto: UpdateOrganizationDTO): Promise<Organization> {
+    const currentOrg = await this.get(organizationId);
+
+    // Guard: externalOrgId can only be set/cleared by platform admins.
+    let actorPlatformRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN' | undefined;
+    if (dto.externalOrgId !== undefined) {
+      actorPlatformRole = deriveActorPlatformRole(actor);
+      if (actorPlatformRole === undefined) {
+        throw new ForbiddenException('externalOrgId can only be set by platform admins.');
+      }
+    }
+
     if (dto.slug) {
       const collision = await this.orgReadRepo.findOne({
         where: { slug: dto.slug },
@@ -139,12 +162,36 @@ export class OrganizationService {
         throw new ConflictException(`Organization slug already taken: ${dto.slug}`);
       }
     }
-    const patch: { name?: string; slug?: string; isActive?: boolean; flowFailureContacts?: string[] } = {};
+
+    const patch: { name?: string; slug?: string; isActive?: boolean; flowFailureContacts?: string[]; externalOrgId?: string | null } = {};
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.slug !== undefined) patch.slug = dto.slug;
     if (dto.isActive !== undefined) patch.isActive = dto.isActive;
     if (dto.flowFailureContacts !== undefined) patch.flowFailureContacts = dto.flowFailureContacts;
-    await this.orgRepo.update({ organizationId }, patch);
+    if (dto.externalOrgId !== undefined) patch.externalOrgId = dto.externalOrgId;
+
+    const previousExternalOrgId = currentOrg.externalOrgId ?? null;
+    const externalOrgIdChanged = dto.externalOrgId !== undefined && previousExternalOrgId !== (dto.externalOrgId ?? null);
+
+    await this.dataSource.transaction(async (mgr) => {
+      await mgr.update(Organization, { organizationId }, patch);
+
+      if (externalOrgIdChanged) {
+        await this.platformAuditLog.auditPlatformAction(
+          {
+            actorUserId: actor.sub,
+            actorRole: actorPlatformRole!,
+            action: 'platform.externalOrgId.updated',
+            targetOrgId: organizationId,
+            targetResourceType: 'organization',
+            targetResourceId: organizationId,
+            metadata: { from: previousExternalOrgId, to: dto.externalOrgId ?? null },
+          },
+          mgr,
+        );
+      }
+    });
+
     return this.get(organizationId);
   }
 

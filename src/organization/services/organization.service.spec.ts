@@ -1,9 +1,11 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { OrganizationService } from './organization.service';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
+import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service';
+import type { RequestUser } from '../../auth/decorators/user.decorator';
 
 function matchWhere(row: any, where: any): boolean {
   return Object.entries(where).every(([k, v]: [string, any]) => {
@@ -102,6 +104,22 @@ function repoStub<T>(rows: T[], qbResults: Array<QbResult<T>> = []): Repository<
   return out;
 }
 
+/** Build a fake DataSource whose transaction() calls the callback with a mock EntityManager */
+function makeDataSourceStub() {
+  const mgr: Partial<EntityManager> = {
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    save: jest.fn().mockResolvedValue({}),
+  };
+  const dataSource = {
+    transaction: jest.fn(async (cb: (m: EntityManager) => Promise<any>) => cb(mgr as EntityManager)),
+  };
+  return { dataSource, mgr: mgr as jest.Mocked<Pick<EntityManager, 'update' | 'save'>> & EntityManager };
+}
+
+function makePlatformAuditLogStub(): PlatformAuditLogService {
+  return { auditPlatformAction: jest.fn().mockResolvedValue(undefined) } as unknown as PlatformAuditLogService;
+}
+
 describe('OrganizationService', () => {
   const orgs: Organization[] = [
     {
@@ -127,9 +145,35 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>(orgsArg, orgQbResults);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, memberQbResults);
     const tokenSvcProvisioning = makeProvisioningStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning);
-    return { sut, orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning };
+    const { dataSource, mgr } = makeDataSourceStub();
+    const platformAuditLog = makePlatformAuditLogStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource as any, platformAuditLog);
+    return { sut, orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, mgr, platformAuditLog };
   }
+
+  /** A platform admin actor (PLATFORM_ADMIN) */
+  const platformAdminActor: RequestUser = {
+    sub: 'u-admin',
+    username: 'admin@example.com',
+    tokenVersion: 0,
+    userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+  };
+
+  /** A super-admin actor */
+  const superAdminActor: RequestUser = {
+    sub: 'u-super',
+    username: 'super@example.com',
+    tokenVersion: 0,
+    userPermissions: [{ organizationId: null, permissions: [PermissionENUM.SUPER_ADMIN_SUPER_ADMIN] }],
+  };
+
+  /** A regular org-scoped actor (no platform-level entry) */
+  const regularActor: RequestUser = {
+    sub: 'u-regular',
+    username: 'user@example.com',
+    tokenVersion: 0,
+    userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.ORGANIZATION_UPDATE] }],
+  };
 
   it('list returns ALL orgs when user has PLATFORM_ADMIN platform-level perm', async () => {
     const { sut, orgReadRepo } = build(orgs, [], [{ rows: orgs, total: 2 }], [{ rows: [], total: 0, raw: [] }]);
@@ -233,7 +277,8 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
+    const { dataSource } = makeDataSourceStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub());
 
     await sut.create({ name: 'Acme  Co' });
 
@@ -251,7 +296,8 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A' } as Organization]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
+    const { dataSource } = makeDataSourceStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub());
     await sut.softDelete('org-A');
     expect(orgRepo.softDelete).toHaveBeenCalledWith({
       organizationId: 'org-A',
@@ -263,11 +309,12 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([org]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
+    const { dataSource, mgr } = makeDataSourceStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub());
 
-    await sut.update('org-A', { flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] });
+    await sut.update(regularActor, 'org-A', { flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] });
 
-    expect(orgRepo.update).toHaveBeenCalledWith({ organizationId: 'org-A' }, expect.objectContaining({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] }));
+    expect(mgr.update).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' }, expect.objectContaining({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] }));
   });
 
   it('update does not include flowFailureContacts in patch when field is absent from dto', async () => {
@@ -275,11 +322,110 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([org]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub());
+    const { dataSource, mgr } = makeDataSourceStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub());
 
-    await sut.update('org-A', { name: 'Renamed' });
+    await sut.update(regularActor, 'org-A', { name: 'Renamed' });
 
-    const patchArg = (orgRepo.update as jest.Mock).mock.calls[0][1];
+    const patchArg = (mgr.update as jest.Mock).mock.calls[0][2];
     expect(patchArg).not.toHaveProperty('flowFailureContacts');
+  });
+
+  describe('update() — externalOrgId', () => {
+    it('happy path: PLATFORM_ADMIN sets externalOrgId, audit log written', async () => {
+      const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: null } as unknown as Organization;
+      const { sut, dataSource, mgr, platformAuditLog } = build([org]);
+
+      await sut.update(platformAdminActor, 'org-A', { externalOrgId: 'ACME-001' });
+
+      // transaction was invoked
+      expect(dataSource.transaction).toHaveBeenCalled();
+
+      // mgr.update called with patch including externalOrgId
+      expect(mgr.update).toHaveBeenCalledWith(
+        Organization,
+        { organizationId: 'org-A' },
+        expect.objectContaining({ externalOrgId: 'ACME-001' }),
+      );
+
+      // audit log written with correct fields
+      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorUserId: 'u-admin',
+          actorRole: 'PLATFORM_ADMIN',
+          action: 'platform.externalOrgId.updated',
+          targetOrgId: 'org-A',
+          targetResourceType: 'organization',
+          targetResourceId: 'org-A',
+          metadata: { from: null, to: 'ACME-001' },
+        }),
+        mgr,
+      );
+    });
+
+    it('unchanged value does NOT write audit log', async () => {
+      const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: 'ACME-001' } as unknown as Organization;
+      const { sut, platformAuditLog } = build([org]);
+
+      await sut.update(platformAdminActor, 'org-A', { externalOrgId: 'ACME-001' });
+
+      expect(platformAuditLog.auditPlatformAction).not.toHaveBeenCalled();
+    });
+
+    it('clearing to null: update happens and audit records from→null', async () => {
+      const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: 'ACME-001' } as unknown as Organization;
+      const { sut, mgr, platformAuditLog } = build([org]);
+
+      await sut.update(platformAdminActor, 'org-A', { externalOrgId: null });
+
+      expect(mgr.update).toHaveBeenCalledWith(
+        Organization,
+        { organizationId: 'org-A' },
+        expect.objectContaining({ externalOrgId: null }),
+      );
+      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'platform.externalOrgId.updated',
+          metadata: { from: 'ACME-001', to: null },
+        }),
+        mgr,
+      );
+    });
+
+    it('non-platform actor setting externalOrgId → 403 ForbiddenException, no update applied', async () => {
+      const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: null } as unknown as Organization;
+      const { sut, mgr, platformAuditLog } = build([org]);
+
+      await expect(sut.update(regularActor, 'org-A', { externalOrgId: 'ACME-001' })).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(mgr.update).not.toHaveBeenCalled();
+      expect(platformAuditLog.auditPlatformAction).not.toHaveBeenCalled();
+    });
+
+    it('SUPER_ADMIN actor: audit written with actorRole SUPER_ADMIN', async () => {
+      const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: null } as unknown as Organization;
+      const { sut, platformAuditLog } = build([org]);
+
+      await sut.update(superAdminActor, 'org-A', { externalOrgId: 'EXT-999' });
+
+      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
+        expect.objectContaining({ actorRole: 'SUPER_ADMIN' }),
+        expect.anything(),
+      );
+    });
+
+    it('dto without externalOrgId: regular user can still rename org, no audit written', async () => {
+      const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: null } as unknown as Organization;
+      const { sut, mgr, platformAuditLog } = build([org]);
+
+      await sut.update(regularActor, 'org-A', { name: 'Renamed Org' });
+
+      expect(mgr.update).toHaveBeenCalledWith(
+        Organization,
+        { organizationId: 'org-A' },
+        expect.objectContaining({ name: 'Renamed Org' }),
+      );
+      expect(platformAuditLog.auditPlatformAction).not.toHaveBeenCalled();
+    });
   });
 });
