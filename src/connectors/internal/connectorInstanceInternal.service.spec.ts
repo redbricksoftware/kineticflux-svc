@@ -62,6 +62,22 @@ function buildSlackInstance(overrides: Partial<ConnectorInstance> = {}): Connect
   } as ConnectorInstance;
 }
 
+function buildStripeInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    name: 'Prod Stripe',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: {},
+    connector: { vendor: 'stripe', authType: ConnectorAuthTypeENUM.API_KEY } as any,
+    standardFields: {} as any,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
 function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
   return {
     connectorInstanceId: INSTANCE_ID,
@@ -405,6 +421,40 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when Slack vault secret botToken is not a string', async () => {
       const instance = buildSlackInstance();
       const vaultValue = JSON.stringify({ botToken: 12345 });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('resolveCredentialsEnvelope (Vendor API_KEY)', () => {
+    it('returns an API_KEY envelope with the apiKey for a valid Stripe instance', async () => {
+      const instance = buildStripeInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'sk_test_4eC39HqLyjWDarjtT1zdp7dc' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('API_KEY');
+      expect(result.creds).toEqual({ apiKey: 'sk_test_4eC39HqLyjWDarjtT1zdp7dc' });
+    });
+
+    it('throws BadRequestException when vendor API_KEY vault secret is missing apiKey', async () => {
+      const instance = buildStripeInstance();
+      const vaultValue = JSON.stringify({});
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when vendor API_KEY vault secret apiKey is empty', async () => {
+      const instance = buildStripeInstance();
+      const vaultValue = JSON.stringify({ apiKey: '' });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when vendor API_KEY vault secret apiKey is not a string', async () => {
+      const instance = buildStripeInstance();
+      const vaultValue = JSON.stringify({ apiKey: 12345 });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });

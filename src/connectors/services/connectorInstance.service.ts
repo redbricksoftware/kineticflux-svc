@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -566,6 +566,20 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.API_KEY: {
+        // Generic api-key shape — every vendor-specific format check
+        // (Stripe sk_*, HubSpot pat-*, etc.) runs in make<Vendor>Client at
+        // the runner runtime. The DTO only enforces non-empty + length cap.
+        const instance = plainToInstance(ApiKeyCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid API key credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -680,6 +694,13 @@ export class ConnectorInstanceService {
       // botToken is sensitive — goes entirely to Vault. No non-sensitive defaults today.
       const { botToken } = credsJson as { botToken: string };
       return { vaultJson: { botToken }, metadata: {} };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.API_KEY) {
+      // apiKey is sensitive — goes entirely to Vault. No vendor metadata today
+      // (Stripe / HubSpot / Pipedrive / Calendly all expose a single key field).
+      const { apiKey } = credsJson as { apiKey: string };
+      return { vaultJson: { apiKey }, metadata: {} };
     }
 
     if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {

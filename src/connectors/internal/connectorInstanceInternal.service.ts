@@ -64,6 +64,16 @@ export interface ResolvedAdpCredentials {
 }
 
 /**
+ * Credential shape for a vendor ConnectorInstance whose authType is API_KEY
+ * (Stripe, HubSpot, Pipedrive, Calendly, …). Vendor-specific key-format
+ * validation lives in the runner's `make<Vendor>Client(apiKey)` factory, not
+ * here — see ApiKeyCredentialsDTO for the create-path contract.
+ */
+export interface ResolvedApiKeyCredentials {
+  readonly apiKey: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -104,6 +114,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
   | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
   | { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2; creds: ResolvedAdpCredentials }
+  // Phase 6+: vendor-arm API_KEY for Stripe / HubSpot / Pipedrive / Calendly.
+  // The generic_http arm below also uses API_KEY but is disambiguated by its
+  // explicit `vendor: 'generic_http'` discriminator. Vendor-arm API_KEY is
+  // the dispatch target whenever connector.vendor !== 'generic_http'.
+  | { authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedApiKeyCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -314,6 +329,12 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.API_KEY) {
+      // Generic vendor-arm dispatch — generic_http already returned above.
+      const creds = this.materialiseApiKey(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.API_KEY, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -366,6 +387,14 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Slack vault secret for ConnectorInstance ${connectorInstanceId} is missing botToken`);
     }
     return { botToken };
+  }
+
+  private materialiseApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedApiKeyCredentials {
+    const apiKey = parsed.apiKey;
+    if (typeof apiKey !== 'string' || !apiKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
+    }
+    return { apiKey };
   }
 
   private materialiseAdp(

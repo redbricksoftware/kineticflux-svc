@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'generic_http']));
-      expect(saved).toHaveLength(7);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'generic_http']));
+      expect(saved).toHaveLength(8);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +68,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, s3, slack, and generic_http should be saved
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'generic_http']));
-      expect(saved).toHaveLength(5);
+      // Only anthropic, sftp, s3, slack, stripe, and generic_http should be saved
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'generic_http']));
+      expect(saved).toHaveLength(6);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
@@ -97,6 +97,18 @@ describe('ConnectorSeedService', () => {
       const slackRow = createdRows.find((r) => r.vendor === 'slack');
       expect(slackRow).toBeDefined();
       expect(slackRow?.authType).toBe(ConnectorAuthTypeENUM.BOT_TOKEN);
+    });
+
+    it('includes stripe in the catalog seed', () => {
+      expect(ConnectorSeedService.knownVendors).toContain('stripe');
+    });
+
+    it('stripe catalog row carries API_KEY authType', async () => {
+      const { svc, createdRows } = build([]);
+      await svc.seedCatalog();
+      const stripeRow = createdRows.find((r) => r.vendor === 'stripe');
+      expect(stripeRow).toBeDefined();
+      expect(stripeRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
     });
   });
 

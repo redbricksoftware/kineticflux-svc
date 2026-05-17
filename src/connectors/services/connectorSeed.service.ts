@@ -79,6 +79,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'stripe',
+    displayName: 'Stripe',
+    category: ConnectorCategoryENUM.FINANCE,
+    icon: 'stripe-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://stripe.com/docs/api',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,

@@ -778,6 +778,90 @@ describe('ConnectorInstanceService', () => {
       });
     });
 
+    // Phase 6 Wedge: API_KEY (generic) is now supported for inline credsJson —
+    // Stripe is the first vendor; HubSpot / Pipedrive / Calendly follow.
+    it('persists API_KEY credsJson to Vault and returns the instance', async () => {
+      const apiKeyConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'stripe',
+        authType: ConnectorAuthTypeENUM.API_KEY,
+      });
+      const { svc, instanceWrite, secretRefService } = build([], [apiKeyConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Prod Stripe',
+        credsJson: { apiKey: 'sk_test_4eC39HqLyjWDarjtT1zdp7dc' },
+      };
+
+      const result = await svc.create(ORG_A, dto, ACTOR);
+
+      expect(secretRefService.create).toHaveBeenCalledWith(
+        ORG_A,
+        expect.objectContaining({ value: expect.stringContaining('apiKey') }),
+        ACTOR,
+      );
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(written).toHaveProperty('apiKey', 'sk_test_4eC39HqLyjWDarjtT1zdp7dc');
+
+      expect(instanceWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
+      );
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saveArg.metadata).toEqual({});
+
+      expect(result).toBeDefined();
+    });
+
+    it('rejects blank API_KEY apiKey with BadRequestException on apiKey property', async () => {
+      const apiKeyConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'stripe',
+        authType: ConnectorAuthTypeENUM.API_KEY,
+      });
+      const { svc, instanceWrite } = build([], [apiKeyConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Bad Stripe',
+        credsJson: { apiKey: '' },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid api key credentials/i),
+          errors: expect.arrayContaining([
+            expect.objectContaining({ property: 'apiKey' }),
+          ]),
+        }),
+      });
+    });
+
+    it('rejects API_KEY credsJson with unknown fields (forbidNonWhitelisted)', async () => {
+      const apiKeyConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'stripe',
+        authType: ConnectorAuthTypeENUM.API_KEY,
+      });
+      const { svc, instanceWrite } = build([], [apiKeyConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Bad Stripe',
+        credsJson: { apiKey: 'sk_test_valid', stowaway: 'should-be-rejected' },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid api key credentials/i),
+        }),
+      });
+    });
+
     // Phase 3 Wedge 2: MTLS_OAUTH2 is now fully supported for inline credsJson.
     const VALID_PEM_CERT =
       '-----BEGIN CERTIFICATE-----\n' +
