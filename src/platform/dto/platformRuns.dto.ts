@@ -12,7 +12,7 @@ export class PlatformFailedRunRowDTO {
   @ApiProperty({ nullable: true }) finishedAt: string | null;
   @ApiProperty({
     description: 'Error info derived from FlowRun.error jsonb. Null if no error was recorded.',
-    type: 'object',
+    type: Object,
     nullable: true,
     example: { type: 'TimeoutError', message: 'connector timed out after 30s' },
   })
