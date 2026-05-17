@@ -13,6 +13,7 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { AuditPlatformAccess } from '../decorators/auditPlatformAccess.decorator';
 import { PlatformFlowDetailDTO, PlatformFlowListDTO } from '../dto/platformFlows.dto';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
 import { PlatformFlowsService } from '../services/platformFlows.service';
@@ -56,6 +57,7 @@ export class PlatformFlowsController {
     );
   }
 
+  @AuditPlatformAccess({ action: 'flow.viewed', targetResourceType: 'flow', targetResourceIdParam: 'flowId' })
   @Get(':orgId/:flowId')
   @ApiOperation({ summary: 'Read-only flow detail (published version, falls back to draft).' })
   @ApiOkResponse({ type: PlatformFlowDetailDTO })
