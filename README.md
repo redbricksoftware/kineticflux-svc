@@ -59,6 +59,25 @@ You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 `openssl rand -hex 32` and set it identically in both files. See CLAUDE.md
 "`SVC_INTERNAL_TOKEN` rotation" for the rotation procedure.
 
+## Required Postgres extensions
+
+This service requires the following Postgres extensions enabled on every deployment (local, staging, prod). Each is enabled by a migration; you don't need to run anything manually, but DBAs reviewing the migration set should be aware:
+
+| Extension | Required by | Migration that enables it |
+|---|---|---|
+| `pg_trgm` | `/platform/search` free-text search (trigram similarity) | `1780100000001-EnableTrigramAndCreatePlatformSearchIndexes.ts` |
+
+If a managed-Postgres provider blocks `CREATE EXTENSION`, the extension must be enabled out-of-band BEFORE running migrations.
+
+### Platform admin v2b — event log
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PLATFORM_EVENT_LOG_RETENTION_DAYS`     | 30      | Days to keep platform_event_logs rows before the daily prune job deletes them |
+| `PLATFORM_EVENT_LOG_MAX_PAYLOAD_BYTES`  | 16384   | Max bytes per event payload after redaction; over this is replaced with a truncated marker |
+| `PLATFORM_EVENT_LOG_SSE_MAX_PER_USER`   | 3       | Concurrent SSE connections per platform admin user |
+| `PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE`    | 200     | Per-consumer ring buffer size for SSE tail; overflow emits a gap marker |
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
