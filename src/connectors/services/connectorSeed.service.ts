@@ -68,7 +68,12 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     category: ConnectorCategoryENUM.COMMUNICATIONS,
     icon: 'slack-logo',
     authType: ConnectorAuthTypeENUM.BOT_TOKEN,
-    allowedAuthTypes: [ConnectorAuthTypeENUM.BOT_TOKEN],
+    // OAUTH2 ships as a co-equal option behind the SLACK_CLIENT_ID env gate
+    // (see docs/superpowers/specs/2026-05-17-slack-oauth-design.md). The web
+    // modal hides the "Connect with Slack" button when the deployment hasn't
+    // configured the platform Slack App, so leaving OAUTH2 in the catalog is
+    // safe even on deployments that only use BOT_TOKEN.
+    allowedAuthTypes: [ConnectorAuthTypeENUM.BOT_TOKEN, ConnectorAuthTypeENUM.OAUTH2],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://api.slack.com/apps',
     deprecationNote: null,
