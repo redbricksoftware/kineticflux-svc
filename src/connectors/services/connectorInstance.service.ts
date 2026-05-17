@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -505,11 +505,21 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.MTLS_OAUTH2: {
+        const instance = plainToInstance(AdpMTLSOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid ADP credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
-        // entry (BOT_TOKEN, MTLS_OAUTH2, BEARER, BASIC_AUTH, NONE, etc.).
-        // Callers must use the secretRefId link path for these vendors during
-        // the Phase 1 transition. Phases 2-4 will migrate them.
+        // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
+        // link path for these vendors during the Phase 4 transition.
         throw new BadRequestException({
           message: `Inline credsJson is not yet supported for authType='${authType}'. Use the secretRefId field to link an existing SecretRef instead.`,
           code: 'CREDS_JSON_NOT_YET_SUPPORTED',
@@ -570,6 +580,29 @@ export class ConnectorInstanceService {
       // botToken is sensitive — goes entirely to Vault. No non-sensitive defaults today.
       const { botToken } = credsJson as { botToken: string };
       return { vaultJson: { botToken }, metadata: {} };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {
+      // The 4 ADP fields are sensitive (PEM material + client_secret + client_id);
+      // tokenUrl is non-sensitive metadata. The internal resolver (materialiseAdp)
+      // reads creds from Vault and stitches tokenUrl in from metadata.
+      const { clientId, clientSecret, certificatePem, privateKeyPem, tokenUrl } =
+        credsJson as {
+          clientId: string;
+          clientSecret: string;
+          certificatePem: string;
+          privateKeyPem: string;
+          tokenUrl?: string;
+        };
+      const vaultJson: Record<string, unknown> = {
+        clientId,
+        clientSecret,
+        certificatePem,
+        privateKeyPem,
+      };
+      const metadata: Record<string, unknown> = {};
+      if (tokenUrl !== undefined) metadata.tokenUrl = tokenUrl;
+      return { vaultJson, metadata };
     }
 
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called

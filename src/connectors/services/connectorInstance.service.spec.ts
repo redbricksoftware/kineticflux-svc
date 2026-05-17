@@ -744,6 +744,180 @@ describe('ConnectorInstanceService', () => {
         }),
       });
     });
+
+    // Phase 3 Wedge 2: MTLS_OAUTH2 is now fully supported for inline credsJson.
+    const VALID_PEM_CERT =
+      '-----BEGIN CERTIFICATE-----\n' +
+      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
+      '-----END CERTIFICATE-----\n';
+    const VALID_PEM_KEY =
+      '-----BEGIN PRIVATE KEY-----\n' +
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
+      '-----END PRIVATE KEY-----\n';
+
+    it('persists MTLS_OAUTH2 credsJson to Vault and tokenUrl to metadata', async () => {
+      const adpConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'adp',
+        authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+      });
+      const { svc, instanceWrite, secretRefService } = build([], [adpConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Prod ADP',
+        credsJson: {
+          clientId: 'adp-client-id-123',
+          clientSecret: 'adp-secret-shhh-abc-def',
+          certificatePem: VALID_PEM_CERT,
+          privateKeyPem: VALID_PEM_KEY,
+          tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
+        },
+      };
+
+      const result = await svc.create(ORG_A, dto, ACTOR);
+
+      // Vault was written with the 4 sensitive fields only
+      expect(secretRefService.create).toHaveBeenCalledWith(
+        ORG_A,
+        expect.objectContaining({ value: expect.stringContaining('clientId') }),
+        ACTOR,
+      );
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(written).toHaveProperty('clientId');
+      expect(written).toHaveProperty('clientSecret');
+      expect(written).toHaveProperty('certificatePem');
+      expect(written).toHaveProperty('privateKeyPem');
+      expect(written).not.toHaveProperty('tokenUrl');
+
+      // Row was saved with tokenUrl in metadata
+      expect(instanceWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
+      );
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saveArg.metadata).toEqual({ tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token' });
+
+      expect(result).toBeDefined();
+    });
+
+    it('accepts MTLS_OAUTH2 without tokenUrl — metadata is empty', async () => {
+      const adpConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'adp',
+        authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+      });
+      const { svc, instanceWrite } = build([], [adpConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Prod ADP (no token URL)',
+        credsJson: {
+          clientId: 'adp-client-id-123',
+          clientSecret: 'adp-secret-shhh-abc-def',
+          certificatePem: VALID_PEM_CERT,
+          privateKeyPem: VALID_PEM_KEY,
+        },
+      };
+
+      await svc.create(ORG_A, dto, ACTOR);
+
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saveArg.metadata).toEqual({});
+    });
+
+    it('rejects malformed certificatePem (missing BEGIN markers) with BadRequest on certificatePem', async () => {
+      const adpConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'adp',
+        authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+      });
+      const { svc, instanceWrite } = build([], [adpConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Bad ADP',
+        credsJson: {
+          clientId: 'adp-client-id-123',
+          clientSecret: 'adp-secret-shhh-abc-def',
+          certificatePem: 'this is not a PEM certificate at all, just some long random text that exceeds fifty chars',
+          privateKeyPem: VALID_PEM_KEY,
+        },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid adp credentials/i),
+          errors: expect.arrayContaining([
+            expect.objectContaining({ property: 'certificatePem' }),
+          ]),
+        }),
+      });
+    });
+
+    it('rejects malformed privateKeyPem (missing BEGIN markers) with BadRequest on privateKeyPem', async () => {
+      const adpConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'adp',
+        authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+      });
+      const { svc, instanceWrite } = build([], [adpConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Bad ADP',
+        credsJson: {
+          clientId: 'adp-client-id-123',
+          clientSecret: 'adp-secret-shhh-abc-def',
+          certificatePem: VALID_PEM_CERT,
+          privateKeyPem: 'this is not a PEM private key at all, just some long random text that exceeds fifty chars',
+        },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid adp credentials/i),
+          errors: expect.arrayContaining([
+            expect.objectContaining({ property: 'privateKeyPem' }),
+          ]),
+        }),
+      });
+    });
+
+    it('rejects non-https tokenUrl with BadRequest on tokenUrl', async () => {
+      const adpConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'adp',
+        authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+      });
+      const { svc, instanceWrite } = build([], [adpConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Bad ADP',
+        credsJson: {
+          clientId: 'adp-client-id-123',
+          clientSecret: 'adp-secret-shhh-abc-def',
+          certificatePem: VALID_PEM_CERT,
+          privateKeyPem: VALID_PEM_KEY,
+          tokenUrl: 'http://accounts.adp.com/auth/oauth/v2/token',
+        },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          message: expect.stringMatching(/invalid adp credentials/i),
+          errors: expect.arrayContaining([
+            expect.objectContaining({ property: 'tokenUrl' }),
+          ]),
+        }),
+      });
+    });
   });
 
   // ─── update — credsJson rotation ──────────────────────────────────────────
