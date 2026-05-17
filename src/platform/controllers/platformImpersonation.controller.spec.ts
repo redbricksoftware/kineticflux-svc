@@ -1,0 +1,65 @@
+import { Test } from '@nestjs/testing';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { PlatformImpersonationController } from './platformImpersonation.controller';
+import { PlatformImpersonationService } from '../services/platformImpersonation.service';
+
+describe('PlatformImpersonationController', () => {
+  let ctrl: PlatformImpersonationController;
+  let svc: {
+    start: jest.Mock; end: jest.Mock; getCurrent: jest.Mock; listHistory: jest.Mock; getSessionDetail: jest.Mock;
+  };
+
+  beforeEach(async () => {
+    svc = {
+      start: jest.fn().mockResolvedValue({ id: 'sess-1', expiresAt: new Date() }),
+      end: jest.fn().mockResolvedValue(undefined),
+      getCurrent: jest.fn().mockResolvedValue(null),
+      listHistory: jest.fn().mockResolvedValue({ items: [], nextCursor: null }),
+      getSessionDetail: jest.fn().mockResolvedValue({ session: {}, elevations: [] }),
+    };
+    const mod = await Test.createTestingModule({
+      controllers: [PlatformImpersonationController],
+      providers: [{ provide: PlatformImpersonationService, useValue: svc }],
+    })
+      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .compile();
+    ctrl = mod.get(PlatformImpersonationController);
+  });
+
+  it('start passes admin context from req.user.sub + req.platformRole into the service', async () => {
+    const req: any = { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN' };
+    const body = { targetUserId: '00000000-0000-0000-0000-000000000001', targetOrgId: '00000000-0000-0000-0000-000000000002', reason: 'investigating SUP-1234' };
+    await ctrl.start(body, req);
+    expect(svc.start).toHaveBeenCalledWith({
+      adminUserId: 'admin-1', adminRole: 'PLATFORM_ADMIN', ...body,
+    });
+  });
+
+  it('end passes admin context with endReason="user"', async () => {
+    const req: any = { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN' };
+    await ctrl.end(req);
+    expect(svc.end).toHaveBeenCalledWith({ adminUserId: 'admin-1', adminRole: 'PLATFORM_ADMIN', endReason: 'user' });
+  });
+
+  it('current calls getCurrent with admin sub', async () => {
+    const req: any = { user: { sub: 'admin-1' } };
+    await ctrl.current(req);
+    expect(svc.getCurrent).toHaveBeenCalledWith('admin-1');
+  });
+
+  it('history forwards query params', async () => {
+    await ctrl.history({ cursor: 'c', limit: 25, adminUserId: 'a', targetOrgId: 'o', since: '2026-05-01T00:00:00Z' });
+    expect(svc.listHistory).toHaveBeenCalledWith({
+      cursor: 'c', limit: 25, adminUserId: 'a', targetOrgId: 'o', since: '2026-05-01T00:00:00Z', until: undefined,
+    });
+  });
+
+  it('sessionDetail forwards the path param', async () => {
+    await ctrl.sessionDetail('sess-x');
+    expect(svc.getSessionDetail).toHaveBeenCalledWith('sess-x');
+  });
+});
