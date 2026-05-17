@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
 import { ImpersonationElevation, ImpersonationSession, Organization, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
-import type { ImpersonationCurrentDTO, ImpersonationElevationDTO, ImpersonationHistoryListDTO, ImpersonationSessionDetailDTO, ImpersonationSessionDTO } from '@kineticflux/shared-dto';
+import type { ImpersonationCurrentDTO, ImpersonationElevationDTO, ImpersonationEndReason, ImpersonationHistoryListDTO, ImpersonationSessionDetailDTO, ImpersonationSessionDTO } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from './platformAuditLog.service';
 
 export interface StartImpersonationInput {
@@ -16,7 +16,7 @@ export interface StartImpersonationInput {
 export interface EndImpersonationInput {
   adminUserId: string;
   adminRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN';
-  endReason: string;
+  endReason: ImpersonationEndReason;
 }
 
 export interface ListHistoryInput {
