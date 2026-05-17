@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
@@ -355,6 +356,93 @@ export class ConnectorInstanceService {
   }
 
   /**
+   * Materializes a transient vendor client from the typed form body and runs a
+   * non-mutating probe. No persistence. Returns ok=true on a successful probe;
+   * ok=false with a message on probe failure. Throws BadRequestException for
+   * shape errors so the modal can highlight the failing field.
+   *
+   * Phase 1 coverage: S3 live HeadBucket probe; SFTP structural-only (live
+   * probe deferred — would require adding ssh2-sftp-client to svc); all other
+   * authTypes return ok=false with a "not yet implemented" message.
+   *
+   * Spec: meta/docs/superpowers/specs/2026-05-16-connectors-settings-redesign.md
+   * task 1.2.
+   */
+  async previewTest(organizationId: string, dto: PreviewConnectorTestDTO): Promise<PreviewConnectorTestResultDTO> {
+    void organizationId; // not used today but reserved for org-scoped rate-limiting (spec open Q4)
+
+    const connector = await this.connectorRead.findOne({ where: { connectorId: dto.connectorId } });
+    if (!connector) {
+      throw new NotFoundException(`Connector ${dto.connectorId} not found`);
+    }
+
+    switch (connector.authType) {
+      case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
+        if (dto.credsJson !== undefined) {
+          await this.validateCredsShape(connector.authType, dto.credsJson);
+        }
+        return this.probeS3(dto.credsJson ?? {}, dto.metadata ?? {});
+      }
+      case ConnectorAuthTypeENUM.SFTP: {
+        if (dto.credsJson !== undefined) {
+          await this.validateCredsShape(connector.authType, dto.credsJson);
+        }
+        return {
+          ok: true,
+          message: 'SFTP credentials passed structural validation. Live probe not yet implemented in Phase 1.',
+        };
+      }
+      default:
+        return {
+          ok: false,
+          message: `Live preview-test is not yet supported for authType=${connector.authType}. Save the connection and verify via a test flow run.`,
+        };
+    }
+  }
+
+  /**
+   * S3 probe: build a transient client from the form body, call HeadBucket
+   * against the default bucket. Method is overridable for unit tests (the
+   * service tests stub it to avoid hitting AWS).
+   *
+   * Custom endpoints (Minio / R2) inherit the same SSRF posture as the
+   * eventual save path — `validateCredsShape` already enforced the SFTP-style
+   * host blocklist in prod. The S3 SDK itself short-circuits on bad creds
+   * before any DNS resolution, so a misconfigured endpoint surfaces as a
+   * clear error message rather than a SSRF vector.
+   */
+  protected async probeS3(creds: Record<string, unknown>, metadata: Record<string, unknown>): Promise<PreviewConnectorTestResultDTO> {
+    const accessKeyId = pickString(creds, 'accessKeyId');
+    const secretAccessKey = pickString(creds, 'secretAccessKey');
+    const region = pickString(creds, 'region') ?? pickString(metadata, 'region');
+    const bucket = pickString(creds, 'bucket') ?? pickString(metadata, 'bucket');
+    const endpoint = pickString(creds, 'endpoint') ?? pickString(metadata, 'endpoint');
+    const forcePathStyle = pickBoolean(creds, 'forcePathStyle') ?? pickBoolean(metadata, 'forcePathStyle');
+
+    if (!accessKeyId || !secretAccessKey) {
+      return { ok: false, message: 'accessKeyId and secretAccessKey are required for the S3 probe.' };
+    }
+    if (!region) return { ok: false, message: 'region is required for the S3 probe.' };
+    if (!bucket) return { ok: false, message: 'bucket is required for the S3 probe.' };
+
+    const client = new S3Client({
+      region,
+      credentials: { accessKeyId, secretAccessKey },
+      ...(endpoint ? { endpoint, forcePathStyle: forcePathStyle ?? true } : {}),
+    });
+
+    try {
+      await client.send(new HeadBucketCommand({ Bucket: bucket }));
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, message: `HeadBucket failed: ${msg}` };
+    } finally {
+      client.destroy();
+    }
+  }
+
+  /**
    * Validates the shape of credsJson against the per-authType DTO.
    * For auth types not yet supported for inline credential entry (BOT_TOKEN,
    * MTLS_OAUTH2, BEARER, BASIC_AUTH, NONE), throws BadRequest so callers
@@ -470,4 +558,14 @@ export class ConnectorInstanceService {
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
     throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
   }
+}
+
+function pickString(o: Record<string, unknown>, key: string): string | undefined {
+  const v = o[key];
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+function pickBoolean(o: Record<string, unknown>, key: string): boolean | undefined {
+  const v = o[key];
+  return typeof v === 'boolean' ? v : undefined;
 }

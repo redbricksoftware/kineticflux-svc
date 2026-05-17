@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, PermissionENUM, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -69,6 +69,29 @@ export class ConnectorInstanceController {
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   async findOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string) {
     return this.instanceService.findById(organizationId, connectorInstanceId);
+  }
+
+  @Post('instances/preview-test')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @Version('1')
+  @ApiOperation({
+    summary: 'Probe a connector configuration without persisting',
+    description:
+      'Materializes a transient vendor client from the form body and runs a non-mutating ' +
+      'probe (S3: HeadBucket; SFTP: structural validation only in Phase 1). Returns ' +
+      '{ok: true} on success, {ok: false, message} on failure. No persistence; no ' +
+      'SecretRef written. Requires CONNECTOR_MANAGE. TODO: add per-org rate limit (spec open Q4).',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ type: PreviewConnectorTestResultDTO, description: 'Probe result.' })
+  @ApiBadRequestResponse({ description: 'Credential shape validation failure (e.g. invalid bucket name).' })
+  @ApiNotFoundResponse({ description: 'Referenced connectorId does not exist.' })
+  async previewTest(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Body() body: PreviewConnectorTestDTO,
+  ): Promise<PreviewConnectorTestResultDTO> {
+    return this.instanceService.previewTest(organizationId, body);
   }
 
   @Post()

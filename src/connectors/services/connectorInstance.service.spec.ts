@@ -408,6 +408,95 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  // ─── previewTest ──────────────────────────────────────────────────────────
+  describe('previewTest', () => {
+    // The wire shape: client POSTs everything in credsJson; the create path
+    // server-splits sensitive fields into Vault and non-sensitive defaults
+    // into metadata. preview-test sees the pre-split shape.
+    const VALID_S3_CREDS = {
+      accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+      secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      region: 'us-east-1',
+      bucket: 'my-bucket',
+    };
+
+    it('returns ok=true for valid S3 creds when the live probe succeeds', async () => {
+      const { svc } = build([], [buildS3Connector()]);
+      // Stub the probe — service uses an injectable probe function for testability
+      (svc as any).probeS3 = jest.fn().mockResolvedValue({ ok: true });
+      const result = await svc.previewTest(ORG_A, {
+        connectorId: S3_CONNECTOR_ID,
+        credsJson: VALID_S3_CREDS,
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it('returns ok=false with message when the S3 probe rejects', async () => {
+      const { svc } = build([], [buildS3Connector()]);
+      (svc as any).probeS3 = jest.fn().mockResolvedValue({ ok: false, message: 'HeadBucket failed: AccessDenied' });
+      const result = await svc.previewTest(ORG_A, {
+        connectorId: S3_CONNECTOR_ID,
+        credsJson: VALID_S3_CREDS,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.message).toMatch(/AccessDenied/);
+    });
+
+    it('returns ok=true with structural-only note for valid SFTP shape', async () => {
+      const { svc } = build([], [buildSftpConnector()]);
+      const result = await svc.previewTest(ORG_A, {
+        connectorId: SFTP_CONNECTOR_ID,
+        credsJson: {
+          host: 'sftp.partner.example.com',
+          username: 'svc',
+          authMode: 'password',
+          password: 'hunter2',
+        },
+      });
+      expect(result.ok).toBe(true);
+      expect(result.message).toMatch(/structural/i);
+    });
+
+    it('rejects malformed S3 credsJson via validateCredsShape (BadRequestException propagates)', async () => {
+      const { svc } = build([], [buildS3Connector()]);
+      await expect(
+        svc.previewTest(ORG_A, {
+          connectorId: S3_CONNECTOR_ID,
+          credsJson: { accessKeyId: 'short' /* invalid pattern */ },
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('returns ok=false "not yet supported" for un-migrated authType', async () => {
+      const adp = buildConnector(); // ADP MTLS_OAUTH2
+      const { svc } = build([], [adp]);
+      const result = await svc.previewTest(ORG_A, {
+        connectorId: CONNECTOR_ID,
+        credsJson: { client_id: 'abc' },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.message).toMatch(/not yet (supported|implemented)/i);
+    });
+
+    it('throws NotFoundException when the connectorId does not exist', async () => {
+      const { svc } = build([], []);
+      await expect(
+        svc.previewTest(ORG_A, { connectorId: S3_CONNECTOR_ID, credsJson: VALID_S3_CREDS }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('does NOT persist anything (no save, no SecretRef write)', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      (svc as any).probeS3 = jest.fn().mockResolvedValue({ ok: true });
+      await svc.previewTest(ORG_A, {
+        connectorId: S3_CONNECTOR_ID,
+        credsJson: VALID_S3_CREDS,
+      });
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+      expect((secretRefService as any).create).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── update ───────────────────────────────────────────────────────────────
   describe('update', () => {
     it('updates the instance and returns the saved row', async () => {

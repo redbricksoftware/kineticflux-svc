@@ -40,6 +40,7 @@ function build() {
     update: jest.fn().mockResolvedValue(buildInstance()),
     delete: jest.fn().mockResolvedValue(undefined),
     listUsage: jest.fn().mockResolvedValue([buildUsageDTO()]),
+    previewTest: jest.fn().mockResolvedValue({ ok: true }),
   } as unknown as ConnectorInstanceService;
 
   const ctrl = new ConnectorInstanceController(instanceService);
@@ -67,6 +68,22 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService } = build();
       (instanceService.findById as jest.Mock).mockRejectedValue(new NotFoundException());
       await expect(ctrl.findOne(ORG_A, INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('previewTest', () => {
+    it('delegates to instanceService.previewTest with the orgId and body', async () => {
+      const { ctrl, instanceService } = build();
+      const dto = { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd', credsJson: { accessKeyId: 'AKIA', secretAccessKey: 's' } };
+      await ctrl.previewTest(ORG_A, dto);
+      expect(instanceService.previewTest).toHaveBeenCalledWith(ORG_A, dto);
+    });
+
+    it('returns the {ok, message} envelope from the service unchanged', async () => {
+      const { ctrl, instanceService } = build();
+      (instanceService.previewTest as jest.Mock).mockResolvedValue({ ok: false, message: 'HeadBucket failed' });
+      const result = await ctrl.previewTest(ORG_A, { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd' });
+      expect(result).toEqual({ ok: false, message: 'HeadBucket failed' });
     });
   });
 
