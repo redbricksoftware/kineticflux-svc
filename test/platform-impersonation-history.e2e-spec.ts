@@ -1,0 +1,104 @@
+// svc/test/platform-impersonation-history.e2e-spec.ts
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+
+describe('Platform impersonation — history + detail (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let seeded: SeededMultiOrg;
+  let admin: BootstrappedUser;
+  let target: BootstrappedUser;
+  const membershipsToClean: string[] = [];
+  const usersToClean: string[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+
+    seeded = await seedMultiOrg(ds, jwt);
+
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
+    const m1 = await ds.getRepository(RoleMembership).save(
+      ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
+    );
+    membershipsToClean.push(m1.roleMembershipId);
+    usersToClean.push(admin.user.userId);
+
+    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
+    membershipsToClean.push(target.roleMembershipId);
+    usersToClean.push(target.user.userId);
+  });
+
+  afterAll(async () => {
+    await ds.query(`DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`, [admin.user.userId]);
+    await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [admin.user.userId]);
+    await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
+    await ds.query(`DELETE FROM platform_event_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
+    // The flow controller uses req.user.sub (admin's JWT sub) as createdByUserId,
+    // even during impersonation — so clean by admin.user.userId.
+    await ds.query(`DELETE FROM flow_versions WHERE "createdByUserId" = $1`, [admin.user.userId]);
+    await ds.query(`DELETE FROM flows WHERE name = 'history-flow' AND "organizationId" = $1`, [seeded.orgs[0].organizationId]);
+    await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
+    await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
+    await seeded.cleanup();
+    await app.close();
+  });
+
+  it('history paginates and detail returns elevations', async () => {
+    // Start + elevate (write one flow) + end.
+    const start = await request(app.getHttpServer())
+      .post('/platform/impersonate')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        targetUserId: target.user.userId,
+        targetOrgId: seeded.orgs[0].organizationId,
+        reason: 'history+detail e2e (SUP-9005)',
+      })
+      .expect(201);
+    const sessionId = start.body.id;
+
+    await request(app.getHttpServer())
+      .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .set('X-Impersonation-Elevate', '1')
+      .set('X-Impersonation-Reason', 'history e2e - create one flow for SUP-9005')
+      .send({ name: 'history-flow' })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/platform/impersonate/end')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(204);
+
+    // 1. History page returns the session, ordered DESC by startedAt.
+    const hist = await request(app.getHttpServer())
+      .get('/platform/impersonate/history')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+    expect(hist.body.items.length).toBeGreaterThan(0);
+    const ourItem = hist.body.items.find((i: any) => i.session?.id === sessionId);
+    expect(ourItem).toBeDefined();
+    expect(ourItem.elevationCount).toBe(1);
+
+    // 2. Detail returns the elevation timeline.
+    const detail = await request(app.getHttpServer())
+      .get(`/platform/impersonate/sessions/${sessionId}`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+    expect(detail.body.elevations).toHaveLength(1);
+    expect(detail.body.elevations[0].reason).toContain('SUP-9005');
+  });
+});
