@@ -1,0 +1,44 @@
+import { Test } from '@nestjs/testing';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { PlatformSearchController } from './platformSearch.controller';
+import { PlatformSearchService } from '../services/platformSearch.service';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+
+describe('PlatformSearchController', () => {
+  let ctrl: PlatformSearchController;
+  let svc: { search: jest.Mock };
+  let audit: { auditPlatformAction: jest.Mock };
+
+  beforeEach(async () => {
+    svc = { search: jest.fn().mockResolvedValue({ results: [], interpretedAs: 'free-text' }) };
+    audit = { auditPlatformAction: jest.fn().mockResolvedValue(undefined) };
+    const mod = await Test.createTestingModule({
+      controllers: [PlatformSearchController],
+      providers: [
+        { provide: PlatformSearchService, useValue: svc },
+        { provide: PlatformAuditLogService, useValue: audit },
+      ],
+    })
+      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .compile();
+    ctrl = mod.get(PlatformSearchController);
+  });
+
+  it('writes an audit row on every search', async () => {
+    await ctrl.search('acme', undefined, { user: { sub: 'u1' } } as any);
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'platform.search.executed' }),
+    );
+  });
+
+  it('degrades quietly if audit-write fails', async () => {
+    audit.auditPlatformAction.mockRejectedValueOnce(new Error('audit down'));
+    await expect(
+      ctrl.search('acme', undefined, { user: { sub: 'u1' } } as any),
+    ).resolves.toBeDefined();
+  });
+});

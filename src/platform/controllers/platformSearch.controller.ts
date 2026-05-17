@@ -1,0 +1,46 @@
+import { Controller, Get, Logger, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { PlatformSearchService } from '../services/platformSearch.service';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+
+@ApiTags('Platform — Search')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth.' })
+@ApiForbiddenResponse({ description: 'Caller lacks platform-admin role.' })
+@Controller('platform/search')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
+@RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+export class PlatformSearchController {
+  private readonly logger = new Logger(PlatformSearchController.name);
+
+  constructor(
+    private readonly svc: PlatformSearchService,
+    private readonly audit: PlatformAuditLogService,
+  ) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Global cross-org search (UUID / email / external-org-id exact + trigram free-text)' })
+  async search(@Query('q') q: string, @Query('limit') limit?: string, @Req() req?: any) {
+    const out = await this.svc.search(q, limit ? Number(limit) : undefined);
+
+    // Audit, but degrade quietly if it fails — search is a read, not a mutation.
+    try {
+      await this.audit.auditPlatformAction({
+        actorUserId: req?.user?.sub ?? 'unknown',
+        actorRole: 'PLATFORM_ADMIN',
+        action: 'platform.search.executed',
+        targetOrgId: null,
+        metadata: { q, interpretedAs: out.interpretedAs, resultCount: out.results.length },
+      });
+    } catch (err) {
+      this.logger.warn('platform.search audit write failed', err);
+    }
+
+    return out;
+  }
+}
