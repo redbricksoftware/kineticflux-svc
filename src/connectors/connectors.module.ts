@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
@@ -12,7 +12,7 @@ import { ConnectorInstanceService } from './services/connectorInstance.service';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service';
 import { ConnectorSeedService } from './services/connectorSeed.service';
 
-const ENTITIES = [Connector, ConnectorInstance, SecretRef];
+const ENTITIES = [Connector, ConnectorInstance, FlowVersion, SecretRef];
 
 @Module({
   imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],

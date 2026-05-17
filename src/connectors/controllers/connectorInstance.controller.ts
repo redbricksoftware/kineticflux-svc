@@ -1,6 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { ConnectorInstance, CreateConnectorInstanceDTO, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -28,8 +28,37 @@ export class ConnectorInstanceController {
     return this.instanceService.listForOrg(organizationId);
   }
 
+  @Get('instances/usage')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @Version('1')
+  @ApiOperation({
+    summary: 'Connector instance usage — which flows reference each instance',
+    description:
+      'Returns usage data for connector instances in :orgId. ' +
+      'When ?ids= is omitted, returns usage for ALL instances in the org. ' +
+      'When ?ids=uuid1,uuid2,... is provided, returns only those instances. ' +
+      'Scans both publishedVersionId and draftVersionId of every flow in the org. ' +
+      'Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiQuery({
+    name: 'ids',
+    required: false,
+    type: String,
+    description: 'Comma-separated connector instance UUIDs to filter. Omit for all-of-org.',
+  })
+  @ApiOkResponse({ type: [ConnectorInstanceUsageDTO], description: 'Usage data per connector instance.' })
+  async listUsage(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Query('ids') idsParam?: string,
+  ): Promise<ConnectorInstanceUsageDTO[]> {
+    const ids = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    return this.instanceService.listUsage(organizationId, ids);
+  }
+
   @Get(':id')
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  @Version('1')
   @ApiOperation({
     summary: 'Fetch a single connector instance',
     description: 'Returns one ConnectorInstance scoped to :orgId. 404 when the instance does not exist within the org. Requires FLOW_READ.',

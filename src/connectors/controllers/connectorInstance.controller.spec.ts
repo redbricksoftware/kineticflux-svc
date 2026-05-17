@@ -1,11 +1,13 @@
-import { NotFoundException } from '@nestjs/common';
-import { ConnectorInstance, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller';
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const INSTANCE_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const INSTANCE_ID_2 = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+const FLOW_ID = 'f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1';
 const USER_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 
 function buildInstance(): ConnectorInstance {
@@ -22,6 +24,14 @@ function buildInstance(): ConnectorInstance {
   } as ConnectorInstance;
 }
 
+function buildUsageDTO(connectorInstanceId = INSTANCE_ID, flows: ConnectorInstanceUsageDTO['flows'] = []): ConnectorInstanceUsageDTO {
+  const dto = new ConnectorInstanceUsageDTO();
+  dto.connectorInstanceId = connectorInstanceId;
+  dto.flowCount = flows.length;
+  dto.flows = flows;
+  return dto;
+}
+
 function build() {
   const instanceService = {
     listForOrg: jest.fn().mockResolvedValue([buildInstance()]),
@@ -29,6 +39,7 @@ function build() {
     create: jest.fn().mockResolvedValue(buildInstance()),
     update: jest.fn().mockResolvedValue(buildInstance()),
     delete: jest.fn().mockResolvedValue(undefined),
+    listUsage: jest.fn().mockResolvedValue([buildUsageDTO()]),
   } as unknown as ConnectorInstanceService;
 
   const ctrl = new ConnectorInstanceController(instanceService);
@@ -82,6 +93,48 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService, mockUser } = build();
       await ctrl.delete(ORG_A, INSTANCE_ID, mockUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID);
+    });
+
+    it('propagates ConflictException from instanceService.delete (task 1.4 usage safety)', async () => {
+      const { ctrl, instanceService, mockUser } = build();
+      (instanceService.delete as jest.Mock).mockRejectedValue(
+        new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }),
+      );
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, mockUser)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  // ─── listUsage ───────────────────────────────────────────────────────────
+  describe('listUsage', () => {
+    it('delegates to instanceService.listUsage with orgId and no ids when query param is omitted', async () => {
+      const { ctrl, instanceService } = build();
+      await ctrl.listUsage(ORG_A);
+      expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, undefined);
+    });
+
+    it('parses comma-separated ids query param and passes as array', async () => {
+      const { ctrl, instanceService } = build();
+      await ctrl.listUsage(ORG_A, `${INSTANCE_ID},${INSTANCE_ID_2}`);
+      expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, [INSTANCE_ID, INSTANCE_ID_2]);
+    });
+
+    it('returns the shape from instanceService.listUsage — 200 with ConnectorInstanceUsageDTO[]', async () => {
+      const { ctrl, instanceService } = build();
+      const usageWithFlow = buildUsageDTO(INSTANCE_ID, [{ flowId: FLOW_ID, flowName: 'My Flow', vertexNames: ['S3 Upload'] }]);
+      (instanceService.listUsage as jest.Mock).mockResolvedValue([usageWithFlow]);
+      const result = await ctrl.listUsage(ORG_A);
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({
+        connectorInstanceId: INSTANCE_ID,
+        flowCount: 1,
+        flows: [{ flowId: FLOW_ID, flowName: 'My Flow', vertexNames: ['S3 Upload'] }],
+      });
+    });
+
+    it('filters out empty strings from the ids param (e.g. trailing comma)', async () => {
+      const { ctrl, instanceService } = build();
+      await ctrl.listUsage(ORG_A, `${INSTANCE_ID},`);
+      expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, [INSTANCE_ID]);
     });
   });
 });

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Connector, ConnectorInstance, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
@@ -13,8 +13,11 @@ const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const ACTOR = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const CONNECTOR_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 const INSTANCE_ID = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+const INSTANCE_ID_2 = '11111111-2222-3333-4444-555555555555';
 const SECRET_REF_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
 const NEW_SECRET_REF_ID = '22222222-2222-2222-2222-222222222222';
+const FLOW_ID = 'f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1';
+const FLOW_ID_2 = 'f2f2f2f2-f2f2-f2f2-f2f2-f2f2f2f2f2f2';
 
 function buildConnector(overrides: Partial<Connector> = {}): Connector {
   return {
@@ -95,7 +98,19 @@ function buildSecretRefRow(overrides: Partial<SecretRef> = {}): SecretRef {
   } as unknown as SecretRef;
 }
 
-function build(instances: ConnectorInstance[] = [buildInstance()], connectors: Connector[] = [buildConnector()]) {
+/** Raw-query result rows returned by the JSONB usage scan. */
+interface UsageRawRow {
+  connectorInstanceId: string;
+  flowId: string;
+  flowName: string;
+  vertexName: string;
+}
+
+function build(
+  instances: ConnectorInstance[] = [buildInstance()],
+  connectors: Connector[] = [buildConnector()],
+  usageRawRows: UsageRawRow[] = [],
+) {
   const instanceRead = {
     find: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve(instances.filter((i) => i.organizationId === where.organizationId))),
     findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
@@ -132,6 +147,26 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
 
   const secretRefRead = {} as any;
 
+  // flowVersionRead mock: manager.query returns filtered usageRawRows
+  const flowVersionRead = {
+    manager: {
+      query: jest.fn().mockImplementation((_sql: string, params: unknown[]) => {
+        // params[0] = organizationId, params[1] = connectorInstanceId array (any[] cast from SQL)
+        // For the mock, filter usageRawRows by org (we encode orgId as params[0])
+        const orgId = params[0] as string;
+        const idsParam = params[1] as string[] | null;
+        let rows = usageRawRows.filter((r) => {
+          const inst = instances.find((i) => i.connectorInstanceId === r.connectorInstanceId);
+          return inst?.organizationId === orgId;
+        });
+        if (idsParam !== null && idsParam !== undefined) {
+          rows = rows.filter((r) => idsParam.includes(r.connectorInstanceId));
+        }
+        return Promise.resolve(rows);
+      }),
+    },
+  } as any;
+
   const events: KFEventEmitterV2 = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
@@ -142,8 +177,8 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
   } as unknown as SecretRefService;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, events, secretRefService);
-  return { svc, instanceRead, instanceWrite, connectorRead, events, secretRefService };
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, events, secretRefService);
+  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, events, secretRefService };
 }
 
 describe('ConnectorInstanceService', () => {
@@ -654,6 +689,132 @@ describe('ConnectorInstanceService', () => {
       instanceWrite.findOne.mockResolvedValue(null);
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
       expect(instanceWrite.remove).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── listUsage ────────────────────────────────────────────────────────────
+  describe('listUsage', () => {
+    it('returns empty flows[] for an unreferenced instance', async () => {
+      const { svc } = build([buildInstance()], [buildConnector()], []);
+      const result = await svc.listUsage(ORG_A);
+      expect(result).toHaveLength(1);
+      const usage = result[0];
+      expect(usage).toMatchObject<ConnectorInstanceUsageDTO>({
+        connectorInstanceId: INSTANCE_ID,
+        flowCount: 0,
+        flows: [],
+      });
+    });
+
+    it('finds an instance referenced as connectorInstanceId on a flow vertex', async () => {
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 Upload' },
+      ];
+      const { svc } = build([buildInstance()], [buildConnector()], rawRows);
+      const result = await svc.listUsage(ORG_A);
+      expect(result).toHaveLength(1);
+      expect(result[0].flowCount).toBe(1);
+      expect(result[0].flows).toHaveLength(1);
+      expect(result[0].flows[0]).toMatchObject({ flowId: FLOW_ID, flowName: 'My Flow', vertexNames: ['S3 Upload'] });
+    });
+
+    it('counts a flow once even if multiple vertices reference the same instance; vertexNames lists all', async () => {
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 Upload' },
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 List' },
+      ];
+      const { svc } = build([buildInstance()], [buildConnector()], rawRows);
+      const result = await svc.listUsage(ORG_A);
+      expect(result[0].flowCount).toBe(1);
+      expect(result[0].flows).toHaveLength(1);
+      expect(result[0].flows[0].vertexNames).toEqual(expect.arrayContaining(['S3 Upload', 'S3 List']));
+      expect(result[0].flows[0].vertexNames).toHaveLength(2);
+    });
+
+    it('scans BOTH publishedVersionId AND draftVersionId, deduplicating by flowId', async () => {
+      // Simulate two raw rows for the same flow (published + draft both matched)
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 Upload' },
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 Upload' },
+      ];
+      const { svc } = build([buildInstance()], [buildConnector()], rawRows);
+      const result = await svc.listUsage(ORG_A);
+      // Even though both published+draft match, flowCount should be 1 (deduplicated)
+      expect(result[0].flowCount).toBe(1);
+      expect(result[0].flows).toHaveLength(1);
+    });
+
+    it('is org-scoped: instances from another org do NOT appear', async () => {
+      const orgBInstance = buildInstance({ connectorInstanceId: INSTANCE_ID_2, organizationId: ORG_B, name: 'Other Org Instance' });
+      // Both orgs have instances, but we query ORG_A
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID_2, flowId: FLOW_ID_2, flowName: 'Other Flow', vertexName: 'Some Node' },
+      ];
+      const { svc } = build([buildInstance(), orgBInstance], [buildConnector()], rawRows);
+      const result = await svc.listUsage(ORG_A);
+      // Only ORG_A's instance appears; ORG_B's usage rows don't appear because they're filtered
+      expect(result.every((u) => u.connectorInstanceId !== INSTANCE_ID_2)).toBe(true);
+    });
+
+    it('with explicit ids filter returns only the requested subset', async () => {
+      const instance2 = buildInstance({ connectorInstanceId: INSTANCE_ID_2, name: 'Second Instance' });
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Flow One', vertexName: 'S3 Upload' },
+        { connectorInstanceId: INSTANCE_ID_2, flowId: FLOW_ID_2, flowName: 'Flow Two', vertexName: 'S3 List' },
+      ];
+      const { svc } = build([buildInstance(), instance2], [buildConnector()], rawRows);
+      // Only request usage for INSTANCE_ID
+      const result = await svc.listUsage(ORG_A, [INSTANCE_ID]);
+      expect(result).toHaveLength(1);
+      expect(result[0].connectorInstanceId).toBe(INSTANCE_ID);
+    });
+
+    it('finds an instance referenced via auth.scope=connector SecretRef binding (Slack-pattern transition support)', async () => {
+      // The raw query also scans for secretRefId-based bindings; mock returns the row as-is
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Slack Flow', vertexName: 'Send Slack Message' },
+      ];
+      const { svc } = build([buildInstance()], [buildConnector()], rawRows);
+      const result = await svc.listUsage(ORG_A);
+      // The grouping logic handles this the same way as connectorInstanceId matches
+      expect(result[0].flows[0].vertexNames).toContain('Send Slack Message');
+    });
+  });
+
+  // ─── delete — task 1.4 safety ─────────────────────────────────────────────
+  describe('delete — usage safety (task 1.4)', () => {
+    it('rejects with CONNECTOR_INSTANCE_IN_USE when usage > 0; payload carries the flow list', async () => {
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' },
+      ];
+      const { svc } = build([buildInstance()], [buildConnector()], rawRows);
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          code: 'CONNECTOR_INSTANCE_IN_USE',
+          flows: expect.arrayContaining([expect.objectContaining({ flowId: FLOW_ID })]),
+        }),
+      });
+    });
+
+    it('proceeds normally when usage = 0', async () => {
+      const { svc, instanceWrite } = build([buildInstance()], [buildConnector()], []);
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+      expect(instanceWrite.remove).toHaveBeenCalled();
+    });
+
+    it('emits connector_instance.deleted event when usage = 0', async () => {
+      const { svc, events } = build([buildInstance()], [buildConnector()], []);
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID }));
+    });
+
+    it('does NOT emit the deleted event when blocked by usage', async () => {
+      const rawRows: UsageRawRow[] = [
+        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' },
+      ];
+      const { svc, events } = build([buildInstance()], [buildConnector()], rawRows);
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeDefined();
+      expect(events.emit).not.toHaveBeenCalledWith('connector_instance.deleted', expect.anything());
     });
   });
 });

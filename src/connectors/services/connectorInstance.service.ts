@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, CreateConnectorInstanceDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
@@ -23,6 +23,8 @@ export class ConnectorInstanceService {
     private readonly connectorRead: Repository<Connector>,
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly flowVersionRead: Repository<FlowVersion>,
     private readonly events: KFEventEmitterV2,
     private readonly secretRefService: SecretRefService,
   ) {}
@@ -201,9 +203,147 @@ export class ConnectorInstanceService {
     return saved;
   }
 
+  /**
+   * Returns usage information for connector instances in an org.
+   *
+   * Implementation: JIT JSONB query (spec §3.2 option a). One SQL query that
+   * JOINs flow_versions on both publishedVersionId and draftVersionId, scans
+   * nodes[*].data.connectorInstanceId AND nodes[*].data[*].secretRefId bindings
+   * (the auth.scope=connector pattern for Slack/ADP/HTTP-Request during the
+   * Phase 1→4 transition), and returns (connectorInstanceId, flowId, flowName,
+   * vertexName) tuples. Grouping is done in JS.
+   *
+   * If the query exceeds 250ms p95 on a real org, promote to a denormalized
+   * connector_instance_usages table (spec open Q1 / §3.2 option b).
+   *
+   * TODO: once org exceeds ~5k flows, add a GIN index on flow_versions.data and
+   * verify p95 stays below 250ms before removing this comment.
+   */
+  async listUsage(organizationId: string, connectorInstanceIds?: string[]): Promise<ConnectorInstanceUsageDTO[]> {
+    // Resolve the set of instance IDs we're reporting on
+    const instances =
+      connectorInstanceIds !== undefined && connectorInstanceIds.length > 0
+        ? (await this.instanceRead.find({ where: { organizationId } })).filter((i) => connectorInstanceIds.includes(i.connectorInstanceId))
+        : await this.instanceRead.find({ where: { organizationId } });
+
+    if (instances.length === 0) return [];
+
+    const instanceIdSet = instances.map((i) => i.connectorInstanceId);
+
+    // Single JSONB scan across both publishedVersionId and draftVersionId.
+    // Returns one row per (connectorInstanceId, flowId, vertexName) match.
+    // The UNION deduplicates by keeping DISTINCT on the same columns.
+    //
+    // Pattern 1 — direct connectorInstanceId on node.data:
+    //   node.data->>'connectorInstanceId' = $instanceId
+    //
+    // Pattern 2 — SecretRef + auth.scope=connector (Slack/ADP/HTTP-Request
+    //   transition): look for instances whose secretRefId appears as a value in
+    //   node.data (any field). This covers the authProfiles pattern where the
+    //   per-field binding resolves back to the same underlying SecretRef.
+    //
+    // The query uses jsonb_array_elements to unnest the nodes array and
+    // jsonb_each_text to scan all string values on node.data for secretRefId matches.
+    //
+    // NOTE: The SecretRef-based pattern scan (pattern 2) requires a JOIN back to
+    // connector_instances to find the secretRefId — this is intentionally included
+    // so the transition period is seamless. After Phase 5 retires authProfiles,
+    // pattern 2 can be dropped from the query.
+    const sql = `
+      WITH
+        target_instances AS (
+          SELECT ci."connectorInstanceId", ci."secretRefId"
+          FROM connector_instances ci
+          WHERE ci."organizationId" = $1
+            AND ci."connectorInstanceId" = ANY($2::uuid[])
+        ),
+        version_graphs AS (
+          SELECT DISTINCT
+            f."flowId",
+            f."name" AS "flowName",
+            fv."data"
+          FROM flows f
+          JOIN flow_versions fv
+            ON fv."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
+          WHERE f."organizationId" = $1
+            AND (f."publishedVersionId" IS NOT NULL OR f."draftVersionId" IS NOT NULL)
+        ),
+        unnested AS (
+          SELECT
+            vg."flowId",
+            vg."flowName",
+            node_elem AS node
+          FROM version_graphs vg,
+               jsonb_array_elements(vg."data"->'nodes') AS node_elem
+        )
+      SELECT DISTINCT
+        ti."connectorInstanceId",
+        u."flowId",
+        u."flowName",
+        COALESCE(u.node->'data'->>'label', u.node->>'id', 'Unknown vertex') AS "vertexName"
+      FROM unnested u
+      JOIN target_instances ti
+        ON (u.node->'data'->>'connectorInstanceId' = ti."connectorInstanceId")
+          OR (
+            ti."secretRefId" IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM jsonb_each_text(u.node->'data') kv
+              WHERE kv.value = ti."secretRefId"
+                AND u.node->'data'->>'auth.scope' = 'connector'
+            )
+          )
+    `;
+
+    const rawRows = (await this.flowVersionRead.manager.query(sql, [organizationId, instanceIdSet])) as Array<{
+      connectorInstanceId: string;
+      flowId: string;
+      flowName: string;
+      vertexName: string;
+    }>;
+
+    // Group rows by (connectorInstanceId, flowId) in JS — deduplicates publish+draft matches
+    const usageMap = new Map<string, Map<string, { flowName: string; vertexNames: Set<string> }>>();
+    for (const id of instanceIdSet) {
+      usageMap.set(id, new Map());
+    }
+    for (const row of rawRows) {
+      const byFlow = usageMap.get(row.connectorInstanceId);
+      if (!byFlow) continue;
+      if (!byFlow.has(row.flowId)) {
+        byFlow.set(row.flowId, { flowName: row.flowName, vertexNames: new Set() });
+      }
+      byFlow.get(row.flowId)!.vertexNames.add(row.vertexName);
+    }
+
+    return instanceIdSet.map((id) => {
+      const byFlow = usageMap.get(id)!;
+      const flows: ConnectorInstanceUsageFlowDTO[] = [...byFlow.entries()].map(([flowId, { flowName, vertexNames }]) => ({
+        flowId,
+        flowName,
+        vertexNames: [...vertexNames],
+      }));
+      const dto = new ConnectorInstanceUsageDTO();
+      dto.connectorInstanceId = id;
+      dto.flowCount = flows.length;
+      dto.flows = flows;
+      return dto;
+    });
+  }
+
   async delete(organizationId: string, connectorInstanceId: string, actorUserId: string): Promise<void> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+
+    // Task 1.4: Reject deletion when the instance is still referenced by flows
+    const [usage] = await this.listUsage(organizationId, [connectorInstanceId]);
+    if (usage && usage.flowCount > 0) {
+      throw new ConflictException({
+        code: 'CONNECTOR_INSTANCE_IN_USE',
+        message: `Connector instance is still referenced by ${usage.flowCount} flow(s); disable it or remove the references first.`,
+        flows: usage.flows,
+      });
+    }
 
     await this.instanceWrite.remove(instance);
 
