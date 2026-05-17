@@ -15,7 +15,10 @@ describe('PlatformEventLogService', () => {
       create: jest.fn().mockImplementation((row) => ({ ...row, id: 'gen-id' })),
       save: jest.fn().mockImplementation(async (row) => row),
     };
-    readerRepo = { createQueryBuilder: jest.fn() };
+    readerRepo = {
+      createQueryBuilder: jest.fn(),
+      manager: { find: jest.fn().mockResolvedValue([]) },
+    };
     stream = { push: jest.fn() };
 
     const mod = await Test.createTestingModule({
@@ -28,6 +31,29 @@ describe('PlatformEventLogService', () => {
     }).compile();
 
     service = mod.get(PlatformEventLogService);
+  });
+
+  describe('listEvents', () => {
+    it('orders by occurredAt DESC and respects limit', async () => {
+      const rows = [
+        { id: 'a', eventName: 'e.1', occurredAt: new Date('2026-05-18T12:00:00Z'), organizationId: null, actorUserId: null, payload: {}, redactionStatus: 'redacted' },
+        { id: 'b', eventName: 'e.2', occurredAt: new Date('2026-05-18T11:00:00Z'), organizationId: null, actorUserId: null, payload: {}, redactionStatus: 'redacted' },
+      ];
+      const qb = {
+        where:        jest.fn().mockReturnThis(),
+        andWhere:     jest.fn().mockReturnThis(),
+        orderBy:      jest.fn().mockReturnThis(),
+        addOrderBy:   jest.fn().mockReturnThis(),
+        limit:        jest.fn().mockReturnThis(),
+        getMany:      jest.fn().mockResolvedValue(rows),
+      };
+      readerRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      const out = await service.listEvents({ limit: 2 }, new Date('2026-05-18T13:00:00Z'));
+
+      expect(out.items).toHaveLength(2);
+      expect(qb.orderBy).toHaveBeenCalledWith('pel.occurredAt', 'DESC');
+    });
   });
 
   describe('record', () => {
