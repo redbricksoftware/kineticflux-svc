@@ -101,6 +101,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'pipedrive',
+    displayName: 'Pipedrive',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'pipedrive-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.pipedrive.com/docs/api/v1',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,
