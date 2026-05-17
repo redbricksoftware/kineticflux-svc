@@ -123,7 +123,14 @@ const ENTITIES = [
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     KFLoggerModule.forRoot({ service: 'svc' }),
-    EventEmitterModule.forRoot(),
+    EventEmitterModule.forRoot({
+      // wildcard enables '**' subscriptions (used by platform_event_logs listener).
+      // Per-segment delimiter is the default '.'; existing dotted @OnEvent listeners
+      // (e.g. 'flow.created') continue to match exactly — only the emitter side
+      // would need to use array-form ['flow','created'] to trigger wildcard routing,
+      // and no emitter in this codebase does that.
+      wildcard: true,
+    }),
     // SECURITY (audit C2): default rate-limit applied to ALL routes. The
     // global limit is generous (300 req / minute / IP). Auth routes carry
     // a tighter per-route override via @Throttle({ default: ... }).
