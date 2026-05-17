@@ -86,4 +86,37 @@ describe('PlatformEventLogService', () => {
       ).resolves.toBeUndefined();
     });
   });
+
+  describe('record — impersonation tagging via ALS', () => {
+    const { withImpersonationContext } = require('../helpers/impersonationContext.als');
+
+    it('stamps impersonationSessionId when invoked inside an impersonation context', async () => {
+      await withImpersonationContext(
+        { sessionId: 'sess-1', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' },
+        async () => {
+          await service.record({
+            eventName: 'flow.created',
+            organizationId: 'o1',
+            actorUserId: 'a1',
+            payload: {},
+            occurredAt: new Date(),
+          });
+        },
+      );
+      const saved = writerRepo.save.mock.calls.pop()[0];
+      expect(saved.impersonationSessionId).toBe('sess-1');
+    });
+
+    it('leaves impersonationSessionId null when no ALS context', async () => {
+      await service.record({
+        eventName: 'flow.created',
+        organizationId: 'o1',
+        actorUserId: 'a1',
+        payload: {},
+        occurredAt: new Date(),
+      });
+      const saved = writerRepo.save.mock.calls.pop()[0];
+      expect(saved.impersonationSessionId).toBeNull();
+    });
+  });
 });

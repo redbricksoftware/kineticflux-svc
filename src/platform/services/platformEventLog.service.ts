@@ -5,6 +5,7 @@ import { Organization, PlatformEventLog, PlatformEventLogDTO, PlatformEventLogLi
 import { redactEvent, applySizeCap } from './platformEventLogRedaction';
 import { PlatformEventLogStream } from './platformEventLogStream';
 import { decodeCursor, encodeCursor, ListInput, validateListInput } from './platformEventLogQuery';
+import { getImpersonationContext } from '../helpers/impersonationContext.als';
 
 export interface RecordInput {
   eventName: string;
@@ -29,6 +30,7 @@ export class PlatformEventLogService {
       const { payload: redacted, status } = redactEvent(input.eventName, input.payload);
       const capped = applySizeCap(redacted);
 
+      const impCtx = getImpersonationContext();
       const row = this.writer.create({
         eventName: input.eventName,
         organizationId: input.organizationId,
@@ -36,6 +38,7 @@ export class PlatformEventLogService {
         payload: capped,
         redactionStatus: status,
         occurredAt: input.occurredAt,
+        impersonationSessionId: impCtx?.sessionId ?? null,
       });
       const saved = await this.writer.save(row);
 
