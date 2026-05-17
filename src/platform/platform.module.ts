@@ -1,18 +1,23 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Flow, FlowRun, FlowVersion, Organization, PlatformAuditLog, PlatformEventLog, RoleMembership } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, ImpersonationElevation, ImpersonationSession, Organization, PlatformAuditLog, PlatformEventLog, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { ComponentDriftModule } from '../component-drift/component-drift.module';
 import { PlatformAdminGuard } from './guards/platformAdmin.guard';
+import { PlatformImpersonationReadOnlyGuard } from './guards/platformImpersonationReadOnly.guard';
 import { PlatformAuditLogController } from './controllers/platformAuditLog.controller';
 import { PlatformDashboardController } from './controllers/platformDashboard.controller';
 import { PlatformDriftController } from './controllers/platformDrift.controller';
 import { PlatformEventLogController } from './controllers/platformEventLog.controller';
 import { PlatformFlowsController } from './controllers/platformFlows.controller';
+import { PlatformImpersonationController } from './controllers/platformImpersonation.controller';
 import { PlatformRunsController } from './controllers/platformRuns.controller';
 import { InternalPlatformEventController } from './controllers/internalPlatformEvent.controller';
 import { PlatformSearchController } from './controllers/platformSearch.controller';
+import { ImpersonationContextMiddleware } from './middleware/impersonationContext.middleware';
+import { AuditPlatformAccessInterceptor } from './interceptors/auditPlatformAccess.interceptor';
 import { PlatformAuditLogService } from './services/platformAuditLog.service';
 import { PlatformDashboardService } from './services/platformDashboard.service';
 import { PlatformDriftService } from './services/platformDrift.service';
@@ -21,10 +26,12 @@ import { PlatformEventLogListener } from './services/platformEventLog.listener';
 import { PlatformEventLogStream } from './services/platformEventLogStream';
 import { PlatformEventLogPruneService } from './services/platformEventLogPrune.service';
 import { PlatformFlowsService } from './services/platformFlows.service';
+import { PlatformImpersonationService } from './services/platformImpersonation.service';
+import { PlatformImpersonationSweeperService } from './services/platformImpersonationSweeper.service';
 import { PlatformRunsService } from './services/platformRuns.service';
 import { PlatformSearchService } from './services/platformSearch.service';
 
-const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization];
+const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
 
 @Module({
   imports: [
@@ -46,6 +53,10 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformFlowsService,
     PlatformRunsService,
     PlatformSearchService,
+    PlatformImpersonationService,
+    PlatformImpersonationSweeperService,
+    { provide: APP_GUARD,       useClass: PlatformImpersonationReadOnlyGuard },
+    { provide: APP_INTERCEPTOR, useClass: AuditPlatformAccessInterceptor },
   ],
   controllers: [
     PlatformAuditLogController,
@@ -56,7 +67,15 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformRunsController,
     InternalPlatformEventController,
     PlatformSearchController,
+    PlatformImpersonationController,
   ],
-  exports: [PlatformAuditLogService, PlatformEventLogService],
+  exports: [PlatformAuditLogService, PlatformEventLogService, PlatformImpersonationService],
 })
-export class PlatformModule {}
+export class PlatformModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    // Apply impersonation context middleware to ALL routes (Express-level).
+    // The middleware short-circuits when the request is unauthenticated or
+    // the route is in its internal exempt set.
+    consumer.apply(ImpersonationContextMiddleware).forRoutes({ path: '*', method: RequestMethod.ALL });
+  }
+}
