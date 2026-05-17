@@ -1,0 +1,124 @@
+import { Repository } from 'typeorm';
+import { Flow, FlowVersion } from '@kineticflux/shared-dto';
+import { PlatformFlowsService } from './platformFlows.service';
+
+describe('PlatformFlowsService', () => {
+  let svc: PlatformFlowsService;
+  let flows: jest.Mocked<Pick<Repository<Flow>, 'createQueryBuilder' | 'findOne'>>;
+  let versions: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
+
+  function makeListQb(rawRows: any[]) {
+    return {
+      innerJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue(rawRows),
+    };
+  }
+
+  beforeEach(() => {
+    flows = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
+    versions = { findOne: jest.fn() };
+    svc = new PlatformFlowsService(
+      flows as unknown as Repository<Flow>,
+      versions as unknown as Repository<FlowVersion>,
+    );
+  });
+
+  describe('listFlows', () => {
+    it('returns cursor-paginated rows joined with organization name + externalOrgId; hasMore sets nextCursor', async () => {
+      const rows = Array.from({ length: 21 }, (_, i) => ({
+        flowId: `f${i}`,
+        name: `Flow ${i}`,
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        externalOrgId: 'ACME-001',
+        isActive: true,
+        // Raw query returns the embedded column alias 'updatedDate'
+        updatedDate: new Date(2026, 4, 17, 10, 0, 0, i),
+      }));
+      const qb = makeListQb(rows);
+      flows.createQueryBuilder.mockReturnValue(qb as never);
+
+      const result = await svc.listFlows({ limit: 20 });
+
+      expect(qb.limit).toHaveBeenCalledWith(21);
+      expect(result.items).toHaveLength(20);
+      expect(result.items[0].externalOrgId).toBe('ACME-001');
+      expect(result.nextCursor).toBe(rows[19].updatedDate.toISOString());
+
+      const addSelectArgs = qb.addSelect.mock.calls.map((c: string[]) => c.join(' '));
+      expect(addSelectArgs.some((s) => s.includes('externalOrgId'))).toBe(true);
+      expect(addSelectArgs.some((s) => s.includes('organizationName') || s.includes('o.name'))).toBe(true);
+    });
+
+    it('applies organizationId filter when provided', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(qb as never);
+      await svc.listFlows({ limit: 20, organizationId: 'o42' });
+      const calls = qb.andWhere.mock.calls.map((c: string[]) => c.join(' '));
+      expect(calls.some((c) => c.includes('organizationId'))).toBe(true);
+    });
+
+    it('returns nextCursor null when fewer than limit rows', async () => {
+      const qb = makeListQb([
+        {
+          flowId: 'f1',
+          name: 'F',
+          organizationId: 'o1',
+          organizationName: 'A',
+          externalOrgId: null,
+          isActive: true,
+          updatedDate: new Date(),
+        },
+      ]);
+      flows.createQueryBuilder.mockReturnValue(qb as never);
+      const result = await svc.listFlows({ limit: 20 });
+      expect(result.nextCursor).toBeNull();
+    });
+  });
+
+  describe('getFlowDetail', () => {
+    it('returns the published flow version data', async () => {
+      flows.findOne.mockResolvedValue({
+        flowId: 'f1',
+        organizationId: 'o1',
+        name: 'F',
+        publishedVersionId: 'v1',
+        draftVersionId: null,
+        standardFields: { updatedDate: new Date('2026-05-17T10:00:00Z') },
+        organization: { name: 'Acme', externalOrgId: 'ACME-001' },
+      } as never);
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v1', data: { nodes: [], edges: [] } } as never);
+      const result = await svc.getFlowDetail('o1', 'f1');
+      expect(result.flowId).toBe('f1');
+      expect(result.data).toEqual({ nodes: [], edges: [] });
+      expect(result.externalOrgId).toBe('ACME-001');
+      expect(result.organizationName).toBe('Acme');
+    });
+
+    it('falls back to draft version when no published exists', async () => {
+      flows.findOne.mockResolvedValue({
+        flowId: 'f1',
+        organizationId: 'o1',
+        name: 'F',
+        publishedVersionId: null,
+        draftVersionId: 'v2',
+        standardFields: { updatedDate: new Date() },
+        organization: { name: 'X', externalOrgId: null },
+      } as never);
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v2', data: { nodes: [{}], edges: [] } } as never);
+      const result = await svc.getFlowDetail('o1', 'f1');
+      expect(result.data).toEqual({ nodes: [{}], edges: [] });
+    });
+
+    it('throws NotFoundException when flow does not exist', async () => {
+      flows.findOne.mockResolvedValue(null);
+      await expect(svc.getFlowDetail('o1', 'f1')).rejects.toThrow(/not found/i);
+    });
+  });
+});
