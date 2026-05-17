@@ -1,0 +1,37 @@
+import { Test } from '@nestjs/testing';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+import { PlatformAuditLogController } from './platformAuditLog.controller';
+
+describe('PlatformAuditLogController', () => {
+  let ctrl: PlatformAuditLogController;
+  const svc = { listAuditLog: jest.fn() };
+  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as any;
+
+  beforeEach(async () => {
+    svc.listAuditLog.mockReset();
+    const mod = await Test.createTestingModule({
+      controllers: [PlatformAuditLogController],
+      providers: [{ provide: PlatformAuditLogService, useValue: svc }],
+    })
+      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .compile();
+    ctrl = mod.get(PlatformAuditLogController);
+  });
+
+  it('GET /platform/audit-log passes defaults to the service', async () => {
+    svc.listAuditLog.mockResolvedValue({ items: [], nextCursor: null });
+    await ctrl.list({}, fakeReq);
+    expect(svc.listAuditLog).toHaveBeenCalledWith({ limit: 50, cursor: null, actorUserId: undefined, targetOrgId: undefined, action: undefined });
+  });
+
+  it('GET /platform/audit-log applies filters', async () => {
+    svc.listAuditLog.mockResolvedValue({ items: [], nextCursor: null });
+    await ctrl.list({ limit: 25, cursor: 'c1', actorUserId: 'u9', targetOrgId: 'o9', action: 'platform.foo' }, fakeReq);
+    expect(svc.listAuditLog).toHaveBeenCalledWith({ limit: 25, cursor: 'c1', actorUserId: 'u9', targetOrgId: 'o9', action: 'platform.foo' });
+  });
+});
