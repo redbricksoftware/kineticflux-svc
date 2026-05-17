@@ -1,6 +1,7 @@
 import { EntityManager, Repository } from 'typeorm';
 import { PlatformAuditLog } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from './platformAuditLog.service';
+import { withImpersonationContext } from '../helpers/impersonationContext.als';
 
 describe('PlatformAuditLogService', () => {
   let svc: PlatformAuditLogService;
@@ -70,6 +71,31 @@ describe('PlatformAuditLogService', () => {
       expect(qb.orderBy).toHaveBeenCalledWith(expect.stringContaining('createdAt'), 'DESC');
       expect(qb.limit).toHaveBeenCalledWith(21);
       expect(result).toEqual({ items: [], nextCursor: null });
+    });
+  });
+
+  describe('auditPlatformAction — impersonation tagging', () => {
+    it('uses an explicit impersonationSessionId when provided', async () => {
+      await svc.auditPlatformAction({
+        actorUserId: 'a1',
+        actorRole: 'PLATFORM_ADMIN',
+        action: 'platform.test',
+        impersonationSessionId: 'sess-explicit',
+      });
+      expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBe('sess-explicit');
+    });
+
+    it('falls back to ALS when not provided', async () => {
+      await withImpersonationContext(
+        { sessionId: 'sess-als', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' },
+        async () => svc.auditPlatformAction({ actorUserId: 'a1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' }),
+      );
+      expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBe('sess-als');
+    });
+
+    it('persists null when neither explicit nor ALS', async () => {
+      await svc.auditPlatformAction({ actorUserId: 'a1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' });
+      expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBeNull();
     });
   });
 });

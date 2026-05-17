@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { PlatformAuditLog, PlatformAuditLogDTO } from '@kineticflux/shared-dto';
+import { getImpersonationContext } from '../helpers/impersonationContext.als';
 
 export interface AuditPlatformActionInput {
   actorUserId: string;
@@ -11,6 +12,7 @@ export interface AuditPlatformActionInput {
   targetResourceType?: string | null;
   targetResourceId?: string | null;
   metadata?: Record<string, unknown> | null;
+  impersonationSessionId?: string | null;
 }
 
 export interface ListAuditLogInput {
@@ -31,6 +33,12 @@ export class PlatformAuditLogService {
   ) {}
 
   async auditPlatformAction(input: AuditPlatformActionInput, manager?: EntityManager): Promise<void> {
+    const impCtx = getImpersonationContext();
+    const impersonationSessionId =
+      input.impersonationSessionId !== undefined
+        ? input.impersonationSessionId
+        : impCtx?.sessionId ?? null;
+
     const row: Partial<PlatformAuditLog> = {
       actorUserId: input.actorUserId,
       actorRole: input.actorRole,
@@ -39,6 +47,7 @@ export class PlatformAuditLogService {
       targetResourceType: input.targetResourceType ?? null,
       targetResourceId: input.targetResourceId ?? null,
       metadata: input.metadata ?? null,
+      impersonationSessionId,
     };
     if (manager) {
       await manager.save(PlatformAuditLog, row);
