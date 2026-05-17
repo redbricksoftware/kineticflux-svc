@@ -1,0 +1,119 @@
+import { Inject, Injectable, Logger, NestMiddleware } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { NextFunction, Request, Response } from 'express';
+import * as jwt from 'jsonwebtoken';
+import { ImpersonationSession, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
+import { UserService } from '../../auth/services/user.service';
+import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy';
+import { withImpersonationContext } from '../helpers/impersonationContext.als';
+
+export interface RequestImpersonation {
+  sessionId: string;
+  adminUserId: string;
+  effectiveUserId: string;
+  effectiveOrgId: string;
+  effectiveUserPermissions: UserPermissionEntryDTO[];
+  expiresAt: Date;
+}
+
+export interface RequestWithImpersonation extends Request {
+  user?: { sub: string };
+  impersonation?: RequestImpersonation | null;
+}
+
+// Routes that must always run as the original admin, never under impersonation.
+const IMPERSONATION_EXEMPT_ROUTES: ReadonlySet<string> = new Set([
+  'POST /platform/impersonate/end',
+  'GET /platform/impersonate/current',
+  'POST /auth/refresh_token',
+  'POST /auth/logout',
+]);
+
+function extractAndVerifyJwtSub(req: Request, secret: string): string | null {
+  const header = req.headers?.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  const token = header.slice('Bearer '.length).trim();
+  if (!token) return null;
+  try {
+    const decoded = jwt.verify(token, secret) as { sub?: unknown };
+    return typeof decoded.sub === 'string' ? decoded.sub : null;
+  } catch {
+    // Verify failed (expired / signature / malformed). Downstream AccessTokenGuard
+    // will reject with the canonical 401; we silently pass through.
+    return null;
+  }
+}
+
+@Injectable()
+export class ImpersonationContextMiddleware implements NestMiddleware {
+  private readonly logger = new Logger(ImpersonationContextMiddleware.name);
+
+  constructor(
+    @InjectRepository(ImpersonationSession, 'read') private readonly sessionsReader: Repository<ImpersonationSession>,
+    @InjectRepository(ImpersonationSession)         private readonly sessionsWriter: Repository<ImpersonationSession>,
+    private readonly userService: UserService,
+    @Inject(ACCESS_TOKEN_SECRET_INJECT) private readonly accessTokenSecret: string,
+  ) {}
+
+  async use(req: RequestWithImpersonation, _res: Response, next: NextFunction): Promise<void> {
+    // Nest middleware runs BEFORE guards, so passport-jwt has not yet populated
+    // req.user. Verify the JWT ourselves to extract `sub`. If verify fails, we
+    // pass through silently — AccessTokenGuard will reject with the canonical 401.
+    const userId = extractAndVerifyJwtSub(req, this.accessTokenSecret);
+    if (!userId) {
+      return next();
+    }
+
+    const routePath = (req as any).route?.path ?? req.path;
+    if (IMPERSONATION_EXEMPT_ROUTES.has(`${req.method} ${routePath}`)) {
+      req.impersonation = null;
+      return next();
+    }
+
+    const active = await this.sessionsReader
+      .createQueryBuilder('s')
+      .where('s.adminUserId = :adminUserId', { adminUserId: userId })
+      .andWhere('s.endedAt IS NULL')
+      .andWhere('s.expiresAt > NOW()')
+      .getOne();
+
+    if (!active) {
+      req.impersonation = null;
+      return next();
+    }
+
+    const effectiveUserPermissions = await this.userService.computeUserPermissions(active.targetUserId);
+
+    const initialMs = Number(process.env['IMPERSONATION_INITIAL_DURATION_MIN'] ?? 60) * 60_000;
+    const hardCapMs = Number(process.env['IMPERSONATION_HARD_CAP_HOURS']      ?? 4) * 3_600_000;
+    const newExpiresAt = new Date(Math.min(
+      Date.now() + initialMs,
+      active.startedAt.getTime() + hardCapMs,
+    ));
+
+    // Fire-and-forget activity bump — must not block or break the request.
+    this.sessionsWriter
+      .update(active.id, { lastActivityAt: new Date(), expiresAt: newExpiresAt })
+      .catch((err) => this.logger.error('impersonation activity-bump failed', err));
+
+    req.impersonation = {
+      sessionId: active.id,
+      adminUserId: active.adminUserId,
+      effectiveUserId: active.targetUserId,
+      effectiveOrgId: active.targetOrgId,
+      effectiveUserPermissions,
+      expiresAt: newExpiresAt,
+    };
+
+    await withImpersonationContext(
+      {
+        sessionId: active.id,
+        adminUserId: active.adminUserId,
+        effectiveUserId: active.targetUserId,
+        effectiveOrgId: active.targetOrgId,
+      },
+      async () => { next(); },
+    );
+  }
+}
