@@ -1,0 +1,50 @@
+import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { ImpersonationElevation } from '@kineticflux/shared-dto';
+import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware';
+
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const MIN_REASON = 10;
+const MAX_REASON = 500;
+
+@Injectable()
+export class PlatformImpersonationReadOnlyGuard implements CanActivate {
+  constructor(
+    @InjectRepository(ImpersonationElevation) private readonly elevations: Repository<ImpersonationElevation>,
+  ) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const req = ctx.switchToHttp().getRequest<RequestWithImpersonation & { method: string; header: (n: string) => string | undefined; params?: Record<string, string>; route?: { path?: string }; path?: string }>();
+    if (!req.impersonation) return true;
+    if (READ_METHODS.has(req.method)) return true;
+
+    const elevate = req.header('x-impersonation-elevate');
+    if (elevate !== '1') {
+      throw new ForbiddenException({
+        code: 'IMPERSONATION_READ_ONLY',
+        message: 'Writes during impersonation require X-Impersonation-Elevate: 1 with X-Impersonation-Reason. End impersonation to act as yourself.',
+      });
+    }
+
+    const reason = req.header('x-impersonation-reason');
+    if (!reason || reason.length < MIN_REASON || reason.length > MAX_REASON) {
+      throw new BadRequestException({
+        code: 'ELEVATION_REASON_INVALID',
+        message: `X-Impersonation-Reason must be ${MIN_REASON}-${MAX_REASON} characters.`,
+      });
+    }
+
+    await this.elevations.insert({
+      sessionId: req.impersonation.sessionId,
+      requestedAt: new Date(),
+      method: req.method,
+      route: req.route?.path ?? req.path ?? '<unknown>',
+      routeParams: (req.params && Object.keys(req.params).length > 0) ? req.params : null,
+      reason,
+      outcome: 'allowed',
+    });
+
+    return true;
+  }
+}
