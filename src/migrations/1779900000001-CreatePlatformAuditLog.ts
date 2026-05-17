@@ -4,7 +4,7 @@ export class CreatePlatformAuditLog1779900000001 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
       CREATE TABLE IF NOT EXISTS "platform_audit_logs" (
-        "id" uuid PRIMARY KEY,
+        "id" uuid PRIMARY KEY DEFAULT uuidv7(),
         "createdAt" timestamptz NOT NULL DEFAULT now(),
         "actorUserId" uuid NOT NULL,
         "actorRole" varchar(32) NOT NULL,
