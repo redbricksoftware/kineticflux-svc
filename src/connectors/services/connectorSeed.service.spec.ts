@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack']));
-      expect(saved).toHaveLength(6);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'generic_http']));
+      expect(saved).toHaveLength(7);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +68,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, s3, and slack should be saved
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack']));
-      expect(saved).toHaveLength(4);
+      // Only anthropic, sftp, s3, slack, and generic_http should be saved
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'generic_http']));
+      expect(saved).toHaveLength(5);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {

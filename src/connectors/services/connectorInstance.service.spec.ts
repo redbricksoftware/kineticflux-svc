@@ -27,6 +27,7 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     category: ConnectorCategoryENUM.HR_PAYROLL,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
     docsUrl: 'https://developers.adp.com/',
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
@@ -43,6 +44,7 @@ function buildSftpConnector(overrides: Partial<Connector> = {}): Connector {
     category: ConnectorCategoryENUM.OTHER,
     icon: 'server',
     authType: ConnectorAuthTypeENUM.SFTP,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SFTP],
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
@@ -59,6 +61,31 @@ function buildS3Connector(overrides: Partial<Connector> = {}): Connector {
     category: ConnectorCategoryENUM.STORAGE,
     icon: 's3-logo',
     authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.S3_ACCESS_KEY],
+    docsUrl: null,
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: {} as any,
+    ...overrides,
+  };
+}
+
+const GENERIC_HTTP_CONNECTOR_ID = '99999999-9999-9999-9999-999999999999';
+function buildGenericHttpConnector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: GENERIC_HTTP_CONNECTOR_ID,
+    vendor: 'generic_http',
+    displayName: 'HTTP',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'globe',
+    authType: ConnectorAuthTypeENUM.NONE,
+    allowedAuthTypes: [
+      ConnectorAuthTypeENUM.NONE,
+      ConnectorAuthTypeENUM.BEARER,
+      ConnectorAuthTypeENUM.BASIC,
+      ConnectorAuthTypeENUM.API_KEY,
+      ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+    ],
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
@@ -74,6 +101,7 @@ function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorIns
     connectorId: CONNECTOR_ID,
     name: 'Production ADP',
     secretRefId: SECRET_REF_ID,
+    authType: null,
     enabled: true,
     lastUsedAt: null,
     metadata: null,
@@ -916,6 +944,240 @@ describe('ConnectorInstanceService', () => {
             expect.objectContaining({ property: 'tokenUrl' }),
           ]),
         }),
+      });
+    });
+
+    // ─── Phase 4: generic_http (multi-authType per instance) ────────────────
+    describe('generic_http (Phase 4) — per-instance authType dispatch', () => {
+      it('NONE mode persists secretRefId=null and does NOT call SecretRefService.create', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Public API',
+          authType: ConnectorAuthTypeENUM.NONE,
+        };
+
+        const result = await svc.create(ORG_A, dto, ACTOR);
+
+        expect(secretRefService.create).not.toHaveBeenCalled();
+        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
+          secretRefId: null,
+          authType: ConnectorAuthTypeENUM.NONE,
+        }));
+        expect(result).toBeDefined();
+      });
+
+      it('rejects creation when authType is missing for a multi-auth connector', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'No-auth-type',
+          credsJson: { token: 'abc' },
+        };
+
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/authType is required/i),
+          }),
+        });
+      });
+
+      it('rejects creation when authType is not a member of allowedAuthTypes', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Bad authType',
+          authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, // not in allowedAuthTypes
+          credsJson: {},
+        };
+
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/authType .* is not allowed/i),
+          }),
+        });
+      });
+
+      it('BEARER mode persists {token} to Vault', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Stripe',
+          authType: ConnectorAuthTypeENUM.BEARER,
+          credsJson: { token: 'sk_test_abc123' },
+        };
+
+        await svc.create(ORG_A, dto, ACTOR);
+
+        expect(secretRefService.create).toHaveBeenCalledWith(
+          ORG_A,
+          expect.objectContaining({
+            value: JSON.stringify({ token: 'sk_test_abc123' }),
+          }),
+          ACTOR,
+        );
+        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
+          authType: ConnectorAuthTypeENUM.BEARER,
+        }));
+      });
+
+      it('BEARER mode rejects empty token', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Bad bearer',
+          authType: ConnectorAuthTypeENUM.BEARER,
+          credsJson: { token: '' },
+        };
+
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/invalid generic_http credentials/i),
+            errors: expect.arrayContaining([expect.objectContaining({ property: 'token' })]),
+          }),
+        });
+      });
+
+      it('BASIC mode persists {username, password} to Vault', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Basic API',
+          authType: ConnectorAuthTypeENUM.BASIC,
+          credsJson: { username: 'svc', password: 'hunter2' },
+        };
+
+        await svc.create(ORG_A, dto, ACTOR);
+
+        expect(secretRefService.create).toHaveBeenCalledWith(
+          ORG_A,
+          expect.objectContaining({
+            value: JSON.stringify({ username: 'svc', password: 'hunter2' }),
+          }),
+          ACTOR,
+        );
+      });
+
+      it('API_KEY mode persists {value} to Vault and {headerName} to metadata', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Key API',
+          authType: ConnectorAuthTypeENUM.API_KEY,
+          credsJson: { headerName: 'X-API-Key', value: 'sk_live_xyz' },
+        };
+
+        await svc.create(ORG_A, dto, ACTOR);
+
+        expect(secretRefService.create).toHaveBeenCalledWith(
+          ORG_A,
+          expect.objectContaining({
+            value: JSON.stringify({ value: 'sk_live_xyz' }),
+          }),
+          ACTOR,
+        );
+        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
+          metadata: expect.objectContaining({ headerName: 'X-API-Key' }),
+        }));
+      });
+
+      it('API_KEY mode rejects invalid header-name characters (spaces / colons)', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'Bad header',
+          authType: ConnectorAuthTypeENUM.API_KEY,
+          credsJson: { headerName: 'X-API Key', value: 'abc' }, // space rejected
+        };
+
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/invalid generic_http credentials/i),
+            errors: expect.arrayContaining([expect.objectContaining({ property: 'headerName' })]),
+          }),
+        });
+      });
+
+      it('OAUTH2_CLIENT_CREDENTIALS persists {clientId, clientSecret} to Vault and {tokenUrl, scopes} to metadata', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'OAuth API',
+          authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+          credsJson: {
+            clientId: 'app-id',
+            clientSecret: 'app-secret-very-very-secret',
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            scopes: 'read:foo write:bar',
+          },
+        };
+
+        await svc.create(ORG_A, dto, ACTOR);
+
+        expect(secretRefService.create).toHaveBeenCalledWith(
+          ORG_A,
+          expect.objectContaining({
+            value: JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret-very-very-secret' }),
+          }),
+          ACTOR,
+        );
+        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
+          metadata: expect.objectContaining({
+            tokenUrl: 'https://auth.example.com/oauth/token',
+            scopes: 'read:foo write:bar',
+          }),
+        }));
+      });
+
+      it('OAUTH2_CLIENT_CREDENTIALS rejects non-https tokenUrl', async () => {
+        const httpConnector = buildGenericHttpConnector();
+        const { svc, instanceWrite } = build([], [httpConnector]);
+        instanceWrite.findOne.mockResolvedValue(null);
+
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: GENERIC_HTTP_CONNECTOR_ID,
+          name: 'http-tokenurl',
+          authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+          credsJson: {
+            clientId: 'app-id',
+            clientSecret: 'app-secret-very-very-secret',
+            tokenUrl: 'http://auth.example.com/oauth/token',
+          },
+        };
+
+        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/invalid generic_http credentials/i),
+            errors: expect.arrayContaining([expect.objectContaining({ property: 'tokenUrl' })]),
+          }),
+        });
       });
     });
   });

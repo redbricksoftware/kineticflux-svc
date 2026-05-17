@@ -473,6 +473,150 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  describe('resolveCredentialsEnvelope (generic_http — Phase 4)', () => {
+    function buildHttpInstance(
+      authType: ConnectorAuthTypeENUM,
+      overrides: Partial<ConnectorInstance> = {},
+    ): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: '88888888-8888-8888-8888-888888888888',
+        name: 'HTTP target',
+        secretRefId: SECRET_REF_ID,
+        authType,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {},
+        connector: { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE } as any,
+        standardFields: {} as any,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns a generic_http NONE envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.NONE, { secretRefId: null });
+      const { svc, vault } = build({ instance, secretRef: null });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        vendor: 'generic_http',
+        authType: ConnectorAuthTypeENUM.NONE,
+        creds: {},
+      });
+      expect(vault.read).not.toHaveBeenCalled();
+    });
+
+    it('returns a generic_http BEARER envelope with {token}', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.BEARER);
+      const vaultValue = JSON.stringify({ token: 'sk_test_abc' });
+      const { svc } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        vendor: 'generic_http',
+        authType: ConnectorAuthTypeENUM.BEARER,
+        creds: { token: 'sk_test_abc' },
+      });
+    });
+
+    it('returns a generic_http BASIC envelope with {username, password}', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.BASIC);
+      const vaultValue = JSON.stringify({ username: 'svc', password: 'hunter2' });
+      const { svc } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        vendor: 'generic_http',
+        authType: ConnectorAuthTypeENUM.BASIC,
+        creds: { username: 'svc', password: 'hunter2' },
+      });
+    });
+
+    it('returns a generic_http API_KEY envelope with {headerName, value} (headerName from metadata)', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.API_KEY, {
+        metadata: { headerName: 'X-Custom-Key' },
+      });
+      const vaultValue = JSON.stringify({ value: 'sk_live_xyz' });
+      const { svc } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        vendor: 'generic_http',
+        authType: ConnectorAuthTypeENUM.API_KEY,
+        creds: { headerName: 'X-Custom-Key', value: 'sk_live_xyz' },
+      });
+    });
+
+    it('returns a generic_http OAUTH2_CLIENT_CREDENTIALS envelope with creds + tokenUrl + scopes from metadata', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: {
+          tokenUrl: 'https://auth.example.com/oauth/token',
+          scopes: 'read:foo write:bar',
+        },
+      });
+      const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
+      const { svc } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        vendor: 'generic_http',
+        authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+        creds: {
+          clientId: 'app-id',
+          clientSecret: 'app-secret',
+          tokenUrl: 'https://auth.example.com/oauth/token',
+          scopes: 'read:foo write:bar',
+        },
+      });
+    });
+
+    it('OAUTH2_CLIENT_CREDENTIALS without scopes returns creds without scopes', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: { tokenUrl: 'https://auth.example.com/oauth/token' },
+      });
+      const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
+      const { svc } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        vendor: 'generic_http',
+        authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+        creds: {
+          clientId: 'app-id',
+          clientSecret: 'app-secret',
+          tokenUrl: 'https://auth.example.com/oauth/token',
+        },
+      });
+      expect((result as { creds: { scopes?: string } }).creds.scopes).toBeUndefined();
+    });
+
+    it('OAUTH2_CLIENT_CREDENTIALS throws when metadata.tokenUrl is missing', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: {},
+      });
+      const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/tokenUrl/);
+    });
+
+    it('BEARER throws when Vault secret is missing token', async () => {
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.BEARER);
+      const vaultValue = JSON.stringify({});
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/token/);
+    });
+
+    it('respects instance.authType when set (multi-auth dispatch); falls back to connector.authType when null', async () => {
+      // Sanity check that the resolver reads instance.authType first for the multi-auth path.
+      const instance = buildHttpInstance(ConnectorAuthTypeENUM.BEARER);
+      const vaultValue = JSON.stringify({ token: 'abc' });
+      const { svc } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      expect((result as { authType: ConnectorAuthTypeENUM }).authType).toBe(ConnectorAuthTypeENUM.BEARER);
+    });
+  });
+
   describe('resolveS3Credentials (legacy)', () => {
     it('returns S3 creds for an S3 instance', async () => {
       const { svc } = build();

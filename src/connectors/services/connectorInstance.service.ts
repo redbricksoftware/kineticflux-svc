@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, Connector, ConnectorInstance, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -78,17 +78,28 @@ export class ConnectorInstanceService {
       throw new BadRequestException('Provide either credsJson or secretRefId, not both');
     }
 
+    // Resolve the effective authType for this instance.
+    // - Multi-auth connector (allowedAuthTypes.length > 1): caller MUST supply dto.authType,
+    //   and it MUST be a member of allowedAuthTypes.
+    // - Single-auth connector: dto.authType is optional and ignored; the connector's authType is used.
+    const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
+
     // Validate credentials shape when credsJson is provided
     if (dto.credsJson !== undefined) {
-      await this.validateCredsShape(connector.authType, dto.credsJson);
+      await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
     }
 
-    // Persist credsJson to Vault and derive metadata split
+    // Persist credsJson to Vault and derive metadata split.
+    // generic_http with authType=NONE is a special case: no Vault SecretRef is created
+    // (the instance carries no sensitive credential — secretRefId=null persists).
     let resolvedSecretRefId: string | null = dto.secretRefId ?? null;
     let resolvedMetadata: Record<string, unknown> | null = (dto.metadata ?? null) as Record<string, unknown> | null;
 
-    if (dto.credsJson !== undefined) {
-      const { vaultJson, metadata } = this.splitCredsJson(connector.authType, dto.credsJson);
+    const isNoneVaultlessMode =
+      connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+
+    if (dto.credsJson !== undefined && !isNoneVaultlessMode) {
+      const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
       const secretRef = await this.secretRefService.create(
         organizationId,
         {
@@ -101,7 +112,17 @@ export class ConnectorInstanceService {
       resolvedSecretRefId = secretRef.secretRefId;
       // Merge caller-supplied metadata with the derived non-sensitive fields
       resolvedMetadata = { ...metadata, ...(resolvedMetadata ?? {}) };
+    } else if (isNoneVaultlessMode && dto.credsJson !== undefined) {
+      // NONE mode: validate the (empty) DTO shape but skip Vault write. Any
+      // derived metadata from the split would be empty too; honour caller metadata as-is.
+      const { metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+      resolvedMetadata = { ...metadata, ...(resolvedMetadata ?? {}) };
     }
+
+    // Only multi-auth connectors persist instance.authType — single-auth instances
+    // leave the column NULL and the resolver falls back to connector.authType.
+    const persistedAuthType: ConnectorAuthTypeENUM | null =
+      connector.allowedAuthTypes.length > 1 ? effectiveAuthType : null;
 
     const instance = await this.instanceWrite.save(
       this.instanceWrite.create({
@@ -109,6 +130,7 @@ export class ConnectorInstanceService {
         connectorId: dto.connectorId,
         name: dto.name,
         secretRefId: resolvedSecretRefId,
+        authType: persistedAuthType,
         metadata: resolvedMetadata,
         enabled: true,
         lastUsedAt: null,
@@ -152,25 +174,53 @@ export class ConnectorInstanceService {
     if (dto.credsJson !== undefined) {
       const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
       if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
-      await this.validateCredsShape(connector.authType, dto.credsJson);
 
-      const { vaultJson, metadata } = this.splitCredsJson(connector.authType, dto.credsJson);
-
-      // Step 1: write new SecretRef to Vault — if this throws, abort (don't save row)
-      const newSecretRef = await this.secretRefService.create(
-        organizationId,
-        {
-          name: `connector-instance:${instance.name}`,
-          kind: SecretKindENUM.GENERIC,
-          value: JSON.stringify(vaultJson),
-        },
-        actorUserId,
+      // Determine the effective authType for the update. If the caller supplied
+      // dto.authType on a multi-auth connector, that's the new authType (instance
+      // changes auth mode). Otherwise we re-use the existing instance.authType
+      // (multi-auth) or fall back to connector.authType (single-auth).
+      const effectiveAuthType = this.resolveEffectiveAuthType(
+        connector,
+        dto.authType ?? instance.authType ?? undefined,
       );
 
-      // Assign new secretRefId and merge derived metadata
-      instance.secretRefId = newSecretRef.secretRefId;
-      if (dto.metadata === undefined) {
-        instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
+      await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
+
+      const isNoneVaultlessMode =
+        connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+
+      if (isNoneVaultlessMode) {
+        // Switching to NONE mode (or persisting a NONE update): no Vault write.
+        // The old SecretRef is left for the soft-delete pass below.
+        const { metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+        instance.secretRefId = null;
+        if (dto.metadata === undefined) {
+          instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
+        }
+      } else {
+        const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+
+        // Step 1: write new SecretRef to Vault — if this throws, abort (don't save row)
+        const newSecretRef = await this.secretRefService.create(
+          organizationId,
+          {
+            name: `connector-instance:${instance.name}`,
+            kind: SecretKindENUM.GENERIC,
+            value: JSON.stringify(vaultJson),
+          },
+          actorUserId,
+        );
+
+        // Assign new secretRefId and merge derived metadata
+        instance.secretRefId = newSecretRef.secretRefId;
+        if (dto.metadata === undefined) {
+          instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
+        }
+      }
+
+      // Persist the new authType only on multi-auth connectors.
+      if (connector.allowedAuthTypes.length > 1) {
+        instance.authType = effectiveAuthType;
       }
     }
 
@@ -379,13 +429,13 @@ export class ConnectorInstanceService {
     switch (connector.authType) {
       case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
         if (dto.credsJson !== undefined) {
-          await this.validateCredsShape(connector.authType, dto.credsJson);
+          await this.validateCredsShape(connector, connector.authType, dto.credsJson);
         }
         return this.probeS3(dto.credsJson ?? {}, dto.metadata ?? {});
       }
       case ConnectorAuthTypeENUM.SFTP: {
         if (dto.credsJson !== undefined) {
-          await this.validateCredsShape(connector.authType, dto.credsJson);
+          await this.validateCredsShape(connector, connector.authType, dto.credsJson);
         }
         return {
           ok: true,
@@ -443,12 +493,61 @@ export class ConnectorInstanceService {
   }
 
   /**
-   * Validates the shape of credsJson against the per-authType DTO.
-   * For auth types not yet supported for inline credential entry (BOT_TOKEN,
-   * MTLS_OAUTH2, BEARER, BASIC_AUTH, NONE), throws BadRequest so callers
-   * know to use the SecretRef-link path during the transition.
+   * Resolves the effective authType for a create/update call.
+   *
+   * Multi-auth connectors (allowedAuthTypes.length > 1, e.g. generic_http) require
+   * dto.authType, and it must be a member of allowedAuthTypes. Single-auth
+   * connectors ignore dto.authType (or accept it iff it equals the singleton)
+   * and use connector.authType.
+   *
+   * Throws BadRequest on multi-auth without dto.authType, or on any authType
+   * not in allowedAuthTypes.
    */
-  private async validateCredsShape(authType: string, credsJson: Record<string, unknown>): Promise<void> {
+  private resolveEffectiveAuthType(
+    connector: Connector,
+    requested: ConnectorAuthTypeENUM | undefined,
+  ): ConnectorAuthTypeENUM {
+    if (connector.allowedAuthTypes.length > 1) {
+      if (requested === undefined) {
+        throw new BadRequestException({
+          message: `authType is required for connector '${connector.vendor}' (allowed: ${connector.allowedAuthTypes.join(', ')}).`,
+          code: 'AUTHTYPE_REQUIRED',
+        });
+      }
+      if (!connector.allowedAuthTypes.includes(requested)) {
+        throw new BadRequestException({
+          message: `authType '${requested}' is not allowed for connector '${connector.vendor}' (allowed: ${connector.allowedAuthTypes.join(', ')}).`,
+          code: 'AUTHTYPE_NOT_ALLOWED',
+        });
+      }
+      return requested;
+    }
+    // Single-auth connector
+    if (requested !== undefined && requested !== connector.authType) {
+      throw new BadRequestException({
+        message: `authType '${requested}' is not allowed for connector '${connector.vendor}' (allowed: ${connector.authType}).`,
+        code: 'AUTHTYPE_NOT_ALLOWED',
+      });
+    }
+    return connector.authType;
+  }
+
+  /**
+   * Validates the shape of credsJson against the per-(vendor, authType) DTO.
+   * Multi-auth vendors (e.g. generic_http) dispatch by both connector.vendor
+   * AND authType because the credential shape varies by mode.
+   */
+  private async validateCredsShape(
+    connector: Connector,
+    authType: ConnectorAuthTypeENUM,
+    credsJson: Record<string, unknown>,
+  ): Promise<void> {
+    // Multi-auth vendor: generic_http
+    if (connector.vendor === 'generic_http') {
+      await this.validateGenericHttpCredsShape(authType, credsJson);
+      return;
+    }
+
     switch (authType) {
       case ConnectorAuthTypeENUM.SFTP: {
         const instance = plainToInstance(SftpCredentialsDTO, credsJson);
@@ -528,6 +627,51 @@ export class ConnectorInstanceService {
   }
 
   /**
+   * Per-mode validation for the multi-auth generic_http vendor.
+   * Each mode (NONE / BEARER / BASIC / API_KEY / OAUTH2_CLIENT_CREDENTIALS)
+   * has its own credential DTO in shared-dto; this method picks the right one
+   * and applies class-validator decorators.
+   */
+  private async validateGenericHttpCredsShape(
+    authType: ConnectorAuthTypeENUM,
+    credsJson: Record<string, unknown>,
+  ): Promise<void> {
+    const throwInvalid = async (DtoClass: new () => object): Promise<void> => {
+      const instance = plainToInstance(DtoClass, credsJson);
+      const errors = await validate(instance as object, { whitelist: true, forbidNonWhitelisted: true });
+      if (errors.length > 0) {
+        throw new BadRequestException({
+          message: 'Invalid generic_http credentials',
+          errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+        });
+      }
+    };
+
+    switch (authType) {
+      case ConnectorAuthTypeENUM.NONE:
+        await throwInvalid(GenericHttpNoneCredentialsDTO);
+        return;
+      case ConnectorAuthTypeENUM.BEARER:
+        await throwInvalid(GenericHttpBearerCredentialsDTO);
+        return;
+      case ConnectorAuthTypeENUM.BASIC:
+        await throwInvalid(GenericHttpBasicCredentialsDTO);
+        return;
+      case ConnectorAuthTypeENUM.API_KEY:
+        await throwInvalid(GenericHttpApiKeyCredentialsDTO);
+        return;
+      case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
+        await throwInvalid(GenericHttpOAuth2ClientCredentialsCredentialsDTO);
+        return;
+      default:
+        throw new BadRequestException({
+          message: `generic_http does not support authType='${authType}'`,
+          code: 'GENERIC_HTTP_AUTHTYPE_NOT_SUPPORTED',
+        });
+    }
+  }
+
+  /**
    * Splits a validated credsJson into:
    *   - `vaultJson`: the subset that is sensitive and goes to Vault as JSON string
    *   - `metadata`: the non-sensitive defaults that live on `connector_instances.metadata`
@@ -542,9 +686,14 @@ export class ConnectorInstanceService {
    *        metadata ← {host, port?, hostKeyFingerprint?} for display / audit purposes
    */
   private splitCredsJson(
-    authType: string,
+    connector: Connector,
+    authType: ConnectorAuthTypeENUM,
     credsJson: Record<string, unknown>,
   ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+    if (connector.vendor === 'generic_http') {
+      return this.splitGenericHttpCredsJson(authType, credsJson);
+    }
+
     if (authType === ConnectorAuthTypeENUM.S3_ACCESS_KEY) {
       const { accessKeyId, secretAccessKey, region, bucket, endpoint, forcePathStyle } = credsJson as {
         accessKeyId: string;
@@ -607,6 +756,58 @@ export class ConnectorInstanceService {
 
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
     throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
+  }
+
+  /**
+   * Per-mode Vault/metadata split for generic_http instances.
+   *
+   * - NONE: nothing to persist. Caller should not write to Vault at all.
+   * - BEARER: {token} → Vault.
+   * - BASIC: {username, password} → Vault (username co-located with password
+   *   rather than metadata; the values are useless without each other).
+   * - API_KEY: {value} → Vault; {headerName} → metadata (non-sensitive,
+   *   useful for display without a Vault read).
+   * - OAUTH2_CLIENT_CREDENTIALS: {clientId, clientSecret} → Vault;
+   *   {tokenUrl, scopes?} → metadata (mirrors ADP's tokenUrl placement).
+   */
+  private splitGenericHttpCredsJson(
+    authType: ConnectorAuthTypeENUM,
+    credsJson: Record<string, unknown>,
+  ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+    switch (authType) {
+      case ConnectorAuthTypeENUM.NONE:
+        return { vaultJson: {}, metadata: {} };
+
+      case ConnectorAuthTypeENUM.BEARER: {
+        const { token } = credsJson as { token: string };
+        return { vaultJson: { token }, metadata: {} };
+      }
+
+      case ConnectorAuthTypeENUM.BASIC: {
+        const { username, password } = credsJson as { username: string; password: string };
+        return { vaultJson: { username, password }, metadata: {} };
+      }
+
+      case ConnectorAuthTypeENUM.API_KEY: {
+        const { headerName, value } = credsJson as { headerName: string; value: string };
+        return { vaultJson: { value }, metadata: { headerName } };
+      }
+
+      case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS: {
+        const { clientId, clientSecret, tokenUrl, scopes } = credsJson as {
+          clientId: string;
+          clientSecret: string;
+          tokenUrl: string;
+          scopes?: string;
+        };
+        const metadata: Record<string, unknown> = { tokenUrl };
+        if (scopes !== undefined) metadata.scopes = scopes;
+        return { vaultJson: { clientId, clientSecret }, metadata };
+      }
+
+      default:
+        throw new BadRequestException(`splitGenericHttpCredsJson: unsupported authType='${authType}'`);
+    }
   }
 }
 

@@ -64,6 +64,28 @@ export interface ResolvedAdpCredentials {
 }
 
 /**
+ * Generic HTTP — five resolved shapes, one per authType. The component picks
+ * the right one off the discriminated envelope.
+ */
+export interface ResolvedGenericHttpBearerCredentials {
+  readonly token: string;
+}
+export interface ResolvedGenericHttpBasicCredentials {
+  readonly username: string;
+  readonly password: string;
+}
+export interface ResolvedGenericHttpApiKeyCredentials {
+  readonly headerName: string;
+  readonly value: string;
+}
+export interface ResolvedGenericHttpOAuth2ClientCredentialsCredentials {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly tokenUrl: string;
+  readonly scopes?: string;
+}
+
+/**
  * Discriminated payload for the runner-facing
  * `GET /internal/connector-instances/:id/resolved-credentials` endpoint.
  *
@@ -81,7 +103,16 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
   | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
   | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
-  | { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2; creds: ResolvedAdpCredentials };
+  | { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2; creds: ResolvedAdpCredentials }
+  // Phase 4: generic_http arms add a `vendor` discriminator so the runner
+  // dispatcher can branch on (vendor, authType) — necessary because BASIC,
+  // API_KEY, and NONE are shared with other auth schemes in the enum but
+  // mean something specific in the generic_http context.
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.NONE; creds: Record<string, never> }
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.BEARER; creds: ResolvedGenericHttpBearerCredentials }
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.BASIC; creds: ResolvedGenericHttpBasicCredentials }
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedGenericHttpApiKeyCredentials }
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials };
 
 /**
  * Expected shape of `ConnectorInstance.metadata` for an S3 connector.
@@ -108,7 +139,20 @@ interface S3VaultSecret {
  * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
  * forward-compatible avoids a build-order coupling.
  */
-const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set(['S3_ACCESS_KEY', ConnectorAuthTypeENUM.SFTP, ConnectorAuthTypeENUM.BOT_TOKEN, ConnectorAuthTypeENUM.MTLS_OAUTH2]);
+const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
+  'S3_ACCESS_KEY',
+  ConnectorAuthTypeENUM.SFTP,
+  ConnectorAuthTypeENUM.BOT_TOKEN,
+  ConnectorAuthTypeENUM.MTLS_OAUTH2,
+  // Phase 4: generic_http modes. The resolver dispatch below couples each to
+  // vendor='generic_http' so a hypothetical future BASIC-auth Vendor X must
+  // add its own arm rather than accidentally inheriting the generic_http one.
+  ConnectorAuthTypeENUM.NONE,
+  ConnectorAuthTypeENUM.BEARER,
+  ConnectorAuthTypeENUM.BASIC,
+  ConnectorAuthTypeENUM.API_KEY,
+  ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
 // without fighting the typecheck.
@@ -161,12 +205,24 @@ export class ConnectorInstanceInternalService {
       throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     }
 
-    // Safety gate: only dispatch on auth-types the runner-side resolver
-    // knows about. Any other type returns 400.
-    const authType = instance.connector?.authType as string | undefined;
+    // Phase 4: read instance.authType first (multi-auth path), fall back to
+    // connector.authType (single-auth back-compat). Both single-auth instances
+    // ship with instance.authType === null so behavior is unchanged.
+    const authType: string | undefined =
+      (instance.authType as string | null | undefined) ?? (instance.connector?.authType as string | undefined);
+    const vendor = instance.connector?.vendor;
+
     if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
       this.logger.warn(`ConnectorInstanceInternalService: refused credential resolution for unsupported authType='${authType}' connectorInstanceId=${connectorInstanceId}`);
       throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
+    }
+
+    // Phase 4 fast-path: generic_http with authType=NONE is a vault-less
+    // configuration (instance has secretRefId=null by construction). Return
+    // an empty creds envelope without round-tripping Vault. This is the only
+    // arm where secretRefId is permitted to be null.
+    if (vendor === 'generic_http' && authType === ConnectorAuthTypeENUM.NONE) {
+      return { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE, creds: {} as Record<string, never> };
     }
 
     if (!instance.secretRefId) {
@@ -202,6 +258,40 @@ export class ConnectorInstanceInternalService {
       parsed = JSON.parse(rawValue) as Record<string, unknown>;
     } catch {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
+    }
+
+    // Phase 4: generic_http dispatch BEFORE the legacy authType switch.
+    // Each mode has its own materialiser; the envelope arm tags with
+    // vendor='generic_http' so the runner branch is unambiguous.
+    if (vendor === 'generic_http') {
+      switch (authType) {
+        case ConnectorAuthTypeENUM.BEARER:
+          return {
+            vendor: 'generic_http',
+            authType: ConnectorAuthTypeENUM.BEARER,
+            creds: this.materialiseGenericHttpBearer(connectorInstanceId, parsed),
+          };
+        case ConnectorAuthTypeENUM.BASIC:
+          return {
+            vendor: 'generic_http',
+            authType: ConnectorAuthTypeENUM.BASIC,
+            creds: this.materialiseGenericHttpBasic(connectorInstanceId, parsed),
+          };
+        case ConnectorAuthTypeENUM.API_KEY:
+          return {
+            vendor: 'generic_http',
+            authType: ConnectorAuthTypeENUM.API_KEY,
+            creds: this.materialiseGenericHttpApiKey(connectorInstanceId, instance, parsed),
+          };
+        case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
+          return {
+            vendor: 'generic_http',
+            authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+            creds: this.materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed),
+          };
+        default:
+          throw new BadRequestException(`generic_http does not support authType='${authType}'`);
+      }
     }
 
     if (authType === 'S3_ACCESS_KEY') {
@@ -348,6 +438,78 @@ export class ConnectorInstanceInternalService {
       result.passphrase = parsed.passphrase;
     }
 
+    return result;
+  }
+
+  // ─── Phase 4: generic_http materialisers ─────────────────────────────────
+
+  private materialiseGenericHttpBearer(
+    connectorInstanceId: string,
+    parsed: Record<string, unknown>,
+  ): ResolvedGenericHttpBearerCredentials {
+    const token = parsed.token;
+    if (typeof token !== 'string' || !token) {
+      throw new BadRequestException(`generic_http BEARER vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
+    }
+    return { token };
+  }
+
+  private materialiseGenericHttpBasic(
+    connectorInstanceId: string,
+    parsed: Record<string, unknown>,
+  ): ResolvedGenericHttpBasicCredentials {
+    const username = parsed.username;
+    const password = parsed.password;
+    if (typeof username !== 'string' || !username) {
+      throw new BadRequestException(`generic_http BASIC vault secret for ConnectorInstance ${connectorInstanceId} is missing username`);
+    }
+    if (typeof password !== 'string' || !password) {
+      throw new BadRequestException(`generic_http BASIC vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
+    }
+    return { username, password };
+  }
+
+  private materialiseGenericHttpApiKey(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedGenericHttpApiKeyCredentials {
+    const value = parsed.value;
+    if (typeof value !== 'string' || !value) {
+      throw new BadRequestException(`generic_http API_KEY vault secret for ConnectorInstance ${connectorInstanceId} is missing value`);
+    }
+    const meta = (instance.metadata ?? {}) as { headerName?: unknown };
+    if (typeof meta.headerName !== 'string' || !meta.headerName) {
+      throw new BadRequestException(`generic_http API_KEY ConnectorInstance ${connectorInstanceId} metadata.headerName is missing or not a string`);
+    }
+    return { headerName: meta.headerName, value };
+  }
+
+  private materialiseGenericHttpOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedGenericHttpOAuth2ClientCredentialsCredentials {
+    const clientId = parsed.clientId;
+    const clientSecret = parsed.clientSecret;
+    if (typeof clientId !== 'string' || !clientId) {
+      throw new BadRequestException(`generic_http OAUTH2_CLIENT_CREDENTIALS vault secret for ConnectorInstance ${connectorInstanceId} is missing clientId`);
+    }
+    if (typeof clientSecret !== 'string' || !clientSecret) {
+      throw new BadRequestException(`generic_http OAUTH2_CLIENT_CREDENTIALS vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
+    }
+    const meta = (instance.metadata ?? {}) as { tokenUrl?: unknown; scopes?: unknown };
+    if (typeof meta.tokenUrl !== 'string' || !meta.tokenUrl) {
+      throw new BadRequestException(`generic_http OAUTH2_CLIENT_CREDENTIALS ConnectorInstance ${connectorInstanceId} metadata.tokenUrl is missing or not a string`);
+    }
+    const result: ResolvedGenericHttpOAuth2ClientCredentialsCredentials = {
+      clientId,
+      clientSecret,
+      tokenUrl: meta.tokenUrl,
+    };
+    if (typeof meta.scopes === 'string' && meta.scopes) {
+      return { ...result, scopes: meta.scopes };
+    }
     return result;
   }
 }
