@@ -1,15 +1,19 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, CreateConnectorInstanceDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { StringUtil } from '../../utils/string.util';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 
 @Injectable()
 export class ConnectorInstanceService {
+  private readonly logger = new Logger(ConnectorInstanceService.name);
+
   constructor(
     @InjectRepository(ConnectorInstance, 'read')
     private readonly instanceRead: Repository<ConnectorInstance>,
@@ -20,6 +24,7 @@ export class ConnectorInstanceService {
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly events: KFEventEmitterV2,
+    private readonly secretRefService: SecretRefService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -65,9 +70,34 @@ export class ConnectorInstanceService {
       });
     }
 
+    // Reject ambiguous: caller must provide one or neither, not both
+    if (dto.credsJson !== undefined && dto.secretRefId !== undefined) {
+      throw new BadRequestException('Provide either credsJson or secretRefId, not both');
+    }
+
     // Validate credentials shape when credsJson is provided
     if (dto.credsJson !== undefined) {
       await this.validateCredsShape(connector.authType, dto.credsJson);
+    }
+
+    // Persist credsJson to Vault and derive metadata split
+    let resolvedSecretRefId: string | null = dto.secretRefId ?? null;
+    let resolvedMetadata: Record<string, unknown> | null = (dto.metadata ?? null) as Record<string, unknown> | null;
+
+    if (dto.credsJson !== undefined) {
+      const { vaultJson, metadata } = this.splitCredsJson(connector.authType, dto.credsJson);
+      const secretRef = await this.secretRefService.create(
+        organizationId,
+        {
+          name: `connector-instance:${dto.name}`,
+          kind: SecretKindENUM.GENERIC,
+          value: JSON.stringify(vaultJson),
+        },
+        actorUserId,
+      );
+      resolvedSecretRefId = secretRef.secretRefId;
+      // Merge caller-supplied metadata with the derived non-sensitive fields
+      resolvedMetadata = { ...metadata, ...(resolvedMetadata ?? {}) };
     }
 
     const instance = await this.instanceWrite.save(
@@ -75,8 +105,8 @@ export class ConnectorInstanceService {
         organizationId,
         connectorId: dto.connectorId,
         name: dto.name,
-        secretRefId: dto.secretRefId ?? null,
-        metadata: dto.metadata ?? null,
+        secretRefId: resolvedSecretRefId,
+        metadata: resolvedMetadata,
         enabled: true,
         lastUsedAt: null,
       }),
@@ -112,18 +142,55 @@ export class ConnectorInstanceService {
       instance.name = dto.name;
     }
 
-    // Validate credentials shape when credsJson is provided
+    // Capture old secretRefId before potentially overwriting it
+    const oldSecretRefId: string | null = instance.secretRefId ?? null;
+
+    // Validate and persist credsJson if provided (rotation pattern)
     if (dto.credsJson !== undefined) {
       const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
       if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
       await this.validateCredsShape(connector.authType, dto.credsJson);
+
+      const { vaultJson, metadata } = this.splitCredsJson(connector.authType, dto.credsJson);
+
+      // Step 1: write new SecretRef to Vault — if this throws, abort (don't save row)
+      const newSecretRef = await this.secretRefService.create(
+        organizationId,
+        {
+          name: `connector-instance:${instance.name}`,
+          kind: SecretKindENUM.GENERIC,
+          value: JSON.stringify(vaultJson),
+        },
+        actorUserId,
+      );
+
+      // Assign new secretRefId and merge derived metadata
+      instance.secretRefId = newSecretRef.secretRefId;
+      if (dto.metadata === undefined) {
+        instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
+      }
     }
 
     if (dto.secretRefId !== undefined) instance.secretRefId = dto.secretRefId;
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
 
+    // Step 2: save the row BEFORE soft-deleting old ref (bug #2 ordering)
     const saved = await this.instanceWrite.save(instance);
+
+    // Step 3: soft-delete old SecretRef AFTER row is saved.
+    // Failure is logged and swallowed — the new ref is already live; the old
+    // one becomes an orphan for background cleanup, not a blocker.
+    if (dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefId !== saved.secretRefId) {
+      try {
+        await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
+      } catch (err) {
+        this.logger.warn(
+          `ConnectorInstanceService.update: soft-delete of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`,
+          { connectorInstanceId, organizationId, oldSecretRefId },
+        );
+      }
+    }
 
     this.events.emit('connector_instance.updated', {
       connectorInstanceId: saved.connectorInstanceId,
@@ -149,8 +216,9 @@ export class ConnectorInstanceService {
 
   /**
    * Validates the shape of credsJson against the per-authType DTO.
-   * Currently only SFTP is validated; other auth types are no-ops until
-   * their corresponding credential DTOs are added (e.g., S3_ACCESS_KEY in Spec C).
+   * For auth types not yet supported for inline credential entry (BOT_TOKEN,
+   * MTLS_OAUTH2, BEARER, BASIC_AUTH, NONE), throws BadRequest so callers
+   * know to use the SecretRef-link path during the transition.
    */
   private async validateCredsShape(authType: string, credsJson: Record<string, unknown>): Promise<void> {
     switch (authType) {
@@ -199,8 +267,67 @@ export class ConnectorInstanceService {
         break;
       }
       default:
-        // No validation yet for other auth types
-        break;
+        // credsJson supplied for an auth type not yet supported for inline credential
+        // entry (BOT_TOKEN, MTLS_OAUTH2, BEARER, BASIC_AUTH, NONE, etc.).
+        // Callers must use the secretRefId link path for these vendors during
+        // the Phase 1 transition. Phases 2-4 will migrate them.
+        throw new BadRequestException({
+          message: `Inline credsJson is not yet supported for authType='${authType}'. Use the secretRefId field to link an existing SecretRef instead.`,
+          code: 'CREDS_JSON_NOT_YET_SUPPORTED',
+        });
     }
+  }
+
+  /**
+   * Splits a validated credsJson into:
+   *   - `vaultJson`: the subset that is sensitive and goes to Vault as JSON string
+   *   - `metadata`: the non-sensitive defaults that live on `connector_instances.metadata`
+   *
+   * The internal resolver (`ConnectorInstanceInternalService`) reads both halves
+   * and merges them into the `ResolvedConnectorCredentialsEnvelope` returned to
+   * the runner. Any field stored in metadata MUST also be stored in vaultJson if
+   * the internal resolver reads it from there (see materialiseS3 / materialiseSftp).
+   *
+   * S3: Vault ← {accessKeyId, secretAccessKey}; metadata ← {region, bucket, endpoint?, forcePathStyle?}
+   * SFTP: Vault ← full DTO (internal resolver reads host/port/etc. from Vault JSON);
+   *        metadata ← {host, port?, hostKeyFingerprint?} for display / audit purposes
+   */
+  private splitCredsJson(
+    authType: string,
+    credsJson: Record<string, unknown>,
+  ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+    if (authType === ConnectorAuthTypeENUM.S3_ACCESS_KEY) {
+      const { accessKeyId, secretAccessKey, region, bucket, endpoint, forcePathStyle } = credsJson as {
+        accessKeyId: string;
+        secretAccessKey: string;
+        region: string;
+        bucket: string;
+        endpoint?: string;
+        forcePathStyle?: boolean;
+      };
+      const vaultJson: Record<string, unknown> = { accessKeyId, secretAccessKey };
+      const metadata: Record<string, unknown> = { region, bucket };
+      if (endpoint !== undefined) metadata.endpoint = endpoint;
+      if (forcePathStyle !== undefined) metadata.forcePathStyle = forcePathStyle;
+      return { vaultJson, metadata };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SFTP) {
+      // The internal resolver (materialiseSftp) reads all fields including host
+      // from the Vault JSON, so store the full DTO in Vault.
+      // Copy non-sensitive fields to metadata for display without Vault reads.
+      const { host, port, hostKeyFingerprint } = credsJson as {
+        host: string;
+        port?: number;
+        hostKeyFingerprint?: string | null;
+      };
+      const metadata: Record<string, unknown> = { host };
+      if (port !== undefined) metadata.port = port;
+      if (hostKeyFingerprint !== undefined) metadata.hostKeyFingerprint = hostKeyFingerprint;
+      return { vaultJson: { ...credsJson }, metadata };
+    }
+
+    // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
+    throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
   }
 }

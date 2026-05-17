@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Connector, ConnectorInstance, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 import { ConnectorInstanceService } from './connectorInstance.service';
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -13,6 +14,7 @@ const ACTOR = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const CONNECTOR_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 const INSTANCE_ID = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
 const SECRET_REF_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+const NEW_SECRET_REF_ID = '22222222-2222-2222-2222-222222222222';
 
 function buildConnector(overrides: Partial<Connector> = {}): Connector {
   return {
@@ -78,6 +80,21 @@ function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorIns
   } as ConnectorInstance;
 }
 
+function buildSecretRefRow(overrides: Partial<SecretRef> = {}): SecretRef {
+  return {
+    secretRefId: NEW_SECRET_REF_ID,
+    organizationId: ORG_A,
+    name: 'connector-secret',
+    kind: 'GENERIC' as any,
+    vaultPath: `orgs/${ORG_A}/${NEW_SECRET_REF_ID}`,
+    isActive: true,
+    migrationState: 'PHASE1' as any,
+    wrappedDek: null,
+    kekVersion: null,
+    ...overrides,
+  } as unknown as SecretRef;
+}
+
 function build(instances: ConnectorInstance[] = [buildInstance()], connectors: Connector[] = [buildConnector()]) {
   const instanceRead = {
     find: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve(instances.filter((i) => i.organizationId === where.organizationId))),
@@ -120,8 +137,13 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     emit: jest.fn().mockReturnValue(true),
   } as unknown as KFEventEmitterV2;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, events);
-  return { svc, instanceRead, instanceWrite, connectorRead, events };
+  const secretRefService = {
+    create: jest.fn().mockResolvedValue(buildSecretRefRow()),
+    softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
+  } as unknown as SecretRefService;
+
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, events, secretRefService);
+  return { svc, instanceRead, instanceWrite, connectorRead, events, secretRefService };
 }
 
 describe('ConnectorInstanceService', () => {
@@ -383,6 +405,225 @@ describe('ConnectorInstanceService', () => {
       instanceRead.findOne.mockResolvedValue(existing); // conflict found on rename lookup
       const dto: UpdateConnectorInstanceDTO = { name: 'Taken Name' };
       await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  // ─── create — credsJson Vault persistence ─────────────────────────────────
+  describe('create — credsJson Vault persistence', () => {
+    it('persists S3 credsJson to Vault and metadata to row', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: S3_CONNECTOR_ID,
+        name: 'Prod S3',
+        credsJson: {
+          accessKeyId: 'AKIA' + 'X'.repeat(16),
+          secretAccessKey: 'x'.repeat(40),
+          region: 'us-east-1',
+          bucket: 'my-data',
+        },
+      };
+
+      const result = await svc.create(ORG_A, dto, ACTOR);
+
+      // SecretRefService.create was called with the sensitive split only
+      expect(secretRefService.create).toHaveBeenCalledWith(
+        ORG_A,
+        expect.objectContaining({
+          value: expect.stringContaining('accessKeyId'),
+        }),
+        ACTOR,
+      );
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(written).toHaveProperty('accessKeyId');
+      expect(written).toHaveProperty('secretAccessKey');
+      expect(written).not.toHaveProperty('region');
+      expect(written).not.toHaveProperty('bucket');
+
+      // Row was saved with the new secretRefId
+      expect(instanceWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
+      );
+
+      // metadata contains region and bucket
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect((saveArg.metadata as Record<string, unknown>)?.region).toBe('us-east-1');
+      expect((saveArg.metadata as Record<string, unknown>)?.bucket).toBe('my-data');
+
+      expect(result).toBeDefined();
+    });
+
+    it('persists SFTP credsJson with password auth mode', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildSftpConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: SFTP_CONNECTOR_ID,
+        name: 'Prod SFTP',
+        credsJson: {
+          host: 'sftp.example.com',
+          port: 22,
+          username: 'svc',
+          authMode: 'password',
+          password: 'hunter2',
+        },
+      };
+
+      await svc.create(ORG_A, dto, ACTOR);
+
+      // Vault was written with the full SFTP creds (as JSON)
+      expect(secretRefService.create).toHaveBeenCalledWith(
+        ORG_A,
+        expect.objectContaining({ value: expect.stringContaining('password') }),
+        ACTOR,
+      );
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(written).toHaveProperty('username', 'svc');
+      expect(written).toHaveProperty('authMode', 'password');
+      expect(written).toHaveProperty('password', 'hunter2');
+
+      // Row was saved with the new secretRefId
+      expect(instanceWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
+      );
+    });
+
+    it('persists SFTP credsJson with ssh_key auth mode — private key in Vault', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildSftpConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: SFTP_CONNECTOR_ID,
+        name: 'SSH SFTP',
+        credsJson: {
+          host: 'sftp.example.com',
+          username: 'svc',
+          authMode: 'ssh_key',
+          privateKey: '-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----',
+        },
+      };
+
+      await svc.create(ORG_A, dto, ACTOR);
+
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(written).toHaveProperty('privateKey');
+      expect(written).not.toHaveProperty('password');
+    });
+
+    it('rejects when both credsJson and secretRefId are provided', async () => {
+      const { svc, instanceWrite } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: S3_CONNECTOR_ID,
+        name: 'Ambiguous',
+        secretRefId: SECRET_REF_ID,
+        credsJson: {
+          accessKeyId: 'AKIA' + 'X'.repeat(16),
+          secretAccessKey: 'x'.repeat(40),
+          region: 'us-east-1',
+          bucket: 'my-data',
+        },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects BOT_TOKEN credsJson with a "not yet supported" message', async () => {
+      const botTokenConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'slack',
+        authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+      });
+      const { svc, instanceWrite } = build([], [botTokenConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      const dto: CreateConnectorInstanceDTO = {
+        connectorId: CONNECTOR_ID,
+        name: 'Slack',
+        credsJson: { botToken: 'xoxb-123' },
+      };
+
+      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
+        response: expect.objectContaining({ message: expect.stringMatching(/not yet supported/i) }),
+      });
+    });
+  });
+
+  // ─── update — credsJson rotation ──────────────────────────────────────────
+  describe('update — credsJson rotation', () => {
+    it('rotates the SecretRef: writes new, saves row, soft-deletes old, IN THAT ORDER', async () => {
+      const callOrder: string[] = [];
+
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID, connectorId: S3_CONNECTOR_ID })], [buildS3Connector()]);
+
+      (secretRefService.create as jest.Mock).mockImplementation(async () => {
+        callOrder.push('create');
+        return buildSecretRefRow();
+      });
+      instanceWrite.save.mockImplementation(async (e: ConnectorInstance) => {
+        callOrder.push('save');
+        return { ...e, connectorInstanceId: INSTANCE_ID };
+      });
+      (secretRefService.softDelete as jest.Mock).mockImplementation(async () => {
+        callOrder.push('softDelete');
+        return { hardDeleted: false };
+      });
+
+      const dto: UpdateConnectorInstanceDTO = {
+        credsJson: {
+          accessKeyId: 'AKIA' + 'X'.repeat(16),
+          secretAccessKey: 'x'.repeat(40),
+          region: 'us-east-1',
+          bucket: 'my-data',
+        },
+      };
+
+      await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+
+      expect(callOrder).toEqual(['create', 'save', 'softDelete']);
+    });
+
+    it('does NOT save the row if Vault write throws', async () => {
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID, connectorId: S3_CONNECTOR_ID })], [buildS3Connector()]);
+
+      (secretRefService.create as jest.Mock).mockRejectedValue(new Error('Vault unreachable'));
+
+      const dto: UpdateConnectorInstanceDTO = {
+        credsJson: {
+          accessKeyId: 'AKIA' + 'X'.repeat(16),
+          secretAccessKey: 'x'.repeat(40),
+          region: 'us-east-1',
+          bucket: 'my-data',
+        },
+      };
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toThrow('Vault unreachable');
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('soft-delete failure is logged but does NOT roll back the row save (bug #2 ordering)', async () => {
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID, connectorId: S3_CONNECTOR_ID })], [buildS3Connector()]);
+
+      (secretRefService.softDelete as jest.Mock).mockRejectedValue(new Error('soft-delete failed'));
+
+      const dto: UpdateConnectorInstanceDTO = {
+        credsJson: {
+          accessKeyId: 'AKIA' + 'X'.repeat(16),
+          secretAccessKey: 'x'.repeat(40),
+          region: 'us-east-1',
+          bucket: 'my-data',
+        },
+      };
+
+      // Should NOT throw — the soft-delete failure is swallowed
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).resolves.toBeDefined();
+      // Row save DID happen
+      expect(instanceWrite.save).toHaveBeenCalled();
     });
   });
 
