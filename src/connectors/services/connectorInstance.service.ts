@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -580,6 +580,28 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.AZURE_BLOB_KEY: {
+        const instance = plainToInstance(AzureBlobCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Azure Blob credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.SALESFORCE_USERPASS: {
+        const instance = plainToInstance(SalesforceUserpassCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Salesforce credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -701,6 +723,27 @@ export class ConnectorInstanceService {
       // (Stripe / HubSpot / Pipedrive / Calendly all expose a single key field).
       const { apiKey } = credsJson as { apiKey: string };
       return { vaultJson: { apiKey }, metadata: {} };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.AZURE_BLOB_KEY) {
+      // accountName is non-sensitive (visible in URLs); accountKey is the
+      // shared key. Mirror the S3_ACCESS_KEY split.
+      const { accountName, accountKey } = credsJson as { accountName: string; accountKey: string };
+      return { vaultJson: { accountKey }, metadata: { accountName } };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SALESFORCE_USERPASS) {
+      // loginUrl is non-sensitive (test vs prod selector); the other 3 are.
+      const { loginUrl, username, password, securityToken } = credsJson as {
+        loginUrl: string;
+        username: string;
+        password: string;
+        securityToken: string;
+      };
+      return {
+        vaultJson: { username, password, securityToken },
+        metadata: { loginUrl },
+      };
     }
 
     if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {

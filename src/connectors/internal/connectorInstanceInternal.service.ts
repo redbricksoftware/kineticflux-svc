@@ -74,6 +74,28 @@ export interface ResolvedApiKeyCredentials {
 }
 
 /**
+ * Credential shape for an Azure Blob Storage ConnectorInstance
+ * (authType=AZURE_BLOB_KEY). accountName comes from metadata; accountKey
+ * comes from Vault. Mirrors ResolvedS3Credentials.
+ */
+export interface ResolvedAzureBlobCredentials {
+  readonly accountName: string;
+  readonly accountKey: string;
+}
+
+/**
+ * Credential shape for a Salesforce ConnectorInstance
+ * (authType=SALESFORCE_USERPASS). loginUrl is non-sensitive (stitched in
+ * from metadata); username/password/securityToken come from Vault.
+ */
+export interface ResolvedSalesforceCredentials {
+  readonly loginUrl: string;
+  readonly username: string;
+  readonly password: string;
+  readonly securityToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -119,6 +141,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // explicit `vendor: 'generic_http'` discriminator. Vendor-arm API_KEY is
   // the dispatch target whenever connector.vendor !== 'generic_http'.
   | { authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedApiKeyCredentials }
+  // Phase 6 last-mile: vendor-specific multi-field arms for the final two
+  // legacy connectors (Azure Blob Storage, Salesforce).
+  | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
+  | { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS; creds: ResolvedSalesforceCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -167,6 +193,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.BASIC,
   ConnectorAuthTypeENUM.API_KEY,
   ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+  ConnectorAuthTypeENUM.AZURE_BLOB_KEY,
+  ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -335,6 +363,16 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.API_KEY, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.AZURE_BLOB_KEY) {
+      const creds = this.materialiseAzureBlob(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SALESFORCE_USERPASS) {
+      const creds = this.materialiseSalesforce(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -395,6 +433,46 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
     }
     return { apiKey };
+  }
+
+  private materialiseAzureBlob(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedAzureBlobCredentials {
+    const accountKey = parsed.accountKey;
+    if (typeof accountKey !== 'string' || !accountKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accountKey`);
+    }
+    const meta = (instance.metadata ?? {}) as { accountName?: unknown };
+    if (typeof meta.accountName !== 'string' || !meta.accountName) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.accountName is missing or not a string`);
+    }
+    return { accountName: meta.accountName, accountKey };
+  }
+
+  private materialiseSalesforce(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedSalesforceCredentials {
+    const requireString = (field: 'username' | 'password' | 'securityToken'): string => {
+      const v = parsed[field];
+      if (typeof v !== 'string' || !v) {
+        throw new BadRequestException(`Salesforce vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid ${field}`);
+      }
+      return v;
+    };
+    const meta = (instance.metadata ?? {}) as { loginUrl?: unknown };
+    if (typeof meta.loginUrl !== 'string' || !meta.loginUrl) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.loginUrl is missing or not a string`);
+    }
+    return {
+      loginUrl: meta.loginUrl,
+      username: requireString('username'),
+      password: requireString('password'),
+      securityToken: requireString('securityToken'),
+    };
   }
 
   private materialiseAdp(

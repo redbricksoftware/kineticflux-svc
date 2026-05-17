@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'generic_http']));
-      expect(saved).toHaveLength(11);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
+      expect(saved).toHaveLength(13);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +68,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, s3, slack, stripe, hubspot, pipedrive, calendly, and generic_http should be saved
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'generic_http']));
-      expect(saved).toHaveLength(9);
+      // Only anthropic, sftp, s3, slack, stripe, hubspot, pipedrive, calendly, azure-blob, salesforce, generic_http
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
+      expect(saved).toHaveLength(11);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
@@ -136,6 +136,24 @@ describe('ConnectorSeedService', () => {
       const calendlyRow = createdRows.find((r) => r.vendor === 'calendly');
       expect(calendlyRow).toBeDefined();
       expect(calendlyRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+    });
+
+    it('includes azure-blob in the catalog seed with AZURE_BLOB_KEY authType', async () => {
+      const { svc, createdRows } = build([]);
+      await svc.seedCatalog();
+      expect(ConnectorSeedService.knownVendors).toContain('azure-blob');
+      const row = createdRows.find((r) => r.vendor === 'azure-blob');
+      expect(row).toBeDefined();
+      expect(row?.authType).toBe(ConnectorAuthTypeENUM.AZURE_BLOB_KEY);
+    });
+
+    it('includes salesforce in the catalog seed with SALESFORCE_USERPASS authType', async () => {
+      const { svc, createdRows } = build([]);
+      await svc.seedCatalog();
+      expect(ConnectorSeedService.knownVendors).toContain('salesforce');
+      const row = createdRows.find((r) => r.vendor === 'salesforce');
+      expect(row).toBeDefined();
+      expect(row?.authType).toBe(ConnectorAuthTypeENUM.SALESFORCE_USERPASS);
     });
   });
 
