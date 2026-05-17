@@ -72,6 +72,7 @@ export class PlatformAuditLogService {
       targetResourceType: r.targetResourceType,
       targetResourceId: r.targetResourceId,
       metadata: r.metadata,
+      impersonationSessionId: r.impersonationSessionId ?? null,
     }));
     const nextCursor = hasMore ? items[items.length - 1].createdAt : null;
     return { items, nextCursor };

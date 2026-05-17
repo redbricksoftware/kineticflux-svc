@@ -62,6 +62,7 @@ export class PlatformEventLogService {
       actor: null,              // joined-in by the read endpoint (Task 14), not here
       redactionStatus: row.redactionStatus,
       payload: row.payload,
+      impersonationSessionId: row.impersonationSessionId ?? null,
     };
   }
 

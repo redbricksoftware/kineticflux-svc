@@ -62,6 +62,11 @@ const PERMISSION_DEFS: Array<{
     description: 'Cross-org platform admin actions.',
   },
   {
+    permissionENUM: PermissionENUM.PLATFORM_IMPERSONATE,
+    name: 'Impersonate Org User',
+    description: 'Start a time-boxed impersonation session and view the product as another user in their org. Subset of PLATFORM_ADMIN. Writes during impersonation still require per-action elevation.',
+  },
+  {
     permissionENUM: PermissionENUM.ORGANIZATION_READ,
     name: 'Read Organization',
     description: 'View an organization.',
@@ -238,6 +243,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.PLATFORM_IMPERSONATE,
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
     PermissionENUM.ORGANIZATION_DELETE,
