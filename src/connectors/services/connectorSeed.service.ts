@@ -57,6 +57,16 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html',
     deprecationNote: null,
   },
+  {
+    vendor: 'slack',
+    displayName: 'Slack',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'slack-logo',
+    authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://api.slack.com/apps',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

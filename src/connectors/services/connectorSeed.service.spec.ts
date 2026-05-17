@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3']));
-      expect(saved).toHaveLength(5);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack']));
+      expect(saved).toHaveLength(6);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,15 +68,15 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, and s3 should be saved
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3']));
-      expect(saved).toHaveLength(3);
+      // Only anthropic, sftp, s3, and slack should be saved
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack']));
+      expect(saved).toHaveLength(4);
     });
 
-    it('seeds adp, system, anthropic, sftp, and s3 vendors', async () => {
+    it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
       const { svc } = build([]);
       await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3']));
+      expect(ConnectorSeedService.knownVendors).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack']));
     });
 
     it('includes sftp in the catalog seed', () => {
@@ -85,6 +85,18 @@ describe('ConnectorSeedService', () => {
 
     it('includes s3 in the catalog seed', () => {
       expect(ConnectorSeedService.knownVendors).toContain('s3');
+    });
+
+    it('includes slack in the catalog seed', () => {
+      expect(ConnectorSeedService.knownVendors).toContain('slack');
+    });
+
+    it('slack catalog row carries BOT_TOKEN authType', async () => {
+      const { svc, createdRows } = build([]);
+      await svc.seedCatalog();
+      const slackRow = createdRows.find((r) => r.vendor === 'slack');
+      expect(slackRow).toBeDefined();
+      expect(slackRow?.authType).toBe(ConnectorAuthTypeENUM.BOT_TOKEN);
     });
   });
 
