@@ -1,9 +1,9 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
-import { RoleMembership } from '@kineticflux/shared-dto';
+import { RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 
-const PLATFORM_ROLES = new Set(['PLATFORM_ADMIN', 'SUPER_ADMIN']);
+const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
 @Injectable()
 export class PlatformAdminGuard implements CanActivate {
@@ -21,10 +21,10 @@ export class PlatformAdminGuard implements CanActivate {
       where: { userId: req.user.sub, organizationId: IsNull() },
       relations: ['role'],
     });
-    if (!membership || !membership.role || !PLATFORM_ROLES.has(membership.role.name)) {
+    if (!membership || !membership.role || membership.role.roleENUM === null || !PLATFORM_ROLES.has(membership.role.roleENUM)) {
       throw new ForbiddenException('Platform-admin role required.');
     }
-    (req as unknown as { platformRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN' }).platformRole = membership.role.name as
+    (req as unknown as { platformRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN' }).platformRole = membership.role.roleENUM as
       | 'PLATFORM_ADMIN'
       | 'SUPER_ADMIN';
     return true;

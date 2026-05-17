@@ -23,6 +23,7 @@ import {
   FlowVersion,
   Organization,
   PermissionENUM,
+  Role,
   RoleENUM,
   RoleMembership,
   RunPriorityTierENUM,
@@ -220,8 +221,20 @@ export async function seedMultiOrg(ds: DataSource, jwt: JwtService): Promise<See
     failedRunsByOrg[org.organizationId] = run.flowRunId;
   }
 
-  // 5. Seed platform admin user (no RoleMembership row — guard uses JWT only).
+  // 5. Seed platform admin user. PlatformAdminGuard (Task 8) reads a platform-level
+  // RoleMembership from the DB (organizationId IS NULL, role.roleENUM IN
+  // PLATFORM_ADMIN/SUPER_ADMIN). bootstrapPlatformUser only mints a JWT — we
+  // also need the membership row for the guard's findOne to succeed.
   const platformBootstrap: BootstrappedUser = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
+  const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+  const platformMembership = await ds.getRepository(RoleMembership).save(
+    ds.getRepository(RoleMembership).create({
+      userId: platformBootstrap.user.userId,
+      organizationId: null,
+      roleId: platformRole.roleId,
+      isActive: true,
+    }),
+  );
 
   // 6. Seed org-scoped admin user in org #1.
   const orgBootstrap: BootstrappedUser = await bootstrapTestUser(
@@ -258,6 +271,9 @@ export async function seedMultiOrg(ds: DataSource, jwt: JwtService): Promise<See
     for (const org of allOrgs) {
       await ds.getRepository(Flow).delete({ organizationId: org.organizationId });
     }
+
+    // role_memberships for platform admin (platform-level, organizationId IS NULL)
+    await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
 
     // role_memberships for org admin (org-scoped)
     if (orgBootstrap.roleMembershipId) {

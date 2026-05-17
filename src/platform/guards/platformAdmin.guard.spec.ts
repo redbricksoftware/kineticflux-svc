@@ -28,13 +28,21 @@ describe('PlatformAdminGuard', () => {
   });
 
   it('throws Forbidden when the user has an org-scoped role (organizationId != null)', async () => {
-    repo.findOne.mockResolvedValue(null); // findOne filter requires organizationId IS NULL
+    repo.findOne.mockResolvedValue(null);
+    await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('throws Forbidden when role.roleENUM is null', async () => {
+    repo.findOne.mockResolvedValue({
+      role: { roleENUM: null },
+      organizationId: null,
+    } as unknown as RoleMembership);
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('returns true when user has platform-level PLATFORM_ADMIN role', async () => {
     repo.findOne.mockResolvedValue({
-      role: { name: 'PLATFORM_ADMIN' },
+      role: { roleENUM: 'PLATFORM_ADMIN' },
       organizationId: null,
     } as unknown as RoleMembership);
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).resolves.toBe(true);
@@ -42,16 +50,16 @@ describe('PlatformAdminGuard', () => {
 
   it('returns true when user has platform-level SUPER_ADMIN role', async () => {
     repo.findOne.mockResolvedValue({
-      role: { name: 'SUPER_ADMIN' },
+      role: { roleENUM: 'SUPER_ADMIN' },
       organizationId: null,
     } as unknown as RoleMembership);
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).resolves.toBe(true);
   });
 
   it('attaches platformRole to the request when it accepts', async () => {
-    const req: { user: { userId: string }; platformRole?: string } = { user: { sub: 'u1' } };
+    const req: { user: { sub: string }; platformRole?: string } = { user: { sub: 'u1' } };
     const ctx = { switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
-    repo.findOne.mockResolvedValue({ role: { name: 'PLATFORM_ADMIN' }, organizationId: null } as unknown as RoleMembership);
+    repo.findOne.mockResolvedValue({ role: { roleENUM: 'PLATFORM_ADMIN' }, organizationId: null } as unknown as RoleMembership);
     await guard.canActivate(ctx);
     expect(req.platformRole).toBe('PLATFORM_ADMIN');
   });
