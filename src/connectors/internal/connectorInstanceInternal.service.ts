@@ -49,6 +49,21 @@ export interface ResolvedSlackCredentials {
 }
 
 /**
+ * Credential shape for an ADP ConnectorInstance (authType=MTLS_OAUTH2).
+ * Mirrors `AdpMTLSOAuth2CredentialsDTO`: the 4 sensitive fields
+ * (clientId/clientSecret/certificatePem/privateKeyPem) come from Vault;
+ * `tokenUrl` is stitched in from `ConnectorInstance.metadata` (non-sensitive,
+ * defaults to https://accounts.adp.com/auth/oauth/v2/token in the runner).
+ */
+export interface ResolvedAdpCredentials {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly certificatePem: string;
+  readonly privateKeyPem: string;
+  readonly tokenUrl?: string;
+}
+
+/**
  * Discriminated payload for the runner-facing
  * `GET /internal/connector-instances/:id/resolved-credentials` endpoint.
  *
@@ -65,7 +80,8 @@ export interface ResolvedSlackCredentials {
 export type ResolvedConnectorCredentialsEnvelope =
   | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
   | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
-  | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials };
+  | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
+  | { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2; creds: ResolvedAdpCredentials };
 
 /**
  * Expected shape of `ConnectorInstance.metadata` for an S3 connector.
@@ -92,7 +108,7 @@ interface S3VaultSecret {
  * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
  * forward-compatible avoids a build-order coupling.
  */
-const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set(['S3_ACCESS_KEY', ConnectorAuthTypeENUM.SFTP, ConnectorAuthTypeENUM.BOT_TOKEN]);
+const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set(['S3_ACCESS_KEY', ConnectorAuthTypeENUM.SFTP, ConnectorAuthTypeENUM.BOT_TOKEN, ConnectorAuthTypeENUM.MTLS_OAUTH2]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
 // without fighting the typecheck.
@@ -203,6 +219,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.BOT_TOKEN, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {
+      const creds = this.materialiseAdp(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -255,6 +276,33 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Slack vault secret for ConnectorInstance ${connectorInstanceId} is missing botToken`);
     }
     return { botToken };
+  }
+
+  private materialiseAdp(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedAdpCredentials {
+    const requireString = (field: 'clientId' | 'clientSecret' | 'certificatePem' | 'privateKeyPem'): string => {
+      const v = parsed[field];
+      if (typeof v !== 'string' || !v) {
+        throw new BadRequestException(`ADP vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid ${field}`);
+      }
+      return v;
+    };
+
+    const result: ResolvedAdpCredentials = {
+      clientId: requireString('clientId'),
+      clientSecret: requireString('clientSecret'),
+      certificatePem: requireString('certificatePem'),
+      privateKeyPem: requireString('privateKeyPem'),
+    };
+
+    const meta = (instance.metadata ?? {}) as { tokenUrl?: unknown };
+    if (typeof meta.tokenUrl === 'string' && meta.tokenUrl) {
+      return { ...result, tokenUrl: meta.tokenUrl };
+    }
+    return result;
   }
 
   private materialiseSftp(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSftpCredentials {

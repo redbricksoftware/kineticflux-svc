@@ -62,6 +62,29 @@ function buildSlackInstance(overrides: Partial<ConnectorInstance> = {}): Connect
   } as ConnectorInstance;
 }
 
+function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: '99999999-9999-9999-9999-999999999999',
+    name: 'Production ADP',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: { tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token' },
+    connector: { vendor: 'adp', authType: ConnectorAuthTypeENUM.MTLS_OAUTH2 } as any,
+    standardFields: {} as any,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
+const ADP_VAULT_OK = JSON.stringify({
+  clientId: 'adp-client-id-123',
+  clientSecret: 'adp-secret-abc-def',
+  certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE_CERT_BYTES\n-----END CERTIFICATE-----\n',
+  privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
+});
+
 function buildSecretRef(overrides: Partial<SecretRef> = {}): SecretRef {
   return {
     secretRefId: SECRET_REF_ID,
@@ -384,6 +407,69 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ botToken: 12345 });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('resolveCredentialsEnvelope (ADP / MTLS_OAUTH2)', () => {
+    it('returns an MTLS_OAUTH2 envelope with all 4 vault fields + tokenUrl from metadata', async () => {
+      const instance = buildAdpInstance();
+      const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('MTLS_OAUTH2');
+      expect(result.creds).toEqual({
+        clientId: 'adp-client-id-123',
+        clientSecret: 'adp-secret-abc-def',
+        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE_CERT_BYTES\n-----END CERTIFICATE-----\n',
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
+        tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
+      });
+    });
+
+    it('returns creds without tokenUrl when metadata.tokenUrl is absent', async () => {
+      const instance = buildAdpInstance({ metadata: {} });
+      const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe('MTLS_OAUTH2');
+      expect((result.creds as { tokenUrl?: string }).tokenUrl).toBeUndefined();
+    });
+
+    it('throws BadRequestException identifying clientId when ADP vault secret is missing clientId', async () => {
+      const instance = buildAdpInstance();
+      const vaultValue = JSON.stringify({
+        clientSecret: 'x',
+        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n',
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*clientId/);
+    });
+
+    it('throws BadRequestException identifying certificatePem when ADP vault secret certificatePem is not a string', async () => {
+      const instance = buildAdpInstance();
+      const vaultValue = JSON.stringify({
+        clientId: 'x',
+        clientSecret: 'y',
+        certificatePem: 12345,
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*certificatePem/);
+    });
+
+    it('throws BadRequestException identifying privateKeyPem when ADP vault secret privateKeyPem is an empty string', async () => {
+      const instance = buildAdpInstance();
+      const vaultValue = JSON.stringify({
+        clientId: 'x',
+        clientSecret: 'y',
+        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n',
+        privateKeyPem: '',
+      });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*privateKeyPem/);
     });
   });
 
