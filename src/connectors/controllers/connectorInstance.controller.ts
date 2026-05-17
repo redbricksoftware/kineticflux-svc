@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, PermissionENUM, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -6,6 +7,13 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
+
+// Per-IP throttle for the preview-test probe. Caps interactive SSRF surface
+// exposed by SFTP/S3 host fields. 5 req/min/IP is generous for legitimate
+// "edit connection → click Test" flows; tighter than the global 300/min
+// default. Closes open question #4 from
+// docs/superpowers/specs/2026-05-16-connectors-settings-redesign.md.
+const PREVIEW_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 
 @ApiTags('Connectors — Instances')
 @ApiBearerAuth()
@@ -74,6 +82,7 @@ export class ConnectorInstanceController {
   @Post('instances/preview-test')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @Throttle(PREVIEW_TEST_THROTTLE)
   @Version('1')
   @ApiOperation({
     summary: 'Probe a connector configuration without persisting',
@@ -81,7 +90,8 @@ export class ConnectorInstanceController {
       'Materializes a transient vendor client from the form body and runs a non-mutating ' +
       'probe (S3: HeadBucket; SFTP: structural validation only in Phase 1). Returns ' +
       '{ok: true} on success, {ok: false, message} on failure. No persistence; no ' +
-      'SecretRef written. Requires CONNECTOR_MANAGE. TODO: add per-org rate limit (spec open Q4).',
+      'SecretRef written. Requires CONNECTOR_MANAGE. Rate-limited to 5 req/min/IP to ' +
+      'cap interactive SSRF surface against the SFTP/S3 host fields.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ type: PreviewConnectorTestResultDTO, description: 'Probe result.' })

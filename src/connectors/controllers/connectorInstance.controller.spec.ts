@@ -85,6 +85,17 @@ describe('ConnectorInstanceController', () => {
       const result = await ctrl.previewTest(ORG_A, { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd' });
       expect(result).toEqual({ ok: false, message: 'HeadBucket failed' });
     });
+
+    it('declares a 5/min/IP throttle so previewTest cannot be turned into a generic port-scanner via the SFTP/S3 host fields', () => {
+      // @nestjs/throttler stores limit + ttl under per-named-throttler keys:
+      // `THROTTLER:LIMIT${name}` and `THROTTLER:TTL${name}` (name === 'default'
+      // for the global throttler we ship with).
+      const proto = Object.getPrototypeOf(new ConnectorInstanceController({} as never));
+      const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', proto.previewTest);
+      const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', proto.previewTest);
+      expect(limit).toBe(5);
+      expect(ttl).toBe(60_000);
+    });
   });
 
   describe('create', () => {
