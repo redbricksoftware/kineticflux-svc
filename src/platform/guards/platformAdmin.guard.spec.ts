@@ -1,0 +1,58 @@
+import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { Repository } from 'typeorm';
+import { RoleMembership } from '@kineticflux/shared-dto';
+import { PlatformAdminGuard } from './platformAdmin.guard';
+
+function ctxFor(user: { userId: string } | undefined): ExecutionContext {
+  return {
+    switchToHttp: () => ({ getRequest: () => ({ user }) }),
+  } as unknown as ExecutionContext;
+}
+
+describe('PlatformAdminGuard', () => {
+  let guard: PlatformAdminGuard;
+  let repo: jest.Mocked<Pick<Repository<RoleMembership>, 'findOne'>>;
+
+  beforeEach(() => {
+    repo = { findOne: jest.fn() };
+    guard = new PlatformAdminGuard(repo as unknown as Repository<RoleMembership>);
+  });
+
+  it('throws Unauthorized when there is no authenticated user on the request', async () => {
+    await expect(guard.canActivate(ctxFor(undefined))).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('throws Forbidden when the user has no platform-level RoleMembership', async () => {
+    repo.findOne.mockResolvedValue(null);
+    await expect(guard.canActivate(ctxFor({ userId: 'u1' }))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('throws Forbidden when the user has an org-scoped role (organizationId != null)', async () => {
+    repo.findOne.mockResolvedValue(null); // findOne filter requires organizationId IS NULL
+    await expect(guard.canActivate(ctxFor({ userId: 'u1' }))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('returns true when user has platform-level PLATFORM_ADMIN role', async () => {
+    repo.findOne.mockResolvedValue({
+      role: { name: 'PLATFORM_ADMIN' },
+      organizationId: null,
+    } as unknown as RoleMembership);
+    await expect(guard.canActivate(ctxFor({ userId: 'u1' }))).resolves.toBe(true);
+  });
+
+  it('returns true when user has platform-level SUPER_ADMIN role', async () => {
+    repo.findOne.mockResolvedValue({
+      role: { name: 'SUPER_ADMIN' },
+      organizationId: null,
+    } as unknown as RoleMembership);
+    await expect(guard.canActivate(ctxFor({ userId: 'u1' }))).resolves.toBe(true);
+  });
+
+  it('attaches platformRole to the request when it accepts', async () => {
+    const req: { user: { userId: string }; platformRole?: string } = { user: { userId: 'u1' } };
+    const ctx = { switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
+    repo.findOne.mockResolvedValue({ role: { name: 'PLATFORM_ADMIN' }, organizationId: null } as unknown as RoleMembership);
+    await guard.canActivate(ctx);
+    expect(req.platformRole).toBe('PLATFORM_ADMIN');
+  });
+});
