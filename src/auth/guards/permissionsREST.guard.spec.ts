@@ -3,12 +3,12 @@ import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { PermissionsRESTGuard } from './permissionsREST.guard';
 
-function buildContext(opts: { required: PermissionENUM[] | undefined; user: unknown; params?: Record<string, string> }): ExecutionContext {
+function buildContext(opts: { required: PermissionENUM[] | undefined; user: unknown; params?: Record<string, string>; impersonation?: unknown }): ExecutionContext {
   return {
     getClass: () => ({ name: 'TestController' }),
     getHandler: () => ({ name: 'testHandler' }),
     switchToHttp: () => ({
-      getRequest: () => ({ user: opts.user, params: opts.params ?? {} }),
+      getRequest: () => ({ user: opts.user, params: opts.params ?? {}, impersonation: opts.impersonation ?? null }),
     }),
   } as unknown as ExecutionContext;
 }
@@ -103,5 +103,37 @@ describe('PermissionsRESTGuard', () => {
       params: { orgId: 'org-A' },
     });
     await expect(guard.canActivate(ctx)).resolves.toBe(false);
+  });
+
+  describe('impersonation propagation', () => {
+    it('evaluates against req.impersonation.effectiveUserPermissions when impersonation is active', async () => {
+      (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.FLOW_READ]);
+      const ctx = buildContext({
+        required: [PermissionENUM.FLOW_READ],
+        user: { sub: 'admin', userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }] },
+        params: { orgId: 'org-1' },
+        impersonation: {
+          sessionId: 's', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'org-1',
+          effectiveUserPermissions: [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_READ] }],
+          expiresAt: new Date(),
+        },
+      });
+      await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    });
+
+    it('403s a platform-only check when the impersonated user lacks PLATFORM_ADMIN', async () => {
+      (reflector.getAllAndOverride as jest.Mock).mockReturnValue([PermissionENUM.PLATFORM_ADMIN]);
+      const ctx = buildContext({
+        required: [PermissionENUM.PLATFORM_ADMIN],
+        user: { sub: 'admin', userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }] },
+        params: { orgId: 'org-1' },
+        impersonation: {
+          sessionId: 's', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'org-1',
+          effectiveUserPermissions: [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_READ] }],
+          expiresAt: new Date(),
+        },
+      });
+      await expect(guard.canActivate(ctx)).resolves.toBe(false);
+    });
   });
 });

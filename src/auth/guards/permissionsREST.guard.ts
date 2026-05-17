@@ -27,7 +27,14 @@ export class PermissionsRESTGuard implements CanActivate {
       return false;
     }
 
-    const request = context.switchToHttp().getRequest<{ user?: RequestUser; params?: Record<string, string> }>();
+    const request = context.switchToHttp().getRequest<{
+      user?: RequestUser;
+      params?: Record<string, string>;
+      impersonation?: {
+        effectiveUserId: string;
+        effectiveUserPermissions: { organizationId: string | null; permissions: PermissionENUM[] }[];
+      } | null;
+    }>();
     const user = request.user;
 
     if (!user || StringUtil.isUndefinedOrBlank(user.sub)) {
@@ -35,7 +42,14 @@ export class PermissionsRESTGuard implements CanActivate {
     }
 
     const orgIdFromPath = request.params?.orgId ?? null;
-    const allowed = evaluateUserPermissions(user, orgIdFromPath, { requireAny, requireAll });
+
+    // When impersonation is active, evaluate against the effective user's permissions,
+    // not the admin's JWT claims. Wiring lives in ImpersonationContextMiddleware (Task 20).
+    const evalUser: RequestUser = request.impersonation
+      ? { sub: request.impersonation.effectiveUserId, userPermissions: request.impersonation.effectiveUserPermissions }
+      : user;
+
+    const allowed = evaluateUserPermissions(evalUser, orgIdFromPath, { requireAny, requireAll });
 
     if (!allowed) {
       const required = [...(requireAny ?? []), ...(requireAll ?? [])];
