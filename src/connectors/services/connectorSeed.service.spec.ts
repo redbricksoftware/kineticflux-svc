@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'generic_http']));
-      expect(saved).toHaveLength(10);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'generic_http']));
+      expect(saved).toHaveLength(11);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +68,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, s3, slack, stripe, hubspot, pipedrive, and generic_http should be saved
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'generic_http']));
-      expect(saved).toHaveLength(8);
+      // Only anthropic, sftp, s3, slack, stripe, hubspot, pipedrive, calendly, and generic_http should be saved
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'generic_http']));
+      expect(saved).toHaveLength(9);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
@@ -127,6 +127,15 @@ describe('ConnectorSeedService', () => {
       const pipedriveRow = createdRows.find((r) => r.vendor === 'pipedrive');
       expect(pipedriveRow).toBeDefined();
       expect(pipedriveRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+    });
+
+    it('includes calendly in the catalog seed with API_KEY authType', async () => {
+      const { svc, createdRows } = build([]);
+      await svc.seedCatalog();
+      expect(ConnectorSeedService.knownVendors).toContain('calendly');
+      const calendlyRow = createdRows.find((r) => r.vendor === 'calendly');
+      expect(calendlyRow).toBeDefined();
+      expect(calendlyRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
     });
   });
 

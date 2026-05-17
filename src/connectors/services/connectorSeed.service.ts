@@ -112,6 +112,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'calendly',
+    displayName: 'Calendly',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'calendly-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.calendly.com/api-docs',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,
