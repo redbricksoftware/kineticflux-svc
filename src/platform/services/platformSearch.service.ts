@@ -114,44 +114,57 @@ export class PlatformSearchService {
   private async freeText(q: string, limit: number): Promise<PlatformSearchResultDTO[]> {
     // Schema-corrected: users.userId (not id), users.emailOrUserName (not email),
     //                   users.name (not fullName)
+    //
+    // NOTE: Postgres requires each SELECT inside a UNION ALL to be wrapped in
+    // parentheses when an ORDER BY or LIMIT appears on the individual branch.
+    // Without parens, the parser treats the ORDER BY as belonging to the whole
+    // UNION and rejects the syntax.
     const rows: any[] = await this.ds.query(
       `
       SELECT * FROM (
-        SELECT 'org'::text AS type, "organizationId"::text AS id, "name" AS label,
-               '/platform/organizations/' || "organizationId" AS url,
-               similarity("name", $1) AS score,
-               "externalOrgId"
-          FROM organizations
-          WHERE "name" % $1
-          ORDER BY "name" <-> $1
-          LIMIT 5
+        (
+          SELECT 'org'::text AS type, "organizationId"::text AS id, "name" AS label,
+                 '/platform/organizations/' || "organizationId" AS url,
+                 similarity("name", $1) AS score,
+                 "externalOrgId"
+            FROM organizations
+            WHERE "name" % $1
+            ORDER BY "name" <-> $1
+            LIMIT 5
+        )
         UNION ALL
-        SELECT 'org', "organizationId"::text, "name" || ' (' || "externalOrgId" || ')',
-               '/platform/organizations/' || "organizationId",
-               similarity("externalOrgId", $1),
-               "externalOrgId"
-          FROM organizations
-          WHERE "externalOrgId" IS NOT NULL AND "externalOrgId" % $1
-          ORDER BY "externalOrgId" <-> $1
-          LIMIT 5
+        (
+          SELECT 'org', "organizationId"::text, "name" || ' (' || "externalOrgId" || ')',
+                 '/platform/organizations/' || "organizationId",
+                 similarity("externalOrgId", $1),
+                 "externalOrgId"
+            FROM organizations
+            WHERE "externalOrgId" IS NOT NULL AND "externalOrgId" % $1
+            ORDER BY "externalOrgId" <-> $1
+            LIMIT 5
+        )
         UNION ALL
-        SELECT 'user', "userId"::text, COALESCE("name", "emailOrUserName"),
-               '/admin/users/' || "userId",
-               GREATEST(similarity("emailOrUserName", $1), COALESCE(similarity("name", $1), 0)),
-               NULL
-          FROM users
-          WHERE "emailOrUserName" % $1 OR ("name" IS NOT NULL AND "name" % $1)
-          ORDER BY GREATEST("emailOrUserName" <-> $1, COALESCE("name" <-> $1, 1)) ASC
-          LIMIT 5
+        (
+          SELECT 'user', "userId"::text, COALESCE("name", "emailOrUserName"),
+                 '/admin/users/' || "userId",
+                 GREATEST(similarity("emailOrUserName", $1), COALESCE(similarity("name", $1), 0)),
+                 NULL
+            FROM users
+            WHERE "emailOrUserName" % $1 OR ("name" IS NOT NULL AND "name" % $1)
+            ORDER BY GREATEST("emailOrUserName" <-> $1, COALESCE("name" <-> $1, 1)) ASC
+            LIMIT 5
+        )
         UNION ALL
-        SELECT 'flow', "flowId"::text, "name",
-               '/platform/flows/' || "organizationId" || '/' || "flowId",
-               similarity("name", $1),
-               NULL
-          FROM flows
-          WHERE "name" % $1
-          ORDER BY "name" <-> $1
-          LIMIT 5
+        (
+          SELECT 'flow', "flowId"::text, "name",
+                 '/platform/flows/' || "organizationId" || '/' || "flowId",
+                 similarity("name", $1),
+                 NULL
+            FROM flows
+            WHERE "name" % $1
+            ORDER BY "name" <-> $1
+            LIMIT 5
+        )
       ) results
       ORDER BY score DESC
       LIMIT $2
