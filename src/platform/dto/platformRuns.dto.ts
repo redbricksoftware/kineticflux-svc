@@ -10,6 +10,13 @@ export class PlatformFailedRunRowDTO {
   @ApiProperty() status: 'FAILED';
   @ApiProperty() startedAt: string;
   @ApiProperty({ nullable: true }) finishedAt: string | null;
+  @ApiProperty({
+    description: 'Error info derived from FlowRun.error jsonb. Null if no error was recorded.',
+    type: 'object',
+    nullable: true,
+    example: { type: 'TimeoutError', message: 'connector timed out after 30s' },
+  })
+  error: { type: string | null; message: string | null } | null;
 }
 
 export class PlatformFailedRunsListDTO {

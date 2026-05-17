@@ -59,6 +59,37 @@ describe('PlatformRunsService', () => {
     expect(calls.some((c: string) => c.includes('organizationId') && c.includes('o9'))).toBe(true);
   });
 
+  it('surfaces error.message from FlowRun.error jsonb', async () => {
+    const rows = [{
+      flowRunId: 'r2', organizationId: 'o1', organizationName: 'Acme', externalOrgId: null,
+      flowId: 'f1', flowName: 'Flow1', status: 'FAILED',
+      startedAt: new Date('2026-05-17T10:00:00Z'), finishedAt: null,
+      error: { type: 'TimeoutError', message: 'boom' },
+    }];
+    const qb = makeQb(rows);
+    runs.createQueryBuilder.mockReturnValue(qb as never);
+
+    const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
+
+    expect(result.items[0].error).toEqual({ type: 'TimeoutError', message: 'boom' });
+    expect(result.items[0].error!.message).toBe('boom');
+  });
+
+  it('maps null error to null on row', async () => {
+    const rows = [{
+      flowRunId: 'r3', organizationId: 'o1', organizationName: 'Acme', externalOrgId: null,
+      flowId: 'f1', flowName: 'Flow1', status: 'FAILED',
+      startedAt: new Date('2026-05-17T10:00:00Z'), finishedAt: null,
+      error: null,
+    }];
+    const qb = makeQb(rows);
+    runs.createQueryBuilder.mockReturnValue(qb as never);
+
+    const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
+
+    expect(result.items[0].error).toBeNull();
+  });
+
   it('hasMore + nextCursor set when result count exceeds limit', async () => {
     const rows = Array.from({ length: 21 }, (_, i) => ({
       flowRunId: `r${i}`, organizationId: 'o', organizationName: 'N', externalOrgId: null,

@@ -14,9 +14,10 @@ export interface ListFailedRunsInput {
   organizationId?: string;
 }
 
-type RawRunRow = Omit<PlatformFailedRunRowDTO, 'startedAt' | 'finishedAt'> & {
+type RawRunRow = Omit<PlatformFailedRunRowDTO, 'startedAt' | 'finishedAt' | 'error'> & {
   startedAt: Date;
   finishedAt: Date | null;
+  error: Record<string, unknown> | null;
 };
 
 @Injectable()
@@ -39,6 +40,7 @@ export class PlatformRunsService {
       .addSelect(`'FAILED'`, 'status')
       .addSelect('r.startedAt', 'startedAt')
       .addSelect('r.finishedAt', 'finishedAt')
+      .addSelect('r.error', 'error')
       .where(`r.status = 'FAILED'`)
       .andWhere(`r.startedAt >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
       .orderBy('r.startedAt', 'DESC')
@@ -63,6 +65,12 @@ export class PlatformRunsService {
       status: 'FAILED' as const,
       startedAt: r.startedAt instanceof Date ? r.startedAt.toISOString() : new Date(r.startedAt).toISOString(),
       finishedAt: r.finishedAt instanceof Date ? r.finishedAt.toISOString() : r.finishedAt ? new Date(r.finishedAt).toISOString() : null,
+      error: r.error
+        ? {
+            type:    typeof r.error?.type    === 'string' ? r.error.type    as string : null,
+            message: typeof r.error?.message === 'string' ? r.error.message as string : null,
+          }
+        : null,
     }));
 
     return {
