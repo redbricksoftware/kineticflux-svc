@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { PlatformSearchListDTO, PlatformSearchResultDTO } from '../dto/platformSearch.dto';
+import { PlatformSearchListDTO, PlatformSearchResultDTO } from '@kineticflux/shared-dto';
 
 const UUID_RE    = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_RE   = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
