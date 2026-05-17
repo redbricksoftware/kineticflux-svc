@@ -259,10 +259,9 @@ export class ConnectorInstanceService {
    *
    * Implementation: JIT JSONB query (spec §3.2 option a). One SQL query that
    * JOINs flow_versions on both publishedVersionId and draftVersionId, scans
-   * nodes[*].data.connectorInstanceId AND nodes[*].data[*].secretRefId bindings
-   * (the auth.scope=connector pattern for Slack/ADP/HTTP-Request during the
-   * Phase 1→4 transition), and returns (connectorInstanceId, flowId, flowName,
-   * vertexName) tuples. Grouping is done in JS.
+   * nodes[*].data.connectorInstanceId (the connectorInstanceId binding shape),
+   * and returns (connectorInstanceId, flowId, flowName, vertexName) tuples.
+   * Grouping is done in JS.
    *
    * If the query exceeds 250ms p95 on a real org, promote to a denormalized
    * connector_instance_usages table (spec open Q1 / §3.2 option b).
@@ -283,27 +282,13 @@ export class ConnectorInstanceService {
 
     // Single JSONB scan across both publishedVersionId and draftVersionId.
     // Returns one row per (connectorInstanceId, flowId, vertexName) match.
-    // The UNION deduplicates by keeping DISTINCT on the same columns.
-    //
-    // Pattern 1 — direct connectorInstanceId on node.data:
-    //   node.data->>'connectorInstanceId' = $instanceId
-    //
-    // Pattern 2 — SecretRef + auth.scope=connector (Slack/ADP/HTTP-Request
-    //   transition): look for instances whose secretRefId appears as a value in
-    //   node.data (any field). This covers the authProfiles pattern where the
-    //   per-field binding resolves back to the same underlying SecretRef.
-    //
     // The query uses jsonb_array_elements to unnest the nodes array and
-    // jsonb_each_text to scan all string values on node.data for secretRefId matches.
-    //
-    // NOTE: The SecretRef-based pattern scan (pattern 2) requires a JOIN back to
-    // connector_instances to find the secretRefId — this is intentionally included
-    // so the transition period is seamless. After Phase 5 retires authProfiles,
-    // pattern 2 can be dropped from the query.
+    // matches on node.data->>'connectorInstanceId' (the connectorInstanceId
+    // binding shape introduced in Phase 2).
     const sql = `
       WITH
         target_instances AS (
-          SELECT ci."connectorInstanceId", ci."secretRefId"
+          SELECT ci."connectorInstanceId"
           FROM connector_instances ci
           WHERE ci."organizationId" = $1
             AND ci."connectorInstanceId" = ANY($2::uuid[])
@@ -334,16 +319,7 @@ export class ConnectorInstanceService {
         COALESCE(u.node->'data'->>'label', u.node->>'id', 'Unknown vertex') AS "vertexName"
       FROM unnested u
       JOIN target_instances ti
-        ON (u.node->'data'->>'connectorInstanceId' = ti."connectorInstanceId")
-          OR (
-            ti."secretRefId" IS NOT NULL
-            AND EXISTS (
-              SELECT 1
-              FROM jsonb_each_text(u.node->'data') kv
-              WHERE kv.value = ti."secretRefId"
-                AND u.node->'data'->>'auth.scope' = 'connector'
-            )
-          )
+        ON u.node->'data'->>'connectorInstanceId' = ti."connectorInstanceId"
     `;
 
     const rawRows = (await this.flowVersionRead.manager.query(sql, [organizationId, instanceIdSet])) as Array<{
