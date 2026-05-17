@@ -24,6 +24,7 @@ import {
   OrgProServiceConfig,
   OrgVaultRecoveryShare,
   Permission,
+  PlatformAuditLog,
   ProServiceQuote,
   ProServiceQuoteSettings,
   RefreshTokenSession,
@@ -73,6 +74,7 @@ import { OrgVaultModule } from './orgVault/orgVault.module';
 import { KDerivedCacheModule } from './orgVault/kDerivedCache.module';
 import { ProServiceQuoteModule } from './pro-service-quote/pro-service-quote.module';
 import { ComponentDriftModule } from './component-drift/component-drift.module';
+import { PlatformModule } from './platform/platform.module';
 import { runLevel } from './shared/config/runLevel';
 
 const ENTITIES = [
@@ -97,6 +99,7 @@ const ENTITIES = [
   OrgProServiceConfig,
   OrgVaultRecoveryShare,
   Permission,
+  PlatformAuditLog,
   ProServiceQuote,
   ProServiceQuoteSettings,
   RefreshTokenSession,
@@ -194,6 +197,7 @@ const ENTITIES = [
     OrgVaultModule,
     ProServiceQuoteModule,
     ComponentDriftModule,
+    PlatformModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
