@@ -90,6 +90,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'hubspot',
+    displayName: 'HubSpot',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'hubspot-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.hubspot.com/docs/api/overview',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,

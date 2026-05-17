@@ -46,8 +46,8 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'generic_http']));
-      expect(saved).toHaveLength(8);
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'generic_http']));
+      expect(saved).toHaveLength(9);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +68,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Only anthropic, sftp, s3, slack, stripe, and generic_http should be saved
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'generic_http']));
-      expect(saved).toHaveLength(6);
+      // Only anthropic, sftp, s3, slack, stripe, hubspot, and generic_http should be saved
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'sftp', 's3', 'slack', 'stripe', 'hubspot', 'generic_http']));
+      expect(saved).toHaveLength(7);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
@@ -109,6 +109,15 @@ describe('ConnectorSeedService', () => {
       const stripeRow = createdRows.find((r) => r.vendor === 'stripe');
       expect(stripeRow).toBeDefined();
       expect(stripeRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+    });
+
+    it('includes hubspot in the catalog seed with API_KEY authType', async () => {
+      const { svc, createdRows } = build([]);
+      await svc.seedCatalog();
+      expect(ConnectorSeedService.knownVendors).toContain('hubspot');
+      const hubspotRow = createdRows.find((r) => r.vendor === 'hubspot');
+      expect(hubspotRow).toBeDefined();
+      expect(hubspotRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
     });
   });
 
