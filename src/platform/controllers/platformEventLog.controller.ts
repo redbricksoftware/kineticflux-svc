@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Query, Req, Res, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiForbiddenResponse,
@@ -48,19 +48,25 @@ export class PlatformEventLogController {
   @ApiOperation({ summary: 'List platform event log (cursor-paginated)' })
   @ApiOkResponse({ description: 'Paginated list of platform event log entries.' })
   async list(@Query() q: PlatformEventLogQueryDTO) {
-    return this.svc.listEvents(
-      {
-        cursor: q.cursor,
-        limit: q.limit !== undefined ? Number(q.limit) : undefined,
-        eventName: q.eventName,
-        organizationId: q.organizationId,
-        actorUserId: q.actorUserId,
-        since: q.since,
-        until: q.until,
-        redactionStatus: q.redactionStatus,
-      },
-      new Date(),
-    );
+    try {
+      return await this.svc.listEvents(
+        {
+          cursor: q.cursor,
+          limit: q.limit !== undefined ? Number(q.limit) : undefined,
+          eventName: q.eventName,
+          organizationId: q.organizationId,
+          actorUserId: q.actorUserId,
+          since: q.since,
+          until: q.until,
+          redactionStatus: q.redactionStatus,
+        },
+        new Date(),
+      );
+    } catch (err: any) {
+      // validateListInput throws plain Errors with .status = 400 for bad queries.
+      if (err?.status === 400) throw new BadRequestException({ code: err.message });
+      throw err;
+    }
   }
 
   @Get('stream')
