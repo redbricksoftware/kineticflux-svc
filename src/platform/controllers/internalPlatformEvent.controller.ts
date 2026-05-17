@@ -1,0 +1,39 @@
+import { BadRequestException, Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { InternalPlatformEventPostBodyDTO } from '@kineticflux/shared-dto/dist/platform/internalPlatformEvent.dto';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
+import { PlatformEventLogService } from '../services/platformEventLog.service';
+
+const FIVE_MIN_MS = 5 * 60_000;
+
+@ApiTags('platform-internal')
+@Controller('internal/platform-event')
+@UseGuards(InternalRunnerGuard)
+export class InternalPlatformEventController {
+  constructor(private readonly svc: PlatformEventLogService) {}
+
+  @Post()
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Ingest a platform event from a sister service (token-svc / eval-svc).' })
+  async ingest(@Body() body: InternalPlatformEventPostBodyDTO): Promise<void> {
+    // Recursion guard — platform.eventLog.* events are emitted by the listener itself.
+    if (body.eventName.startsWith('platform.eventLog.')) {
+      throw new BadRequestException({ code: 'EVENT_NAME_RESERVED', message: 'platform.eventLog.* is reserved' });
+    }
+
+    // Clock-skew window: reject events timestamped more than ±5 minutes from svc clock.
+    const occurredAt = new Date(body.occurredAt);
+    const diffMs = Math.abs(Date.now() - occurredAt.getTime());
+    if (diffMs > FIVE_MIN_MS) {
+      throw new BadRequestException({ code: 'CLOCK_SKEW_EXCEEDS_WINDOW', message: 'occurredAt must be within ±5 minutes of svc clock' });
+    }
+
+    await this.svc.record({
+      eventName: body.eventName,
+      organizationId: body.organizationId ?? null,
+      actorUserId: body.actorUserId ?? null,
+      payload: body.payload,
+      occurredAt,
+    });
+  }
+}
