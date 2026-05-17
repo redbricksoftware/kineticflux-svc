@@ -1,0 +1,139 @@
+// svc/test/platform-impersonation-rbac.e2e-spec.ts
+/**
+ * Platform impersonation e2e — RBAC propagation
+ *
+ * Verifies the swap-effective-user behavior end-to-end:
+ *  1. Admin POSTs /platform/impersonate → 201
+ *  2. GET /platform/impersonate/current returns the session (exempt route, runs as admin)
+ *  3. GET /organizations/<effective-orgId>/flows → 200 (acts as impersonated user)
+ *  4. GET /organizations/<OTHER-orgId>/flows → 403 (impersonated user not in that org)
+ *  5. GET /platform/dashboard → 403 (admin's PLATFORM_ADMIN suppressed during impersonation)
+ *  6. POST /platform/impersonate/end → 204
+ *  7. GET /platform/dashboard → 200 (admin powers restored)
+ */
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+
+describe('Platform impersonation — RBAC propagation (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let seeded: SeededMultiOrg;
+  let admin: BootstrappedUser;
+  let target: BootstrappedUser;
+  const membershipsToClean: string[] = [];
+  const usersToClean: string[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+
+    seeded = await seedMultiOrg(ds, jwt);
+
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+
+    // Admin: PLATFORM_ADMIN + PLATFORM_IMPERSONATE (PLATFORM_ADMIN is required by
+    // PlatformDashboardController; PLATFORM_IMPERSONATE gates start/end/current).
+    admin = await bootstrapPlatformUser(ds, jwt, [
+      PermissionENUM.PLATFORM_ADMIN,
+      PermissionENUM.PLATFORM_IMPERSONATE,
+    ]);
+    const m1 = await ds.getRepository(RoleMembership).save(
+      ds.getRepository(RoleMembership).create({
+        userId: admin.user.userId,
+        organizationId: null,
+        roleId: platformRole.roleId,
+        isActive: true,
+      }),
+    );
+    membershipsToClean.push(m1.roleMembershipId);
+    usersToClean.push(admin.user.userId);
+
+    // Target: ADMIN role in orgs[0], so the impersonated user has FLOW_READ via that role.
+    target = await bootstrapTestUser(
+      ds,
+      seeded.orgs[0].organizationId,
+      jwt,
+      [PermissionENUM.FLOW_READ],
+      RoleENUM.ADMIN,
+    );
+    membershipsToClean.push(target.roleMembershipId);
+    usersToClean.push(target.user.userId);
+  });
+
+  afterAll(async () => {
+    // End any leftover session for this admin and clean elevations + audits.
+    await ds.query(
+      `DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`,
+      [admin.user.userId],
+    );
+    await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [admin.user.userId]);
+    await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
+    await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
+    await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
+    await seeded.cleanup();
+    await app.close();
+  });
+
+  it('admin → impersonated → restored: full RBAC propagation', async () => {
+    // 1. Start impersonation.
+    await request(app.getHttpServer())
+      .post('/platform/impersonate')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        targetUserId: target.user.userId,
+        targetOrgId: seeded.orgs[0].organizationId,
+        reason: 'RBAC propagation e2e (SUP-9001)',
+      })
+      .expect(201);
+
+    // 2. /platform/impersonate/current returns the session (exempt route runs as admin).
+    const current = await request(app.getHttpServer())
+      .get('/platform/impersonate/current')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+    expect(current.body?.session?.targetUserId).toBe(target.user.userId);
+    expect(current.body?.session?.targetOrgId).toBe(seeded.orgs[0].organizationId);
+
+    // 3. Effective user CAN read effective org's flows.
+    await request(app.getHttpServer())
+      .get(`/organizations/${seeded.orgs[0].organizationId}/flows`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+
+    // 4. Effective user CANNOT read other org's flows.
+    await request(app.getHttpServer())
+      .get(`/organizations/${seeded.orgs[1].organizationId}/flows`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(403);
+
+    // 5. /platform/dashboard is suppressed (effective user lacks PLATFORM_ADMIN).
+    await request(app.getHttpServer())
+      .get('/platform/dashboard')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(403);
+
+    // 6. End impersonation.
+    await request(app.getHttpServer())
+      .post('/platform/impersonate/end')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(204);
+
+    // 7. /platform/dashboard works again.
+    await request(app.getHttpServer())
+      .get('/platform/dashboard')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+  });
+});

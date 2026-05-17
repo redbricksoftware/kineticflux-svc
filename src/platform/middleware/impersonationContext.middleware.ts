@@ -65,7 +65,9 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
       return next();
     }
 
-    const routePath = (req as any).route?.path ?? req.path;
+    // Always use req.path (the actual URL path), not req.route?.path (which
+    // is the middleware mount pattern like "/{*path}" in NestJS 11 / Express 5).
+    const routePath = req.path;
     if (IMPERSONATION_EXEMPT_ROUTES.has(`${req.method} ${routePath}`)) {
       req.impersonation = null;
       return next();
