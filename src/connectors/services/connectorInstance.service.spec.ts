@@ -208,6 +208,9 @@ function build(
   const secretRefService = {
     create: jest.fn().mockResolvedValue(buildSecretRefRow()),
     softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
+    // Default stub returns an empty JSON object; tests that exercise credsJsonPatch
+    // can override this with mockResolvedValue/mockResolvedValueOnce as needed.
+    resolve: jest.fn().mockResolvedValue('{}'),
   } as unknown as SecretRefService;
 
   // GoogleOauthService is injected so the Google JSON-paste arm can call
@@ -620,41 +623,82 @@ describe('ConnectorInstanceService', () => {
 
   // ─── update — credsJsonPatch ──────────────────────────────────────────────
   describe('update — credsJsonPatch', () => {
-    it('merges non-secret metadata fields without touching Vault', async () => {
-      // S3 instance: region + bucket are non-secret; the patch should update metadata only.
+    it('rotates Vault envelope when patching non-secret fields (always-rotate)', async () => {
+      // S3 instance: region + bucket are non-secret, but always-rotate means
+      // we still write a new SecretRef. The existing Vault JSON is read via resolve().
       const existing = {
         ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
         metadata: { region: 'us-east-1', bucket: 'old-bucket' },
         secretRefId: SECRET_REF_ID,
       };
       const { svc, instanceWrite, secretRefService } = build([existing as any], [buildS3Connector()]);
+      // Stub resolve to return the existing Vault content (secrets only for S3).
+      // accessKeyId must be AKIA + 16 chars (20 total) to pass S3 validation.
+      // secretAccessKey must be 40 chars.
+      const existingAccessKeyId = 'AKIA' + 'E'.repeat(16);
+      const existingSecretKey = 'e'.repeat(40);
+      (secretRefService.resolve as jest.Mock).mockResolvedValue(
+        JSON.stringify({ accessKeyId: existingAccessKeyId, secretAccessKey: existingSecretKey }),
+      );
 
       await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'eu-west-1', bucket: 'new-bucket' } }, ACTOR);
 
-      // No Vault write
-      expect(secretRefService.create).not.toHaveBeenCalled();
+      // Always rotates: new SecretRef was created
+      expect(secretRefService.create).toHaveBeenCalledTimes(1);
+      const createArg = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createArg.value) as Record<string, unknown>;
+      // Vault contains the secret fields from the existing envelope
+      expect(written).toHaveProperty('accessKeyId', existingAccessKeyId);
+      expect(written).toHaveProperty('secretAccessKey', existingSecretKey);
 
-      // secretRefId unchanged
+      // secretRefId updated to new value
       const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect(saved.secretRefId).toBe(SECRET_REF_ID);
+      expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
 
-      // metadata updated
+      // metadata reflects the patch
       expect((saved.metadata as Record<string, unknown>).region).toBe('eu-west-1');
       expect((saved.metadata as Record<string, unknown>).bucket).toBe('new-bucket');
     });
 
-    it('throws BadRequestException when patch contains a secret field', async () => {
-      // S3: accessKeyId is a secret field — patch must not contain it.
-      const existing = {
-        ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
+    // C2: ADP/MTLS_OAUTH2 — clientId is declared non-secret in the runner schema
+    // (type: 'text') but lives in vaultJson in splitCredsJson. With always-rotate,
+    // sending { clientId: 'new-id' } succeeds: we load+merge+validate+rotate.
+    it('(C2) ADP credsJsonPatch with clientId succeeds and rotates the Vault envelope', async () => {
+      const adpInstance = buildInstance({
+        connectorId: CONNECTOR_ID, // ADP connector
         secretRefId: SECRET_REF_ID,
-        metadata: { region: 'us-east-1', bucket: 'old' },
-      };
-      const { svc } = build([existing as any], [buildS3Connector()]);
+        metadata: {},
+      });
+      const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
 
-      await expect(
-        svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'AKIANEW' } }, ACTOR),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      // Stub resolve: existing Vault has all 4 required ADP fields
+      const existingVaultJson = {
+        clientId: 'old-client-id',
+        clientSecret: 'old-secret',
+        certificatePem: '-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END CERTIFICATE-----',
+        privateKeyPem: '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----',
+      };
+      (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify(existingVaultJson));
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientId: 'new-client-id' } }, ACTOR);
+
+      // Vault was rotated
+      expect(secretRefService.create).toHaveBeenCalledTimes(1);
+      const createArg = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const written = JSON.parse(createArg.value) as Record<string, unknown>;
+      // clientId updated in new vault envelope
+      expect(written.clientId).toBe('new-client-id');
+      // other fields preserved
+      expect(written.clientSecret).toBe('old-secret');
+      expect(written.certificatePem).toBe(existingVaultJson.certificatePem);
+      expect(written.privateKeyPem).toBe(existingVaultJson.privateKeyPem);
+
+      // Row was saved with the new secretRefId
+      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+
+      // Old SecretRef was soft-deleted
+      expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
     });
 
     it('throws BadRequestException when both credsJson and credsJsonPatch are provided', async () => {
@@ -678,6 +722,43 @@ describe('ConnectorInstanceService', () => {
           authType: ConnectorAuthTypeENUM.BASIC,
         } as any, ACTOR),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects merged credsJson that fails shape validation (invalid patch)', async () => {
+      // S3 instance: patch removes required bucket — merged shape is invalid.
+      const existing = {
+        ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
+        metadata: { region: 'us-east-1', bucket: 'old-bucket' },
+        secretRefId: SECRET_REF_ID,
+      };
+      const { svc, secretRefService } = build([existing as any], [buildS3Connector()]);
+      (secretRefService.resolve as jest.Mock).mockResolvedValue(
+        JSON.stringify({ accessKeyId: 'AKIA' + 'E'.repeat(16), secretAccessKey: 'e'.repeat(40) }),
+      );
+
+      // Patch with an invalid accessKeyId format — merged shape fails S3 validation
+      await expect(
+        svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('generic_http NONE patch updates metadata without Vault rotation', async () => {
+      // NONE mode: no secretRefId, patch goes to metadata directly.
+      const existing = {
+        ...buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID, authType: ConnectorAuthTypeENUM.NONE }),
+        secretRefId: null,
+        metadata: { baseUrl: 'https://old.example.com' },
+      };
+      const { svc, instanceWrite, secretRefService } = build([existing as any], [buildGenericHttpConnector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: 'https://new.example.com' } }, ACTOR);
+
+      // No Vault write in vaultless mode
+      expect(secretRefService.create).not.toHaveBeenCalled();
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+
+      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect((saved.metadata as Record<string, unknown>).baseUrl).toBe('https://new.example.com');
     });
   });
 

@@ -11,7 +11,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from './vault.client';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service';
-import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util';
+import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util';
 
 export interface UpdateSecretRefPayload {
@@ -315,6 +315,55 @@ export class SecretRefService {
     // node, so no immediate insert here.
     void flowId;
     return { variableName: created.name, secretRefId: created.secretRefId };
+  }
+
+  /**
+   * Reads and decrypts the raw string value of a SecretRef owned by the given org.
+   *
+   * Handles both Phase 1 (plaintext KV read) and Phase 2 (DEK inner-wrap + AES-GCM
+   * decrypt). Used by `ConnectorInstanceService.update` to reconstruct the current
+   * credsJson before applying a `credsJsonPatch`.
+   *
+   * Throws `NotFoundException` when the SecretRef does not exist or belongs to a
+   * different org. Throws `ConflictException` when the org is Phase 2 ACTIVE but
+   * K_derived is not in cache (admin must run /verify-token first).
+   */
+  async resolve(organizationId: string, secretRefId: string): Promise<string> {
+    const ref = await this.readRepo.findOne({ where: { secretRefId, organizationId } });
+    if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found`);
+
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+    const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE
+      && ref.migrationState === SecretRefMigrationStateENUM.PHASE2
+      && ref.wrappedDek != null;
+
+    if (isPhase2) {
+      // Phase 2: transit-decrypt the wrapped DEK, then AES-GCM decrypt the value blob.
+      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault!.kekVersion);
+      if (!kDerived) {
+        throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
+      }
+      // Transit decrypt needs a child token — reuse the same pattern as orgVault.service.
+      // For the simple resolve path we don't have a child token, so fall back to the
+      // provider token. This is safe: the transit key policy allows svc to decrypt.
+      const token = await (this.vault as any).deps.tokenProvider.getToken() as string;
+      const innerBlobBuf = await this.vault.transitDecrypt(orgVault!.transitKeyName, ref.wrappedDek!, { childToken: token });
+      const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
+      const dek = aesGcmDecrypt(innerBlob, kDerived);
+      const { value: valueCtPacked } = await this.vault.kvReadVersion(ref.vaultPath);
+      const valueCt = unpackAesGcm(valueCtPacked);
+      const plainBuf = aesGcmDecrypt(valueCt, dek);
+      return plainBuf.toString('utf8');
+    }
+
+    // Phase 1: plaintext KV read.
+    return this.vault.read(ref.vaultPath, {
+      organizationId,
+      secretRefId,
+      actorType: SecretAccessActorTypeENUM.SYSTEM,
+      actorId: 'connector-instance-patch',
+      source: SecretAccessSourceENUM.SVC,
+    });
   }
 
   async softDelete(organizationId: string, secretRefId: string, actorUserId: string, ipAddress?: string): Promise<{ hardDeleted: boolean }> {

@@ -194,9 +194,12 @@ export class ConnectorInstanceService {
       throw new BadRequestException('Provide credsJson OR credsJsonPatch, not both');
     }
 
-    // Partial metadata-only patch: merges non-secret fields without Vault rotation.
-    // If the patch contains any secret field, reject it — the caller should send a
-    // full credsJson for rotation instead.
+    // Partial credential patch: merges the patch on top of the current credsJson and
+    // always performs a full Vault envelope rotation. This avoids a classification
+    // mismatch between splitCredsJson's vault/metadata split and the runner's
+    // credentialSchema (e.g. ADP clientId is declared non-secret by the runner but
+    // lives in vaultJson by splitCredsJson). Always rotating is simpler, correct,
+    // and cheap — Vault writes are not on the hot path.
     if (dto.credsJsonPatch !== undefined) {
       const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
       if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
@@ -209,44 +212,58 @@ export class ConnectorInstanceService {
         );
       }
 
+      this.logger.log('credsJsonPatch: rotating envelope on partial update', {
+        connectorInstanceId,
+        organizationId,
+        patchKeys: Object.keys(dto.credsJsonPatch),
+      });
+
       const effectiveAuthType = this.resolveEffectiveAuthType(
         connector,
         instance.authType ?? undefined,
       );
 
-      // Split the patch to detect any secret fields in it.
-      // validateCredsShape is intentionally skipped — the patch is partial and
-      // would fail shape validation. The existing Vault envelope stays valid.
-      //
-      // splitCredsJson uses destructuring which may produce undefined values for
-      // fields not present in the patch. Filter those out before checking whether
-      // the patch touched any secret key.
-      const { vaultJson: patchVaultJson, metadata: patchMetadata } = this.splitCredsJson(
-        connector,
-        effectiveAuthType,
-        dto.credsJsonPatch,
-      );
+      const isNoneVaultlessMode =
+        connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
 
-      const nonNullVaultKeys = Object.entries(patchVaultJson)
-        .filter(([, v]) => v !== undefined && v !== null)
-        .map(([k]) => k);
+      if (isNoneVaultlessMode) {
+        // generic_http NONE: no Vault envelope. Apply patch directly to metadata.
+        instance.metadata = {
+          ...((instance.metadata ?? {}) as Record<string, unknown>),
+          ...dto.credsJsonPatch,
+        };
+      } else {
+        // Load existing credsJson from Vault + metadata, apply patch, validate, rotate.
+        const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId!);
+        const existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
 
-      if (nonNullVaultKeys.length > 0) {
-        throw new BadRequestException(
-          'credsJsonPatch must contain only non-secret fields; for secret rotation send full credsJson',
+        // Reconstruct full credsJson: metadata fields first, vault fields override
+        // (vault is authoritative for fields that appear in both halves, e.g. SFTP host).
+        const currentCredsJson: Record<string, unknown> = {
+          ...((instance.metadata ?? {}) as Record<string, unknown>),
+          ...existingVaultJson,
+        };
+
+        // Apply patch on top.
+        const mergedCredsJson: Record<string, unknown> = { ...currentCredsJson, ...dto.credsJsonPatch };
+
+        // Validate the merged shape — patch could produce an invalid combination.
+        await this.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
+
+        // Rotate: split → write new SecretRef → update instance.
+        const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, mergedCredsJson);
+        const newSecretRef = await this.secretRefService.create(
+          organizationId,
+          {
+            name: `connector-instance:${instance.name}`,
+            kind: SecretKindENUM.GENERIC,
+            value: JSON.stringify(vaultJson),
+          },
+          actorUserId,
         );
+        instance.secretRefId = newSecretRef.secretRefId;
+        instance.metadata = { ...(metadata as Record<string, unknown>) };
       }
-
-      // Merge patch metadata into existing metadata — no Vault write, secretRefId unchanged.
-      // Strip undefined values from patchMetadata (splitCredsJson produces undefined for
-      // fields absent in the patch due to destructuring).
-      const filteredPatchMetadata = Object.fromEntries(
-        Object.entries(patchMetadata).filter(([, v]) => v !== undefined),
-      );
-      instance.metadata = {
-        ...((instance.metadata ?? {}) as Record<string, unknown>),
-        ...filteredPatchMetadata,
-      };
     }
 
     // Validate and persist credsJson if provided (rotation pattern)
@@ -332,9 +349,14 @@ export class ConnectorInstanceService {
     // Step 3: soft-delete old SecretRef AFTER row is saved.
     // Failure is logged and swallowed — the new ref is already live; the old
     // one becomes an orphan for background cleanup, not a blocker.
-    if (dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefId !== saved.secretRefId) {
+    // Applies to both full credsJson rotation and credsJsonPatch always-rotate.
+    const didRotate =
+      (dto.credsJson !== undefined || dto.credsJsonPatch !== undefined) &&
+      oldSecretRefId !== null &&
+      oldSecretRefId !== saved.secretRefId;
+    if (didRotate) {
       try {
-        await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
+        await this.secretRefService.softDelete(organizationId, oldSecretRefId!, actorUserId);
       } catch (err) {
         this.logger.warn(
           `ConnectorInstanceService.update: soft-delete of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`,
