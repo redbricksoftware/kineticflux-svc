@@ -8,7 +8,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 
@@ -126,7 +126,7 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
 
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: input.flowId, organizationId: input.organizationId },
+      where: { flowId: input.flowId, organizationId: input.organizationId, deletedAt: IsNull() },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 
@@ -258,7 +258,7 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
 
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: input.flowId, organizationId: input.organizationId },
+      where: { flowId: input.flowId, organizationId: input.organizationId, deletedAt: IsNull() },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 
@@ -351,7 +351,7 @@ export class RunsEnqueueService {
 
   async previewReuse(input: PreviewReuseInput): Promise<PreviewReuseResult> {
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: input.flowId, organizationId: input.organizationId },
+      where: { flowId: input.flowId, organizationId: input.organizationId, deletedAt: IsNull() },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 

@@ -1,4 +1,5 @@
 import { getQueueToken } from '@nestjs/bullmq';
+import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
@@ -56,6 +57,8 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
     isLocked: false,
     lockedByUserId: null,
     lockedAt: null,
+    deletedAt: null,
+    deletedByUserId: null,
     ...overrides,
   } as unknown as Flow;
 }
@@ -318,6 +321,27 @@ describe('RunsEnqueueService', () => {
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
 
+  it('throws NotFoundException when enqueueing a manual run for a soft-deleted flow', async () => {
+    // Simulate the repo returning null because deletedAt IS NULL predicate excludes the deleted flow.
+    flowReadRepo.findOne.mockResolvedValueOnce(null);
+
+    await expect(
+      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI }),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(runsRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('passes deletedAt: IsNull() predicate in the flow lookup for enqueue', async () => {
+    await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+
+    expect(flowReadRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: expect.anything() }),
+      }),
+    );
+  });
+
   describe('enqueuePartial', () => {
     it('inserts a FlowRun with kind=PARTIAL, uses draft version graph', async () => {
       const graphData = makeGraphWithVertex('vertex-A');
@@ -356,6 +380,30 @@ describe('RunsEnqueueService', () => {
       flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ isActive: false }));
 
       await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' })).rejects.toMatchObject({ response: { code: 'FLOW_DISABLED' } });
+    });
+
+    it('throws NotFoundException when enqueueing a partial run for a soft-deleted flow', async () => {
+      // Repo returns null because deletedAt IS NULL predicate excludes the deleted flow.
+      flowReadRepo.findOne.mockResolvedValueOnce(null);
+
+      await expect(
+        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' }),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(runsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('passes deletedAt: IsNull() predicate in the flow lookup for enqueuePartial', async () => {
+      const graphData = makeGraphWithVertex('vertex-A');
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' });
+
+      expect(flowReadRepo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ deletedAt: expect.anything() }),
+        }),
+      );
     });
   });
 
