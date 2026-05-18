@@ -39,8 +39,12 @@ export interface AssistToolServices {
   templates: unknown;
   secretRefs: unknown;
   componentAiMetadata: unknown;
-  /** ConnectorInstanceService — injected by AssistService; used by list/create connector tools. */
+  /** ConnectorInstanceService — injected by AssistService; used by list/create/update/delete connector tools. */
   connectorInstances: unknown;
+  /** CredentialSchemaService — injected by AssistService; used by get_credential_schema. */
+  credentialSchema: unknown;
+  /** CredentialTestService — injected by AssistService; used by test_credentials. */
+  credentialTest: unknown;
 }
 
 export interface AssistToolDefinition<I = unknown, O = unknown> {

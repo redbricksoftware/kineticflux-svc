@@ -1,0 +1,88 @@
+import { z } from 'zod';
+import { NotFoundException } from '@nestjs/common';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolDefinition } from '../types';
+
+const Input = z
+  .object({
+    vendor: z.string(),
+  })
+  .strict();
+
+const Field = z.object({
+  key: z.string(),
+  displayName: z.string(),
+  info: z.string().optional(),
+  type: z.enum(['text', 'password', 'url', 'pem', 'file']),
+  required: z.boolean(),
+  acceptMimeTypes: z.array(z.string()).optional(),
+});
+
+const Schema = z.object({
+  vendor: z.string(),
+  testable: z.boolean(),
+  fields: z.array(Field),
+});
+
+const Output = z.union([
+  Schema,
+  z.object({
+    error: z.literal(true),
+    code: z.string(),
+    message: z.string(),
+  }),
+]);
+
+interface CredentialSchemaServiceLike {
+  forVendor(vendor: string): {
+    vendor: string;
+    testable: boolean;
+    fields: Array<{
+      key: string;
+      displayName: string;
+      info?: string;
+      type: 'text' | 'password' | 'url' | 'pem' | 'file';
+      required: boolean;
+      acceptMimeTypes?: string[];
+    }>;
+  };
+}
+
+export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
+  name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA,
+  description:
+    "Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance.",
+  inputSchema: Input,
+  outputSchema: Output,
+  mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.ORGANIZATION_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
+  surface: 'flow',
+  handler: async (args, ctx) => {
+    const svc = ctx.services.credentialSchema as CredentialSchemaServiceLike;
+    try {
+      const schema = svc.forVendor(args.vendor);
+      return {
+        vendor: schema.vendor,
+        testable: schema.testable,
+        fields: schema.fields.map((f) => ({
+          key: f.key,
+          displayName: f.displayName,
+          info: f.info,
+          type: f.type,
+          required: f.required,
+          acceptMimeTypes: f.acceptMimeTypes,
+        })),
+      };
+    } catch (err) {
+      if (err instanceof NotFoundException) {
+        return {
+          error: true as const,
+          code: 'UNKNOWN_VENDOR',
+          message: `Vendor "${args.vendor}" has no credential schema registered.`,
+        };
+      }
+      throw err;
+    }
+  },
+};

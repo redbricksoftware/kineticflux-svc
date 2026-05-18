@@ -1,0 +1,105 @@
+import { z } from 'zod';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { AssistToolDefinition } from '../types';
+
+const Input = z
+  .object({
+    connectorInstanceId: z.string().uuid(),
+    name: z.string().min(1).optional(),
+    environment: z.nativeEnum(ConnectorEnvironmentENUM).optional(),
+    credsJson: z.record(z.string(), z.unknown()).optional(),
+    lastTestStatus: z.nativeEnum(CredentialTestStatusENUM).optional(),
+    lastTestedAt: z.string().datetime().optional(),
+  })
+  .strict();
+
+const Output = z.union([
+  z.object({
+    connectorInstanceId: z.string(),
+    name: z.string(),
+    vendor: z.string(),
+  }),
+  z.object({
+    error: z.literal(true),
+    code: z.string(),
+    message: z.string(),
+  }),
+]);
+
+interface UpdateDTO {
+  name?: string;
+  environment?: ConnectorEnvironmentENUM;
+  credsJson?: Record<string, unknown>;
+  lastTestStatus?: CredentialTestStatusENUM;
+  lastTestedAt?: string;
+}
+
+interface ConnectorInstanceRow {
+  connectorInstanceId: string;
+  name: string;
+  connector: { vendor: string };
+}
+
+interface ConnectorInstancesServiceLike {
+  update(organizationId: string, connectorInstanceId: string, dto: UpdateDTO, actorUserId: string): Promise<ConnectorInstanceRow>;
+}
+
+function extractConflictCode(err: unknown): string | undefined {
+  if (err instanceof ConflictException) {
+    const body = err.getResponse();
+    if (typeof body === 'object' && body !== null && typeof (body as { code?: unknown }).code === 'string') {
+      return (body as { code: string }).code;
+    }
+    return 'CONFLICT';
+  }
+  return undefined;
+}
+
+export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
+  name: AssistToolNameENUM.UPDATE_CONNECTOR_INSTANCE,
+  description:
+    "Update an existing connector instance (rename, change environment, rotate credentials, or stamp lastTestStatus/lastTestedAt). Omitting credsJson leaves the existing credentials in Vault untouched; passing credsJson rotates them (the old SecretRef is soft-deleted and a new one is written). Pair credsJson rotations with a fresh test_credentials call and forward the result as lastTestStatus+lastTestedAt.",
+  inputSchema: Input,
+  outputSchema: Output,
+  mcpReadOnly: false,
+  surface: 'flow',
+  handler: async (args, ctx) => {
+    const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
+    // Build a DTO containing only defined keys so undefined-vs-omitted semantics
+    // pass through cleanly to ConnectorInstanceService.update.
+    const dto: UpdateDTO = {};
+    if (args.name !== undefined) dto.name = args.name;
+    if (args.environment !== undefined) dto.environment = args.environment;
+    if (args.credsJson !== undefined) dto.credsJson = args.credsJson;
+    if (args.lastTestStatus !== undefined) dto.lastTestStatus = args.lastTestStatus;
+    if (args.lastTestedAt !== undefined) dto.lastTestedAt = args.lastTestedAt;
+
+    try {
+      const instance = await svc.update(ctx.organizationId, args.connectorInstanceId, dto, ctx.actorUserId);
+      return {
+        connectorInstanceId: instance.connectorInstanceId,
+        name: instance.name,
+        vendor: instance.connector.vendor,
+      };
+    } catch (err) {
+      const conflictCode = extractConflictCode(err);
+      if (conflictCode) {
+        const body = (err as ConflictException).getResponse() as { message?: string };
+        return {
+          error: true as const,
+          code: conflictCode,
+          message: typeof body.message === 'string' ? body.message : 'Name conflict — choose a different name.',
+        };
+      }
+      if (err instanceof NotFoundException) {
+        return {
+          error: true as const,
+          code: 'NOT_FOUND',
+          message: `Connector instance ${args.connectorInstanceId} not found.`,
+        };
+      }
+      throw err;
+    }
+  },
+};

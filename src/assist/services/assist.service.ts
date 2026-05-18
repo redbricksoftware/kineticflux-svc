@@ -77,6 +77,16 @@ interface ComponentAIMetadataServiceLike {
 interface ConnectorInstanceServiceLike {
   listForOrg: (organizationId: string) => Promise<unknown[]>;
   create: (organizationId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
+  update: (organizationId: string, connectorInstanceId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
+  delete: (organizationId: string, connectorInstanceId: string, actorUserId: string) => Promise<void>;
+}
+
+interface CredentialSchemaServiceLike {
+  forVendor: (vendor: string) => unknown;
+}
+
+interface CredentialTestServiceLike {
+  run: (vendor: string, fields: Record<string, string>) => Promise<unknown>;
 }
 
 @Injectable()
@@ -100,6 +110,8 @@ export class AssistService {
     @Inject('ComponentAIMetadataService') private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
     @Inject('ConnectorInstanceService') private readonly connectorInstanceService: ConnectorInstanceServiceLike,
     private readonly assistConfig: AssistConfigService,
+    @Inject('CredentialSchemaService') private readonly credentialSchemaService: CredentialSchemaServiceLike,
+    @Inject('CredentialTestService') private readonly credentialTestService: CredentialTestServiceLike,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -757,6 +769,8 @@ export class AssistService {
         secretRefs: this.secretRefsService,
         componentAiMetadata: this.componentAiMetadataService,
         connectorInstances: this.connectorInstanceService,
+        credentialSchema: this.credentialSchemaService,
+        credentialTest: this.credentialTestService,
       },
     };
   }
