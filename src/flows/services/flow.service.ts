@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { InjectRepository } from '@nestjs/typeorm';
 import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
@@ -106,7 +106,7 @@ export class FlowService {
 
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId, organizationId },
+      where: { flowId, organizationId, deletedAt: IsNull() },
       relations: ['draftVersion', 'publishedVersion'],
     });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -149,7 +149,7 @@ export class FlowService {
 
   async listForOrg(organizationId: string): Promise<FlowRowDTO[]> {
     const rows = await this.flowReadRepo.find({
-      where: { organizationId },
+      where: { organizationId, deletedAt: IsNull() },
       select: {
         flowId: true,
         organizationId: true,
@@ -213,7 +213,7 @@ export class FlowService {
   async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<UpdateFlowResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
-        where: { flowId, organizationId },
+        where: { flowId, organizationId, deletedAt: IsNull() },
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -291,7 +291,7 @@ export class FlowService {
   async publish(organizationId: string, flowId: string, actorUserId: string): Promise<PublishResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
-        where: { flowId, organizationId },
+        where: { flowId, organizationId, deletedAt: IsNull() },
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -352,7 +352,7 @@ export class FlowService {
   async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {
     return this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
-        where: { flowId, organizationId },
+        where: { flowId, organizationId, deletedAt: IsNull() },
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -388,7 +388,7 @@ export class FlowService {
 
   async disable(organizationId: string, flowId: string, actorUserId: string): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
-      const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
+      const flow = await em.findOne(Flow, { where: { flowId, organizationId, deletedAt: IsNull() } });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
       if (!flow.isActive) return flow; // idempotent: already disabled, no event
       flow.isActive = false;
@@ -404,7 +404,7 @@ export class FlowService {
 
   async enable(organizationId: string, flowId: string, actorUserId: string): Promise<Flow> {
     return this.dataSource.transaction(async (em) => {
-      const flow = await em.findOne(Flow, { where: { flowId, organizationId } });
+      const flow = await em.findOne(Flow, { where: { flowId, organizationId, deletedAt: IsNull() } });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
       if (flow.isActive) return flow; // idempotent: already enabled, no event
       flow.isActive = true;
@@ -418,6 +418,27 @@ export class FlowService {
     });
   }
 
+  async deleteFlow(organizationId: string, flowId: string, actorUserId: string): Promise<void> {
+    const result = await this.dataSource
+      .getRepository(Flow)
+      .createQueryBuilder()
+      .update(Flow)
+      .set({ deletedAt: () => 'NOW()', deletedByUserId: actorUserId })
+      .where('flowId = :flowId AND organizationId = :orgId AND deletedAt IS NULL', { flowId, orgId: organizationId })
+      .execute();
+
+    if (result.affected === 0) {
+      throw new NotFoundException(`Flow ${flowId} not found`);
+    }
+
+    await this.events.sendMessage('flow.deleted', {
+      flowId,
+      organizationId,
+      deletedByUserId: actorUserId,
+      deletedAt: new Date(),
+    });
+  }
+
   /**
    * Returns the organizationId that owns the given flow, or null if not found.
    * Used by McpToolDispatcher to verify that a flowId argument belongs to the
@@ -425,7 +446,7 @@ export class FlowService {
    */
   async getOwningOrgId(flowId: string): Promise<string | null> {
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId },
+      where: { flowId, deletedAt: IsNull() },
       select: { organizationId: true },
     });
     return flow?.organizationId ?? null;

@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { CreateFlowDTO, Flow, FlowVersion, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, IsNull } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
 import { FlowGraphValidator } from './flowGraph.validator';
@@ -73,7 +73,26 @@ function makeDataSource(savedEntity: Flow): {
 
   const dataSource = {
     transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em)),
+    getRepository: jest.fn(),
   } as unknown as DataSource;
+
+  return { dataSource, em };
+}
+
+/**
+ * Builds a DataSource mock whose getRepository(Flow).createQueryBuilder() chain
+ * can be configured with a pre-set `affected` count for deleteFlow tests.
+ */
+function makeDeleteDataSource(affected: number): { dataSource: DataSource; em: EntityManager } {
+  const { dataSource, em } = makeDataSource(buildFlow());
+
+  const qb = {
+    update: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    execute: jest.fn().mockResolvedValue({ affected }),
+  };
+  (dataSource.getRepository as jest.Mock).mockReturnValue({ createQueryBuilder: () => qb });
 
   return { dataSource, em };
 }
@@ -531,7 +550,7 @@ describe('FlowService.listForOrg', () => {
     // returns it as undefined at runtime and componentIds is always [].
     expect(flowReadRepo.find).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { organizationId: ORG },
+        where: expect.objectContaining({ organizationId: ORG, deletedAt: IsNull() }),
         select: expect.objectContaining({ draftVersionId: true }),
       }),
     );
@@ -609,5 +628,179 @@ describe('FlowService.getOwningOrgId', () => {
     (flowReadRepo.findOne as jest.Mock).mockResolvedValueOnce(null);
     const result = await sut.getOwningOrgId('nonexistent-id');
     expect(result).toBeNull();
+  });
+});
+
+// ─── FlowService.deleteFlow ───────────────────────────────────────────────────
+
+describe('FlowService.deleteFlow', () => {
+  it('sets deletedAt and deletedByUserId then emits flow.deleted', async () => {
+    const { dataSource } = makeDeleteDataSource(1);
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) } as unknown as KFEventEmitterV2;
+    const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findByIds: jest.fn() };
+    const validator = { validate: jest.fn(), validateStructure: jest.fn(), validateCompleteness: jest.fn(), sanitizeForTemplate: jest.fn() } as unknown as FlowGraphValidator;
+    const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+    await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
+
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'flow.deleted',
+      expect.objectContaining({
+        flowId: FLOW_ID,
+        organizationId: ORG,
+        deletedByUserId: ACTOR,
+      }),
+    );
+  });
+
+  it('throws NotFoundException when no row is affected (already deleted or not found)', async () => {
+    const { dataSource } = makeDeleteDataSource(0);
+    const events = { sendMessage: jest.fn(), emit: jest.fn() } as unknown as KFEventEmitterV2;
+    const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findByIds: jest.fn() };
+    const validator = {} as unknown as FlowGraphValidator;
+    const flowVersionService = {} as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+    await expect(sut.deleteFlow(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+    expect(events.sendMessage).not.toHaveBeenCalledWith('flow.deleted', expect.anything());
+  });
+
+  it('throws NotFoundException on a second call (idempotent from caller POV)', async () => {
+    // First call succeeds (1 affected), second call fails (0 affected)
+    const qb = {
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn()
+        .mockResolvedValueOnce({ affected: 1 })
+        .mockResolvedValueOnce({ affected: 0 }),
+    };
+    const { dataSource, em } = makeDataSource(buildFlow());
+    (dataSource.getRepository as jest.Mock).mockReturnValue({ createQueryBuilder: () => qb });
+
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() } as unknown as KFEventEmitterV2;
+    const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findByIds: jest.fn() };
+    const validator = {} as unknown as FlowGraphValidator;
+    const flowVersionService = {} as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+    await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
+    await expect(sut.deleteFlow(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('throws NotFoundException when cross-org (0 affected because WHERE includes orgId)', async () => {
+    const { dataSource } = makeDeleteDataSource(0);
+    const events = { sendMessage: jest.fn(), emit: jest.fn() } as unknown as KFEventEmitterV2;
+    const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findByIds: jest.fn() };
+    const validator = {} as unknown as FlowGraphValidator;
+    const flowVersionService = {} as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+    const OTHER_ORG = '12345678-1234-1234-1234-123456789012';
+    await expect(sut.deleteFlow(OTHER_ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+// ─── Read filter: deletedAt IS NULL on every read path ───────────────────────
+
+describe('read paths include deletedAt: IsNull() filter', () => {
+  it('findOne queries with deletedAt: IsNull()', async () => {
+    const flow = buildFlow();
+    const { sut, flowReadRepo } = build(flow);
+
+    await sut.findOne(ORG, FLOW_ID);
+
+    expect(flowReadRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: IsNull() }),
+      }),
+    );
+  });
+
+  it('listForOrg queries with deletedAt: IsNull()', async () => {
+    const flow = buildFlow();
+    const { sut, flowReadRepo } = build(flow);
+
+    await sut.listForOrg(ORG);
+
+    expect(flowReadRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: IsNull() }),
+      }),
+    );
+  });
+
+  it('getOwningOrgId queries with deletedAt: IsNull()', async () => {
+    const flow = buildFlow();
+    const { sut, flowReadRepo } = build(flow);
+
+    await sut.getOwningOrgId(FLOW_ID);
+
+    expect(flowReadRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: IsNull() }),
+      }),
+    );
+  });
+
+  it('update (em.findOne) queries with deletedAt: IsNull()', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'renamed' }, ACTOR);
+
+    expect(em.findOne).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: IsNull() }),
+      }),
+    );
+  });
+
+  it('disable (em.findOne) queries with deletedAt: IsNull()', async () => {
+    const activeFlow = buildFlow({ isActive: true });
+    const { dataSource, em } = makeDataSource(activeFlow);
+    (em.findOne as jest.Mock).mockResolvedValue(activeFlow);
+    (em.save as jest.Mock).mockResolvedValue(buildFlow({ isActive: false }));
+    const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findByIds: jest.fn() };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() } as unknown as KFEventEmitterV2;
+    const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, { validate: jest.fn() } as unknown as FlowGraphValidator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+    await sut.disable(ORG, FLOW_ID, ACTOR);
+
+    expect(em.findOne).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: IsNull() }),
+      }),
+    );
+  });
+
+  it('enable (em.findOne) queries with deletedAt: IsNull()', async () => {
+    const disabledFlow = buildFlow({ isActive: false });
+    const { dataSource, em } = makeDataSource(disabledFlow);
+    (em.findOne as jest.Mock).mockResolvedValue(disabledFlow);
+    (em.save as jest.Mock).mockResolvedValue(buildFlow({ isActive: true }));
+    const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findByIds: jest.fn() };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() } as unknown as KFEventEmitterV2;
+    const flowVersionService = { createNewVersion: jest.fn() } as unknown as FlowVersionService;
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) } as unknown as TriggerSyncService;
+    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, { validate: jest.fn() } as unknown as FlowGraphValidator, events, flowVersionService, mockArtifactValidation, triggerSync);
+
+    await sut.enable(ORG, FLOW_ID, ACTOR);
+
+    expect(em.findOne).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: IsNull() }),
+      }),
+    );
   });
 });
