@@ -256,6 +256,16 @@ export class ConnectorInstanceService {
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
 
+    // Task 14 — env + lastTest fields. These are label/audit columns, no rotation
+    // semantics. Caller passes them explicitly; omit = keep existing.
+    if (dto.environment !== undefined) instance.environment = dto.environment;
+    if (dto.lastTestStatus !== undefined) {
+      instance.lastTestStatus = dto.lastTestStatus ?? null;
+    }
+    if (dto.lastTestedAt !== undefined) {
+      instance.lastTestedAt = dto.lastTestedAt ? new Date(dto.lastTestedAt) : null;
+    }
+
     // Step 2: save the row BEFORE soft-deleting old ref (bug #2 ordering)
     const saved = await this.instanceWrite.save(instance);
 

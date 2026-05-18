@@ -618,6 +618,51 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  // ─── update — env + lastTest fields ────────────────────────────────────────
+  describe('update — env + lastTest fields', () => {
+    it('persists environment when provided', async () => {
+      const { svc, instanceWrite } = build();
+      await svc.update(ORG_A, INSTANCE_ID, { environment: ConnectorEnvironmentENUM.SANDBOX }, ACTOR);
+      const saved = instanceWrite.save.mock.calls[0][0];
+      expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
+    });
+
+    it('persists lastTestStatus + lastTestedAt when provided', async () => {
+      const { svc, instanceWrite } = build();
+      const isoNow = '2026-05-17T20:00:00.000Z';
+      await svc.update(ORG_A, INSTANCE_ID, {
+        lastTestStatus: CredentialTestStatusENUM.VERIFIED,
+        lastTestedAt: isoNow,
+      }, ACTOR);
+      const saved = instanceWrite.save.mock.calls[0][0];
+      expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
+      expect(saved.lastTestedAt).toBeInstanceOf(Date);
+      expect((saved.lastTestedAt as Date).toISOString()).toBe(isoNow);
+    });
+
+    it('clears lastTestStatus + lastTestedAt when caller passes null', async () => {
+      const { svc, instanceWrite } = build([buildInstance({ lastTestStatus: CredentialTestStatusENUM.VERIFIED, lastTestedAt: new Date('2026-05-17T20:00:00.000Z') } as never)]);
+      await svc.update(ORG_A, INSTANCE_ID, { lastTestStatus: null, lastTestedAt: null } as never, ACTOR);
+      const saved = instanceWrite.save.mock.calls[0][0];
+      expect(saved.lastTestStatus).toBeNull();
+      expect(saved.lastTestedAt).toBeNull();
+    });
+
+    it('leaves env/lastTest unchanged when caller omits them', async () => {
+      const existing = buildInstance({ environment: ConnectorEnvironmentENUM.SANDBOX, lastTestStatus: CredentialTestStatusENUM.FAILED } as never);
+      const { svc, instanceWrite } = build([existing]);
+      await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
+      const saved = instanceWrite.save.mock.calls[0][0];
+      expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
+      expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.FAILED);
+    });
+
+    it('throws NotFoundException when instance not owned by org', async () => {
+      const { svc } = build();
+      await expect(svc.update('00000000-0000-0000-0000-000000000999', INSTANCE_ID, { name: 'evil' }, ACTOR)).rejects.toThrow(/not found/i);
+    });
+  });
+
   // ─── create — credsJson Vault persistence ─────────────────────────────────
   describe('create — credsJson Vault persistence', () => {
     it('persists S3 credsJson to Vault and metadata to row', async () => {
