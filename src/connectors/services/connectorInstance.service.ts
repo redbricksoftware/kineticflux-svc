@@ -783,21 +783,27 @@ export class ConnectorInstanceService {
 
     if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
       // By the time we reach this method, expandGoogleOAuth2InputToEnvelope
-      // has already converted the user's 3-field input into the full envelope
-      // (refreshToken + accessToken + accessTokenExpiresAt + grantedScopes +
-      // googleAccountEmail). The full envelope goes to Vault. metadata holds
-      // googleAccountEmail (display only) and grantedScopes (to avoid a Vault
-      // read for the simple "what permissions does this connection have?"
-      // listing). Vault is still the source of truth for grantedScopes at
-      // resolver time.
-      const { refreshToken, accessToken, accessTokenExpiresAt, grantedScopes, googleAccountEmail } = credsJson as {
+      // (BYO path) has already produced the full envelope. Platform-OAuth
+      // instances are persisted by GoogleOauthService.completeCallback and
+      // never reach this method, so any envelope here is BYO (and includes
+      // clientId + clientSecret).
+      //
+      // Vault gets: refreshToken + clientId? + clientSecret? + grantedScopes
+      //             + cached access token pair.
+      // Metadata gets: googleAccountEmail + grantedScopes (display-only;
+      // listing UIs read without a Vault round-trip).
+      const { refreshToken, clientId, clientSecret, accessToken, accessTokenExpiresAt, grantedScopes, googleAccountEmail } = credsJson as {
         refreshToken: string;
+        clientId?: string;
+        clientSecret?: string;
         accessToken?: string;
         accessTokenExpiresAt?: string;
         grantedScopes: string[];
         googleAccountEmail?: string;
       };
       const vaultJson: Record<string, unknown> = { refreshToken, grantedScopes };
+      if (clientId !== undefined) vaultJson.clientId = clientId;
+      if (clientSecret !== undefined) vaultJson.clientSecret = clientSecret;
       if (accessToken !== undefined) vaultJson.accessToken = accessToken;
       if (accessTokenExpiresAt !== undefined) vaultJson.accessTokenExpiresAt = accessTokenExpiresAt;
       const metadata: Record<string, unknown> = { grantedScopes };
@@ -906,6 +912,12 @@ export class ConnectorInstanceService {
     });
     return {
       refreshToken: exchanged.refreshToken,
+      // BYO path: carry the user's clientId + clientSecret on the envelope so
+      // splitCredsJson persists them to Vault. The runner reads them back
+      // to refresh access tokens (platform GOOGLE_CLIENT_ID would be the
+      // wrong client and Google would reject).
+      clientId: exchanged.clientId,
+      clientSecret: exchanged.clientSecret,
       accessToken: exchanged.accessToken,
       accessTokenExpiresAt: exchanged.accessTokenExpiresAt,
       grantedScopes: exchanged.grantedScopes,

@@ -9,7 +9,7 @@ type SeedConnector = Omit<Connector, 'connectorId' | 'standardFields'>;
 const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'adp',
-    displayName: 'ADP Workforce Now',
+    displayName: 'ADP',
     category: ConnectorCategoryENUM.HR_PAYROLL,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,

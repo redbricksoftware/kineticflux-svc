@@ -152,7 +152,10 @@ export class GoogleOauthService {
 
     // SecretRef carries the full GoogleOAuth2 envelope JSON. Naming includes
     // the email so a re-connect of the same account produces a recognizable
-    // (and unique-per-account) ref name.
+    // (and unique-per-account) ref name. clientId + clientSecret intentionally
+    // omitted from the persisted envelope: platform-OAuth instances always
+    // refresh with the deployment-wide GOOGLE_CLIENT_ID/SECRET env, which is
+    // already the client_id Google bound this refresh_token to.
     const credsJson = {
       refreshToken: tokens.refresh_token,
       accessToken: tokens.access_token,
@@ -206,6 +209,8 @@ export class GoogleOauthService {
     refreshToken: string;
   }): Promise<{
     refreshToken: string;
+    clientId: string;
+    clientSecret: string;
     accessToken: string;
     accessTokenExpiresAt: string;
     grantedScopes: string[];
@@ -246,6 +251,13 @@ export class GoogleOauthService {
       // The user-supplied refresh token is what we persist — Google does NOT
       // rotate it during a refresh exchange unless explicitly configured to.
       refreshToken: input.refreshToken,
+      // BYO clientId/secret are echoed back so the caller persists them
+      // alongside the refresh token. The runner needs them to mint future
+      // access tokens — the platform GOOGLE_CLIENT_ID env binds to a
+      // different Google project and Google would reject refresh attempts
+      // against a refresh_token issued by a different client_id.
+      clientId: input.clientId,
+      clientSecret: input.clientSecret,
       accessToken: json.access_token,
       accessTokenExpiresAt: this.computeExpiresAt(json.expires_in),
       grantedScopes,

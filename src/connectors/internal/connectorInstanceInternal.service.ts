@@ -107,6 +107,12 @@ export interface ResolvedSalesforceCredentials {
  */
 export interface ResolvedGoogleOAuth2Credentials {
   readonly refreshToken: string;
+  // BYO Google Cloud project: present iff the instance was created via the
+  // JSON-paste fallback. Platform-OAuth instances omit them and the runner
+  // falls back to the deployment-wide GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET
+  // env vars at refresh time.
+  readonly clientId?: string;
+  readonly clientSecret?: string;
   readonly accessToken?: string;
   readonly accessTokenExpiresAt?: string;
   readonly grantedScopes: ReadonlyArray<string>;
@@ -548,10 +554,23 @@ export class ConnectorInstanceInternalService {
       }
       grantedScopes.push(s);
     }
-    const result: { refreshToken: string; accessToken?: string; accessTokenExpiresAt?: string; grantedScopes: string[] } = {
+    const result: {
+      refreshToken: string;
+      clientId?: string;
+      clientSecret?: string;
+      accessToken?: string;
+      accessTokenExpiresAt?: string;
+      grantedScopes: string[];
+    } = {
       refreshToken,
       grantedScopes,
     };
+    if (typeof parsed.clientId === 'string' && parsed.clientId) {
+      result.clientId = parsed.clientId;
+    }
+    if (typeof parsed.clientSecret === 'string' && parsed.clientSecret) {
+      result.clientSecret = parsed.clientSecret;
+    }
     if (typeof parsed.accessToken === 'string' && parsed.accessToken) {
       result.accessToken = parsed.accessToken;
     }
