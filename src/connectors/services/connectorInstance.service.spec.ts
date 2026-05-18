@@ -23,7 +23,7 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
   return {
     connectorId: CONNECTOR_ID,
     vendor: 'adp',
-    displayName: 'ADP Workforce Now',
+    displayName: 'ADP',
     category: ConnectorCategoryENUM.HR_PAYROLL,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,

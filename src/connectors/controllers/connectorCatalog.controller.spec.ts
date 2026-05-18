@@ -8,7 +8,7 @@ function buildConnector(): Connector {
   return {
     connectorId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
     vendor: 'adp',
-    displayName: 'ADP Workforce Now',
+    displayName: 'ADP',
     category: ConnectorCategoryENUM.HR_PAYROLL,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
