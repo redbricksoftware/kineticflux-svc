@@ -170,4 +170,102 @@ describe('ConnectorRegistryService', () => {
       expect(() => svc.getTestAdapter('made-up')).toThrow(/no connector registered/i);
     });
   });
+
+  // ─── validateFieldsShape — schema-driven 400-gate for the test path ─────────
+  describe('validateFieldsShape', () => {
+    it('passes a complete, well-typed adp payload', () => {
+      expect(() =>
+        svc.validateFieldsShape('adp', {
+          clientId: 'cid',
+          clientSecret: 'csec',
+          certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
+          privateKeyPem: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
+        }),
+      ).not.toThrow();
+    });
+
+    it('passes an sftp payload with a number-typed port (Task 8: numeric coercion at the boundary)', () => {
+      expect(() =>
+        svc.validateFieldsShape('sftp', {
+          host: 'sftp.example.com',
+          port: 22,
+          username: 'user',
+          authMode: 'password',
+          password: 'pw',
+        }),
+      ).not.toThrow();
+    });
+
+    it('rejects a string value where the schema declares a number', () => {
+      expect(() =>
+        svc.validateFieldsShape('sftp', {
+          host: 'sftp.example.com',
+          port: '22', // wrong type — should be number
+          username: 'user',
+          authMode: 'password',
+          password: 'pw',
+        }),
+      ).toThrow(/invalid credential shape/i);
+    });
+
+    it('rejects missing required field (clientSecret)', () => {
+      expect(() =>
+        svc.validateFieldsShape('adp', {
+          clientId: 'cid',
+          // clientSecret omitted
+          certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
+          privateKeyPem: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
+        }),
+      ).toThrow(/invalid credential shape/i);
+    });
+
+    it('rejects unknown keys (typo defence)', () => {
+      expect(() =>
+        svc.validateFieldsShape('adp', {
+          clientId: 'cid',
+          clientSecret: 'csec',
+          certificatePem: 'x',
+          privateKeyPem: 'x',
+          extraTypo: 'oops',
+        }),
+      ).toThrow(/invalid credential shape/i);
+    });
+
+    it('honors requiredWhen — sftp password is required only when authMode=password', () => {
+      // authMode=ssh_key → password not required (gated invisible)
+      expect(() =>
+        svc.validateFieldsShape('sftp', {
+          host: 'h',
+          username: 'u',
+          authMode: 'ssh_key',
+          privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----',
+        }),
+      ).not.toThrow();
+
+      // authMode=password → password IS required; omitting it throws
+      expect(() =>
+        svc.validateFieldsShape('sftp', {
+          host: 'h',
+          username: 'u',
+          authMode: 'password',
+          // password omitted
+        }),
+      ).toThrow(/invalid credential shape/i);
+    });
+
+    it('throws NotFound when the vendor is unregistered', () => {
+      expect(() => svc.validateFieldsShape('made-up', {})).toThrow(/no credential schema/i);
+    });
+
+    it('treats empty string the same as undefined for required-field check (UI submits blank inputs as "")', () => {
+      expect(() =>
+        svc.validateFieldsShape('adp', {
+          clientId: '',
+          clientSecret: 'csec',
+          certificatePem: 'x',
+          privateKeyPem: 'x',
+        }),
+      ).toThrow(/invalid credential shape/i);
+    });
+  });
 });

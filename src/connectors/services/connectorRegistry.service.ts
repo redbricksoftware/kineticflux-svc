@@ -1,4 +1,4 @@
-import { Injectable, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import { adpCredentialSchema, adpTestCredentials } from '@kineticflux/runner/dist/connectors/adp';
@@ -9,10 +9,13 @@ import { sftpCredentialSchema, sftpTestCredentials } from '@kineticflux/runner/d
  * Per-vendor test adapter contract. Each adapter runs the smallest authenticated
  * read against the vendor so a misconfig surfaces as a 4xx instead of by burning
  * a real workload.
+ *
+ * `fields` is `Record<string, unknown>` because the schema permits `type: 'number'`
+ * fields (e.g. sftp.port) — the canvas auth modal coerces those to JS numbers at the
+ * boundary, so the inbound payload is heterogeneous. Adapters narrow per-field
+ * internally after `validateFieldsShape` has confirmed the primitive kind.
  */
-type TestAdapter = (
-  fields: Record<string, string>,
-) => Promise<{ ok: true } | { ok: false; reason: string }>;
+type TestAdapter = (fields: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; reason: string }>;
 
 export interface ConnectorRegistration {
   schema: CredentialSchemaDTO;
@@ -88,7 +91,7 @@ export class ConnectorRegistryService {
    * represent the "vendor does not support credential testing" failure mode
    * from the caller's perspective.
    */
-  async run(vendor: string, fields: Record<string, string>): Promise<CredentialTestResponseDTO> {
+  async run(vendor: string, fields: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
     const adapter = this.getTestAdapter(vendor);
     const start = Date.now();
     const result = await adapter(fields);
@@ -97,6 +100,81 @@ export class ConnectorRegistryService {
       return { status: CredentialTestStatusENUM.VERIFIED, durationMs };
     }
     return { status: CredentialTestStatusENUM.FAILED, durationMs, reason: result.reason };
+  }
+
+  /**
+   * Schema-driven shape validation for credential-test submissions. Throws
+   * `BadRequestException` (Nest serialises to 400) when:
+   *   - The vendor declares any field with `required: true` whose value is
+   *     missing from `fields` (and which isn't gated invisible by a
+   *     `requiredWhen` discriminator that doesn't currently match).
+   *   - `fields` contains a key not declared in the vendor's schema.
+   *   - A declared field's value doesn't match its schema-typed primitive kind
+   *     (string for text/url/password/pem/file/select; number for number).
+   *
+   * Mirrors the shape-check half of `validateMetadataPatch` /
+   * `validateCredsShape` in `connectorInstance.service.ts` but is keyed off the
+   * registry's `CredentialSchemaDTO` rather than the per-(vendor, authType) DTO
+   * class. The two paths diverge on purpose — the persistence path runs the
+   * heavier DTO+class-validator pipeline (URL parse, SSRF guard, etc.), while
+   * the test path only needs to keep malformed payloads out of the runner
+   * adapter so the adapter's contract holds.
+   *
+   * Throws `NotFoundException` for an unregistered vendor so callers can
+   * distinguish "no such vendor" from "vendor known but request invalid".
+   */
+  validateFieldsShape(vendor: string, fields: Record<string, unknown>): void {
+    const schema = this.getSchema(vendor);
+    const byKey = new Map(schema.fields.map((f) => [f.key, f]));
+    const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
+
+    // 1) Unknown-key check. Catches typos that would otherwise hit the adapter
+    //    and produce a vendor-specific error message instead of a clean 400.
+    for (const key of Object.keys(fields)) {
+      if (!byKey.has(key)) {
+        errors.push({
+          property: key,
+          constraints: { unknown: `'${key}' is not a declared credential field for vendor '${schema.vendor}'` },
+        });
+      }
+    }
+
+    // 2) Required-field + type-kind check. `requiredWhen` makes a field
+    //    conditionally required based on a sibling's value — when the
+    //    discriminator is unset OR doesn't match, the gated field is treated
+    //    as not-required for this submission.
+    for (const field of schema.fields) {
+      const value = fields[field.key];
+
+      const conditionallyRequired = field.requiredWhen ? matchesRequiredWhen(fields[field.requiredWhen.fieldKey], field.requiredWhen.equals) : null;
+      const isRequired = field.requiredWhen !== undefined ? conditionallyRequired === true : field.required;
+
+      if (value === undefined || value === null || value === '') {
+        if (isRequired) {
+          errors.push({
+            property: field.key,
+            constraints: { required: `'${field.key}' is required` },
+          });
+        }
+        // Field absent but optional — nothing else to validate.
+        continue;
+      }
+
+      const expected = field.type === 'number' ? 'number' : 'string';
+      if (typeof value !== expected) {
+        errors.push({
+          property: field.key,
+          constraints: { type: `'${field.key}' must be a ${expected} (schema type '${field.type}')` },
+        });
+      }
+    }
+
+    if (errors.length > 0) {
+      throw new BadRequestException({
+        message: `Invalid credential shape for vendor '${schema.vendor}'`,
+        errors,
+      });
+    }
   }
 
   /**
@@ -119,4 +197,17 @@ export class ConnectorRegistryService {
     }
     return reg.testAdapter;
   }
+}
+
+/**
+ * Evaluates a `requiredWhen` rule against the sibling field's current value.
+ * Matches the modal's runtime behaviour: a string `equals` is normalised to a
+ * single-element array and the sibling value is compared by strict equality
+ * against any element. Returns `false` when the sibling value isn't a string
+ * (the schema only permits string-typed discriminators today — `select` etc.).
+ */
+function matchesRequiredWhen(siblingValue: unknown, equals: string | string[]): boolean {
+  if (typeof siblingValue !== 'string') return false;
+  const choices = Array.isArray(equals) ? equals : [equals];
+  return choices.includes(siblingValue);
 }
