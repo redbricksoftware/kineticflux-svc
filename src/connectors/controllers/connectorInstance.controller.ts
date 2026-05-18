@@ -136,6 +136,33 @@ export class ConnectorInstanceController {
     return this.instanceService.update(organizationId, connectorInstanceId, body, user.sub);
   }
 
+  @Patch(':vendor/instances/:instanceId')
+  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @ApiOperation({
+    summary: 'Update a connector instance (vendor-scoped path)',
+    description:
+      'Partial update of a ConnectorInstance addressed by (vendor, instanceId). Functionally identical to ' +
+      'PATCH /organizations/:orgId/connectors/:id; the vendor path segment lets the canvas auth modal ' +
+      'construct the URL from its current selection without a second lookup. Emits connectorInstance.updated. ' +
+      'Requires CONNECTOR_MANAGE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'vendor', type: String, description: 'Connector vendor slug. Informational; the service identifies the instance by id alone.' })
+  @ApiParam({ name: 'instanceId', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiOkResponse({ type: ConnectorInstance, description: 'The updated connector instance.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the update payload.' })
+  @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
+  @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
+  async patchByVendor(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('vendor') _vendor: string,
+    @Param('instanceId', ParseUUIDPipe) instanceId: string,
+    @Body() body: UpdateConnectorInstanceDTO,
+    @CurrentUser() user: RequestUser,
+  ): Promise<ConnectorInstance> {
+    return this.instanceService.update(organizationId, instanceId, body, user.sub);
+  }
+
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)

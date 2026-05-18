@@ -132,6 +132,23 @@ describe('ConnectorInstanceController', () => {
     });
   });
 
+  describe('PATCH :vendor/instances/:instanceId', () => {
+    it('delegates to instanceService.update with (orgId, instanceId, body, userId)', async () => {
+      const { ctrl, instanceService, mockUser } = build();
+      const updated = { connectorInstanceId: INSTANCE_ID, name: 'New' } as ConnectorInstance;
+      (instanceService.update as jest.Mock).mockResolvedValue(updated);
+      const result = await ctrl.patchByVendor(
+        ORG_A,
+        'adp',
+        INSTANCE_ID,
+        { name: 'New' } as UpdateConnectorInstanceDTO,
+        mockUser,
+      );
+      expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID);
+      expect(result.name).toBe('New');
+    });
+  });
+
   // ─── listUsage ───────────────────────────────────────────────────────────
   describe('listUsage', () => {
     it('delegates to instanceService.listUsage with orgId and no ids when query param is omitted', async () => {
