@@ -374,7 +374,7 @@ export class ConnectorInstanceInternalService {
     }
 
     if (authType === ConnectorAuthTypeENUM.SFTP) {
-      const creds = this.materialiseSftp(connectorInstanceId, parsed);
+      const creds = this.materialiseSftp(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.SFTP, creds };
     }
 
@@ -427,29 +427,36 @@ export class ConnectorInstanceInternalService {
   }
 
   private materialiseS3(connectorInstanceId: string, instance: ConnectorInstance, parsed: S3VaultSecret): ResolvedS3Credentials {
-    if (typeof parsed.accessKeyId !== 'string' || typeof parsed.secretAccessKey !== 'string') {
-      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId or secretAccessKey`);
+    // Post-Task-3: schema-driven `splitCredsByClassification` puts secret-typed
+    // fields (password/file/pem) in vault and everything else in metadata. The
+    // two objects are disjoint by construction, so a single merged view lets
+    // each field be read from wherever the classifier placed it. Vault wins on
+    // any (defensive) overlap so a regression that double-stores a secret can
+    // never leak the metadata copy.
+    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...(parsed as Record<string, unknown>) };
+
+    if (typeof merged.accessKeyId !== 'string' || !merged.accessKeyId) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId`);
     }
-
-    const meta = (instance.metadata ?? {}) as S3ConnectorMetadata;
-
-    if (typeof meta.region !== 'string' || !meta.region) {
+    if (typeof merged.secretAccessKey !== 'string' || !merged.secretAccessKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing secretAccessKey`);
+    }
+    if (typeof merged.region !== 'string' || !merged.region) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
     }
-
-    if (typeof meta.bucket !== 'string' || !meta.bucket) {
+    if (typeof merged.bucket !== 'string' || !merged.bucket) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.bucket is missing or not a string`);
     }
 
     const result: ResolvedS3Credentials = {
-      accessKeyId: parsed.accessKeyId,
-      secretAccessKey: parsed.secretAccessKey,
-      region: meta.region,
-      bucket: meta.bucket,
+      accessKeyId: merged.accessKeyId,
+      secretAccessKey: merged.secretAccessKey,
+      region: merged.region,
+      bucket: merged.bucket,
     };
 
-    if (typeof meta.endpoint === 'string' && meta.endpoint) {
-      return { ...result, endpoint: meta.endpoint };
+    if (typeof merged.endpoint === 'string' && merged.endpoint) {
+      return { ...result, endpoint: merged.endpoint };
     }
 
     return result;
@@ -516,8 +523,15 @@ export class ConnectorInstanceInternalService {
     instance: ConnectorInstance,
     parsed: Record<string, unknown>,
   ): ResolvedAdpCredentials {
+    // Post-Task-3: schema-driven `splitCredsByClassification` places clientId
+    // (type='text') in metadata and the three secret-typed fields
+    // (clientSecret/certificatePem/privateKeyPem) in vault. Merge to read
+    // every field from a single view; vault wins on overlap as a defensive
+    // measure against any future regression that double-stores secrets.
+    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
+
     const requireString = (field: 'clientId' | 'clientSecret' | 'certificatePem' | 'privateKeyPem'): string => {
-      const v = parsed[field];
+      const v = merged[field];
       if (typeof v !== 'string' || !v) {
         throw new BadRequestException(`ADP vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid ${field}`);
       }
@@ -531,9 +545,8 @@ export class ConnectorInstanceInternalService {
       privateKeyPem: requireString('privateKeyPem'),
     };
 
-    const meta = (instance.metadata ?? {}) as { tokenUrl?: unknown };
-    if (typeof meta.tokenUrl === 'string' && meta.tokenUrl) {
-      return { ...result, tokenUrl: meta.tokenUrl };
+    if (typeof merged.tokenUrl === 'string' && merged.tokenUrl) {
+      return { ...result, tokenUrl: merged.tokenUrl };
     }
     return result;
   }
@@ -583,10 +596,18 @@ export class ConnectorInstanceInternalService {
     return result;
   }
 
-  private materialiseSftp(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSftpCredentials {
-    const host = parsed.host;
-    const username = parsed.username;
-    const authMode = parsed.authMode;
+  private materialiseSftp(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSftpCredentials {
+    // Post-Task-3: schema-driven `splitCredsByClassification` places non-secret
+    // fields (host/port/username/authMode/hostKeyFingerprint) in metadata and
+    // secret-typed fields (password/privateKey/passphrase) in vault. Merge to
+    // read every field from a single view; vault wins on overlap as a
+    // defensive measure against any future regression that double-stores a
+    // secret in metadata.
+    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
+
+    const host = merged.host;
+    const username = merged.username;
+    const authMode = merged.authMode;
     if (typeof host !== 'string' || !host) {
       throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing host`);
     }
@@ -601,29 +622,29 @@ export class ConnectorInstanceInternalService {
       host,
       username,
       authMode,
-      hostKeyFingerprint: typeof parsed.hostKeyFingerprint === 'string' ? parsed.hostKeyFingerprint : null,
+      hostKeyFingerprint: typeof merged.hostKeyFingerprint === 'string' ? merged.hostKeyFingerprint : null,
     };
 
-    if (typeof parsed.port === 'number' && Number.isInteger(parsed.port)) {
-      result.port = parsed.port;
+    if (typeof merged.port === 'number' && Number.isInteger(merged.port)) {
+      result.port = merged.port;
     }
     if (authMode === 'password') {
-      if (typeof parsed.password !== 'string' || !parsed.password) {
+      if (typeof merged.password !== 'string' || !merged.password) {
         throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
       }
-      result.password = parsed.password;
+      result.password = merged.password;
     }
     if (authMode === 'ssh_key' || authMode === 'ssh_key_with_passphrase') {
-      if (typeof parsed.privateKey !== 'string' || !parsed.privateKey) {
+      if (typeof merged.privateKey !== 'string' || !merged.privateKey) {
         throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`);
       }
-      result.privateKey = parsed.privateKey;
+      result.privateKey = merged.privateKey;
     }
     if (authMode === 'ssh_key_with_passphrase') {
-      if (typeof parsed.passphrase !== 'string' || !parsed.passphrase) {
+      if (typeof merged.passphrase !== 'string' || !merged.passphrase) {
         throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing passphrase`);
       }
-      result.passphrase = parsed.passphrase;
+      result.passphrase = merged.passphrase;
     }
 
     return result;

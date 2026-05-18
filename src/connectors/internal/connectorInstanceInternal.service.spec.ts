@@ -31,6 +31,10 @@ function buildS3Instance(overrides: Partial<ConnectorInstance> = {}): ConnectorI
 }
 
 function buildSftpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  // Post-Task-3 (schema-driven `splitCredsByClassification`): non-secret
+  // SFTP fields (host/port/username/authMode/hostKeyFingerprint) live on
+  // `instance.metadata`; only the auth-mode-appropriate secret(s)
+  // (password OR privateKey [+ passphrase]) live in the vault payload.
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
@@ -39,7 +43,11 @@ function buildSftpInstance(overrides: Partial<ConnectorInstance> = {}): Connecto
     secretRefId: SECRET_REF_ID,
     enabled: true,
     lastUsedAt: null,
-    metadata: {},
+    metadata: {
+      host: 'sftp.example.com',
+      username: 'svc',
+      authMode: 'password',
+    },
     connector: { vendor: 'sftp', authType: ConnectorAuthTypeENUM.SFTP } as any,
     standardFields: {} as any,
     ...overrides,
@@ -79,6 +87,11 @@ function buildStripeInstance(overrides: Partial<ConnectorInstance> = {}): Connec
 }
 
 function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  // Post-Task-3 (schema-driven `splitCredsByClassification`): `clientId`
+  // (CredentialFieldType='text') lives on `instance.metadata` alongside
+  // the non-schema `tokenUrl` stitched in by ConnectorInstanceService.
+  // Only the three secret-typed fields (clientSecret/certificatePem/
+  // privateKeyPem) appear in the vault payload.
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
@@ -87,7 +100,10 @@ function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): Connector
     secretRefId: SECRET_REF_ID,
     enabled: true,
     lastUsedAt: null,
-    metadata: { tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token' },
+    metadata: {
+      clientId: 'adp-client-id-123',
+      tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
+    },
     connector: { vendor: 'adp', authType: ConnectorAuthTypeENUM.MTLS_OAUTH2 } as any,
     standardFields: {} as any,
     ...overrides,
@@ -95,7 +111,6 @@ function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): Connector
 }
 
 const ADP_VAULT_OK = JSON.stringify({
-  clientId: 'adp-client-id-123',
   clientSecret: 'adp-secret-abc-def',
   certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE_CERT_BYTES\n-----END CERTIFICATE-----\n',
   privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
@@ -270,19 +285,43 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc } = build({ instance });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    // Schema-driven-merge regression guard: after Task 3, S3 region/bucket/
+    // endpoint ('text'/'url') live on `instance.metadata` and accessKeyId/
+    // secretAccessKey ('password') live in vault. The resolver MUST merge
+    // both sources, not read everything from one. This test fails if the
+    // merge is ever collapsed back to a single source.
+    it('schema-driven merge: composes the full envelope when region/bucket/endpoint come from metadata and access keys from vault', async () => {
+      const instance = buildS3Instance({
+        metadata: { region: 'us-west-2', bucket: 'prod-artifacts', endpoint: 'https://s3.us-west-2.amazonaws.com' },
+      });
+      const vaultValue = JSON.stringify({ accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'shhh-secret' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+      expect(result.creds).toEqual({
+        accessKeyId: 'AKIAEXAMPLE', // vault
+        secretAccessKey: 'shhh-secret', // vault
+        region: 'us-west-2', // metadata
+        bucket: 'prod-artifacts', // metadata
+        endpoint: 'https://s3.us-west-2.amazonaws.com', // metadata
+      });
+    });
   });
 
   describe('resolveCredentialsEnvelope (SFTP)', () => {
-    it('returns an SFTP envelope for a password-mode SFTP instance', async () => {
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        host: 'sftp.partner.example.com',
-        port: 2222,
-        username: 'svc_kineticflux',
-        authMode: 'password',
-        password: 'hunter2',
-        hostKeyFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789',
+    it('returns an SFTP envelope merging metadata (host/port/username/authMode/hostKeyFingerprint) with the vault-stored password', async () => {
+      const instance = buildSftpInstance({
+        metadata: {
+          host: 'sftp.partner.example.com',
+          port: 2222,
+          username: 'svc_kineticflux',
+          authMode: 'password',
+          hostKeyFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789',
+        },
       });
+      const vaultValue = JSON.stringify({ password: 'hunter2' });
       const { svc } = build({ instance, vaultValue });
 
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
@@ -298,14 +337,11 @@ describe('ConnectorInstanceInternalService', () => {
       });
     });
 
-    it('returns an SFTP envelope with hostKeyFingerprint=null when missing in the secret', async () => {
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'password',
-        password: 'pw',
+    it('returns an SFTP envelope with hostKeyFingerprint=null when missing from metadata', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'password' },
       });
+      const vaultValue = JSON.stringify({ password: 'pw' });
       const { svc } = build({ instance, vaultValue });
 
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
@@ -314,12 +350,11 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result.creds as { hostKeyFingerprint: string | null }).hostKeyFingerprint).toBeNull();
     });
 
-    it('returns an SFTP envelope for an ssh_key_with_passphrase instance', async () => {
-      const instance = buildSftpInstance();
+    it('returns an SFTP envelope for an ssh_key_with_passphrase instance (privateKey + passphrase in vault)', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'ssh_key_with_passphrase' },
+      });
       const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'ssh_key_with_passphrase',
         privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----',
         passphrase: 'phr',
       });
@@ -337,60 +372,77 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result.creds as { privateKey: string }).privateKey).toContain('BEGIN OPENSSH PRIVATE KEY');
     });
 
-    it('throws BadRequestException when SFTP secret is missing host', async () => {
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        username: 'svc',
-        authMode: 'password',
-        password: 'pw',
+    it('throws BadRequestException when metadata.host is missing', async () => {
+      const instance = buildSftpInstance({
+        metadata: { username: 'svc', authMode: 'password' },
       });
+      const vaultValue = JSON.stringify({ password: 'pw' });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('throws BadRequestException when SFTP secret has invalid authMode', async () => {
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'kerberos',
+    it('throws BadRequestException when metadata.authMode is invalid', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'kerberos' },
       });
+      const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('throws BadRequestException when SFTP password mode is missing password', async () => {
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'password',
+    it('throws BadRequestException when SFTP password mode is missing the vault-stored password', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'password' },
       });
+      const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('throws BadRequestException when SFTP ssh_key mode is missing privateKey', async () => {
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'ssh_key',
+    it('throws BadRequestException when SFTP ssh_key mode is missing the vault-stored privateKey', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'ssh_key' },
       });
+      const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('throws BadRequestException when SFTP ssh_key_with_passphrase is missing passphrase', async () => {
-      const instance = buildSftpInstance();
+    it('throws BadRequestException when SFTP ssh_key_with_passphrase is missing the vault-stored passphrase', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'ssh_key_with_passphrase' },
+      });
       const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'ssh_key_with_passphrase',
         privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----',
       });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    // Schema-driven-merge regression guard: after Task 3, SFTP non-secret
+    // fields live on `instance.metadata` and only the auth-mode-appropriate
+    // secret(s) live in the vault payload. The resolver MUST merge both
+    // sources, not read everything from one. If a future refactor accidentally
+    // collapses the merge to a single source, this test fails — exactly the
+    // bug the supplement to Task 3 fixed.
+    it('schema-driven merge: composes the full envelope when host/username/authMode come from metadata and password from vault', async () => {
+      const instance = buildSftpInstance({
+        metadata: { host: 'sftp.example.com', port: 2200, username: 'svc', authMode: 'password' },
+      });
+      const vaultValue = JSON.stringify({ password: 'topsecret' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      // Every field must reach the runner-facing envelope regardless of which
+      // source object originally held it.
+      expect(result.creds).toEqual({
+        host: 'sftp.example.com',
+        port: 2200,
+        username: 'svc',
+        authMode: 'password',
+        hostKeyFingerprint: null,
+        password: 'topsecret',
+      });
     });
   });
 
@@ -479,8 +531,8 @@ describe('ConnectorInstanceInternalService', () => {
       });
     });
 
-    it('returns creds without tokenUrl when metadata.tokenUrl is absent', async () => {
-      const instance = buildAdpInstance({ metadata: {} });
+    it('returns creds without tokenUrl when metadata.tokenUrl is absent (clientId still required in metadata)', async () => {
+      const instance = buildAdpInstance({ metadata: { clientId: 'adp-client-id-123' } });
       const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
 
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
@@ -489,8 +541,11 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result.creds as { tokenUrl?: string }).tokenUrl).toBeUndefined();
     });
 
-    it('throws BadRequestException identifying clientId when ADP vault secret is missing clientId', async () => {
-      const instance = buildAdpInstance();
+    it('throws BadRequestException identifying clientId when both metadata.clientId and vault clientId are absent', async () => {
+      // Post-Task-3: clientId is a 'text' field, classified to metadata. The
+      // merge logic also accepts a vault-side clientId for defense-in-depth,
+      // so to assert the error we must drop it from BOTH sources.
+      const instance = buildAdpInstance({ metadata: { tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token' } });
       const vaultValue = JSON.stringify({
         clientSecret: 'x',
         certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n',
@@ -498,6 +553,27 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*clientId/);
+    });
+
+    // Schema-driven-merge regression guard: after Task 3, ADP's clientId
+    // ('text') lives on `instance.metadata` while the three secret-typed
+    // fields (clientSecret/certificatePem/privateKeyPem) live in vault. The
+    // resolver MUST merge metadata + vault — reading from only one source
+    // breaks newly-created instances. This test fails if the merge is ever
+    // collapsed back to a single source.
+    it('schema-driven merge: composes the full envelope when clientId comes from metadata and the three secrets from vault', async () => {
+      const instance = buildAdpInstance();
+      const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      expect(result.authType).toBe('MTLS_OAUTH2');
+      expect(result.creds).toEqual({
+        clientId: 'adp-client-id-123', // sourced from instance.metadata
+        clientSecret: 'adp-secret-abc-def', // sourced from vault payload
+        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE_CERT_BYTES\n-----END CERTIFICATE-----\n',
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
+        tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
+      });
     });
 
     it('throws BadRequestException identifying certificatePem when ADP vault secret certificatePem is not a string', async () => {
@@ -683,13 +759,10 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     it('throws BadRequestException for a non-S3 instance', async () => {
+      // Post-Task-3: SFTP non-secret fields ship in metadata (default from
+      // buildSftpInstance); only the password lives in vault.
       const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({
-        host: 'sftp.example.com',
-        username: 'svc',
-        authMode: 'password',
-        password: 'pw',
-      });
+      const vaultValue = JSON.stringify({ password: 'pw' });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
