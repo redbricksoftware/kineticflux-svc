@@ -22,6 +22,7 @@ import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from './vault.client';
 import { SecretRefService } from './secretRef.service';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service';
+import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util';
 
 // ---------------------------------------------------------------------------
 // Mock helpers
@@ -50,7 +51,10 @@ type VaultClientMock = {
   read: jest.MockedFunction<VaultClient['read']>;
   delete: jest.MockedFunction<VaultClient['delete']>;
   transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
+  transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
+  tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
   kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
+  kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
 };
 
 function makeVaultMock(): VaultClientMock {
@@ -59,7 +63,10 @@ function makeVaultMock(): VaultClientMock {
     read: jest.fn().mockResolvedValue('plaintext-value'),
     delete: jest.fn().mockResolvedValue(undefined),
     transitEncrypt: jest.fn().mockResolvedValue('vault:v1:abc'),
+    transitDecrypt: jest.fn().mockResolvedValue(Buffer.from('stub')),
+    tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
     kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
+    kvReadVersion: jest.fn().mockResolvedValue({ value: 'stub-ct', version: 1 }),
   };
 }
 
@@ -468,6 +475,113 @@ describe('SecretRefService', () => {
 
       expect(h.repos.secretRefRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG_ID }) }));
       expect(h.repos.secretRefWrite.find).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // resolve — three canonical paths
+  // -------------------------------------------------------------------------
+
+  describe('resolve', () => {
+    const SECRET_REF_ID = 'ref-resolve-test';
+    const VAULT_PATH = `orgs/${ORG_ID}/${SECRET_REF_ID}`;
+
+    function makePhase1Ref(overrides?: Partial<SecretRef>): SecretRef {
+      return {
+        secretRefId: SECRET_REF_ID,
+        organizationId: ORG_ID,
+        organization: undefined as any,
+        name: 'resolve-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: VAULT_PATH,
+        isActive: true,
+        standardFields: undefined as any,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+        wrappedDek: undefined,
+        kekVersion: undefined,
+        ...overrides,
+      };
+    }
+
+    it('Phase 1 path — returns plaintext from vault.read when vault not ACTIVE or ref not PHASE2', async () => {
+      // No orgVault row at all → isPhase2 = false.
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase1Ref() as any);
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+      h.vault.read.mockResolvedValue('plaintext-secret' as any);
+
+      const result = await h.service.resolve(ORG_ID, SECRET_REF_ID);
+
+      expect(result).toBe('plaintext-secret');
+      expect(h.vault.read).toHaveBeenCalledTimes(1);
+      expect(h.vault.tokenCreate).not.toHaveBeenCalled();
+      expect(h.vault.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    it('NotFoundException — throws when secretRef lookup returns null', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(null as any);
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(
+        expect.objectContaining({ message: expect.stringContaining(SECRET_REF_ID) }),
+      );
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('Phase 2 path — uses tokenCreate + transitDecrypt + AES-GCM to return plaintext', async () => {
+      // Build a real AES-GCM fixture that mirrors the create path exactly.
+      const kDerived = Buffer.alloc(32, 0xcd);
+      const plaintext = 'my-phase2-secret';
+
+      const dek = Buffer.alloc(32, 0xef); // deterministic for test
+      const valueCt = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek);
+      const valueCtPacked = packAesGcm(valueCt);
+
+      const innerBlob = aesGcmEncrypt(dek, kDerived);
+      const innerBlobPacked = packAesGcm(innerBlob);
+
+      const phase2Ref = makePhase1Ref({
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        wrappedDek: 'vault:v1:wrapped-dek-stub',
+        kekVersion: KEK_VERSION,
+      });
+
+      h.repos.secretRefRead.findOne.mockResolvedValue(phase2Ref as any);
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault() as any);
+
+      // Seed K_derived so the kDerived cache lookup succeeds.
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived,
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      // tokenCreate returns a child token (same shape as OrgVaultService usage).
+      h.vault.tokenCreate.mockResolvedValue({ clientToken: 'child-tok-resolve' });
+
+      // transitDecrypt returns the inner blob buffer (the DEK wrapped under K_derived).
+      h.vault.transitDecrypt.mockResolvedValue(Buffer.from(innerBlobPacked, 'utf8'));
+
+      // kvReadVersion returns the packed value ciphertext.
+      h.vault.kvReadVersion.mockResolvedValue({ value: valueCtPacked, version: 1 });
+
+      const result = await h.service.resolve(ORG_ID, SECRET_REF_ID);
+
+      expect(result).toBe(plaintext);
+
+      // Verify tokenCreate used the correct policy (must match OrgVaultService).
+      expect(h.vault.tokenCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ policies: ['svc-org-vault-decrypt'] }),
+      );
+
+      // Verify transitDecrypt received the child token, not the service token.
+      expect(h.vault.transitDecrypt).toHaveBeenCalledWith(
+        TRANSIT_KEY,
+        'vault:v1:wrapped-dek-stub',
+        { childToken: 'child-tok-resolve' },
+      );
+
+      // Phase 2 must NOT call the plaintext KV read.
+      expect(h.vault.read).not.toHaveBeenCalled();
     });
   });
 });

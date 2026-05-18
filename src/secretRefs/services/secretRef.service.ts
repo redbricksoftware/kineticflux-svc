@@ -333,6 +333,12 @@ export class SecretRefService {
     if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found`);
 
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+
+    // Phase 2 read requires all three — vault ACTIVE, ref already migrated to PHASE2, and DEK
+    // present. The migration state machine guarantees wrappedDek != null iff migrationState ==
+    // PHASE2; the redundancy is defense in depth against transient migration states where one but
+    // not the other might be temporarily set. See orgVault.service.ts Step 4f (atomic update) and
+    // Step 4i (rollback nulls wrappedDek atomically with state reset to PHASE1).
     const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE
       && ref.migrationState === SecretRefMigrationStateENUM.PHASE2
       && ref.wrappedDek != null;
@@ -343,11 +349,16 @@ export class SecretRefService {
       if (!kDerived) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
       }
-      // Transit decrypt needs a child token — reuse the same pattern as orgVault.service.
-      // For the simple resolve path we don't have a child token, so fall back to the
-      // provider token. This is safe: the transit key policy allows svc to decrypt.
-      const token = await (this.vault as any).deps.tokenProvider.getToken() as string;
-      const innerBlobBuf = await this.vault.transitDecrypt(orgVault!.transitKeyName, ref.wrappedDek!, { childToken: token });
+      // Canonical tokenCreate pattern — mirrors OrgVaultService.resolveSecrets() exactly.
+      // A short-lived child token scoped to the decrypt policy is safer than using the
+      // long-lived service token directly, and avoids reaching into VaultClient internals.
+      // See OrgVaultService around line 921 for the canonical usage.
+      const childToken = await this.vault.tokenCreate({
+        policies: ['svc-org-vault-decrypt'],
+        metadata: { org_id: organizationId },
+        ttlSeconds: 60,
+      });
+      const innerBlobBuf = await this.vault.transitDecrypt(orgVault!.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
       const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
       const dek = aesGcmDecrypt(innerBlob, kDerived);
       const { value: valueCtPacked } = await this.vault.kvReadVersion(ref.vaultPath);
