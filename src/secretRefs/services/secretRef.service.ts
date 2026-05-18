@@ -329,8 +329,14 @@ export class SecretRefService {
    * K_derived is not in cache (admin must run /verify-token first).
    */
   async resolve(organizationId: string, secretRefId: string): Promise<string> {
-    const ref = await this.readRepo.findOne({ where: { secretRefId, organizationId } });
-    if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found`);
+    // Filter `isActive: true` at the access layer so soft-deleted refs (rotated-out
+    // credentials marked inactive but retained for audit) cannot be decrypted. If
+    // an instance row is somehow pointed at a soft-deleted ref (race during rotation,
+    // bad rollback, buggy migration), fail loudly instead of decrypting stale creds.
+    // Other callers (list, audit, restore) may legitimately need to see inactive
+    // refs and use their own repo lookups — this filter is scoped to resolve() only.
+    const ref = await this.readRepo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+    if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found or inactive`);
 
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
 

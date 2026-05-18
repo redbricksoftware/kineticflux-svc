@@ -526,6 +526,59 @@ describe('SecretRefService', () => {
       expect(h.vault.read).not.toHaveBeenCalled();
     });
 
+    it('throws NotFoundException when the SecretRef is soft-deleted (isActive=false filtered at the access layer)', async () => {
+      // After the access-layer fix, resolve() must include `isActive: true` in
+      // its where clause so soft-deleted refs (isActive=false) are invisible to
+      // it. We simulate the filter by asserting both (a) the where clause
+      // includes `isActive: true` and (b) the implementation handles a null
+      // result from findOne by throwing NotFoundException. The mock repo does
+      // not filter on its own; the assertion on the where clause is what
+      // pins the behavior to the access layer.
+      h.repos.secretRefRead.findOne.mockResolvedValue(null as any);
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/not found/i);
+
+      // The findOne call must include `isActive: true` so the DB never returns
+      // soft-deleted rows to resolve(). This is the load-bearing assertion: if
+      // somebody removes the filter in the future, this test fails even though
+      // the simulated null-return path would still pass.
+      expect(h.repos.secretRefRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            secretRefId: SECRET_REF_ID,
+            organizationId: ORG_ID,
+            isActive: true,
+          }),
+        }),
+      );
+      // Vault must not have been touched for a soft-deleted / missing ref.
+      expect(h.vault.read).not.toHaveBeenCalled();
+      expect(h.vault.tokenCreate).not.toHaveBeenCalled();
+      expect(h.vault.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    it('still resolves active refs (regression — Phase 1 happy path with the isActive filter in place)', async () => {
+      // An active Phase 1 ref must continue to resolve to its plaintext value
+      // after the access-layer filter is added.
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase1Ref({ isActive: true }) as any);
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null as any);
+      h.vault.read.mockResolvedValue('active-ref-plaintext' as any);
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('active-ref-plaintext');
+
+      // Same load-bearing assertion as above — the where clause must filter
+      // soft-deleted refs out at the access layer.
+      expect(h.repos.secretRefRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            secretRefId: SECRET_REF_ID,
+            organizationId: ORG_ID,
+            isActive: true,
+          }),
+        }),
+      );
+    });
+
     it('Phase 2 path — uses tokenCreate + transitDecrypt + AES-GCM to return plaintext', async () => {
       // Build a real AES-GCM fixture that mirrors the create path exactly.
       const kDerived = Buffer.alloc(32, 0xcd);
