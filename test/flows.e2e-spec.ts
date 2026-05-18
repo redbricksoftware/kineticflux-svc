@@ -37,6 +37,7 @@ describe('Flows CRUD (e2e)', () => {
   let orgAId: string;
   let editorA: BootstrappedUser; // ADMIN — FLOW_EDIT + FLOW_READ + FLOW_EXECUTE
   let viewerA: BootstrappedUser; // VIEWER — FLOW_READ only
+  let deleterA: BootstrappedUser; // ADMIN — FLOW_DELETE + FLOW_EDIT + FLOW_READ
 
   // Org B actor
   let orgBId: string;
@@ -67,6 +68,9 @@ describe('Flows CRUD (e2e)', () => {
     // VIEWER role — FLOW_READ only (no FLOW_EDIT, no FLOW_EXECUTE)
     viewerA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.VIEWER);
 
+    // ADMIN role — also has FLOW_DELETE in addition to FLOW_EDIT + FLOW_READ
+    deleterA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_DELETE, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
+
     editorB = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
   });
 
@@ -77,6 +81,7 @@ describe('Flows CRUD (e2e)', () => {
     await deleteSeededOrg(ds, orgBId);
     await deleteBootstrappedUser(ds, editorA);
     await deleteBootstrappedUser(ds, viewerA);
+    await deleteBootstrappedUser(ds, deleterA);
     await deleteBootstrappedUser(ds, editorB);
     await app.close();
   });
@@ -379,6 +384,56 @@ describe('Flows CRUD (e2e)', () => {
 
     it('rejects invalid email on create', async () => {
       await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Bad', flowFailureContact: 'not-an-email' }).expect(400);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 9. Soft-delete: DELETE /organizations/:orgId/flows/:flowId
+  // ---------------------------------------------------------------------------
+
+  describe('DELETE /organizations/:orgId/flows/:flowId', () => {
+    it('204 on success, then 404 on second call', async () => {
+      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-idempotent' }).expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      const r1 = await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
+      expect(r1.status).toBe(204);
+
+      const r2 = await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
+      expect(r2.status).toBe(404);
+    });
+
+    it('403 when caller lacks FLOW_DELETE', async () => {
+      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'delete-target-403' }).expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      const r = await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${viewerA.accessToken}`);
+      expect(r.status).toBe(403);
+    });
+
+    it('after delete, GET /flows omits it', async () => {
+      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-list-check' }).expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
+
+      const listRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
+
+      expect(listRes.body.map((f: { flowId: string }) => f.flowId)).not.toContain(flowId);
+    });
+
+    it('after delete, GET /flows/:id returns 404', async () => {
+      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-get-check' }).expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
+
+      const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
+      expect(getRes.status).toBe(404);
     });
   });
 });

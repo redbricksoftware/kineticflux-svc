@@ -38,6 +38,7 @@ describe('FlowController', () => {
     listForOrg: jest.fn(),
     disable: jest.fn(),
     enable: jest.fn(),
+    deleteFlow: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -47,6 +48,7 @@ describe('FlowController', () => {
     service.listForOrg.mockReset();
     service.disable.mockReset();
     service.enable.mockReset();
+    service.deleteFlow.mockReset();
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [FlowController],
@@ -177,6 +179,17 @@ describe('FlowController', () => {
 
       expect(service.enable).toHaveBeenCalledWith(ORG, FLOW_ID, ACTOR);
       expect(result).toBe(enabled);
+    });
+  });
+
+  describe('DELETE /:flowId', () => {
+    it('204 on success, calls FlowService.deleteFlow', async () => {
+      service.deleteFlow.mockResolvedValue(undefined);
+
+      const result = await controller.delete(ORG, FLOW_ID, USER);
+
+      expect(service.deleteFlow).toHaveBeenCalledWith(ORG, FLOW_ID, ACTOR);
+      expect(result).toBeUndefined();
     });
   });
 });

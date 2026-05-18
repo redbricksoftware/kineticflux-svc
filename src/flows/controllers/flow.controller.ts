@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateFlowDTO, Flow, FlowRowDTO, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -76,6 +76,26 @@ export class FlowController {
     }
     const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]));
     return Object.assign(flow, { triggerSecrets: triggerSecretsMap });
+  }
+
+  @Delete(':flowId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'Soft-delete a flow',
+    description:
+      'Marks the flow as deleted. The flow disappears from the flows list and triggers stop firing, but FlowRun history remains accessible via the Logs page. Emits flow.deleted. Returns 404 if the flow is already deleted. Requires FLOW_DELETE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiNoContentResponse({ description: 'Flow soft-deleted.' })
+  @ApiNotFoundResponse({ description: 'Flow not found or already deleted.' })
+  @RequirePermissions(PermissionENUM.FLOW_DELETE)
+  async delete(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @CurrentUser() user: RequestUser,
+  ): Promise<void> {
+    await this.flowService.deleteFlow(organizationId, flowId, user.sub);
   }
 
   @Post(':flowId/disable')
