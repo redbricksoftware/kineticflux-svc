@@ -1,7 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Reflector } from '@nestjs/core';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { RunsCancelService } from '../services/runsCancel.service';
 import { RunsQueryService } from '../services/runsQuery.service';
 import { RunsRerunService } from '../services/runsRerun.service';
@@ -11,13 +13,14 @@ describe('RunsController', () => {
   let controller: RunsController;
   const rerun = { rerun: jest.fn() };
   const cancel = { cancel: jest.fn() };
-  const query = { get: jest.fn(), list: jest.fn() };
+  const query = { get: jest.fn(), list: jest.fn(), listFlowFilterOptions: jest.fn() };
 
   beforeEach(async () => {
     rerun.rerun.mockReset();
     cancel.cancel.mockReset();
     query.get.mockReset();
     query.list.mockReset();
+    query.listFlowFilterOptions.mockReset();
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [RunsController],
@@ -73,5 +76,25 @@ describe('RunsController', () => {
       status: RunStatusENUM.FAILED,
       exhausted: true,
     });
+  });
+
+  it('GET /flow-filter-options delegates to RunsQueryService.listFlowFilterOptions', async () => {
+    const options = [
+      { flowId: 'f-1', name: 'Active Flow', deletedAt: null },
+      { flowId: 'f-2', name: 'Deleted Flow', deletedAt: new Date('2024-01-15T10:00:00.000Z') },
+    ];
+    query.listFlowFilterOptions.mockResolvedValueOnce(options);
+    const result = await controller.listFlowFilterOptions('org-1');
+    expect(query.listFlowFilterOptions).toHaveBeenCalledWith('org-1');
+    expect(result).toBe(options);
+  });
+
+  it('GET /flow-filter-options is guarded by FLOW_READ permission', () => {
+    const reflector = new Reflector();
+    const permissions = reflector.get<PermissionENUM[]>(
+      PERMISSIONS_KEY,
+      controller.listFlowFilterOptions,
+    );
+    expect(permissions).toContain(PermissionENUM.FLOW_READ);
   });
 });

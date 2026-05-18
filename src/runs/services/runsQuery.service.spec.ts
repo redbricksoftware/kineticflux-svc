@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { RunsQueryService } from './runsQuery.service';
 
@@ -100,5 +100,87 @@ describe('RunsQueryService', () => {
     });
     const calls = (qb.andWhere as jest.Mock).mock.calls.map((c: unknown[]) => c[0]);
     expect(calls).not.toContain('run.attempt >= run.maxRetries');
+  });
+
+  describe('listFlowFilterOptions', () => {
+    function makeQb(rawRows: { flowId: string; name: string; deletedAt: Date | null }[]) {
+      const qb: jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> = {
+        innerJoin: jest.fn().mockReturnThis() as never,
+        select: jest.fn().mockReturnThis() as never,
+        addSelect: jest.fn().mockReturnThis() as never,
+        where: jest.fn().mockReturnThis() as never,
+        groupBy: jest.fn().mockReturnThis() as never,
+        addGroupBy: jest.fn().mockReturnThis() as never,
+        orderBy: jest.fn().mockReturnThis() as never,
+        getRawMany: jest.fn().mockResolvedValue(rawRows),
+      };
+      return qb;
+    }
+
+    it('returns active flows with deletedAt null', async () => {
+      const qb = makeQb([{ flowId: 'f-1', name: 'Active', deletedAt: null }]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+      const result = await service.listFlowFilterOptions('org-1');
+      expect(result).toHaveLength(1);
+      expect(result[0].flowId).toBe('f-1');
+      expect(result[0].name).toBe('Active');
+      expect(result[0].deletedAt).toBeNull();
+    });
+
+    it('returns deleted flows with deletedAt as a Date instance', async () => {
+      const deletedDate = new Date('2024-01-15T10:00:00.000Z');
+      const qb = makeQb([{ flowId: 'f-2', name: 'Deleted', deletedAt: deletedDate }]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+      const result = await service.listFlowFilterOptions('org-1');
+      expect(result).toHaveLength(1);
+      expect(result[0].deletedAt).toBeInstanceOf(Date);
+    });
+
+    it('returns both active and deleted flows that have runs', async () => {
+      const deletedDate = new Date('2024-01-15T10:00:00.000Z');
+      const qb = makeQb([
+        { flowId: 'f-active', name: 'Active', deletedAt: null },
+        { flowId: 'f-deleted', name: 'Deleted', deletedAt: deletedDate },
+      ]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+      const result = await service.listFlowFilterOptions('org-1');
+      const byId = new Map(result.map((o) => [o.flowId, o]));
+      expect(byId.get('f-active')?.deletedAt).toBeNull();
+      expect(byId.get('f-deleted')?.deletedAt).toBeInstanceOf(Date);
+    });
+
+    it('org-scopes the query via where clause with :orgId param', async () => {
+      const qb = makeQb([]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+      await service.listFlowFilterOptions('org-abc');
+
+      expect(qb.where).toHaveBeenCalledWith(
+        'run.organizationId = :orgId',
+        { orgId: 'org-abc' },
+      );
+    });
+
+    it('joins against the Flow entity', async () => {
+      const qb = makeQb([]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+      await service.listFlowFilterOptions('org-1');
+
+      // The first argument to innerJoin should be the Flow entity class
+      const innerJoinArgs = (qb.innerJoin as jest.Mock).mock.calls[0];
+      expect(innerJoinArgs[0]).toBe(Flow);
+    });
+
+    it('returns empty array when no flows have runs', async () => {
+      const qb = makeQb([]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+      const result = await service.listFlowFilterOptions('org-1');
+      expect(result).toEqual([]);
+    });
   });
 });

@@ -6,6 +6,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto';
 import { RerunRunRequestDTO } from '../dto/rerunRun.dto';
 import { RunsCancelService } from '../services/runsCancel.service';
@@ -68,6 +69,19 @@ export class RunsController {
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   cancelRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
     return this.cancel.cancel(orgId, flowRunId);
+  }
+
+  @Get('flow-filter-options')
+  @ApiOperation({
+    summary: 'List flows that have runs (for Logs filter)',
+    description:
+      'Returns every flow in this organization that has at least one FlowRun, including soft-deleted flows. Used by the Logs page filter dropdown. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: [FlowFilterOptionDTO] })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  listFlowFilterOptions(@Param('orgId', ParseUUIDPipe) organizationId: string): Promise<FlowFilterOptionDTO[]> {
+    return this.query.listFlowFilterOptions(organizationId);
   }
 
   @Get(':flowRunId')
