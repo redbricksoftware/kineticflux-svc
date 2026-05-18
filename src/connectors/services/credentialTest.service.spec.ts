@@ -8,10 +8,15 @@ jest.mock('@kineticflux/runner/dist/connectors/adp', () => ({
 jest.mock('@kineticflux/runner/dist/connectors/s3', () => ({
   s3TestCredentials: jest.fn(),
 }));
+jest.mock('@kineticflux/runner/dist/connectors/sftp', () => ({
+  sftpTestCredentials: jest.fn(),
+}));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { s3TestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/s3');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sftpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/sftp');
 
 describe('CredentialTestService', () => {
   let svc: CredentialTestService;
@@ -53,5 +58,19 @@ describe('CredentialTestService', () => {
     const result = await svc.run('s3', {});
     expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
     expect(result.reason).toBe('Forbidden: Access Denied');
+  });
+
+  it('routes sftp vendor to sftpTestCredentials and returns VERIFIED on ok', async () => {
+    sftpTestCredentials.mockResolvedValue({ ok: true });
+    const result = await svc.run('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' });
+    expect(sftpTestCredentials).toHaveBeenCalledWith({ host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' });
+    expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+  });
+
+  it('routes sftp vendor to sftpTestCredentials and returns FAILED on error', async () => {
+    sftpTestCredentials.mockResolvedValue({ ok: false, reason: 'AuthError: Authentication failed' });
+    const result = await svc.run('sftp', {});
+    expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+    expect(result.reason).toBe('AuthError: Authentication failed');
   });
 });

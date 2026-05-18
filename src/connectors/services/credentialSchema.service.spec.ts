@@ -34,4 +34,16 @@ describe('CredentialSchemaService', () => {
       expect.arrayContaining(['accessKeyId', 'secretAccessKey', 'region', 'bucket', 'endpoint']),
     );
   });
+
+  it('returns SFTP schema when vendor=sftp', () => {
+    const result = svc.forVendor('sftp');
+    expect(result.vendor).toBe('sftp');
+    expect(result.testable).toBe(true);
+    expect(result.fields.map((f) => f.key)).toEqual(
+      expect.arrayContaining(['host', 'port', 'username', 'authMode', 'password', 'privateKey', 'passphrase', 'hostKeyFingerprint']),
+    );
+    const authMode = result.fields.find((f) => f.key === 'authMode');
+    expect(authMode?.type).toBe('select');
+    expect(authMode?.options).toHaveLength(3);
+  });
 });

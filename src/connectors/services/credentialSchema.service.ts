@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import { adpCredentialSchema } from '@kineticflux/runner/dist/connectors/adp';
 import { s3CredentialSchema } from '@kineticflux/runner/dist/connectors/s3';
+import { sftpCredentialSchema } from '@kineticflux/runner/dist/connectors/sftp';
 
 /**
  * Aggregates the per-vendor credentialSchema exports from the runner package
@@ -16,6 +17,7 @@ export class CredentialSchemaService {
   private readonly registry: ReadonlyMap<string, CredentialSchemaDTO> = new Map([
     ['adp', adpCredentialSchema],
     ['s3', s3CredentialSchema],
+    ['sftp', sftpCredentialSchema],
   ]);
 
   forVendor(vendor: string): CredentialSchemaDTO {
