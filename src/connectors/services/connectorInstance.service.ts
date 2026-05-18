@@ -230,12 +230,25 @@ export class ConnectorInstanceService {
       // Schema-driven fast-path eligibility. Vendors without a registered
       // schema (Slack, Stripe, Salesforce, Google, generic_http auth modes
       // other than NONE) can't classify field-by-field, so they always rotate.
+      //
+      // Discriminator handling: a field like SFTP `authMode` is non-secret
+      // (`type: 'select'`) but other fields reference it via `requiredWhen`.
+      // Patching a discriminator can leave the row in an incoherent state
+      // (e.g. switch to `ssh_key` while vault still holds only `password`)
+      // because the fast path skips the cross-field validation that would
+      // catch it. Force the rotate path whenever the patch touches a
+      // discriminator field — the rotate path decrypts vault, merges in the
+      // full credsJson, runs the DTO-level validators that enforce the
+      // `ValidateIf` constraints, and writes a fresh SecretRef.
       const schema = this.tryGetSchema(connector.vendor);
       const fieldByKey = schema ? new Map(schema.fields.map((f) => [f.key, f])) : null;
-      const patchTouchesSecrets =
+      const discriminators = schema ? discriminatorFieldKeys(schema) : null;
+      const patchTouchesSecretsOrDiscriminator =
         fieldByKey === null
           ? true
-          : Object.keys(dto.credsJsonPatch).some((k) => isVaultField(fieldByKey.get(k)));
+          : Object.keys(dto.credsJsonPatch).some(
+              (k) => isVaultField(fieldByKey.get(k)) || (discriminators?.has(k) ?? false),
+            );
 
       if (isNoneVaultlessMode) {
         // generic_http NONE: no Vault envelope. Apply patch directly to metadata.
@@ -248,7 +261,7 @@ export class ConnectorInstanceService {
           ...((instance.metadata ?? {}) as Record<string, unknown>),
           ...dto.credsJsonPatch,
         };
-      } else if (schema && !patchTouchesSecrets) {
+      } else if (schema && !patchTouchesSecretsOrDiscriminator) {
         // Fast path: every patch key is a non-secret schema field. Validate
         // the patch shape against the schema (no full-credsJson rebuild, no
         // vault read, no rotate). The merge lands on instance.metadata and
@@ -264,9 +277,12 @@ export class ConnectorInstanceService {
           ...dto.credsJsonPatch,
         };
       } else {
-        // Rotate path: at least one patch key is a vault field (or vendor has
-        // no schema). Load existing credsJson from Vault + metadata, apply
-        // patch, validate, rotate.
+        // Rotate path: at least one patch key is a vault field, a
+        // discriminator referenced by `requiredWhen`, or the vendor has no
+        // schema. Load existing credsJson from Vault + metadata, apply
+        // patch, validate (the merged shape runs through the full DTO
+        // validators, which catch e.g. an SFTP authMode flip that leaves
+        // the row missing its new mode's required field), rotate.
         this.logger.log('credsJsonPatch: rotating envelope on partial update', {
           connectorInstanceId,
           organizationId,
@@ -1129,6 +1145,24 @@ export class ConnectorInstanceService {
 function isVaultField(field: { type: string } | undefined): boolean {
   if (!field) return false;
   return field.type === 'password' || field.type === 'file' || field.type === 'pem';
+}
+
+/**
+ * Collect the set of "discriminator" field keys for a schema — every key
+ * that any other field references via `requiredWhen.fieldKey`. Patching a
+ * discriminator (e.g. SFTP `authMode`) can leave the persisted row in an
+ * incoherent shape even though the discriminator itself is a non-secret
+ * field type, so the credsJsonPatch dispatch treats them like vault fields
+ * and forces the rotate path. Centralising the detection here keeps the
+ * fast-path classifier in sync with the schema author's intent (no manual
+ * per-vendor allowlist required).
+ */
+function discriminatorFieldKeys(schema: CredentialSchemaDTO): Set<string> {
+  const keys = new Set<string>();
+  for (const field of schema.fields) {
+    if (field.requiredWhen?.fieldKey) keys.add(field.requiredWhen.fieldKey);
+  }
+  return keys;
 }
 
 function pickString(o: Record<string, unknown>, key: string): string | undefined {

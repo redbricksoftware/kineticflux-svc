@@ -859,6 +859,173 @@ describe('ConnectorInstanceService', () => {
         expect(secretRefService.resolve).not.toHaveBeenCalled();
         expect(secretRefService.create).not.toHaveBeenCalled();
       });
+
+      // ─── Issue 1: SFTP authMode (discriminator) forces rotate ──────────────
+      //
+      // SFTP `authMode` is a non-secret `select`, but `password`, `privateKey`
+      // and `passphrase` all declare `requiredWhen.fieldKey === 'authMode'`.
+      // A pre-fix fast-path would have accepted a `{ authMode: 'ssh_key' }`
+      // patch on a password-mode instance and stored an incoherent row
+      // (vault still holding `password`, no `privateKey`). The discriminator
+      // detection forces the rotate path so the full DTO validators run on
+      // the merged credsJson. This test pins that behaviour.
+      it('forces rotate when patch touches a discriminator field (SFTP authMode)', async () => {
+        const VALID_PEM_KEY =
+          '-----BEGIN PRIVATE KEY-----\n' +
+          'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
+          '-----END PRIVATE KEY-----\n';
+
+        const sftpInstance = {
+          ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+          authType: ConnectorAuthTypeENUM.SFTP,
+          metadata: {
+            host: 'sftp.example.com',
+            port: 22,
+            username: 'svc_user',
+            authMode: 'password',
+          },
+          secretRefId: SECRET_REF_ID,
+        };
+        const { svc, instanceWrite, secretRefService } = build([sftpInstance as any], [buildSftpConnector()]);
+        // Vault carries both `password` (legacy from password-mode) and a
+        // valid `privateKey`; this makes the merged shape valid under the
+        // new authMode='ssh_key' so we can observe the full rotate path
+        // (resolve → create → save) without separately patching privateKey
+        // (which is a vault field and would itself force rotate, obscuring
+        // the discriminator-driven behaviour).
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(
+          JSON.stringify({ password: 'hunter2', privateKey: VALID_PEM_KEY }),
+        );
+
+        await svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          { credsJsonPatch: { authMode: 'ssh_key' } },
+          ACTOR,
+        );
+
+        // Rotate path fires even though authMode itself is a non-secret select.
+        expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
+        expect(secretRefService.create).toHaveBeenCalledTimes(1);
+        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+        expect(saved.secretRefId).not.toBe(SECRET_REF_ID);
+      });
+
+      // ─── Issue 2a: validateMetadataPatch rejects unknown keys ──────────────
+      it('rejects credsJsonPatch with an unknown field key (BadRequestException)', async () => {
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'old-cid' },
+        });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+
+        await expect(
+          svc.update(
+            ORG_A,
+            INSTANCE_ID,
+            { credsJsonPatch: { notAField: 'x' } },
+            ACTOR,
+          ),
+        ).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/invalid credsjsonpatch/i),
+            errors: expect.arrayContaining([
+              expect.objectContaining({
+                property: 'notAField',
+                constraints: expect.objectContaining({ unknown: expect.any(String) }),
+              }),
+            ]),
+          }),
+        });
+        // Fast-path: rejection happens before any vault round-trip.
+        expect(secretRefService.resolve).not.toHaveBeenCalled();
+        expect(secretRefService.create).not.toHaveBeenCalled();
+      });
+
+      // ─── Issue 2b: validateMetadataPatch rejects type mismatches ───────────
+      it('rejects credsJsonPatch when a number field receives a string (BadRequestException)', async () => {
+        // SFTP `port` is declared `type: 'number'` in the schema; supplying a
+        // string trips the lightweight primitive-type check in
+        // validateMetadataPatch (deeper schema validation runs only on full
+        // credsJson rotation).
+        const sftpInstance = {
+          ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+          authType: ConnectorAuthTypeENUM.SFTP,
+          metadata: {
+            host: 'sftp.example.com',
+            port: 22,
+            username: 'svc_user',
+            authMode: 'password',
+          },
+          secretRefId: SECRET_REF_ID,
+        };
+        const { svc, secretRefService } = build([sftpInstance as any], [buildSftpConnector()]);
+
+        await expect(
+          svc.update(
+            ORG_A,
+            INSTANCE_ID,
+            { credsJsonPatch: { port: '22' } },
+            ACTOR,
+          ),
+        ).rejects.toMatchObject({
+          response: expect.objectContaining({
+            message: expect.stringMatching(/invalid credsjsonpatch/i),
+            errors: expect.arrayContaining([
+              expect.objectContaining({
+                property: 'port',
+                constraints: expect.objectContaining({ type: expect.stringMatching(/number/i) }),
+              }),
+            ]),
+          }),
+        });
+        expect(secretRefService.resolve).not.toHaveBeenCalled();
+        expect(secretRefService.create).not.toHaveBeenCalled();
+      });
+
+      // ─── Issue 3: schemaless vendor always rotates ─────────────────────────
+      //
+      // Slack (BOT_TOKEN) has no CredentialSchema registered. The defensive
+      // null-coercion in the dispatch (`fieldByKey === null ? true : …`)
+      // forces every credsJsonPatch on a schemaless vendor through the
+      // rotate path because we can't classify field-by-field. This test pins
+      // that behaviour so a future refactor can't silently break it.
+      it('forces rotate for a schemaless vendor (Slack) credsJsonPatch', async () => {
+        const slackConnector = buildConnector({
+          connectorId: CONNECTOR_ID,
+          vendor: 'slack',
+          authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+          allowedAuthTypes: [ConnectorAuthTypeENUM.BOT_TOKEN],
+        });
+        const slackInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: {},
+        });
+        const { svc, instanceWrite, secretRefService } = build([slackInstance], [slackConnector]);
+        // Vault holds the existing botToken; the patch supplies a new one.
+        // The full credsJson must validate against SlackBotTokenCredentialsDTO
+        // — botToken must start with `xoxb-` and be reasonably long.
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(
+          JSON.stringify({ botToken: 'xoxb-1111111111-2222222222-AbCdEfGhIjKlMnOpQrStUvWx' }),
+        );
+
+        await svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          { credsJsonPatch: { botToken: 'xoxb-9999999999-8888888888-ZyXwVuTsRqPoNmLkJiHgFeDc' } },
+          ACTOR,
+        );
+
+        // Schemaless coercion: rotate fires even though we can't classify
+        // botToken field-by-field.
+        expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
+        expect(secretRefService.create).toHaveBeenCalledTimes(1);
+        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+      });
     });
 
     describe('credsJsonPatch — rotate path (secrets in patch)', () => {
