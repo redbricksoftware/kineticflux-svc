@@ -15,7 +15,7 @@ const Field = z.object({
   info: z.string().optional(),
   type: z.enum(['text', 'password', 'url', 'pem', 'file']),
   required: z.boolean(),
-  acceptMimeTypes: z.array(z.string()).optional(),
+  accept: z.array(z.string()).optional(),
 });
 
 const Schema = z.object({
@@ -43,7 +43,7 @@ interface CredentialSchemaServiceLike {
       info?: string;
       type: 'text' | 'password' | 'url' | 'pem' | 'file';
       required: boolean;
-      acceptMimeTypes?: string[];
+      accept?: string[];
     }>;
   };
 }
@@ -71,7 +71,7 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
           info: f.info,
           type: f.type,
           required: f.required,
-          acceptMimeTypes: f.acceptMimeTypes,
+          accept: f.accept,
         })),
       };
     } catch (err) {
