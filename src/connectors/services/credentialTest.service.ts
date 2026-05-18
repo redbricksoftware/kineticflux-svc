@@ -1,6 +1,7 @@
 import { Injectable, MethodNotAllowedException } from '@nestjs/common';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { adpTestCredentials } from '@kineticflux/runner/dist/connectors/adp';
+import { s3TestCredentials } from '@kineticflux/runner/dist/connectors/s3';
 
 type TestAdapter = (
   fields: Record<string, string>,
@@ -20,6 +21,7 @@ type TestAdapter = (
 export class CredentialTestService {
   private readonly adapters: ReadonlyMap<string, TestAdapter> = new Map([
     ['adp', adpTestCredentials as unknown as TestAdapter],
+    ['s3', s3TestCredentials as unknown as TestAdapter],
   ]);
 
   async run(vendor: string, fields: Record<string, string>): Promise<CredentialTestResponseDTO> {

@@ -5,8 +5,13 @@ import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 jest.mock('@kineticflux/runner/dist/connectors/adp', () => ({
   adpTestCredentials: jest.fn(),
 }));
+jest.mock('@kineticflux/runner/dist/connectors/s3', () => ({
+  s3TestCredentials: jest.fn(),
+}));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { s3TestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/s3');
 
 describe('CredentialTestService', () => {
   let svc: CredentialTestService;
@@ -34,5 +39,19 @@ describe('CredentialTestService', () => {
 
   it('throws MethodNotAllowed for vendor without a registered adapter', async () => {
     await expect(svc.run('unknown-vendor', {})).rejects.toThrow(/no test adapter/i);
+  });
+
+  it('routes s3 vendor to s3TestCredentials and returns VERIFIED on ok', async () => {
+    s3TestCredentials.mockResolvedValue({ ok: true });
+    const result = await svc.run('s3', { accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' });
+    expect(s3TestCredentials).toHaveBeenCalledWith({ accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' });
+    expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+  });
+
+  it('routes s3 vendor to s3TestCredentials and returns FAILED on error', async () => {
+    s3TestCredentials.mockResolvedValue({ ok: false, reason: 'Forbidden: Access Denied' });
+    const result = await svc.run('s3', {});
+    expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+    expect(result.reason).toBe('Forbidden: Access Denied');
   });
 });

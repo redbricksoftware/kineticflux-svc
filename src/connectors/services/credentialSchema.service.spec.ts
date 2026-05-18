@@ -25,4 +25,13 @@ describe('CredentialSchemaService', () => {
   it('vendors() lists registered vendors', () => {
     expect(svc.vendors()).toEqual(expect.arrayContaining(['adp']));
   });
+
+  it('returns S3 schema when vendor=s3', () => {
+    const result = svc.forVendor('s3');
+    expect(result.vendor).toBe('s3');
+    expect(result.testable).toBe(true);
+    expect(result.fields.map((f) => f.key)).toEqual(
+      expect.arrayContaining(['accessKeyId', 'secretAccessKey', 'region', 'bucket', 'endpoint']),
+    );
+  });
 });
