@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import type { CredentialFieldType } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z
@@ -9,11 +10,12 @@ const Input = z
   })
   .strict();
 
+// Keep in sync with @kineticflux/shared-dto CredentialFieldType
 const Field = z.object({
   key: z.string(),
   displayName: z.string(),
   info: z.string().optional(),
-  type: z.enum(['text', 'password', 'url', 'pem', 'file']),
+  type: z.enum(['text', 'password', 'url', 'pem', 'file', 'select', 'number']),
   required: z.boolean(),
   accept: z.array(z.string()).optional(),
 });
@@ -41,7 +43,7 @@ interface CredentialSchemaServiceLike {
       key: string;
       displayName: string;
       info?: string;
-      type: 'text' | 'password' | 'url' | 'pem' | 'file';
+      type: CredentialFieldType;
       required: boolean;
       accept?: string[];
     }>;
