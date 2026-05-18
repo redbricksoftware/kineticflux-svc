@@ -102,6 +102,11 @@ const PERMISSION_DEFS: Array<{
     description: 'Publish and revert flow versions.',
   },
   {
+    permissionENUM: PermissionENUM.FLOW_DELETE,
+    name: 'Delete Flow',
+    description: 'Soft-delete a flow.',
+  },
+  {
     permissionENUM: PermissionENUM.MEMBERSHIP_MANAGE,
     name: 'Manage Memberships',
     description: 'Invite, remove, change roles.',
@@ -204,7 +209,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
+  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_DELETE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -213,6 +218,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EDIT,
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.FLOW_PUBLISH,
+    PermissionENUM.FLOW_DELETE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.CONNECTOR_MANAGE,
@@ -231,6 +237,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EDIT,
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.FLOW_PUBLISH,
+    PermissionENUM.FLOW_DELETE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.CONNECTOR_MANAGE,
@@ -251,6 +258,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.FLOW_EDIT,
     PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.FLOW_PUBLISH,
+    PermissionENUM.FLOW_DELETE,
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.CONNECTOR_MANAGE,
