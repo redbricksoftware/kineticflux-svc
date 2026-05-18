@@ -698,49 +698,35 @@ describe('ConnectorInstanceService', () => {
 
   // ─── update — credsJsonPatch ──────────────────────────────────────────────
   describe('update — credsJsonPatch', () => {
-    it('rotates Vault envelope when patching non-secret fields (always-rotate)', async () => {
-      // S3 instance: region + bucket are non-secret, but always-rotate means
-      // we still write a new SecretRef. The existing Vault JSON is read via resolve().
+    it('fast-path: S3 patch of region + bucket merges metadata without rotating Vault', async () => {
+      // S3 instance: region + bucket are non-secret schema fields (type:'text').
+      // Post-Task-4 the fast path fires — no vault read, no SecretRef create,
+      // no soft-delete. The patch lands on instance.metadata and the existing
+      // secretRefId is preserved.
       const existing = {
         ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
         metadata: { region: 'us-east-1', bucket: 'old-bucket' },
         secretRefId: SECRET_REF_ID,
       };
       const { svc, instanceWrite, secretRefService } = build([existing as any], [buildS3Connector()]);
-      // Stub resolve to return the existing Vault content (secrets only for S3).
-      // accessKeyId must be AKIA + 16 chars (20 total) to pass S3 validation.
-      // secretAccessKey must be 40 chars.
-      const existingAccessKeyId = 'AKIA' + 'E'.repeat(16);
-      const existingSecretKey = 'e'.repeat(40);
-      (secretRefService.resolve as jest.Mock).mockResolvedValue(
-        JSON.stringify({ accessKeyId: existingAccessKeyId, secretAccessKey: existingSecretKey }),
-      );
 
       await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'eu-west-1', bucket: 'new-bucket' } }, ACTOR);
 
-      // Always rotates: new SecretRef was created
-      expect(secretRefService.create).toHaveBeenCalledTimes(1);
-      const createArg = (secretRefService.create as jest.Mock).mock.calls[0][1];
-      const written = JSON.parse(createArg.value) as Record<string, unknown>;
-      // Vault contains the secret fields from the existing envelope
-      expect(written).toHaveProperty('accessKeyId', existingAccessKeyId);
-      expect(written).toHaveProperty('secretAccessKey', existingSecretKey);
+      expect(secretRefService.create).not.toHaveBeenCalled();
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
 
-      // secretRefId updated to new value
       const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
-
-      // metadata reflects the patch
+      expect(saved.secretRefId).toBe(SECRET_REF_ID);
       expect((saved.metadata as Record<string, unknown>).region).toBe('eu-west-1');
       expect((saved.metadata as Record<string, unknown>).bucket).toBe('new-bucket');
     });
 
     // C2: ADP/MTLS_OAUTH2 — clientId is declared non-secret in the runner schema
-    // (type:'text'). Under schema-driven classification it lives in metadata, not
-    // vault. With always-rotate, sending { clientId: 'new-id' } still rotates the
-    // Vault envelope (Task 4 will add the fast-path); the new clientId lands on
-    // instance.metadata and the rotated vault keeps only the three secret fields.
-    it('(C2) ADP credsJsonPatch with clientId rotates vault and routes clientId to metadata', async () => {
+    // (type:'text'). Post-Task-4 the fast path fires for a clientId-only patch:
+    // the new clientId merges into instance.metadata, the existing SecretRef is
+    // left untouched, and no vault round-trip happens.
+    it('(C2) ADP credsJsonPatch with clientId merges metadata without rotating vault', async () => {
       const adpInstance = buildInstance({
         connectorId: CONNECTOR_ID, // ADP connector
         secretRefId: SECRET_REF_ID,
@@ -748,35 +734,17 @@ describe('ConnectorInstanceService', () => {
       });
       const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
 
-      // Stub resolve: existing Vault has the three secret fields. clientId lives
-      // on instance.metadata under the new classification.
-      const existingVaultJson = {
-        clientSecret: 'old-secret',
-        certificatePem: '-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END CERTIFICATE-----',
-        privateKeyPem: '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----',
-      };
-      (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify(existingVaultJson));
-
       await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientId: 'new-client-id' } }, ACTOR);
 
-      // Vault was rotated
-      expect(secretRefService.create).toHaveBeenCalledTimes(1);
-      const createArg = (secretRefService.create as jest.Mock).mock.calls[0][1];
-      const written = JSON.parse(createArg.value) as Record<string, unknown>;
-      // clientId is non-secret — must NOT appear in the rotated vault envelope
-      expect(written).not.toHaveProperty('clientId');
-      // secret fields preserved in vault
-      expect(written.clientSecret).toBe('old-secret');
-      expect(written.certificatePem).toBe(existingVaultJson.certificatePem);
-      expect(written.privateKeyPem).toBe(existingVaultJson.privateKeyPem);
+      // Fast path: vault is untouched.
+      expect(secretRefService.create).not.toHaveBeenCalled();
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
 
-      // Row was saved with the new secretRefId and the new clientId on metadata
+      // Row was saved keeping the same secretRefId; metadata reflects the new clientId.
       const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+      expect(saved.secretRefId).toBe(SECRET_REF_ID);
       expect((saved.metadata as Record<string, unknown>).clientId).toBe('new-client-id');
-
-      // Old SecretRef was soft-deleted
-      expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
     });
 
     it('throws BadRequestException when both credsJson and credsJsonPatch are provided', async () => {
@@ -837,6 +805,137 @@ describe('ConnectorInstanceService', () => {
 
       const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
       expect((saved.metadata as Record<string, unknown>).baseUrl).toBe('https://new.example.com');
+    });
+
+    // ─── Task 4: fast-path dispatch ──────────────────────────────────────────
+    describe('credsJsonPatch — fast path (no secrets in patch)', () => {
+      it('updates metadata only, does NOT rotate the SecretRef', async () => {
+        // ADP instance with full creds in vault and clientId on metadata
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'old-cid' },
+        });
+        const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
+
+        await svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          { credsJsonPatch: { clientId: 'new-cid' } },
+          ACTOR,
+        );
+
+        // Fast path: no new SecretRef created, no resolve of existing vault, no soft-delete
+        expect(secretRefService.create).not.toHaveBeenCalled();
+        expect(secretRefService.resolve).not.toHaveBeenCalled();
+        expect(secretRefService.softDelete).not.toHaveBeenCalled();
+
+        // secretRefId unchanged on the saved row; metadata reflects the patch
+        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        expect(saved.secretRefId).toBe(SECRET_REF_ID);
+        expect(saved.metadata).toMatchObject({ clientId: 'new-cid' });
+      });
+
+      it('vault values are preserved when patching only metadata', async () => {
+        // Setup: instance with vault containing the three ADP secret fields. Fast
+        // path must NOT touch them — confirmed by the absence of any resolve/create
+        // call on the SecretRefService.
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'old-cid' },
+        });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+
+        await svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          { credsJsonPatch: { clientId: 'new-cid' } },
+          ACTOR,
+        );
+
+        // Fast path: never reads vault, never writes a new envelope. The original
+        // SecretRef (with clientSecret: 'orig-shh', cert, key) is left in place.
+        expect(secretRefService.resolve).not.toHaveBeenCalled();
+        expect(secretRefService.create).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('credsJsonPatch — rotate path (secrets in patch)', () => {
+      // Valid PEM literals reused across rotate-path tests to satisfy the
+      // AdpMTLSOAuth2CredentialsDTO @Matches regex on the merged credsJson.
+      const VALID_PEM_CERT =
+        '-----BEGIN CERTIFICATE-----\n' +
+        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
+        '-----END CERTIFICATE-----\n';
+      const VALID_PEM_KEY =
+        '-----BEGIN PRIVATE KEY-----\n' +
+        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
+        '-----END PRIVATE KEY-----\n';
+
+      it('rotates the SecretRef when a password field is in the patch', async () => {
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'cid-1' },
+        });
+        const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(
+          JSON.stringify({
+            clientSecret: 'old-shh',
+            certificatePem: VALID_PEM_CERT,
+            privateKeyPem: VALID_PEM_KEY,
+          }),
+        );
+
+        await svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          { credsJsonPatch: { clientSecret: 'new-shh' } },
+          ACTOR,
+        );
+
+        // Rotated: a new SecretRef was created and the row points at it.
+        expect(secretRefService.create).toHaveBeenCalledTimes(1);
+        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+        expect(saved.secretRefId).not.toBe(SECRET_REF_ID);
+      });
+
+      it('leaves the instance pointing at the new SecretRef even if soft-delete of the old ref throws', async () => {
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'cid-1' },
+        });
+        const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(
+          JSON.stringify({
+            clientSecret: 'old-shh',
+            certificatePem: VALID_PEM_CERT,
+            privateKeyPem: VALID_PEM_KEY,
+          }),
+        );
+        (secretRefService.softDelete as jest.Mock).mockRejectedValueOnce(new Error('boom'));
+
+        await svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          { credsJsonPatch: { clientSecret: 'new-shh' } },
+          ACTOR,
+        );
+
+        // Row was saved with the new secretRefId; old-ref soft-delete failure is
+        // logged and swallowed (the new ref is already live).
+        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+        expect(secretRefService.softDelete).toHaveBeenCalledTimes(1);
+
+        // The new envelope carries the patched secret.
+        const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+        const written = JSON.parse(createCall.value) as Record<string, unknown>;
+        expect(written).toMatchObject({ clientSecret: 'new-shh' });
+      });
     });
   });
 
@@ -993,8 +1092,12 @@ describe('ConnectorInstanceService', () => {
 
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
-      expect(written).toHaveProperty('privateKey');
-      expect(written).not.toHaveProperty('password');
+      // ssh_key mode: vault contains exactly the PEM private key. Host /
+      // username / authMode (non-secret) live on metadata; passphrase is
+      // unset because authMode === 'ssh_key' (not 'ssh_key_with_passphrase').
+      expect(written).toEqual({
+        privateKey: '-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----',
+      });
     });
 
     it('rejects when both credsJson and secretRefId are provided', async () => {

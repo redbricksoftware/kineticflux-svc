@@ -196,12 +196,17 @@ export class ConnectorInstanceService {
       throw new BadRequestException('Provide credsJson OR credsJsonPatch, not both');
     }
 
-    // Partial credential patch: merges the patch on top of the current credsJson and
-    // always performs a full Vault envelope rotation. Task 4 will add a fast-path
-    // that skips rotation when the patch touches only non-secret schema fields,
-    // using the same `CredentialSchemaDTO` the split now consumes. Until then,
-    // always-rotate is simpler, correct, and cheap — Vault writes are not on the
-    // hot path.
+    // Partial credential patch. Task 4 splits this into two dispatch arms:
+    //
+    //   - Fast path (no secrets touched): the runner schema classifies every
+    //     patch key as non-vault (text / url / select / number). Apply the
+    //     merge to `instance.metadata` and save — no Vault interaction. This
+    //     is the "edit clientId" UX the modal does on a routine save.
+    //   - Rotate path (secret touched, OR no schema registered): decrypt
+    //     existing envelope, merge, validate full shape, write a new
+    //     SecretRef, soft-delete old. Identical to the pre-Task-4 behavior.
+    //
+    // generic_http NONE is its own short-circuit (no Vault to begin with).
     if (dto.credsJsonPatch !== undefined) {
       const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
       if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
@@ -214,12 +219,6 @@ export class ConnectorInstanceService {
         );
       }
 
-      this.logger.log('credsJsonPatch: rotating envelope on partial update', {
-        connectorInstanceId,
-        organizationId,
-        patchKeys: Object.keys(dto.credsJsonPatch),
-      });
-
       const effectiveAuthType = this.resolveEffectiveAuthType(
         connector,
         instance.authType ?? undefined,
@@ -228,14 +227,51 @@ export class ConnectorInstanceService {
       const isNoneVaultlessMode =
         connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
 
+      // Schema-driven fast-path eligibility. Vendors without a registered
+      // schema (Slack, Stripe, Salesforce, Google, generic_http auth modes
+      // other than NONE) can't classify field-by-field, so they always rotate.
+      const schema = this.tryGetSchema(connector.vendor);
+      const fieldByKey = schema ? new Map(schema.fields.map((f) => [f.key, f])) : null;
+      const patchTouchesSecrets =
+        fieldByKey === null
+          ? true
+          : Object.keys(dto.credsJsonPatch).some((k) => isVaultField(fieldByKey.get(k)));
+
       if (isNoneVaultlessMode) {
         // generic_http NONE: no Vault envelope. Apply patch directly to metadata.
+        this.logger.log('credsJsonPatch: vaultless NONE-mode metadata merge', {
+          connectorInstanceId,
+          organizationId,
+          patchKeys: Object.keys(dto.credsJsonPatch),
+        });
+        instance.metadata = {
+          ...((instance.metadata ?? {}) as Record<string, unknown>),
+          ...dto.credsJsonPatch,
+        };
+      } else if (schema && !patchTouchesSecrets) {
+        // Fast path: every patch key is a non-secret schema field. Validate
+        // the patch shape against the schema (no full-credsJson rebuild, no
+        // vault read, no rotate). The merge lands on instance.metadata and
+        // the SecretRef stays put.
+        this.logger.log('credsJsonPatch: fast-path metadata merge (no vault rotation)', {
+          connectorInstanceId,
+          organizationId,
+          patchKeys: Object.keys(dto.credsJsonPatch),
+        });
+        this.validateMetadataPatch(schema, dto.credsJsonPatch);
         instance.metadata = {
           ...((instance.metadata ?? {}) as Record<string, unknown>),
           ...dto.credsJsonPatch,
         };
       } else {
-        // Load existing credsJson from Vault + metadata, apply patch, validate, rotate.
+        // Rotate path: at least one patch key is a vault field (or vendor has
+        // no schema). Load existing credsJson from Vault + metadata, apply
+        // patch, validate, rotate.
+        this.logger.log('credsJsonPatch: rotating envelope on partial update', {
+          connectorInstanceId,
+          organizationId,
+          patchKeys: Object.keys(dto.credsJsonPatch),
+        });
         const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId!);
         const existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
 
@@ -749,6 +785,59 @@ export class ConnectorInstanceService {
   }
 
   /**
+   * Validates a `credsJsonPatch` against the runner schema for the fast-path
+   * dispatch in `update`. Unlike `validateCredsShape`, this does NOT require
+   * every required field to be present — the patch is a partial overlay on
+   * `instance.metadata`, and vault-resident fields are by definition absent
+   * from a fast-path patch.
+   *
+   * The contract is:
+   *   1. Every key in the patch must be a declared schema field. Unknown keys
+   *      are rejected — a typo from the modal must not silently land on
+   *      `metadata` and corrupt the row's shape.
+   *   2. Each value must match the declared field type's primitive kind
+   *      (string for text/url/password/pem/select; number for number). Deeper
+   *      validation (URL parse, regex match) is intentionally deferred to the
+   *      next full `credsJson` rotation — this method is for the metadata-only
+   *      patch path where the values are display labels, not security-sensitive.
+   *
+   * Caller has already ensured `patchTouchesSecrets === false`, so the patch
+   * contains only metadata-classified fields by construction.
+   */
+  private validateMetadataPatch(
+    schema: CredentialSchemaDTO,
+    patch: Record<string, unknown>,
+  ): void {
+    const fieldByKey = new Map(schema.fields.map((f) => [f.key, f]));
+    const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
+    for (const [key, value] of Object.entries(patch)) {
+      const field = fieldByKey.get(key);
+      if (!field) {
+        errors.push({
+          property: key,
+          constraints: { unknown: `'${key}' is not a declared credential field for vendor '${schema.vendor}'` },
+        });
+        continue;
+      }
+      // Light primitive-type check. Tighter validation happens on full
+      // credsJson rotation; this is the metadata-patch path.
+      const expected = field.type === 'number' ? 'number' : 'string';
+      if (typeof value !== expected) {
+        errors.push({
+          property: key,
+          constraints: { type: `'${key}' must be a ${expected} (schema type '${field.type}')` },
+        });
+      }
+    }
+    if (errors.length > 0) {
+      throw new BadRequestException({
+        message: 'Invalid credsJsonPatch',
+        errors,
+      });
+    }
+  }
+
+  /**
    * Per-mode validation for the multi-auth generic_http vendor.
    * Each mode (NONE / BEARER / BASIC / API_KEY / OAUTH2_CLIENT_CREDENTIALS)
    * has its own credential DTO in shared-dto; this method picks the right one
@@ -1029,6 +1118,17 @@ export class ConnectorInstanceService {
       googleAccountEmail: exchanged.accountEmail,
     };
   }
+}
+
+/**
+ * True iff the field is one of the secret-typed primitives that
+ * `splitCredsByClassification` routes to Vault. Must stay in sync with
+ * `shared-dto/src/connectors/credential-classification.util.ts` — when a new
+ * secret-bearing field type is added there, mirror it here.
+ */
+function isVaultField(field: { type: string } | undefined): boolean {
+  if (!field) return false;
+  return field.type === 'password' || field.type === 'file' || field.type === 'pem';
 }
 
 function pickString(o: Record<string, unknown>, key: string): string | undefined {
