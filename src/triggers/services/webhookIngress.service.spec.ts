@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { GoneException, UnauthorizedException } from '@nestjs/common';
 import { WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service';
 
@@ -17,6 +17,7 @@ function makeSvc(
     triggersRead: unknown;
     triggers: unknown;
     secretRefsRead: unknown;
+    flowsRead: unknown;
     vault: unknown;
     enqueue: unknown;
     signatures: unknown;
@@ -27,6 +28,7 @@ function makeSvc(
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn() };
   const triggers = overrides.triggers ?? { update: jest.fn() };
   const secretRefsRead = overrides.secretRefsRead ?? { findOne: jest.fn() };
+  const flowsRead = overrides.flowsRead ?? { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null }) };
   const vault = overrides.vault ?? { read: jest.fn() };
   const enqueue = overrides.enqueue ?? { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1' }) };
   const signatures = overrides.signatures ?? { verify: jest.fn().mockReturnValue({ ok: true }) };
@@ -34,8 +36,9 @@ function makeSvc(
   const events = overrides.events ?? { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
   return {
-    svc: new WebhookIngressService(triggersRead as any, triggers as any, secretRefsRead as any, vault as any, enqueue as any, signatures as any, delivery as any, events as any),
+    svc: new WebhookIngressService(triggersRead as any, triggers as any, secretRefsRead as any, flowsRead as any, vault as any, enqueue as any, signatures as any, delivery as any, events as any),
     triggersRead: triggersRead as { findOne: jest.Mock },
+    flowsRead: flowsRead as { findOne: jest.Mock },
     delivery: delivery as { record: jest.Mock },
   };
 }
@@ -82,6 +85,62 @@ describe('WebhookIngressService — triggerId threading', () => {
     expect(result.enqueuedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
     expect(result.links.self).toBe(`/webhooks/${FLOW_ID_HAPPY}/${TRIGGER_ID_HAPPY}/runs/${RUN_ID_HAPPY}`);
     expect(result.links.status).toBe(result.links.self);
+  });
+});
+
+describe('WebhookIngressService — soft-deleted flow (410)', () => {
+  it('throws GoneException when the flow is soft-deleted', async () => {
+    const trigger = makeHappyTrigger();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: new Date('2026-05-18T00:00:00Z') }) },
+    });
+    await expect(svc.ingress(baseArgs)).rejects.toBeInstanceOf(GoneException);
+  });
+
+  it('records FLOW_DELETED result in webhook_deliveries when flow is soft-deleted', async () => {
+    const trigger = makeHappyTrigger();
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: new Date('2026-05-18T00:00:00Z') }) },
+      delivery,
+      events,
+    });
+    await svc.ingress(baseArgs).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.FLOW_DELETED }));
+  });
+
+  it('records delivery with status 410 when flow is soft-deleted', async () => {
+    const trigger = makeHappyTrigger();
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: new Date('2026-05-18T00:00:00Z') }) },
+      delivery,
+      events,
+    });
+    await svc.ingress(baseArgs).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ status: 410 }));
+  });
+
+  it('does not throw GoneException for flow_deleted when flow is active (deletedAt is null)', async () => {
+    const trigger = makeHappyTrigger();
+    const mockEnqueue = jest.fn().mockResolvedValue({
+      flowRunId: RUN_ID_HAPPY,
+      enqueuedAt: new Date(),
+      status: 'QUEUED',
+    });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null }) },
+      enqueue: { enqueue: mockEnqueue },
+      triggers: { update: jest.fn() },
+    });
+    const result = await svc.ingress(baseArgs);
+    expect(result.status).toBe('QUEUED');
   });
 });
 

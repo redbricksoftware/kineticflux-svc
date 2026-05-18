@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -61,6 +61,7 @@ export class WebhookIngressService {
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     @InjectRepository(SecretRef, 'read') private readonly secretRefsRead: Repository<SecretRef>,
+    @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
     private readonly vault: VaultClient,
     private readonly enqueue: RunsEnqueueService,
     private readonly signatures: TriggerSignatureService,
@@ -137,6 +138,29 @@ export class WebhookIngressService {
         errorMessage: 'Trigger is disabled.',
       });
       throw new GoneException({ error: 'trigger_disabled' });
+    }
+
+    // Soft-deleted flow: 410 Gone. Per the org-filter guard anti-pattern, always
+    // include organizationId in the where clause on tenant-scoped tables.
+    const flowRow = await this.flowsRead.findOne({
+      where: { flowId: trigger.flowId, organizationId: trigger.organizationId },
+      select: { flowId: true, deletedAt: true },
+    });
+    if (flowRow?.deletedAt) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.FLOW_DELETED,
+        status: 410,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Flow has been deleted.',
+      });
+      throw new GoneException({ error: 'flow_deleted' });
     }
 
     const cfg: WebhookTriggerConfig = {
