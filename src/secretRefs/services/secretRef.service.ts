@@ -154,27 +154,46 @@ export class SecretRefService {
       migrationState: SecretRefMigrationStateENUM.PHASE2,
       isActive: true,
     };
-    const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
+    try {
+      const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
 
-    // Audit DEK_WRAP. Same em routing as the row write above so audit is atomic
-    // with the row insert.
-    const auditPayload = {
-      organizationId,
-      secretRefId,
-      actorType: SecretAccessActorTypeENUM.USER,
-      actorId: actorUserId,
-      source: SecretAccessSourceENUM.SVC,
-      action: SecretAccessActionENUM.DEK_WRAP,
-      succeeded: true,
-    };
-    if (em) {
-      await em.save(SecretAccessLog, auditPayload);
-    } else {
-      await this.secretAccessLogWrite.save(auditPayload);
+      // Audit DEK_WRAP. Same em routing as the row write above so audit is atomic
+      // with the row insert.
+      const auditPayload = {
+        organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: actorUserId,
+        source: SecretAccessSourceENUM.SVC,
+        action: SecretAccessActionENUM.DEK_WRAP,
+        succeeded: true,
+      };
+      if (em) {
+        await em.save(SecretAccessLog, auditPayload);
+      } else {
+        await this.secretAccessLogWrite.save(auditPayload);
+      }
+
+      await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+      return saved;
+    } catch (err) {
+      // Compensating delete so a Vault KV entry without a row doesn't linger.
+      // Mirrors createPhase1: kvWriteVersion writes to /v1/secret/data/<path>,
+      // which is the same KV v2 endpoint that vault.delete targets (DELETE on
+      // /v1/secret/data/<path> performs the standard KV v2 soft-delete of the
+      // current version). Best-effort — swallow vault failures so a vault
+      // outage during cleanup doesn't mask the original error.
+      await this.vault
+        .delete(vaultPath, {
+          organizationId,
+          secretRefId,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: actorUserId,
+          source: SecretAccessSourceENUM.SVC,
+        })
+        .catch(() => {});
+      throw err;
     }
-
-    await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
-    return saved;
   }
 
   /**

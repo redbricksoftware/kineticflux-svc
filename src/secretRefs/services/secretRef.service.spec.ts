@@ -313,6 +313,66 @@ describe('SecretRefService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Phase 2 — compensating vault delete on row-save failure
+  // -------------------------------------------------------------------------
+
+  describe('create — Phase 2 compensating vault delete', () => {
+    it('fires vault.delete on the vaultPath and rethrows when em.save throws after kvWriteVersion', async () => {
+      const activeVault = makeActiveVault();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault as any);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0xab),
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      // Simulate a row-insert failure AFTER the vault writes have happened
+      // (e.g. UQ collision on org_id+name, or any transient DB error inside
+      // the outer rotation txn). Without the catch, the kvWriteVersion blob
+      // would be orphaned.
+      const dbErr = new Error('row insert failed (simulated UQ collision)');
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(dbErr);
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(dbErr);
+
+      // Vault KV write happened.
+      expect(h.vault.kvWriteVersion).toHaveBeenCalledTimes(1);
+      const [writtenPath] = (h.vault.kvWriteVersion as jest.Mock).mock.calls[0] as [string, string];
+
+      // Compensating delete fired against the SAME path.
+      expect(h.vault.delete).toHaveBeenCalledTimes(1);
+      const [deletedPath, ctx] = (h.vault.delete as jest.Mock).mock.calls[0] as [string, any];
+      expect(deletedPath).toBe(writtenPath);
+      expect(ctx.organizationId).toBe(ORG_ID);
+      expect(ctx.actorType).toBe(SecretAccessActorTypeENUM.SYSTEM);
+      expect(ctx.source).toBe(SecretAccessSourceENUM.SVC);
+
+      // No success event fired — the create failed.
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('swallows vault.delete failures during compensation and still rethrows the original error', async () => {
+      const activeVault = makeActiveVault();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault as any);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0xab),
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      const dbErr = new Error('row insert failed');
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(dbErr);
+      // Vault is down for the cleanup call — must NOT mask the original DB error.
+      h.vault.delete.mockRejectedValueOnce(new Error('vault unreachable'));
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(dbErr);
+      expect(h.vault.delete).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Phase 2 — VAULT_LOCKED (cache miss)
   // -------------------------------------------------------------------------
 
