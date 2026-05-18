@@ -14,7 +14,7 @@ describe('CredentialSchemaService', () => {
     expect(result.vendor).toBe('adp');
     expect(result.testable).toBe(true);
     expect(result.fields.map((f) => f.key)).toEqual(
-      expect.arrayContaining(['clientId', 'clientSecret', 'certPem', 'keyPem']),
+      expect.arrayContaining(['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem']),
     );
   });
 
