@@ -33,7 +33,8 @@ export class ConnectorInstanceController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ type: [ConnectorInstance], description: 'Connector instances for the organization.' })
   async list(@Param('orgId', ParseUUIDPipe) organizationId: string) {
-    return this.instanceService.listForOrg(organizationId);
+    const rows = await this.instanceService.listForOrg(organizationId);
+    return rows.map(toRowDTO);
   }
 
   @Get('instances/usage')
@@ -76,7 +77,8 @@ export class ConnectorInstanceController {
   @ApiOkResponse({ type: ConnectorInstance, description: 'The requested connector instance.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   async findOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string) {
-    return this.instanceService.findById(organizationId, connectorInstanceId);
+    const row = await this.instanceService.findById(organizationId, connectorInstanceId);
+    return toRowDTO(row);
   }
 
   @Post('instances/preview-test')
@@ -117,7 +119,9 @@ export class ConnectorInstanceController {
   @ApiNotFoundResponse({ description: 'Referenced connectorId or secretRefId does not exist in this organization.' })
   @ApiConflictResponse({ description: 'An instance with the same name already exists in this organization.' })
   async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateConnectorInstanceDTO, @CurrentUser() user: RequestUser) {
-    return this.instanceService.create(organizationId, body, user.sub);
+    const created = await this.instanceService.create(organizationId, body, user.sub);
+    const row = await this.instanceService.findById(organizationId, created.connectorInstanceId);
+    return toRowDTO(row);
   }
 
   @Patch(':id')
@@ -133,7 +137,9 @@ export class ConnectorInstanceController {
   @ApiNotFoundResponse({ description: 'Connector instance or referenced secretRefId not found in this organization.' })
   @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
   async update(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Body() body: UpdateConnectorInstanceDTO, @CurrentUser() user: RequestUser) {
-    return this.instanceService.update(organizationId, connectorInstanceId, body, user.sub);
+    await this.instanceService.update(organizationId, connectorInstanceId, body, user.sub);
+    const row = await this.instanceService.findById(organizationId, connectorInstanceId);
+    return toRowDTO(row);
   }
 
   @Patch(':vendor/instances/:instanceId')
@@ -159,8 +165,10 @@ export class ConnectorInstanceController {
     @Param('instanceId', ParseUUIDPipe) instanceId: string,
     @Body() body: UpdateConnectorInstanceDTO,
     @CurrentUser() user: RequestUser,
-  ): Promise<ConnectorInstance> {
-    return this.instanceService.update(organizationId, instanceId, body, user.sub);
+  ) {
+    await this.instanceService.update(organizationId, instanceId, body, user.sub);
+    const row = await this.instanceService.findById(organizationId, instanceId);
+    return toRowDTO(row);
   }
 
   @Delete(':id')
@@ -178,4 +186,18 @@ export class ConnectorInstanceController {
   async delete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @CurrentUser() user: RequestUser) {
     await this.instanceService.delete(organizationId, connectorInstanceId, user.sub);
   }
+}
+
+// Flattens the connector relation onto the response so the web's
+// ConnectorInstanceRowDTO-shaped consumers (e.g. FlowsCanvasPage's
+// `i.connectorVendor === vendor` filter) work without nested access.
+function toRowDTO(instance: ConnectorInstance) {
+  return {
+    ...instance,
+    connectorVendor: instance.connector.vendor,
+    connectorDisplayName: instance.connector.displayName,
+    connectorIcon: instance.connector.icon,
+    connectorStatus: instance.connector.status,
+    connectorAllowedAuthTypes: instance.connector.allowedAuthTypes,
+  };
 }

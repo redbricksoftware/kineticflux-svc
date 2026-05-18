@@ -21,6 +21,13 @@ function buildInstance(): ConnectorInstance {
     lastUsedAt: null,
     metadata: null,
     standardFields: {} as any,
+    connector: {
+      vendor: 'adp',
+      displayName: 'ADP',
+      icon: null,
+      status: ConnectorStatusENUM.ACTIVE,
+      allowedAuthTypes: [],
+    } as any,
   } as ConnectorInstance;
 }
 
@@ -135,8 +142,9 @@ describe('ConnectorInstanceController', () => {
   describe('PATCH :vendor/instances/:instanceId', () => {
     it('delegates to instanceService.update with (orgId, instanceId, body, userId)', async () => {
       const { ctrl, instanceService, mockUser } = build();
-      const updated = { connectorInstanceId: INSTANCE_ID, name: 'New' } as ConnectorInstance;
+      const updated = { ...buildInstance(), name: 'New' };
       (instanceService.update as jest.Mock).mockResolvedValue(updated);
+      (instanceService.findById as jest.Mock).mockResolvedValue(updated);
       const result = await ctrl.patchByVendor(
         ORG_A,
         'adp',
