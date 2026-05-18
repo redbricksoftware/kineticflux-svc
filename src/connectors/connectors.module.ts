@@ -10,6 +10,7 @@ import { ConnectorInstanceInternalController } from './internal/connectorInstanc
 import { SlackOauthController } from './controllers/slackOauth.controller';
 import { GoogleOauthController } from './controllers/googleOauth.controller';
 import { CredentialSchemaController } from './controllers/credentialSchema.controller';
+import { CredentialTestController } from './controllers/credentialTest.controller';
 import { ConnectorCatalogService } from './services/connectorCatalog.service';
 import { ConnectorInstanceService } from './services/connectorInstance.service';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service';
@@ -23,7 +24,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
 
 @Module({
   imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, CredentialSchemaController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, CredentialSchemaController, CredentialTestController],
   providers: [ConnectorCatalogService, ConnectorInstanceService, ConnectorSeedService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, CredentialSchemaService, CredentialTestService, KFEventEmitterV2],
   exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, CredentialSchemaService, CredentialTestService],
 })

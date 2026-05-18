@@ -19,7 +19,7 @@ type TestAdapter = (
 @Injectable()
 export class CredentialTestService {
   private readonly adapters: ReadonlyMap<string, TestAdapter> = new Map([
-    ['adp', adpTestCredentials as TestAdapter],
+    ['adp', adpTestCredentials as unknown as TestAdapter],
   ]);
 
   async run(vendor: string, fields: Record<string, string>): Promise<CredentialTestResponseDTO> {
