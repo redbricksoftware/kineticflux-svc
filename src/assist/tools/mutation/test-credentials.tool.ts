@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { HttpException, MethodNotAllowedException } from '@nestjs/common';
+import { BadRequestException, HttpException, MethodNotAllowedException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
@@ -7,7 +7,10 @@ import { AssistToolDefinition } from '../types';
 const Input = z
   .object({
     vendor: z.string(),
-    fields: z.record(z.string(), z.string()),
+    // Field values are `string | number` to accommodate numeric-typed schema
+    // fields (e.g. SFTP `port: 22`). The registry's validateFieldsShape gate
+    // performs the final per-vendor coercion.
+    fields: z.record(z.string(), z.union([z.string(), z.number()])),
   })
   .strict();
 
@@ -25,9 +28,10 @@ const Output = z.union([
 ]);
 
 interface ConnectorRegistryServiceLike {
+  validateFieldsShape(vendor: string, fields: Record<string, unknown>): void;
   run(
     vendor: string,
-    fields: Record<string, string>,
+    fields: Record<string, string | number>,
   ): Promise<{ status: CredentialTestStatusENUM; durationMs: number; reason?: string }>;
 }
 
@@ -40,7 +44,7 @@ function isRateLimitError(err: unknown): boolean {
 export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.TEST_CREDENTIALS,
   description:
-    "Probe vendor credentials with a non-persistent authenticated read. Call this BEFORE create_connector_instance to confirm the credentials work; on a VERIFIED result, forward the returned status as lastTestStatus (plus the current timestamp as lastTestedAt) to create_connector_instance so the new instance starts life as verified. Rate-limited to 5 calls/min per user per vendor — translate a RATE_LIMITED error into a brief wait, do not retry in a tight loop.",
+    "Probe vendor credentials with a non-persistent authenticated read. Call this BEFORE create_connector_instance to confirm the credentials work; on a VERIFIED result, forward the returned status as lastTestStatus (plus the current timestamp as lastTestedAt) to create_connector_instance so the new instance starts life as verified.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
@@ -48,6 +52,11 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
   handler: async (args, ctx) => {
     const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
     try {
+      // Mirror the HTTP controller: gate on schema-driven shape validation
+      // BEFORE invoking the test adapter. This catches missing required fields
+      // and per-field type errors with a clean 400-equivalent error result
+      // instead of letting the adapter blow up on undefined inputs.
+      registry.validateFieldsShape(args.vendor, args.fields);
       const result = await registry.run(args.vendor, args.fields);
       return {
         status: result.status,
@@ -59,7 +68,14 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
         return {
           error: true as const,
           code: 'RATE_LIMITED',
-          message: 'Credential testing is rate-limited to 5 requests/minute. Wait a moment before retrying.',
+          message: 'Credential testing is rate-limited. Wait a moment before retrying.',
+        };
+      }
+      if (err instanceof BadRequestException) {
+        return {
+          error: true as const,
+          code: 'INVALID_FIELDS',
+          message: err.message,
         };
       }
       if (err instanceof MethodNotAllowedException) {

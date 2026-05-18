@@ -1,10 +1,15 @@
-import { MethodNotAllowedException } from '@nestjs/common';
+import { BadRequestException, MethodNotAllowedException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { testCredentialsTool } from '../mutation/test-credentials.tool';
 import { AssistToolContext } from '../types';
 import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
-function buildCtx(runMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
+function buildCtx(
+  runMock: jest.Mock,
+  validateMock: jest.Mock = jest.fn(),
+  orgId = 'org-abc',
+  actorUserId = 'user-1',
+): AssistToolContext {
   return {
     organizationId: orgId,
     actorUserId,
@@ -20,7 +25,7 @@ function buildCtx(runMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1')
       secretRefs: {},
       componentAiMetadata: {},
       connectorInstances: {},
-      connectorRegistry: { run: runMock },
+      connectorRegistry: { run: runMock, validateFieldsShape: validateMock },
     },
   };
 }
@@ -88,5 +93,37 @@ describe('test_credentials', () => {
     await expect(
       testCredentialsTool.handler({ vendor: 'adp', fields: {} }, ctx),
     ).rejects.toThrow('Network exploded');
+  });
+
+  it('rejects malformed fields at the tool layer (validateFieldsShape throws BadRequest) without invoking run()', async () => {
+    const run = jest.fn();
+    const validate = jest.fn(() => {
+      throw new BadRequestException('Missing required field "clientId"');
+    });
+    const ctx = buildCtx(run, validate);
+    const result = (await testCredentialsTool.handler(
+      { vendor: 'adp', fields: {} },
+      ctx,
+    )) as { error: boolean; code: string; message: string };
+    expect(validate).toHaveBeenCalledWith('adp', {});
+    expect(run).not.toHaveBeenCalled();
+    expect(result.error).toBe(true);
+    expect(result.code).toBe('INVALID_FIELDS');
+    expect(result.message).toMatch(/clientId/);
+  });
+
+  it('accepts an SFTP-style payload with numeric port and forwards it to the adapter', async () => {
+    const run = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 42 });
+    const validate = jest.fn();
+    const ctx = buildCtx(run, validate);
+    // Parse via the input schema first to ensure the widened type is accepted.
+    const parsed = await testCredentialsTool.inputSchema.parseAsync({
+      vendor: 'sftp',
+      fields: { host: 'sftp.example.com', port: 22, username: 'svc', authMode: 'password', password: 'p' },
+    });
+    const result = (await testCredentialsTool.handler(parsed, ctx)) as { status: CredentialTestStatusENUM };
+    expect(validate).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
+    expect(run).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
+    expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
   });
 });

@@ -1,8 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { splitCredsByClassification } from '@kineticflux/shared-dto';
-import { adpCredentialSchema } from '@kineticflux/runner/dist/connectors/adp';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 import { ConnectorRegistryService } from './connectorRegistry.service';
@@ -238,74 +236,6 @@ function build(
   const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry);
   return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry };
 }
-
-describe('connectorInstance — schema-driven split', () => {
-  it('classifies ADP clientId as metadata (non-secret), not vault', () => {
-    const { metadata, vault } = splitCredsByClassification(adpCredentialSchema, {
-      clientId: 'cid-1',
-      clientSecret: 'shh',
-      certificatePem: '<pem>',
-      privateKeyPem: '<key>',
-    });
-    expect(metadata).toMatchObject({ clientId: 'cid-1' });
-    expect(vault).not.toHaveProperty('clientId');
-    expect(vault).toMatchObject({ clientSecret: 'shh', certificatePem: '<pem>', privateKeyPem: '<key>' });
-  });
-
-  it('createConnectorInstance writes clientId to metadata column, NOT to the Vault envelope', async () => {
-    const adpConnector: Connector = {
-      connectorId: CONNECTOR_ID,
-      vendor: 'adp',
-      displayName: 'ADP',
-      category: ConnectorCategoryENUM.HR_PAYROLL,
-      icon: 'adp-logo',
-      authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
-      docsUrl: 'https://developers.adp.com/',
-      status: ConnectorStatusENUM.GA,
-      deprecationNote: null,
-      standardFields: {} as any,
-    };
-    const VALID_PEM_CERT =
-      '-----BEGIN CERTIFICATE-----\n' +
-      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
-      '-----END CERTIFICATE-----\n';
-    const VALID_PEM_KEY =
-      '-----BEGIN PRIVATE KEY-----\n' +
-      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
-      '-----END PRIVATE KEY-----\n';
-
-    const { svc, instanceWrite, secretRefService } = build([], [adpConnector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-
-    await svc.create(
-      ORG_A,
-      {
-        connectorId: CONNECTOR_ID,
-        name: 'Prod ADP (schema-driven)',
-        credsJson: {
-          clientId: 'cid-X',
-          clientSecret: 'shh',
-          certificatePem: VALID_PEM_CERT,
-          privateKeyPem: VALID_PEM_KEY,
-        },
-      },
-      ACTOR,
-    );
-
-    // Row's metadata column carries clientId (the modal-prefill bug fix)
-    const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-    expect(saveArg.metadata).toMatchObject({ clientId: 'cid-X' });
-
-    // The Vault envelope passed to SecretRefService.create does NOT contain clientId
-    const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
-    const vaultEnvelope = JSON.parse(createCall.value) as Record<string, unknown>;
-    expect(vaultEnvelope).not.toHaveProperty('clientId');
-    expect(vaultEnvelope).toHaveProperty('clientSecret');
-    expect(vaultEnvelope).toHaveProperty('certificatePem');
-    expect(vaultEnvelope).toHaveProperty('privateKeyPem');
-  });
-});
 
 describe('ConnectorInstanceService', () => {
   // ─── listForOrg ───────────────────────────────────────────────────────────
@@ -2163,6 +2093,62 @@ describe('ConnectorInstanceService', () => {
       // Critical: validation rejected the input BEFORE the live exchange ran.
       expect(googleOauth.exchangeUserSuppliedRefresh).not.toHaveBeenCalled();
       expect(secretRefService.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('schema-driven split', () => {
+    it('createConnectorInstance writes clientId to metadata column, NOT to the Vault envelope', async () => {
+      const adpConnector: Connector = {
+        connectorId: CONNECTOR_ID,
+        vendor: 'adp',
+        displayName: 'ADP',
+        category: ConnectorCategoryENUM.HR_PAYROLL,
+        icon: 'adp-logo',
+        authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
+        docsUrl: 'https://developers.adp.com/',
+        status: ConnectorStatusENUM.GA,
+        deprecationNote: null,
+        standardFields: {} as any,
+      };
+      const VALID_PEM_CERT =
+        '-----BEGIN CERTIFICATE-----\n' +
+        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
+        '-----END CERTIFICATE-----\n';
+      const VALID_PEM_KEY =
+        '-----BEGIN PRIVATE KEY-----\n' +
+        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
+        '-----END PRIVATE KEY-----\n';
+
+      const { svc, instanceWrite, secretRefService } = build([], [adpConnector]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      await svc.create(
+        ORG_A,
+        {
+          connectorId: CONNECTOR_ID,
+          name: 'Prod ADP (schema-driven)',
+          credsJson: {
+            clientId: 'cid-X',
+            clientSecret: 'shh',
+            certificatePem: VALID_PEM_CERT,
+            privateKeyPem: VALID_PEM_KEY,
+          },
+        },
+        ACTOR,
+      );
+
+      // Row's metadata column carries clientId (the modal-prefill bug fix)
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saveArg.metadata).toMatchObject({ clientId: 'cid-X' });
+
+      // The Vault envelope passed to SecretRefService.create does NOT contain clientId
+      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const vaultEnvelope = JSON.parse(createCall.value) as Record<string, unknown>;
+      expect(vaultEnvelope).not.toHaveProperty('clientId');
+      expect(vaultEnvelope).toHaveProperty('clientSecret');
+      expect(vaultEnvelope).toHaveProperty('certificatePem');
+      expect(vaultEnvelope).toHaveProperty('privateKeyPem');
     });
   });
 });

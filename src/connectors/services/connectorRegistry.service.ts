@@ -186,8 +186,11 @@ export class ConnectorRegistryService {
    * `NotFoundException` is reserved for genuinely-unknown vendors (no
    * registration at all) so callers can distinguish a typo from a vendor
    * that's registered-but-not-testable.
+   *
+   * Private — only `run()` uses this. External callers should go through
+   * `run()` so the duration measurement + response mapping stay in one place.
    */
-  getTestAdapter(vendor: string): TestAdapter {
+  private getTestAdapter(vendor: string): TestAdapter {
     const reg = this.registry.get(vendor);
     if (!reg) {
       throw new NotFoundException(`No connector registered for vendor "${vendor}".`);

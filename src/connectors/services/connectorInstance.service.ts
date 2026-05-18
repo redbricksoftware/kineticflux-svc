@@ -283,10 +283,18 @@ export class ConnectorInstanceService {
         // patch, validate (the merged shape runs through the full DTO
         // validators, which catch e.g. an SFTP authMode flip that leaves
         // the row missing its new mode's required field), rotate.
+        const patchKeys = Object.keys(dto.credsJsonPatch);
+        const rotateReason: 'vault' | 'discriminator' | 'schemaless' =
+          fieldByKey === null
+            ? 'schemaless'
+            : patchKeys.some((k) => isVaultField(fieldByKey.get(k)))
+              ? 'vault'
+              : 'discriminator';
         this.logger.log('credsJsonPatch: rotating envelope on partial update', {
           connectorInstanceId,
           organizationId,
-          patchKeys: Object.keys(dto.credsJsonPatch),
+          patchKeys,
+          reason: rotateReason,
         });
         const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId!);
         const existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
@@ -1144,6 +1152,8 @@ function isVaultField(field: { type: string } | undefined): boolean {
  * and forces the rotate path. Centralising the detection here keeps the
  * fast-path classifier in sync with the schema author's intent (no manual
  * per-vendor allowlist required).
+ *
+ * Keep in sync with CredentialFieldDTO.requiredWhen in shared-dto.
  */
 function discriminatorFieldKeys(schema: CredentialSchemaDTO): Set<string> {
   const keys = new Set<string>();

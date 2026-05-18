@@ -87,8 +87,9 @@ describe('ConnectorRegistryService', () => {
   // ─── tryGetSchema — soft lookup used by classify/split fall-back ────────────
 
   describe('tryGetSchema', () => {
-    it('returns the schema for a known vendor', () => {
+    it('returns the same schema shape as getSchema for a known vendor', () => {
       expect(svc.tryGetSchema('adp')?.vendor).toBe('adp');
+      expect(svc.tryGetSchema('adp')).toEqual(svc.getSchema('adp'));
     });
 
     it('returns null for an unregistered vendor (no throw)', () => {
@@ -159,15 +160,14 @@ describe('ConnectorRegistryService', () => {
       expect(result.reason).toBe('AuthError: Authentication failed');
     });
 
-    it('getTestAdapter() returns the raw adapter for a testable vendor', async () => {
+    it('run() invokes the underlying adapter with the supplied fields', async () => {
       adpTestCredentials.mockResolvedValue({ ok: true });
-      const adapter = svc.getTestAdapter('adp');
-      const out = await adapter({ clientId: 'x' });
-      expect(out).toEqual({ ok: true });
+      await svc.run('adp', { clientId: 'x' });
+      expect(adpTestCredentials).toHaveBeenCalledWith({ clientId: 'x' });
     });
 
-    it('getTestAdapter() throws NotFound for an unregistered vendor', () => {
-      expect(() => svc.getTestAdapter('made-up')).toThrow(/no connector registered/i);
+    it('run() throws NotFound for an unregistered vendor (covers private getTestAdapter path)', async () => {
+      await expect(svc.run('made-up', {})).rejects.toThrow(/no connector registered/i);
     });
   });
 

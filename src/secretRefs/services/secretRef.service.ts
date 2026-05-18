@@ -327,6 +327,9 @@ export class SecretRefService {
    * Throws `NotFoundException` when the SecretRef does not exist or belongs to a
    * different org. Throws `ConflictException` when the org is Phase 2 ACTIVE but
    * K_derived is not in cache (admin must run /verify-token first).
+   *
+   * @throws NotFoundException when no SecretRef matches the id (including soft-deleted/inactive rows — see isActive: true filter).
+   * @throws ConflictException when the org's vault is Phase 2 ACTIVE but K_derived is not in cache.
    */
   async resolve(organizationId: string, secretRefId: string): Promise<string> {
     // Filter `isActive: true` at the access layer so soft-deleted refs (rotated-out

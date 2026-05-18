@@ -13,13 +13,13 @@ describe('PerUserVendorThrottlerGuard', () => {
   it('keys the tracker on (userId, vendor) from req.user.sub + req.body.vendor', async () => {
     const req = { user: { sub: 'user-A' }, body: { vendor: 'stripe' }, params: { vendor: 'stripe' } };
     const tracker = await (guard as any).getTracker(req);
-    expect(tracker).toBe('cred-test:user-A:stripe');
+    expect(tracker).toBe('cred-test:sub:user-A:stripe');
   });
 
   it('reads vendor from req.params when the route param is the canonical source (controller takes vendor from :vendor path segment)', async () => {
     const req = { user: { sub: 'user-A' }, body: {}, params: { vendor: 'adp' } };
     const tracker = await (guard as any).getTracker(req);
-    expect(tracker).toBe('cred-test:user-A:adp');
+    expect(tracker).toBe('cred-test:sub:user-A:adp');
   });
 
   it('yields independent keys per (userId, vendor) pair — same user different vendor', async () => {
@@ -40,15 +40,23 @@ describe('PerUserVendorThrottlerGuard', () => {
     expect(tracker).toBe('cred-test:ip:9.9.9.9:adp');
   });
 
+  it('disambiguates an authed user whose sub is literally "ip:9.9.9.9" from an unauthed request from 9.9.9.9', async () => {
+    const authed = await (guard as any).getTracker({ user: { sub: 'ip:9.9.9.9' }, body: {}, params: { vendor: 'adp' } });
+    const anon = await (guard as any).getTracker({ body: {}, params: { vendor: 'adp' }, ip: '9.9.9.9' });
+    expect(authed).toBe('cred-test:sub:ip:9.9.9.9:adp');
+    expect(anon).toBe('cred-test:ip:9.9.9.9:adp');
+    expect(authed).not.toBe(anon);
+  });
+
   it('uses "unknown" vendor when neither params nor body has it', async () => {
     const req = { user: { sub: 'user-A' }, body: {}, params: {} };
     const tracker = await (guard as any).getTracker(req);
-    expect(tracker).toBe('cred-test:user-A:unknown');
+    expect(tracker).toBe('cred-test:sub:user-A:unknown');
   });
 
   it('caps the vendor segment length to defend against absurd payloads', async () => {
     const req = { user: { sub: 'user-A' }, body: { vendor: 'v'.repeat(10_000) }, params: {} };
     const tracker = await (guard as any).getTracker(req);
-    expect(tracker.length).toBeLessThanOrEqual('cred-test:user-A:'.length + MAX_VENDOR_TRACKER_LEN);
+    expect(tracker.length).toBeLessThanOrEqual('cred-test:sub:user-A:'.length + MAX_VENDOR_TRACKER_LEN);
   });
 });

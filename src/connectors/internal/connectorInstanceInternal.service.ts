@@ -183,16 +183,6 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials };
 
 /**
- * Expected shape of `ConnectorInstance.metadata` for an S3 connector.
- * Operators populate this when creating the connector instance.
- */
-interface S3ConnectorMetadata {
-  region?: unknown;
-  bucket?: unknown;
-  endpoint?: unknown;
-}
-
-/**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
  */
 interface S3VaultSecret {
@@ -530,10 +520,20 @@ export class ConnectorInstanceInternalService {
     // measure against any future regression that double-stores secrets.
     const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
 
+    // Per the schema-driven split, `clientId` lives in metadata while
+    // `clientSecret`/`certificatePem`/`privateKeyPem` live in vault. Emit the
+    // right context per field so oncall is not misled by "vault secret" when
+    // the value is actually missing from metadata.
+    const FIELD_LOCATIONS: Record<'clientId' | 'clientSecret' | 'certificatePem' | 'privateKeyPem', 'metadata' | 'vault secret'> = {
+      clientId: 'metadata',
+      clientSecret: 'vault secret',
+      certificatePem: 'vault secret',
+      privateKeyPem: 'vault secret',
+    };
     const requireString = (field: 'clientId' | 'clientSecret' | 'certificatePem' | 'privateKeyPem'): string => {
       const v = merged[field];
       if (typeof v !== 'string' || !v) {
-        throw new BadRequestException(`ADP vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid ${field}`);
+        throw new BadRequestException(`ADP credentials for ConnectorInstance ${connectorInstanceId} are missing or invalid ${field} on ${FIELD_LOCATIONS[field]}`);
       }
       return v;
     };
@@ -605,17 +605,22 @@ export class ConnectorInstanceInternalService {
     // secret in metadata.
     const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
 
+    // Per the schema-driven split, `host`/`username`/`port`/`authMode`/
+    // `hostKeyFingerprint` live in metadata while `password`/`privateKey`/
+    // `passphrase` live in vault. Emit the right context per field so oncall
+    // is not misled by "vault secret" when the value is actually missing
+    // from metadata.
     const host = merged.host;
     const username = merged.username;
     const authMode = merged.authMode;
     if (typeof host !== 'string' || !host) {
-      throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing host`);
+      throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing host on metadata`);
     }
     if (typeof username !== 'string' || !username) {
-      throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing username`);
+      throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing username on metadata`);
     }
     if (authMode !== 'password' && authMode !== 'ssh_key' && authMode !== 'ssh_key_with_passphrase') {
-      throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} has invalid authMode='${String(authMode)}'`);
+      throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} have invalid authMode='${String(authMode)}' on metadata`);
     }
 
     const result: Mutable<ResolvedSftpCredentials> = {
@@ -630,19 +635,19 @@ export class ConnectorInstanceInternalService {
     }
     if (authMode === 'password') {
       if (typeof merged.password !== 'string' || !merged.password) {
-        throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
+        throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing password on vault secret`);
       }
       result.password = merged.password;
     }
     if (authMode === 'ssh_key' || authMode === 'ssh_key_with_passphrase') {
       if (typeof merged.privateKey !== 'string' || !merged.privateKey) {
-        throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`);
+        throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing privateKey on vault secret`);
       }
       result.privateKey = merged.privateKey;
     }
     if (authMode === 'ssh_key_with_passphrase') {
       if (typeof merged.passphrase !== 'string' || !merged.passphrase) {
-        throw new BadRequestException(`SFTP vault secret for ConnectorInstance ${connectorInstanceId} is missing passphrase`);
+        throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing passphrase on vault secret`);
       }
       result.passphrase = merged.passphrase;
     }
