@@ -14,12 +14,18 @@ jest.mock('@kineticflux/runner/dist/connectors/sftp', () => {
   const actual = jest.requireActual('@kineticflux/runner/dist/connectors/sftp');
   return { ...actual, sftpTestCredentials: jest.fn() };
 });
+jest.mock('@kineticflux/runner/dist/connectors/stripe', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/stripe');
+  return { ...actual, stripeTestCredentials: jest.fn() };
+});
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { s3TestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/s3');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { sftpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/sftp');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { stripeTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/stripe');
 
 describe('ConnectorRegistryService', () => {
   let svc: ConnectorRegistryService;
@@ -79,6 +85,16 @@ describe('ConnectorRegistryService', () => {
       expect(authMode?.options).toHaveLength(3);
     });
 
+    it('returns the schema for stripe', () => {
+      const result = svc.getSchema('stripe');
+      expect(result.vendor).toBe('stripe');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['apiKey']);
+      const apiKey = result.fields.find((f) => f.key === 'apiKey');
+      expect(apiKey?.type).toBe('password');
+      expect(apiKey?.required).toBe(true);
+    });
+
     it('throws NotFoundException for unknown vendor', () => {
       expect(() => svc.getSchema('made-up')).toThrow(/no credential schema/i);
     });
@@ -101,12 +117,12 @@ describe('ConnectorRegistryService', () => {
 
   describe('vendors / entries', () => {
     it('vendors() lists registered slugs', () => {
-      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp']));
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe']));
     });
 
     it('entries() yields every registration', () => {
       const got = [...svc.entries()].map(([v]) => v);
-      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp']));
+      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe']));
     });
   });
 
@@ -128,6 +144,7 @@ describe('ConnectorRegistryService', () => {
   };
   const VALID_S3 = { accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' };
   const VALID_SFTP = { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' };
+  const VALID_STRIPE = { apiKey: 'sk_test_abc123' };
 
   describe('validateAndRun — adapter dispatch', () => {
     it('returns VERIFIED + durationMs when the adapter returns ok', async () => {
@@ -175,6 +192,27 @@ describe('ConnectorRegistryService', () => {
       const result = await svc.validateAndRun('sftp', VALID_SFTP);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('AuthError: Authentication failed');
+    });
+
+    it('routes stripe to stripeTestCredentials and returns VERIFIED on ok', async () => {
+      stripeTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('stripe', VALID_STRIPE);
+      expect(stripeTestCredentials).toHaveBeenCalledWith(VALID_STRIPE);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes stripe to stripeTestCredentials and returns FAILED on error', async () => {
+      stripeTestCredentials.mockResolvedValue({ ok: false, reason: 'invalid_api_key' });
+      const result = await svc.validateAndRun('stripe', VALID_STRIPE);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('invalid_api_key');
+    });
+
+    it('stripe shape gate rejects unknown keys (typo defence) and does not invoke adapter', async () => {
+      await expect(
+        svc.validateAndRun('stripe', { apiKey: 'sk_test_x', wrongField: 'oops' }),
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(stripeTestCredentials).not.toHaveBeenCalled();
     });
 
     it('invokes the underlying adapter with the supplied fields', async () => {

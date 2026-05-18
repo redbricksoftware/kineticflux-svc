@@ -4,6 +4,7 @@ import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import { adpCredentialSchema, adpTestCredentials } from '@kineticflux/runner/dist/connectors/adp';
 import { s3CredentialSchema, s3TestCredentials } from '@kineticflux/runner/dist/connectors/s3';
 import { sftpCredentialSchema, sftpTestCredentials } from '@kineticflux/runner/dist/connectors/sftp';
+import { stripeCredentialSchema, stripeTestCredentials } from '@kineticflux/runner/dist/connectors/stripe';
 
 /**
  * Per-vendor test adapter contract. Each adapter runs the smallest authenticated
@@ -44,6 +45,7 @@ export class ConnectorRegistryService {
     ['adp', { schema: adpCredentialSchema, testAdapter: adpTestCredentials as unknown as TestAdapter }],
     ['s3', { schema: s3CredentialSchema, testAdapter: s3TestCredentials as unknown as TestAdapter }],
     ['sftp', { schema: sftpCredentialSchema, testAdapter: sftpTestCredentials as unknown as TestAdapter }],
+    ['stripe', { schema: stripeCredentialSchema, testAdapter: stripeTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
