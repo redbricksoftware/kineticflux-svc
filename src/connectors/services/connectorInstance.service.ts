@@ -189,6 +189,66 @@ export class ConnectorInstanceService {
     // Capture old secretRefId before potentially overwriting it
     const oldSecretRefId: string | null = instance.secretRefId ?? null;
 
+    // Reject ambiguous: caller must provide one or neither, not both
+    if (dto.credsJson !== undefined && dto.credsJsonPatch !== undefined) {
+      throw new BadRequestException('Provide credsJson OR credsJsonPatch, not both');
+    }
+
+    // Partial metadata-only patch: merges non-secret fields without Vault rotation.
+    // If the patch contains any secret field, reject it — the caller should send a
+    // full credsJson for rotation instead.
+    if (dto.credsJsonPatch !== undefined) {
+      const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
+      if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
+
+      // Reject authType change combined with credsJsonPatch — a mode change
+      // requires full credential rotation (credsJson) because the shape changes.
+      if (dto.authType !== undefined) {
+        throw new BadRequestException(
+          'authType change requires a full credsJson (credsJsonPatch cannot change auth mode)',
+        );
+      }
+
+      const effectiveAuthType = this.resolveEffectiveAuthType(
+        connector,
+        instance.authType ?? undefined,
+      );
+
+      // Split the patch to detect any secret fields in it.
+      // validateCredsShape is intentionally skipped — the patch is partial and
+      // would fail shape validation. The existing Vault envelope stays valid.
+      //
+      // splitCredsJson uses destructuring which may produce undefined values for
+      // fields not present in the patch. Filter those out before checking whether
+      // the patch touched any secret key.
+      const { vaultJson: patchVaultJson, metadata: patchMetadata } = this.splitCredsJson(
+        connector,
+        effectiveAuthType,
+        dto.credsJsonPatch,
+      );
+
+      const nonNullVaultKeys = Object.entries(patchVaultJson)
+        .filter(([, v]) => v !== undefined && v !== null)
+        .map(([k]) => k);
+
+      if (nonNullVaultKeys.length > 0) {
+        throw new BadRequestException(
+          'credsJsonPatch must contain only non-secret fields; for secret rotation send full credsJson',
+        );
+      }
+
+      // Merge patch metadata into existing metadata — no Vault write, secretRefId unchanged.
+      // Strip undefined values from patchMetadata (splitCredsJson produces undefined for
+      // fields absent in the patch due to destructuring).
+      const filteredPatchMetadata = Object.fromEntries(
+        Object.entries(patchMetadata).filter(([, v]) => v !== undefined),
+      );
+      instance.metadata = {
+        ...((instance.metadata ?? {}) as Record<string, unknown>),
+        ...filteredPatchMetadata,
+      };
+    }
+
     // Validate and persist credsJson if provided (rotation pattern)
     if (dto.credsJson !== undefined) {
       const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });

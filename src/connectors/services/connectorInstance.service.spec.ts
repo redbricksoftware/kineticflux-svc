@@ -618,6 +618,69 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  // ─── update — credsJsonPatch ──────────────────────────────────────────────
+  describe('update — credsJsonPatch', () => {
+    it('merges non-secret metadata fields without touching Vault', async () => {
+      // S3 instance: region + bucket are non-secret; the patch should update metadata only.
+      const existing = {
+        ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
+        metadata: { region: 'us-east-1', bucket: 'old-bucket' },
+        secretRefId: SECRET_REF_ID,
+      };
+      const { svc, instanceWrite, secretRefService } = build([existing as any], [buildS3Connector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'eu-west-1', bucket: 'new-bucket' } }, ACTOR);
+
+      // No Vault write
+      expect(secretRefService.create).not.toHaveBeenCalled();
+
+      // secretRefId unchanged
+      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saved.secretRefId).toBe(SECRET_REF_ID);
+
+      // metadata updated
+      expect((saved.metadata as Record<string, unknown>).region).toBe('eu-west-1');
+      expect((saved.metadata as Record<string, unknown>).bucket).toBe('new-bucket');
+    });
+
+    it('throws BadRequestException when patch contains a secret field', async () => {
+      // S3: accessKeyId is a secret field — patch must not contain it.
+      const existing = {
+        ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
+        secretRefId: SECRET_REF_ID,
+        metadata: { region: 'us-east-1', bucket: 'old' },
+      };
+      const { svc } = build([existing as any], [buildS3Connector()]);
+
+      await expect(
+        svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'AKIANEW' } }, ACTOR),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when both credsJson and credsJsonPatch are provided', async () => {
+      const { svc } = build([buildInstance()], [buildConnector()]);
+
+      await expect(
+        svc.update(ORG_A, INSTANCE_ID, {
+          credsJson: { clientId: 'x' },
+          credsJsonPatch: { clientId: 'y' },
+        }, ACTOR),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when authType change is combined with credsJsonPatch', async () => {
+      const existing = buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID, authType: ConnectorAuthTypeENUM.BEARER });
+      const { svc } = build([existing as any], [buildGenericHttpConnector()]);
+
+      await expect(
+        svc.update(ORG_A, INSTANCE_ID, {
+          credsJsonPatch: { someField: 'value' },
+          authType: ConnectorAuthTypeENUM.BASIC,
+        } as any, ACTOR),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
   // ─── update — env + lastTest fields ────────────────────────────────────────
   describe('update — env + lastTest fields', () => {
     it('persists environment when provided', async () => {
