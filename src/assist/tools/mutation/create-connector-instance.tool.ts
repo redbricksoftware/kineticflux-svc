@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 import { AssistToolDefinition } from '../types';
 
@@ -10,6 +10,9 @@ const Input = z
     credsJson: z.record(z.string(), z.unknown()).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
     secretRefId: z.string().uuid().optional(),
+    environment: z.nativeEnum(ConnectorEnvironmentENUM).optional(),
+    lastTestStatus: z.nativeEnum(CredentialTestStatusENUM).optional(),
+    lastTestedAt: z.string().datetime().optional(),
   })
   .strict();
 
@@ -50,7 +53,7 @@ function extractConflictCode(err: unknown): string | undefined {
 export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.CREATE_CONNECTOR_INSTANCE,
   description:
-    "Create a new connector instance with credentials. The credentials are written to Vault automatically. Returns the new connectorInstanceId for use with set_field_value on a CONNECTOR_INSTANCE input. When setting a CONNECTOR_INSTANCE-typed input, the value must be a UUID returned by list_connector_instances or create_connector_instance or request_user_input.",
+    "Create a new connector instance with credentials. The credentials are written to Vault automatically. Returns the new connectorInstanceId for use with set_field_value on a CONNECTOR_INSTANCE input. When setting a CONNECTOR_INSTANCE-typed input, the value must be a UUID returned by list_connector_instances or create_connector_instance or request_user_input. Optionally supply environment (defaults to PRODUCTION) and lastTestStatus/lastTestedAt if you've separately called test_credentials.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

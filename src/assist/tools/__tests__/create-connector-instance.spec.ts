@@ -1,6 +1,10 @@
 import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool';
 import { AssistToolContext } from '../types';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import {
+  AssistToolNameENUM,
+  ConnectorEnvironmentENUM,
+  CredentialTestStatusENUM,
+} from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 
 function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
@@ -120,5 +124,87 @@ describe('create_connector_instance', () => {
         ctx,
       ),
     ).rejects.toThrow('Database down');
+  });
+
+  it('forwards environment when provided', async () => {
+    const createMock = jest.fn().mockResolvedValue({
+      connectorInstanceId: 'ci-env-1',
+      name: 'Sandbox S3',
+      connector: { vendor: 's3' },
+    });
+    const ctx = buildCtx(createMock);
+    await createConnectorInstanceTool.handler(
+      {
+        connectorId: CONNECTOR_ID,
+        name: 'Sandbox S3',
+        environment: ConnectorEnvironmentENUM.SANDBOX,
+      },
+      ctx,
+    );
+    expect(createMock).toHaveBeenCalledWith(
+      'org-abc',
+      expect.objectContaining({
+        connectorId: CONNECTOR_ID,
+        name: 'Sandbox S3',
+        environment: ConnectorEnvironmentENUM.SANDBOX,
+      }),
+      'user-1',
+    );
+  });
+
+  it('forwards lastTestStatus and lastTestedAt when provided', async () => {
+    const createMock = jest.fn().mockResolvedValue({
+      connectorInstanceId: 'ci-test-1',
+      name: 'Verified S3',
+      connector: { vendor: 's3' },
+    });
+    const ctx = buildCtx(createMock);
+    const lastTestedAt = '2026-05-18T10:00:00.000Z';
+    await createConnectorInstanceTool.handler(
+      {
+        connectorId: CONNECTOR_ID,
+        name: 'Verified S3',
+        lastTestStatus: CredentialTestStatusENUM.VERIFIED,
+        lastTestedAt,
+      },
+      ctx,
+    );
+    expect(createMock).toHaveBeenCalledWith(
+      'org-abc',
+      expect.objectContaining({
+        connectorId: CONNECTOR_ID,
+        name: 'Verified S3',
+        lastTestStatus: CredentialTestStatusENUM.VERIFIED,
+        lastTestedAt,
+      }),
+      'user-1',
+    );
+  });
+
+  it('remains backward compatible when environment/lastTest fields are omitted', async () => {
+    const createMock = jest.fn().mockResolvedValue({
+      connectorInstanceId: 'ci-bc-1',
+      name: 'Plain S3',
+      connector: { vendor: 's3' },
+    });
+    const ctx = buildCtx(createMock);
+    await createConnectorInstanceTool.handler(
+      { connectorId: CONNECTOR_ID, name: 'Plain S3' },
+      ctx,
+    );
+    const forwarded = createMock.mock.calls[0][1];
+    expect(forwarded).not.toHaveProperty('environment');
+    expect(forwarded).not.toHaveProperty('lastTestStatus');
+    expect(forwarded).not.toHaveProperty('lastTestedAt');
+  });
+
+  it('rejects an unknown environment value (Zod nativeEnum validation)', async () => {
+    await expect(
+      createConnectorInstanceTool.inputSchema.parseAsync({
+        connectorId: CONNECTOR_ID,
+        name: 'Bad Env',
+        environment: 'STAGING',
+      }),
+    ).rejects.toThrow();
   });
 });
