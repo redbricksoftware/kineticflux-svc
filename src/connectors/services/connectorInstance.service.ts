@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, CredentialSchemaDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, GoogleOAuth2CredentialsInputDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO, splitCredsByClassification } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, CredentialSchemaDTO, discriminatorFieldKeys, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, GoogleOAuth2CredentialsInputDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO, splitCredsByClassification } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -290,9 +290,13 @@ export class ConnectorInstanceService {
             : patchKeys.some((k) => isVaultField(fieldByKey.get(k)))
               ? 'vault'
               : 'discriminator';
+        // Include `vendor` so a future 'schemaless' alert (vendor not yet
+        // registered) is easy to pivot on — without it, oncall has to join
+        // back through connectorInstanceId to find the vendor slug.
         this.logger.log('credsJsonPatch: rotating envelope on partial update', {
           connectorInstanceId,
           organizationId,
+          vendor: connector.vendor,
           patchKeys,
           reason: rotateReason,
         });
@@ -1141,26 +1145,6 @@ export class ConnectorInstanceService {
 function isVaultField(field: { type: string } | undefined): boolean {
   if (!field) return false;
   return field.type === 'password' || field.type === 'file' || field.type === 'pem';
-}
-
-/**
- * Collect the set of "discriminator" field keys for a schema — every key
- * that any other field references via `requiredWhen.fieldKey`. Patching a
- * discriminator (e.g. SFTP `authMode`) can leave the persisted row in an
- * incoherent shape even though the discriminator itself is a non-secret
- * field type, so the credsJsonPatch dispatch treats them like vault fields
- * and forces the rotate path. Centralising the detection here keeps the
- * fast-path classifier in sync with the schema author's intent (no manual
- * per-vendor allowlist required).
- *
- * Keep in sync with CredentialFieldDTO.requiredWhen in shared-dto.
- */
-function discriminatorFieldKeys(schema: CredentialSchemaDTO): Set<string> {
-  const keys = new Set<string>();
-  for (const field of schema.fields) {
-    if (field.requiredWhen?.fieldKey) keys.add(field.requiredWhen.fieldKey);
-  }
-  return keys;
 }
 
 function pickString(o: Record<string, unknown>, key: string): string | undefined {

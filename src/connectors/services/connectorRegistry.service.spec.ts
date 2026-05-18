@@ -110,162 +110,178 @@ describe('ConnectorRegistryService', () => {
     });
   });
 
-  // ─── getTestAdapter / run ───────────────────────────────────────────────────
+  // ─── validateAndRun — the public credential-test entrypoint ────────────────
+  //
+  // After Fix 2, `validateFieldsShape` and `run` are PRIVATE — the registry
+  // only exposes `validateAndRun`, which composes the two halves in the
+  // correct order (shape gate first, then adapter). These tests route the
+  // adapter-dispatch and shape-gate behaviours through that single public
+  // surface so callers can't accidentally skip the shape gate.
 
-  describe('getTestAdapter / run', () => {
-    it('run() returns VERIFIED + durationMs when the adapter returns ok', async () => {
+  // Valid payloads per vendor — enough to satisfy the shape gate so the
+  // adapter is actually invoked. Used by the dispatch tests below.
+  const VALID_ADP = {
+    clientId: 'cid',
+    clientSecret: 'csec',
+    certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
+    privateKeyPem: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
+  };
+  const VALID_S3 = { accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' };
+  const VALID_SFTP = { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' };
+
+  describe('validateAndRun — adapter dispatch', () => {
+    it('returns VERIFIED + durationMs when the adapter returns ok', async () => {
       adpTestCredentials.mockResolvedValue({ ok: true });
-      const result = await svc.run('adp', { clientId: 'x' });
+      const result = await svc.validateAndRun('adp', VALID_ADP);
       expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
       expect(result.durationMs).toBeGreaterThanOrEqual(0);
       expect(result.reason).toBeUndefined();
     });
 
-    it('run() returns FAILED + reason when adapter returns ok=false', async () => {
+    it('returns FAILED + reason when adapter returns ok=false', async () => {
       adpTestCredentials.mockResolvedValue({ ok: false, reason: 'invalid_client' });
-      const result = await svc.run('adp', {});
+      const result = await svc.validateAndRun('adp', VALID_ADP);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('invalid_client');
     });
 
-    it('run() throws NotFound for an unregistered vendor', async () => {
-      await expect(svc.run('unknown-vendor', {})).rejects.toThrow(/no connector registered/i);
+    it('throws NotFound for an unregistered vendor (shape gate raises before the adapter)', async () => {
+      await expect(svc.validateAndRun('unknown-vendor', {})).rejects.toThrow(/no credential schema/i);
     });
 
     it('routes s3 to s3TestCredentials and returns VERIFIED on ok', async () => {
       s3TestCredentials.mockResolvedValue({ ok: true });
-      const result = await svc.run('s3', { accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' });
-      expect(s3TestCredentials).toHaveBeenCalledWith({ accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' });
+      const result = await svc.validateAndRun('s3', VALID_S3);
+      expect(s3TestCredentials).toHaveBeenCalledWith(VALID_S3);
       expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
     });
 
     it('routes s3 to s3TestCredentials and returns FAILED on error', async () => {
       s3TestCredentials.mockResolvedValue({ ok: false, reason: 'Forbidden: Access Denied' });
-      const result = await svc.run('s3', {});
+      const result = await svc.validateAndRun('s3', VALID_S3);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('Forbidden: Access Denied');
     });
 
     it('routes sftp to sftpTestCredentials and returns VERIFIED on ok', async () => {
       sftpTestCredentials.mockResolvedValue({ ok: true });
-      const result = await svc.run('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' });
-      expect(sftpTestCredentials).toHaveBeenCalledWith({ host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' });
+      const result = await svc.validateAndRun('sftp', VALID_SFTP);
+      expect(sftpTestCredentials).toHaveBeenCalledWith(VALID_SFTP);
       expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
     });
 
     it('routes sftp to sftpTestCredentials and returns FAILED on error', async () => {
       sftpTestCredentials.mockResolvedValue({ ok: false, reason: 'AuthError: Authentication failed' });
-      const result = await svc.run('sftp', {});
+      const result = await svc.validateAndRun('sftp', VALID_SFTP);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('AuthError: Authentication failed');
     });
 
-    it('run() invokes the underlying adapter with the supplied fields', async () => {
+    it('invokes the underlying adapter with the supplied fields', async () => {
       adpTestCredentials.mockResolvedValue({ ok: true });
-      await svc.run('adp', { clientId: 'x' });
-      expect(adpTestCredentials).toHaveBeenCalledWith({ clientId: 'x' });
-    });
-
-    it('run() throws NotFound for an unregistered vendor (covers private getTestAdapter path)', async () => {
-      await expect(svc.run('made-up', {})).rejects.toThrow(/no connector registered/i);
+      await svc.validateAndRun('adp', VALID_ADP);
+      expect(adpTestCredentials).toHaveBeenCalledWith(VALID_ADP);
     });
   });
 
-  // ─── validateFieldsShape — schema-driven 400-gate for the test path ─────────
-  describe('validateFieldsShape', () => {
-    it('passes a complete, well-typed adp payload', () => {
-      expect(() =>
-        svc.validateFieldsShape('adp', {
-          clientId: 'cid',
-          clientSecret: 'csec',
-          certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
-          privateKeyPem: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
-        }),
-      ).not.toThrow();
+  // ─── validateAndRun — shape-gate behaviour ─────────────────────────────────
+  describe('validateAndRun — shape gate', () => {
+    it('passes a complete, well-typed adp payload (adapter invoked)', async () => {
+      adpTestCredentials.mockResolvedValue({ ok: true });
+      await expect(svc.validateAndRun('adp', VALID_ADP)).resolves.toMatchObject({
+        status: CredentialTestStatusENUM.VERIFIED,
+      });
+      expect(adpTestCredentials).toHaveBeenCalled();
     });
 
-    it('passes an sftp payload with a number-typed port (Task 8: numeric coercion at the boundary)', () => {
-      expect(() =>
-        svc.validateFieldsShape('sftp', {
+    it('passes an sftp payload with a number-typed port (Task 8: numeric coercion at the boundary)', async () => {
+      sftpTestCredentials.mockResolvedValue({ ok: true });
+      await expect(
+        svc.validateAndRun('sftp', {
           host: 'sftp.example.com',
           port: 22,
           username: 'user',
           authMode: 'password',
           password: 'pw',
         }),
-      ).not.toThrow();
+      ).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
     });
 
-    it('rejects a string value where the schema declares a number', () => {
-      expect(() =>
-        svc.validateFieldsShape('sftp', {
+    it('rejects a string value where the schema declares a number (adapter not invoked)', async () => {
+      await expect(
+        svc.validateAndRun('sftp', {
           host: 'sftp.example.com',
           port: '22', // wrong type — should be number
           username: 'user',
           authMode: 'password',
           password: 'pw',
         }),
-      ).toThrow(/invalid credential shape/i);
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(sftpTestCredentials).not.toHaveBeenCalled();
     });
 
-    it('rejects missing required field (clientSecret)', () => {
-      expect(() =>
-        svc.validateFieldsShape('adp', {
+    it('rejects missing required field (clientSecret) and does not invoke adapter', async () => {
+      await expect(
+        svc.validateAndRun('adp', {
           clientId: 'cid',
           // clientSecret omitted
           certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
           privateKeyPem: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
         }),
-      ).toThrow(/invalid credential shape/i);
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(adpTestCredentials).not.toHaveBeenCalled();
     });
 
-    it('rejects unknown keys (typo defence)', () => {
-      expect(() =>
-        svc.validateFieldsShape('adp', {
+    it('rejects unknown keys (typo defence) and does not invoke adapter', async () => {
+      await expect(
+        svc.validateAndRun('adp', {
           clientId: 'cid',
           clientSecret: 'csec',
           certificatePem: 'x',
           privateKeyPem: 'x',
           extraTypo: 'oops',
         }),
-      ).toThrow(/invalid credential shape/i);
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(adpTestCredentials).not.toHaveBeenCalled();
     });
 
-    it('honors requiredWhen — sftp password is required only when authMode=password', () => {
+    it('honors requiredWhen — sftp password is required only when authMode=password', async () => {
+      sftpTestCredentials.mockResolvedValue({ ok: true });
       // authMode=ssh_key → password not required (gated invisible)
-      expect(() =>
-        svc.validateFieldsShape('sftp', {
+      await expect(
+        svc.validateAndRun('sftp', {
           host: 'h',
           username: 'u',
           authMode: 'ssh_key',
           privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----',
         }),
-      ).not.toThrow();
+      ).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
 
       // authMode=password → password IS required; omitting it throws
-      expect(() =>
-        svc.validateFieldsShape('sftp', {
+      await expect(
+        svc.validateAndRun('sftp', {
           host: 'h',
           username: 'u',
           authMode: 'password',
           // password omitted
         }),
-      ).toThrow(/invalid credential shape/i);
+      ).rejects.toThrow(/invalid credential shape/i);
     });
 
-    it('throws NotFound when the vendor is unregistered', () => {
-      expect(() => svc.validateFieldsShape('made-up', {})).toThrow(/no credential schema/i);
+    it('throws NotFound when the vendor is unregistered', async () => {
+      await expect(svc.validateAndRun('made-up', {})).rejects.toThrow(/no credential schema/i);
     });
 
-    it('treats empty string the same as undefined for required-field check (UI submits blank inputs as "")', () => {
-      expect(() =>
-        svc.validateFieldsShape('adp', {
+    it('treats empty string the same as undefined for required-field check (UI submits blank inputs as "")', async () => {
+      await expect(
+        svc.validateAndRun('adp', {
           clientId: '',
           clientSecret: 'csec',
           certificatePem: 'x',
           privateKeyPem: 'x',
         }),
-      ).toThrow(/invalid credential shape/i);
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(adpTestCredentials).not.toHaveBeenCalled();
     });
   });
 });

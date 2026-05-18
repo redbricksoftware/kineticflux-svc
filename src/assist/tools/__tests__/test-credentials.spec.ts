@@ -5,8 +5,7 @@ import { AssistToolContext } from '../types';
 import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(
-  runMock: jest.Mock,
-  validateMock: jest.Mock = jest.fn(),
+  validateAndRunMock: jest.Mock,
   orgId = 'org-abc',
   actorUserId = 'user-1',
 ): AssistToolContext {
@@ -25,7 +24,9 @@ function buildCtx(
       secretRefs: {},
       componentAiMetadata: {},
       connectorInstances: {},
-      connectorRegistry: { run: runMock, validateFieldsShape: validateMock },
+      // After Fix 2, the registry exposes only `validateAndRun` to callers —
+      // the shape gate runs inside that single entry point.
+      connectorRegistry: { validateAndRun: validateAndRunMock },
     },
   };
 }
@@ -37,20 +38,20 @@ describe('test_credentials', () => {
   });
 
   it('forwards vendor + fields to the service and returns VERIFIED result', async () => {
-    const run = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 312 });
-    const ctx = buildCtx(run);
+    const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 312 });
+    const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler(
       { vendor: 'adp', fields: { clientId: 'abc', clientSecret: 'shh' } },
       ctx,
     )) as { status: CredentialTestStatusENUM; durationMs: number };
-    expect(run).toHaveBeenCalledWith('adp', { clientId: 'abc', clientSecret: 'shh' });
+    expect(validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'abc', clientSecret: 'shh' });
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
     expect(result.durationMs).toBe(312);
   });
 
   it('propagates FAILED result with reason', async () => {
-    const run = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.FAILED, durationMs: 91, reason: 'HTTP 401: invalid client' });
-    const ctx = buildCtx(run);
+    const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.FAILED, durationMs: 91, reason: 'HTTP 401: invalid client' });
+    const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler(
       { vendor: 'adp', fields: { clientId: 'abc' } },
       ctx,
@@ -60,8 +61,8 @@ describe('test_credentials', () => {
   });
 
   it('translates ThrottlerException into RATE_LIMITED error', async () => {
-    const run = jest.fn().mockRejectedValue(new ThrottlerException());
-    const ctx = buildCtx(run);
+    const validateAndRun = jest.fn().mockRejectedValue(new ThrottlerException());
+    const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler(
       { vendor: 'adp', fields: { clientId: 'abc' } },
       ctx,
@@ -71,8 +72,8 @@ describe('test_credentials', () => {
   });
 
   it('translates MethodNotAllowedException into VENDOR_NOT_TESTABLE error', async () => {
-    const run = jest.fn().mockRejectedValue(new MethodNotAllowedException('No test adapter for "exotic".'));
-    const ctx = buildCtx(run);
+    const validateAndRun = jest.fn().mockRejectedValue(new MethodNotAllowedException('No test adapter for "exotic".'));
+    const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler(
       { vendor: 'exotic', fields: { token: 'tk' } },
       ctx,
@@ -88,42 +89,39 @@ describe('test_credentials', () => {
   });
 
   it('non-rate-limit / non-method-not-allowed errors are re-thrown', async () => {
-    const run = jest.fn().mockRejectedValue(new Error('Network exploded'));
-    const ctx = buildCtx(run);
+    const validateAndRun = jest.fn().mockRejectedValue(new Error('Network exploded'));
+    const ctx = buildCtx(validateAndRun);
     await expect(
       testCredentialsTool.handler({ vendor: 'adp', fields: {} }, ctx),
     ).rejects.toThrow('Network exploded');
   });
 
-  it('rejects malformed fields at the tool layer (validateFieldsShape throws BadRequest) without invoking run()', async () => {
-    const run = jest.fn();
-    const validate = jest.fn(() => {
-      throw new BadRequestException('Missing required field "clientId"');
-    });
-    const ctx = buildCtx(run, validate);
+  it('translates BadRequestException from the registry shape gate into an INVALID_FIELDS error result', async () => {
+    // After Fix 2, the shape gate runs INSIDE registry.validateAndRun — the
+    // tool no longer makes a separate validate call. A BadRequest from the
+    // single entry point is mapped to INVALID_FIELDS exactly as before.
+    const validateAndRun = jest.fn().mockRejectedValue(new BadRequestException('Missing required field "clientId"'));
+    const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler(
       { vendor: 'adp', fields: {} },
       ctx,
     )) as { error: boolean; code: string; message: string };
-    expect(validate).toHaveBeenCalledWith('adp', {});
-    expect(run).not.toHaveBeenCalled();
+    expect(validateAndRun).toHaveBeenCalledWith('adp', {});
     expect(result.error).toBe(true);
     expect(result.code).toBe('INVALID_FIELDS');
     expect(result.message).toMatch(/clientId/);
   });
 
-  it('accepts an SFTP-style payload with numeric port and forwards it to the adapter', async () => {
-    const run = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 42 });
-    const validate = jest.fn();
-    const ctx = buildCtx(run, validate);
+  it('accepts an SFTP-style payload with numeric port and forwards it to the registry', async () => {
+    const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 42 });
+    const ctx = buildCtx(validateAndRun);
     // Parse via the input schema first to ensure the widened type is accepted.
     const parsed = await testCredentialsTool.inputSchema.parseAsync({
       vendor: 'sftp',
       fields: { host: 'sftp.example.com', port: 22, username: 'svc', authMode: 'password', password: 'p' },
     });
     const result = (await testCredentialsTool.handler(parsed, ctx)) as { status: CredentialTestStatusENUM };
-    expect(validate).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
-    expect(run).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
+    expect(validateAndRun).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
   });
 });

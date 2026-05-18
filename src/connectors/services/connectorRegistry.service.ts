@@ -83,6 +83,24 @@ export class ConnectorRegistryService {
   }
 
   /**
+   * Public credential-test entrypoint — runs the shape gate, then dispatches
+   * to the runner adapter. Combining the two halves into one call eliminates
+   * the previous validate-then-run dance at every caller (HTTP controller +
+   * assist tool) and guarantees the order is never inverted.
+   *
+   * Throws:
+   *   - `NotFoundException` for an unregistered vendor (distinguished from
+   *     "vendor known but request invalid"),
+   *   - `BadRequestException` when the shape gate rejects the payload,
+   *   - `MethodNotAllowedException` when the vendor has `testable === false`
+   *     OR no test adapter registered.
+   */
+  async validateAndRun(vendor: string, fields: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
+    this.validateFieldsShape(vendor, fields);
+    return this.run(vendor, fields);
+  }
+
+  /**
    * Run the runner test adapter for the named vendor with the supplied form
    * fields and map the adapter result into a `CredentialTestResponseDTO`.
    *
@@ -90,8 +108,11 @@ export class ConnectorRegistryService {
    * `schema.testable === false` OR has no test adapter registered — both
    * represent the "vendor does not support credential testing" failure mode
    * from the caller's perspective.
+   *
+   * Private — external callers must go through `validateAndRun()` so the
+   * shape gate is never skipped accidentally.
    */
-  async run(vendor: string, fields: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
+  private async run(vendor: string, fields: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
     const adapter = this.getTestAdapter(vendor);
     const start = Date.now();
     const result = await adapter(fields);
@@ -122,8 +143,11 @@ export class ConnectorRegistryService {
    *
    * Throws `NotFoundException` for an unregistered vendor so callers can
    * distinguish "no such vendor" from "vendor known but request invalid".
+   *
+   * Private — external callers must go through `validateAndRun()` so the
+   * shape gate and adapter call always travel together.
    */
-  validateFieldsShape(vendor: string, fields: Record<string, unknown>): void {
+  private validateFieldsShape(vendor: string, fields: Record<string, unknown>): void {
     const schema = this.getSchema(vendor);
     const byKey = new Map(schema.fields.map((f) => [f.key, f]));
     const errors: Array<{ property: string; constraints: Record<string, string> }> = [];

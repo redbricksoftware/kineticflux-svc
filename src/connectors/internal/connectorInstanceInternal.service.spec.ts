@@ -2,6 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service';
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const SECRET_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -148,7 +149,12 @@ function build(
     read: vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue),
   } as unknown as VaultClient;
 
-  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault);
+  // Real ConnectorRegistryService — it has no injected deps, the in-process
+  // schema map is build-time-stable, and Fix 1 requires it for the
+  // schema-driven location resolution inside `requireFieldFromMerged`.
+  const registry = new ConnectorRegistryService();
+
+  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry);
   return { svc, instanceRead, secretRefRead, vault };
 }
 
@@ -552,7 +558,9 @@ describe('ConnectorInstanceInternalService', () => {
         privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n',
       });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*clientId/);
+      // Generic helper format: "ConnectorInstance <id>: missing or invalid `clientId` on metadata".
+      // Assert on the field key + the storage location (metadata, since clientId is type='text').
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/clientId.*metadata/);
     });
 
     // Schema-driven-merge regression guard: after Task 3, ADP's clientId
@@ -585,7 +593,8 @@ describe('ConnectorInstanceInternalService', () => {
         privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n',
       });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*certificatePem/);
+      // Generic helper format: "ConnectorInstance <id>: missing or invalid `certificatePem` on vault secret".
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/certificatePem.*vault secret/);
     });
 
     it('throws BadRequestException identifying privateKeyPem when ADP vault secret privateKeyPem is an empty string', async () => {
@@ -597,7 +606,8 @@ describe('ConnectorInstanceInternalService', () => {
         privateKeyPem: '',
       });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/ADP.*privateKeyPem/);
+      // Generic helper format: "ConnectorInstance <id>: missing or invalid `privateKeyPem` on vault secret".
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/privateKeyPem.*vault secret/);
     });
   });
 

@@ -28,8 +28,7 @@ const Output = z.union([
 ]);
 
 interface ConnectorRegistryServiceLike {
-  validateFieldsShape(vendor: string, fields: Record<string, unknown>): void;
-  run(
+  validateAndRun(
     vendor: string,
     fields: Record<string, string | number>,
   ): Promise<{ status: CredentialTestStatusENUM; durationMs: number; reason?: string }>;
@@ -52,12 +51,12 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
   handler: async (args, ctx) => {
     const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
     try {
-      // Mirror the HTTP controller: gate on schema-driven shape validation
-      // BEFORE invoking the test adapter. This catches missing required fields
-      // and per-field type errors with a clean 400-equivalent error result
-      // instead of letting the adapter blow up on undefined inputs.
-      registry.validateFieldsShape(args.vendor, args.fields);
-      const result = await registry.run(args.vendor, args.fields);
+      // Mirror the HTTP controller: `validateAndRun` gates on schema-driven
+      // shape validation BEFORE invoking the test adapter. This catches
+      // missing required fields and per-field type errors with a clean
+      // 400-equivalent error result instead of letting the adapter blow up
+      // on undefined inputs.
+      const result = await registry.validateAndRun(args.vendor, args.fields);
       return {
         status: result.status,
         durationMs: result.durationMs,

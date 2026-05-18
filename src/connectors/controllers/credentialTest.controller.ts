@@ -56,14 +56,14 @@ export class CredentialTestController {
     // by AccessTokenGuard + PermissionsRESTGuard above; this line is for
     // correlating a rate-limit trip or a 400 to its org without parsing JWTs.
     this.logger.debug(`credential-test org=${orgId} vendor=${vendor}`);
-    // Shape-validate FIRST so the adapter can assume a well-formed payload —
-    // a malformed body 400s here without ever burning a vendor token endpoint
-    // call. The validator throws BadRequestException (Nest serialises to 400)
-    // for unknown keys, missing required fields, or wrong primitive types.
-    // `async` is required so the synchronous throw becomes a rejected promise
-    // (Nest's exception filter handles both forms, but the controller-spec
-    // direct-call needs the Promise shape for `.rejects` assertions).
-    this.registry.validateFieldsShape(vendor, body.fields);
-    return this.registry.run(vendor, body.fields);
+    // `validateAndRun` shape-validates FIRST so the adapter can assume a
+    // well-formed payload — a malformed body 400s here without ever burning a
+    // vendor token endpoint call. The shape gate throws BadRequestException
+    // (Nest serialises to 400) for unknown keys, missing required fields, or
+    // wrong primitive types. `async` is required so the synchronous throw
+    // becomes a rejected promise (Nest's exception filter handles both forms,
+    // but the controller-spec direct-call needs the Promise shape for
+    // `.rejects` assertions).
+    return this.registry.validateAndRun(vendor, body.fields);
   }
 }

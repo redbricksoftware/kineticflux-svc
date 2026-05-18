@@ -1,8 +1,49 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service';
+
+/**
+ * True iff the schema field is one of the secret-typed primitives that
+ * `splitCredsByClassification` routes to Vault. Mirrors the local copy in
+ * `connectorInstance.service.ts`. The two helpers must stay in sync — when a
+ * new secret-bearing field type is added to shared-dto's classifier, mirror
+ * it here.
+ */
+function isVaultField(field: { type: string } | undefined): boolean {
+  if (!field) return false;
+  return field.type === 'password' || field.type === 'file' || field.type === 'pem';
+}
+
+/**
+ * Pull a required string field out of the merged metadata + vault view. If
+ * the value is absent or empty, throw `BadRequestException` naming both the
+ * field key and the expected storage location ('metadata' vs 'vault secret').
+ * Location is DERIVED from the schema's field `type` so new vendors do NOT
+ * need a hand-coded location map — the schema is the single source of truth.
+ *
+ * If the field key isn't found in the schema at all (regression / drift),
+ * the location falls back to the generic 'credsJson' so the error is still
+ * actionable.
+ */
+function requireFieldFromMerged(
+  connectorInstanceId: string,
+  schema: CredentialSchemaDTO,
+  merged: Record<string, unknown>,
+  key: string,
+): string {
+  const value = merged[key];
+  if (typeof value !== 'string' || value.trim() === '') {
+    const field = schema.fields.find((f) => f.key === key);
+    const location = field ? (isVaultField(field) ? 'vault secret' : 'metadata') : 'credsJson';
+    throw new BadRequestException(
+      `ConnectorInstance ${connectorInstanceId}: missing or invalid \`${key}\` on ${location}`,
+    );
+  }
+  return value;
+}
 
 /**
  * Shape returned for S3 connector instances. The runner stores this in a
@@ -247,6 +288,7 @@ export class ConnectorInstanceInternalService {
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly vault: VaultClient,
+    private readonly connectorRegistry: ConnectorRegistryService,
   ) {}
 
   /**
@@ -520,29 +562,17 @@ export class ConnectorInstanceInternalService {
     // measure against any future regression that double-stores secrets.
     const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
 
-    // Per the schema-driven split, `clientId` lives in metadata while
-    // `clientSecret`/`certificatePem`/`privateKeyPem` live in vault. Emit the
-    // right context per field so oncall is not misled by "vault secret" when
-    // the value is actually missing from metadata.
-    const FIELD_LOCATIONS: Record<'clientId' | 'clientSecret' | 'certificatePem' | 'privateKeyPem', 'metadata' | 'vault secret'> = {
-      clientId: 'metadata',
-      clientSecret: 'vault secret',
-      certificatePem: 'vault secret',
-      privateKeyPem: 'vault secret',
-    };
-    const requireString = (field: 'clientId' | 'clientSecret' | 'certificatePem' | 'privateKeyPem'): string => {
-      const v = merged[field];
-      if (typeof v !== 'string' || !v) {
-        throw new BadRequestException(`ADP credentials for ConnectorInstance ${connectorInstanceId} are missing or invalid ${field} on ${FIELD_LOCATIONS[field]}`);
-      }
-      return v;
-    };
+    // Location ('metadata' vs 'vault secret') is derived from the schema's
+    // field `type` inside `requireFieldFromMerged` — no per-vendor location
+    // map is required, the schema is the single source of truth.
+    const schema = this.connectorRegistry.getSchema('adp');
+    const require = (key: string) => requireFieldFromMerged(connectorInstanceId, schema, merged, key);
 
     const result: ResolvedAdpCredentials = {
-      clientId: requireString('clientId'),
-      clientSecret: requireString('clientSecret'),
-      certificatePem: requireString('certificatePem'),
-      privateKeyPem: requireString('privateKeyPem'),
+      clientId: require('clientId'),
+      clientSecret: require('clientSecret'),
+      certificatePem: require('certificatePem'),
+      privateKeyPem: require('privateKeyPem'),
     };
 
     if (typeof merged.tokenUrl === 'string' && merged.tokenUrl) {
@@ -605,22 +635,20 @@ export class ConnectorInstanceInternalService {
     // secret in metadata.
     const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
 
-    // Per the schema-driven split, `host`/`username`/`port`/`authMode`/
-    // `hostKeyFingerprint` live in metadata while `password`/`privateKey`/
-    // `passphrase` live in vault. Emit the right context per field so oncall
-    // is not misled by "vault secret" when the value is actually missing
-    // from metadata.
-    const host = merged.host;
-    const username = merged.username;
+    // Location ('metadata' vs 'vault secret') is derived from the schema's
+    // field `type` inside `requireFieldFromMerged` — no per-vendor location
+    // map is required, the schema is the single source of truth. `port` is
+    // numeric (type='number') and `authMode` is a select with discrete enum
+    // values, so both keep their bespoke checks below — the helper only
+    // handles required non-empty strings.
+    const schema = this.connectorRegistry.getSchema('sftp');
+    const require = (key: string) => requireFieldFromMerged(connectorInstanceId, schema, merged, key);
+
+    const host = require('host');
+    const username = require('username');
     const authMode = merged.authMode;
-    if (typeof host !== 'string' || !host) {
-      throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing host on metadata`);
-    }
-    if (typeof username !== 'string' || !username) {
-      throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing username on metadata`);
-    }
     if (authMode !== 'password' && authMode !== 'ssh_key' && authMode !== 'ssh_key_with_passphrase') {
-      throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} have invalid authMode='${String(authMode)}' on metadata`);
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: invalid \`authMode\`='${String(authMode)}' on metadata`);
     }
 
     const result: Mutable<ResolvedSftpCredentials> = {
@@ -634,22 +662,13 @@ export class ConnectorInstanceInternalService {
       result.port = merged.port;
     }
     if (authMode === 'password') {
-      if (typeof merged.password !== 'string' || !merged.password) {
-        throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing password on vault secret`);
-      }
-      result.password = merged.password;
+      result.password = require('password');
     }
     if (authMode === 'ssh_key' || authMode === 'ssh_key_with_passphrase') {
-      if (typeof merged.privateKey !== 'string' || !merged.privateKey) {
-        throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing privateKey on vault secret`);
-      }
-      result.privateKey = merged.privateKey;
+      result.privateKey = require('privateKey');
     }
     if (authMode === 'ssh_key_with_passphrase') {
-      if (typeof merged.passphrase !== 'string' || !merged.passphrase) {
-        throw new BadRequestException(`SFTP credentials for ConnectorInstance ${connectorInstanceId} are missing passphrase on vault secret`);
-      }
-      result.passphrase = merged.passphrase;
+      result.passphrase = require('passphrase');
     }
 
     return result;

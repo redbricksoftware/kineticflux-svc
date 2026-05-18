@@ -9,17 +9,19 @@ import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.g
 
 describe('CredentialTestController', () => {
   let ctl: CredentialTestController;
+  // After Fix 2, the controller calls a single `validateAndRun` on the
+  // registry. The internal sequencing (shape gate → adapter) is the
+  // registry's responsibility and is unit-tested in
+  // connectorRegistry.service.spec.ts — the controller spec only asserts
+  // that the controller forwards (vendor, fields) and propagates the
+  // result/exception.
   const registry = {
-    run: jest.fn(),
+    validateAndRun: jest.fn(),
     getSchema: jest.fn(),
-    validateFieldsShape: jest.fn(),
   };
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    // Default: shape-validation no-ops; tests that exercise the 400 path
-    // override this in-place.
-    registry.validateFieldsShape.mockImplementation(() => undefined);
     const m = await Test.createTestingModule({
       controllers: [CredentialTestController],
       providers: [{ provide: ConnectorRegistryService, useValue: registry }],
@@ -35,45 +37,28 @@ describe('CredentialTestController', () => {
   });
 
   it('forwards (vendor, fields) to the registry and returns the result', async () => {
-    registry.run.mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 11 });
+    registry.validateAndRun.mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 11 });
     const result = await ctl.test('org-1', 'adp', { fields: { clientId: 'x' } });
-    expect(registry.run).toHaveBeenCalledWith('adp', { clientId: 'x' });
+    expect(registry.validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'x' });
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
     expect(result.durationMs).toBe(11);
   });
 
   it('returns FAILED + reason when the registry reports failure', async () => {
-    registry.run.mockResolvedValue({ status: CredentialTestStatusENUM.FAILED, durationMs: 5, reason: 'invalid_client' });
+    registry.validateAndRun.mockResolvedValue({ status: CredentialTestStatusENUM.FAILED, durationMs: 5, reason: 'invalid_client' });
     const result = await ctl.test('org-1', 'adp', { fields: {} });
     expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
     expect(result.reason).toBe('invalid_client');
   });
 
-  describe('shape validation', () => {
-    it('runs validateFieldsShape BEFORE invoking the adapter and 400s when the shape is bad', async () => {
-      registry.validateFieldsShape.mockImplementation(() => {
-        throw new BadRequestException({ message: 'Invalid credential shape', errors: [{ property: 'clientSecret', constraints: { required: "'clientSecret' is required" } }] });
-      });
-
-      await expect(ctl.test('org-1', 'adp', { fields: { clientId: 'x' } })).rejects.toBeInstanceOf(BadRequestException);
-      // Critical: adapter never invoked when shape validation fails.
-      expect(registry.run).not.toHaveBeenCalled();
-      // The validator was asked about (vendor, fields).
-      expect(registry.validateFieldsShape).toHaveBeenCalledWith('adp', { clientId: 'x' });
-    });
-
-    it('invokes shape-validation BEFORE the adapter (order check) on the happy path', async () => {
-      const callOrder: string[] = [];
-      registry.validateFieldsShape.mockImplementation(() => {
-        callOrder.push('validate');
-      });
-      registry.run.mockImplementation(async () => {
-        callOrder.push('run');
-        return { status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 };
-      });
-
-      await ctl.test('org-1', 'adp', { fields: { clientId: 'x' } });
-      expect(callOrder).toEqual(['validate', 'run']);
-    });
+  it('propagates BadRequestException from the shape gate (registry throws inside validateAndRun)', async () => {
+    registry.validateAndRun.mockRejectedValue(
+      new BadRequestException({
+        message: 'Invalid credential shape',
+        errors: [{ property: 'clientSecret', constraints: { required: "'clientSecret' is required" } }],
+      }),
+    );
+    await expect(ctl.test('org-1', 'adp', { fields: { clientId: 'x' } })).rejects.toBeInstanceOf(BadRequestException);
+    expect(registry.validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'x' });
   });
 });
