@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
-import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 import { ConnectorInstanceService } from './connectorInstance.service';
@@ -452,6 +452,44 @@ describe('ConnectorInstanceService', () => {
           ACTOR,
         );
         expect(res).toBeDefined();
+      });
+    });
+
+    describe('create — env + lastTest fields', () => {
+      it('persists environment + lastTestStatus + lastTestedAt when provided', async () => {
+        const { svc, instanceWrite } = build([], [buildConnector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const isoNow = '2026-05-17T20:00:00.000Z';
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: CONNECTOR_ID,
+          name: 'ADP Sandbox',
+          secretRefId: SECRET_REF_ID,
+          environment: ConnectorEnvironmentENUM.SANDBOX,
+          lastTestStatus: CredentialTestStatusENUM.VERIFIED,
+          lastTestedAt: isoNow,
+        };
+        await svc.create(ORG_A, dto, ACTOR);
+        const saved = instanceWrite.save.mock.calls[0][0];
+        expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
+        expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
+        expect(saved.lastTestedAt).toBeInstanceOf(Date);
+        expect((saved.lastTestedAt as Date).toISOString()).toBe(isoNow);
+      });
+
+      it('defaults environment to PRODUCTION and lastTest fields to null when omitted', async () => {
+        const { svc, instanceWrite } = build([], [buildConnector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const dto: CreateConnectorInstanceDTO = {
+          connectorId: CONNECTOR_ID,
+          name: 'ADP Plain',
+          secretRefId: SECRET_REF_ID,
+          // environment intentionally omitted — service must default
+        } as CreateConnectorInstanceDTO;
+        await svc.create(ORG_A, dto, ACTOR);
+        const saved = instanceWrite.save.mock.calls[0][0];
+        expect(saved.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
+        expect(saved.lastTestStatus).toBeNull();
+        expect(saved.lastTestedAt).toBeNull();
       });
     });
   });
