@@ -4,7 +4,7 @@ import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatu
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -81,7 +81,7 @@ export class SecretRefService {
     }));
   }
 
-  async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+  async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string, em?: EntityManager): Promise<SecretRef> {
     const secretRefId = uuidv7();
     // Suffix-only path under the `secret/` KV mount. The `secret/data/` (KV v2
     // data endpoint) prefix is added by the VaultClient — stored paths must
@@ -93,19 +93,26 @@ export class SecretRefService {
     const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
     if (isPhase2) {
-      return this.createPhase2(organizationId, secretRefId, vaultPath, dto, actorUserId, orgVault);
+      return this.createPhase2(organizationId, secretRefId, vaultPath, dto, actorUserId, orgVault, em);
     }
 
     // Phase 1 fallback: write plaintext to Vault KV.
-    return this.createPhase1(organizationId, secretRefId, vaultPath, dto, actorUserId, ipAddress);
+    return this.createPhase1(organizationId, secretRefId, vaultPath, dto, actorUserId, ipAddress, em);
   }
 
   /**
    * Phase 2 create: DEK inner-wrap under K_derived, Transit outer-wrap.
    * Checks rotation advisory lock first; throws ConflictException when locked or
    * when K_derived is not cached.
+   *
+   * When `em` is provided, the row insert and audit log INSERT run via the
+   * caller's EntityManager so they participate in the caller's outer
+   * transaction (used by ConnectorInstanceService.update to make SecretRef
+   * rotation atomic with the ConnectorInstance row save). Vault writes still
+   * happen outside the txn (Vault is external) — if the txn rolls back, the
+   * caller is responsible for the compensating vault delete.
    */
-  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, orgVault: OrganizationVault): Promise<SecretRef> {
+  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, orgVault: OrganizationVault, em?: EntityManager): Promise<SecretRef> {
     // Probe rotation lock — fail fast. We acquire and immediately release;
     // "acquired=false" means someone else holds it (rotation is in progress).
     const rotationLockKey = computeAdvisoryLockKey(organizationId, 'rotation');
@@ -133,8 +140,10 @@ export class SecretRefService {
     // Write the encrypted value blob to Vault KV (never the plaintext).
     await this.vault.kvWriteVersion(vaultPath, valueCtPacked);
 
-    // Persist SecretRef row.
-    const saved = await this.repo.save({
+    // Persist SecretRef row. When the caller passed an EntityManager, route
+    // through it so the row save joins the outer transaction (rotation path).
+    // Otherwise use the default writer repo (standalone create path).
+    const refPayload = {
       secretRefId,
       organizationId,
       name: dto.name,
@@ -144,10 +153,12 @@ export class SecretRefService {
       kekVersion: orgVault.kekVersion,
       migrationState: SecretRefMigrationStateENUM.PHASE2,
       isActive: true,
-    });
+    };
+    const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
 
-    // Audit DEK_WRAP.
-    await this.secretAccessLogWrite.save({
+    // Audit DEK_WRAP. Same em routing as the row write above so audit is atomic
+    // with the row insert.
+    const auditPayload = {
       organizationId,
       secretRefId,
       actorType: SecretAccessActorTypeENUM.USER,
@@ -155,7 +166,12 @@ export class SecretRefService {
       source: SecretAccessSourceENUM.SVC,
       action: SecretAccessActionENUM.DEK_WRAP,
       succeeded: true,
-    });
+    };
+    if (em) {
+      await em.save(SecretAccessLog, auditPayload);
+    } else {
+      await this.secretAccessLogWrite.save(auditPayload);
+    }
 
     await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
     return saved;
@@ -163,8 +179,19 @@ export class SecretRefService {
 
   /**
    * Phase 1 create: write plaintext to Vault KV. Existing behavior.
+   *
+   * When `em` is provided, the SecretRef row insert runs via the caller's
+   * EntityManager so it participates in the caller's outer transaction (used
+   * by ConnectorInstanceService.update to keep SecretRef rotation atomic with
+   * the ConnectorInstance row save — the partial unique index on
+   * (orgId, name) WHERE isActive=true would otherwise reject the new INSERT
+   * because the old ref is still active outside any txn). Vault writes still
+   * happen outside the txn (Vault is external). The compensating vault delete
+   * fires on insert failure within this method; the caller is responsible for
+   * the same compensating delete if the outer txn rolls back after this
+   * method returns successfully.
    */
-  private async createPhase1(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+  private async createPhase1(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string, em?: EntityManager): Promise<SecretRef> {
     await this.vault.write(vaultPath, dto.value, {
       organizationId,
       secretRefId,
@@ -174,7 +201,7 @@ export class SecretRefService {
       ipAddress,
     });
     try {
-      const saved = await this.repo.save({
+      const refPayload = {
         secretRefId,
         organizationId,
         name: dto.name,
@@ -182,7 +209,8 @@ export class SecretRefService {
         vaultPath,
         migrationState: SecretRefMigrationStateENUM.PHASE1,
         isActive: true,
-      });
+      };
+      const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
       await this.events.sendMessage('secretref.created', {
         secretRefId,
         organizationId,
@@ -348,13 +376,11 @@ export class SecretRefService {
     // PHASE2; the redundancy is defense in depth against transient migration states where one but
     // not the other might be temporarily set. See orgVault.service.ts Step 4f (atomic update) and
     // Step 4i (rollback nulls wrappedDek atomically with state reset to PHASE1).
-    const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE
-      && ref.migrationState === SecretRefMigrationStateENUM.PHASE2
-      && ref.wrappedDek != null;
+    const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE && ref.migrationState === SecretRefMigrationStateENUM.PHASE2 && ref.wrappedDek != null;
 
     if (isPhase2) {
       // Phase 2: transit-decrypt the wrapped DEK, then AES-GCM decrypt the value blob.
-      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault!.kekVersion);
+      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
       if (!kDerived) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
       }
@@ -367,7 +393,7 @@ export class SecretRefService {
         metadata: { org_id: organizationId },
         ttlSeconds: 60,
       });
-      const innerBlobBuf = await this.vault.transitDecrypt(orgVault!.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
+      const innerBlobBuf = await this.vault.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
       const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
       const dek = aesGcmDecrypt(innerBlob, kDerived);
       const { value: valueCtPacked } = await this.vault.kvReadVersion(ref.vaultPath);
@@ -383,6 +409,41 @@ export class SecretRefService {
       actorType: SecretAccessActorTypeENUM.SYSTEM,
       actorId: 'connector-instance-patch',
       source: SecretAccessSourceENUM.SVC,
+    });
+  }
+
+  /**
+   * Flip a SecretRef row's `isActive` to false using the caller's
+   * EntityManager so the change joins their outer transaction. Writes a DELETE
+   * audit log entry through the same EntityManager.
+   *
+   * Used by ConnectorInstanceService.update during credential rotation: the
+   * old ref must become inactive in the SAME txn that inserts the new ref,
+   * otherwise the partial unique index
+   * UQ_secret_refs_org_name (WHERE isActive = true) rejects the new row
+   * because two active rows would share (orgId, name).
+   *
+   * Does NOT touch Vault — the rotation path performs best-effort vault
+   * cleanup AFTER the outer txn commits via the existing `softDelete` (which
+   * is idempotent on an already-inactive row: it sees isActive=false, checks
+   * bindings, then either no-ops the save or hard-removes + vault.delete).
+   */
+  async markInactive(em: EntityManager, organizationId: string, secretRefId: string, actorUserId: string): Promise<void> {
+    const result = await em.update(SecretRef, { secretRefId, organizationId }, { isActive: false });
+    // affected===0 means the (id, org) pair didn't match a row — surface this
+    // loudly so a stale oldSecretRefId in the rotation path doesn't silently
+    // skip the unique-index-collision fix.
+    if (result.affected === 0) {
+      throw new NotFoundException(`SecretRef ${secretRefId} not found in org ${organizationId} (markInactive)`);
+    }
+    await em.save(SecretAccessLog, {
+      organizationId,
+      secretRefId,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: actorUserId,
+      source: SecretAccessSourceENUM.SVC,
+      action: SecretAccessActionENUM.DELETE,
+      succeeded: true,
     });
   }
 

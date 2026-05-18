@@ -1,9 +1,39 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, CredentialSchemaDTO, discriminatorFieldKeys, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, GoogleOAuth2CredentialsInputDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO, splitCredsByClassification } from '@kineticflux/shared-dto';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import {
+  AdpMTLSOAuth2CredentialsDTO,
+  ApiKeyCredentialsDTO,
+  AzureBlobCredentialsDTO,
+  Connector,
+  ConnectorEnvironmentENUM,
+  ConnectorInstance,
+  ConnectorInstanceUsage,
+  ConnectorAuthTypeENUM,
+  ConnectorInstanceUsageDTO,
+  ConnectorInstanceUsageFlowDTO,
+  CreateConnectorInstanceDTO,
+  CredentialSchemaDTO,
+  discriminatorFieldKeys,
+  FlowVersion,
+  GenericHttpApiKeyCredentialsDTO,
+  GenericHttpBasicCredentialsDTO,
+  GenericHttpBearerCredentialsDTO,
+  GenericHttpNoneCredentialsDTO,
+  GenericHttpOAuth2ClientCredentialsCredentialsDTO,
+  GoogleOAuth2CredentialsInputDTO,
+  PreviewConnectorTestDTO,
+  PreviewConnectorTestResultDTO,
+  S3CredentialsDTO,
+  SalesforceUserpassCredentialsDTO,
+  SecretRef,
+  SftpCredentialsDTO,
+  SlackBotTokenCredentialsDTO,
+  UpdateConnectorInstanceDTO,
+  splitCredsByClassification,
+} from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -34,6 +64,13 @@ export class ConnectorInstanceService {
     private readonly secretRefService: SecretRefService,
     private readonly googleOauth: GoogleOauthService,
     private readonly connectorRegistry: ConnectorRegistryService,
+    // Last positional so test harnesses that constructed the service with the
+    // pre-fix 10-arg signature still work when supplied with an 11th DataSource
+    // mock; mocking out the DataSource is required because update() now wraps
+    // the SecretRef rotation in dataSource.transaction (the fix for the
+    // UQ_secret_refs_org_name collision on the second credsJson save).
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -108,10 +145,9 @@ export class ConnectorInstanceService {
     // generic_http with authType=NONE is a special case: no Vault SecretRef is created
     // (the instance carries no sensitive credential — secretRefId=null persists).
     let resolvedSecretRefId: string | null = dto.secretRefId ?? null;
-    let resolvedMetadata: Record<string, unknown> | null = (dto.metadata ?? null) as Record<string, unknown> | null;
+    let resolvedMetadata: Record<string, unknown> | null = dto.metadata ?? null;
 
-    const isNoneVaultlessMode =
-      connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+    const isNoneVaultlessMode = connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
 
     if (dto.credsJson !== undefined && !isNoneVaultlessMode) {
       const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
@@ -136,8 +172,7 @@ export class ConnectorInstanceService {
 
     // Only multi-auth connectors persist instance.authType — single-auth instances
     // leave the column NULL and the resolver falls back to connector.authType.
-    const persistedAuthType: ConnectorAuthTypeENUM | null =
-      connector.allowedAuthTypes.length > 1 ? effectiveAuthType : null;
+    const persistedAuthType: ConnectorAuthTypeENUM | null = connector.allowedAuthTypes.length > 1 ? effectiveAuthType : null;
 
     const instance = await this.instanceWrite.save(
       this.instanceWrite.create({
@@ -196,6 +231,17 @@ export class ConnectorInstanceService {
       throw new BadRequestException('Provide credsJson OR credsJsonPatch, not both');
     }
 
+    // Deferred SecretRef rotation. When the credsJson / credsJsonPatch branch
+    // decides to rotate the envelope (write a new SecretRef row + repoint the
+    // instance), it stashes the vault payload here instead of calling
+    // secretRefService.create inline. We run create + markInactive + instance
+    // save inside a single dataSource.transaction at save time so the partial
+    // unique index UQ_secret_refs_org_name (WHERE isActive=true) doesn't see
+    // two active rows for the same (orgId, name=`connector-instance:<name>`)
+    // when the instance is saved twice in a row. See secretRef.service.ts
+    // for the EntityManager-aware path.
+    let pendingRotation: { vaultJson: Record<string, unknown> } | null = null;
+
     // Partial credential patch. Task 4 splits this into two dispatch arms:
     //
     //   - Fast path (no secrets touched): the runner schema classifies every
@@ -214,18 +260,12 @@ export class ConnectorInstanceService {
       // Reject authType change combined with credsJsonPatch — a mode change
       // requires full credential rotation (credsJson) because the shape changes.
       if (dto.authType !== undefined) {
-        throw new BadRequestException(
-          'authType change requires a full credsJson (credsJsonPatch cannot change auth mode)',
-        );
+        throw new BadRequestException('authType change requires a full credsJson (credsJsonPatch cannot change auth mode)');
       }
 
-      const effectiveAuthType = this.resolveEffectiveAuthType(
-        connector,
-        instance.authType ?? undefined,
-      );
+      const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
 
-      const isNoneVaultlessMode =
-        connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+      const isNoneVaultlessMode = connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
 
       // Schema-driven fast-path eligibility. Vendors without a registered
       // schema (Slack, Stripe, Salesforce, Google, generic_http auth modes
@@ -243,12 +283,7 @@ export class ConnectorInstanceService {
       const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
       const fieldByKey = schema ? new Map(schema.fields.map((f) => [f.key, f])) : null;
       const discriminators = schema ? discriminatorFieldKeys(schema) : null;
-      const patchTouchesSecretsOrDiscriminator =
-        fieldByKey === null
-          ? true
-          : Object.keys(dto.credsJsonPatch).some(
-              (k) => isVaultField(fieldByKey.get(k)) || (discriminators?.has(k) ?? false),
-            );
+      const patchTouchesSecretsOrDiscriminator = fieldByKey === null ? true : Object.keys(dto.credsJsonPatch).some((k) => isVaultField(fieldByKey.get(k)) || (discriminators?.has(k) ?? false));
 
       if (isNoneVaultlessMode) {
         // generic_http NONE: no Vault envelope. Apply patch directly to metadata.
@@ -258,7 +293,7 @@ export class ConnectorInstanceService {
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
         instance.metadata = {
-          ...((instance.metadata ?? {}) as Record<string, unknown>),
+          ...(instance.metadata ?? {}),
           ...dto.credsJsonPatch,
         };
       } else if (schema && !patchTouchesSecretsOrDiscriminator) {
@@ -273,7 +308,7 @@ export class ConnectorInstanceService {
         });
         this.validateMetadataPatch(schema, dto.credsJsonPatch);
         instance.metadata = {
-          ...((instance.metadata ?? {}) as Record<string, unknown>),
+          ...(instance.metadata ?? {}),
           ...dto.credsJsonPatch,
         };
       } else {
@@ -284,12 +319,7 @@ export class ConnectorInstanceService {
         // validators, which catch e.g. an SFTP authMode flip that leaves
         // the row missing its new mode's required field), rotate.
         const patchKeys = Object.keys(dto.credsJsonPatch);
-        const rotateReason: 'vault' | 'discriminator' | 'schemaless' =
-          fieldByKey === null
-            ? 'schemaless'
-            : patchKeys.some((k) => isVaultField(fieldByKey.get(k)))
-              ? 'vault'
-              : 'discriminator';
+        const rotateReason: 'vault' | 'discriminator' | 'schemaless' = fieldByKey === null ? 'schemaless' : patchKeys.some((k) => isVaultField(fieldByKey.get(k))) ? 'vault' : 'discriminator';
         // Include `vendor` so a future 'schemaless' alert (vendor not yet
         // registered) is easy to pivot on — without it, oncall has to join
         // back through connectorInstanceId to find the vendor slug.
@@ -306,7 +336,7 @@ export class ConnectorInstanceService {
         // Reconstruct full credsJson: metadata fields first, vault fields override
         // (vault is authoritative for fields that appear in both halves, e.g. SFTP host).
         const currentCredsJson: Record<string, unknown> = {
-          ...((instance.metadata ?? {}) as Record<string, unknown>),
+          ...(instance.metadata ?? {}),
           ...existingVaultJson,
         };
 
@@ -316,19 +346,13 @@ export class ConnectorInstanceService {
         // Validate the merged shape — patch could produce an invalid combination.
         await this.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
 
-        // Rotate: split → write new SecretRef → update instance.
+        // Rotate: split → stash vault payload for the txn → update in-memory
+        // metadata. The actual SecretRef create + instance save run in the
+        // txn block below so old.isActive=false and new INSERT land atomically
+        // (the partial unique index would otherwise reject the new INSERT).
         const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, mergedCredsJson);
-        const newSecretRef = await this.secretRefService.create(
-          organizationId,
-          {
-            name: `connector-instance:${instance.name}`,
-            kind: SecretKindENUM.GENERIC,
-            value: JSON.stringify(vaultJson),
-          },
-          actorUserId,
-        );
-        instance.secretRefId = newSecretRef.secretRefId;
-        instance.metadata = { ...(metadata as Record<string, unknown>) };
+        pendingRotation = { vaultJson };
+        instance.metadata = { ...metadata };
       }
     }
 
@@ -341,10 +365,7 @@ export class ConnectorInstanceService {
       // dto.authType on a multi-auth connector, that's the new authType (instance
       // changes auth mode). Otherwise we re-use the existing instance.authType
       // (multi-auth) or fall back to connector.authType (single-auth).
-      const effectiveAuthType = this.resolveEffectiveAuthType(
-        connector,
-        dto.authType ?? instance.authType ?? undefined,
-      );
+      const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
 
       await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
 
@@ -352,13 +373,9 @@ export class ConnectorInstanceService {
       // fresh 3-field input; we exchange it for the full envelope before split.
       // Bound to a local because reassigning dto loses the !== undefined
       // narrowing TypeScript inferred at the if-statement.
-      const credsJsonForSplit: Record<string, unknown> =
-        effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2
-          ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson)
-          : dto.credsJson;
+      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : dto.credsJson;
 
-      const isNoneVaultlessMode =
-        connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+      const isNoneVaultlessMode = connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
 
       if (isNoneVaultlessMode) {
         // Switching to NONE mode (or persisting a NONE update): no Vault write.
@@ -366,26 +383,21 @@ export class ConnectorInstanceService {
         const { metadata } = this.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
         instance.secretRefId = null;
         if (dto.metadata === undefined) {
-          instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
+          instance.metadata = { ...metadata, ...(instance.metadata ?? {}) };
         }
       } else {
         const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
 
-        // Step 1: write new SecretRef to Vault — if this throws, abort (don't save row)
-        const newSecretRef = await this.secretRefService.create(
-          organizationId,
-          {
-            name: `connector-instance:${instance.name}`,
-            kind: SecretKindENUM.GENERIC,
-            value: JSON.stringify(vaultJson),
-          },
-          actorUserId,
-        );
+        // Stash for the rotation txn below. secretRefService.create + the
+        // instance save + markInactive of the old ref all run atomically so
+        // the partial unique index UQ_secret_refs_org_name doesn't reject the
+        // new SecretRef INSERT on a second consecutive save.
+        pendingRotation = { vaultJson };
 
-        // Assign new secretRefId and merge derived metadata
-        instance.secretRefId = newSecretRef.secretRefId;
+        // Merge derived metadata in memory now (the row save still happens
+        // below, either inside the rotation txn or in the non-rotation save).
         if (dto.metadata === undefined) {
-          instance.metadata = { ...(metadata as Record<string, unknown>), ...((instance.metadata ?? {}) as Record<string, unknown>) };
+          instance.metadata = { ...metadata, ...(instance.metadata ?? {}) };
         }
       }
 
@@ -409,25 +421,100 @@ export class ConnectorInstanceService {
       instance.lastTestedAt = dto.lastTestedAt ? new Date(dto.lastTestedAt) : null;
     }
 
-    // Step 2: save the row BEFORE soft-deleting old ref (bug #2 ordering)
-    const saved = await this.instanceWrite.save(instance);
-
-    // Step 3: soft-delete old SecretRef AFTER row is saved.
-    // Failure is logged and swallowed — the new ref is already live; the old
-    // one becomes an orphan for background cleanup, not a blocker.
-    // Applies to both full credsJson rotation and credsJsonPatch always-rotate.
-    const didRotate =
-      (dto.credsJson !== undefined || dto.credsJsonPatch !== undefined) &&
-      oldSecretRefId !== null &&
-      oldSecretRefId !== saved.secretRefId;
-    if (didRotate) {
+    // Persist. Two paths:
+    //
+    //   - Rotation path (`pendingRotation` set by the credsJson / credsJsonPatch
+    //     rotate arms above): wrap markInactive(old) + secretRefService.create(new)
+    //     + instance save in a single dataSource.transaction. The old ref must
+    //     flip to isActive=false in the SAME txn the new ref is inserted,
+    //     otherwise the partial unique index UQ_secret_refs_org_name rejects
+    //     the new INSERT (the second consecutive credsJson save bug).
+    //
+    //   - Non-rotation path (any other update — enabled, environment,
+    //     lastTestStatus, rename, fast-path credsJsonPatch that only mutates
+    //     metadata, etc.): simple instanceWrite.save as today.
+    //
+    // SecretRef.create's vault write happens INSIDE the txn callback today
+    // (createPhase1 writes plaintext, createPhase2 writes ciphertext, both
+    // before the em.save). That's fine — vault is external and the failure
+    // mode (vault unreachable) cancels the txn cleanly because we never reach
+    // the em.save call. The compensating vault delete on insert failure stays
+    // wired up inside createPhase1.
+    let saved: ConnectorInstance;
+    if (pendingRotation) {
+      const rotationVaultJson = pendingRotation.vaultJson;
       try {
-        await this.secretRefService.softDelete(organizationId, oldSecretRefId!, actorUserId);
+        saved = await this.dataSource.transaction(async (em) => {
+          // 1. Flip the old SecretRef inactive inside the txn (idempotent if
+          //    oldSecretRefId is null — we skip the call entirely). This frees
+          //    up the (orgId, name) slot under the partial unique index.
+          if (oldSecretRefId !== null) {
+            await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
+          }
+
+          // 2. Insert the new SecretRef (vault write + row insert + audit).
+          //    The em is threaded through so the row insert and audit log
+          //    join this txn.
+          const newSecretRef = await this.secretRefService.create(
+            organizationId,
+            {
+              name: `connector-instance:${instance.name}`,
+              kind: SecretKindENUM.GENERIC,
+              value: JSON.stringify(rotationVaultJson),
+            },
+            actorUserId,
+            undefined,
+            em,
+          );
+
+          // 3. Repoint the in-memory instance at the new secret and save.
+          instance.secretRefId = newSecretRef.secretRefId;
+          return em.save(ConnectorInstance, instance);
+        });
       } catch (err) {
-        this.logger.warn(
-          `ConnectorInstanceService.update: soft-delete of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`,
-          { connectorInstanceId, organizationId, oldSecretRefId },
-        );
+        // Txn rolled back — both the old ref's isActive flip and the new ref's
+        // row insert are gone. The vault write inside secretRefService.create
+        // already self-compensates on insert failure; if the failure happened
+        // AFTER the new row was inserted (e.g., the ConnectorInstance.save
+        // failed), the vault entry for the new ref is now an orphan. Best-
+        // effort delete-by-name lookup is awkward (we don't have the new
+        // secretRefId outside the txn), and the row never landed so the only
+        // observable effect is a stale vault entry — log and rethrow.
+        this.logger.error(`ConnectorInstanceService.update: rotation txn failed; old SecretRef ${oldSecretRefId} remains active. New vault entry (if any) may be orphaned. Error: ${(err as Error).message}`, {
+          connectorInstanceId,
+          organizationId,
+          oldSecretRefId,
+        });
+        throw err;
+      }
+
+      // Post-commit: best-effort vault cleanup of the OLD ref. softDelete is
+      // idempotent on an already-inactive row — it sees isActive=false (we
+      // flipped it in the txn), checks bindings, and either no-ops the save
+      // (bindings exist) or hard-removes the row + vault.delete (no bindings).
+      // Failure here is logged and swallowed — the new ref is already live;
+      // the old vault entry becomes an orphan for background cleanup, not a
+      // blocker.
+      if (oldSecretRefId !== null && oldSecretRefId !== saved.secretRefId) {
+        try {
+          await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
+        } catch (err) {
+          this.logger.warn(`ConnectorInstanceService.update: vault cleanup of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, oldSecretRefId });
+        }
+      }
+    } else {
+      // Non-rotation path. Includes the credsJson NONE-mode arm (which set
+      // instance.secretRefId = null and produced no pendingRotation): if the
+      // old ref existed, soft-delete it after the save as today.
+      saved = await this.instanceWrite.save(instance);
+
+      const noneModeRotation = dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefId !== saved.secretRefId;
+      if (noneModeRotation) {
+        try {
+          await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
+        } catch (err) {
+          this.logger.warn(`ConnectorInstanceService.update: soft-delete of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, oldSecretRefId });
+        }
       }
     }
 
@@ -481,12 +568,7 @@ export class ConnectorInstanceService {
         AND u."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
     `;
 
-    const rawRows = (await this.usageRead.manager.query(sql, [organizationId, instanceIdSet])) as Array<{
-      connectorInstanceId: string;
-      flowId: string;
-      flowName: string;
-      vertexName: string;
-    }>;
+    const rawRows = await this.usageRead.manager.query(sql, [organizationId, instanceIdSet]);
 
     // Group rows by (connectorInstanceId, flowId) in JS — deduplicates publish+draft matches
     const usageMap = new Map<string, Map<string, { flowName: string; vertexNames: Set<string> }>>();
@@ -638,10 +720,7 @@ export class ConnectorInstanceService {
    * Throws BadRequest on multi-auth without dto.authType, or on any authType
    * not in allowedAuthTypes.
    */
-  private resolveEffectiveAuthType(
-    connector: Connector,
-    requested: ConnectorAuthTypeENUM | undefined,
-  ): ConnectorAuthTypeENUM {
+  private resolveEffectiveAuthType(connector: Connector, requested: ConnectorAuthTypeENUM | undefined): ConnectorAuthTypeENUM {
     if (connector.allowedAuthTypes.length > 1) {
       if (requested === undefined) {
         throw new BadRequestException({
@@ -672,11 +751,7 @@ export class ConnectorInstanceService {
    * Multi-auth vendors (e.g. generic_http) dispatch by both connector.vendor
    * AND authType because the credential shape varies by mode.
    */
-  private async validateCredsShape(
-    connector: Connector,
-    authType: ConnectorAuthTypeENUM,
-    credsJson: Record<string, unknown>,
-  ): Promise<void> {
+  private async validateCredsShape(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): Promise<void> {
     // Multi-auth vendor: generic_http
     if (connector.vendor === 'generic_http') {
       await this.validateGenericHttpCredsShape(authType, credsJson);
@@ -832,10 +907,7 @@ export class ConnectorInstanceService {
    * Caller has already ensured `patchTouchesSecrets === false`, so the patch
    * contains only metadata-classified fields by construction.
    */
-  private validateMetadataPatch(
-    schema: CredentialSchemaDTO,
-    patch: Record<string, unknown>,
-  ): void {
+  private validateMetadataPatch(schema: CredentialSchemaDTO, patch: Record<string, unknown>): void {
     const fieldByKey = new Map(schema.fields.map((f) => [f.key, f]));
     const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
     for (const [key, value] of Object.entries(patch)) {
@@ -871,13 +943,10 @@ export class ConnectorInstanceService {
    * has its own credential DTO in shared-dto; this method picks the right one
    * and applies class-validator decorators.
    */
-  private async validateGenericHttpCredsShape(
-    authType: ConnectorAuthTypeENUM,
-    credsJson: Record<string, unknown>,
-  ): Promise<void> {
+  private async validateGenericHttpCredsShape(authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): Promise<void> {
     const throwInvalid = async (DtoClass: new () => object): Promise<void> => {
       const instance = plainToInstance(DtoClass, credsJson);
-      const errors = await validate(instance as object, { whitelist: true, forbidNonWhitelisted: true });
+      const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
       if (errors.length > 0) {
         throw new BadRequestException({
           message: 'Invalid generic_http credentials',
@@ -934,11 +1003,7 @@ export class ConnectorInstanceService {
    * to the legacy auth-type-keyed split below. Those branches will be removed
    * as their schemas are added to the runner.
    */
-  private splitCredsJson(
-    connector: Connector,
-    authType: ConnectorAuthTypeENUM,
-    credsJson: Record<string, unknown>,
-  ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+  private splitCredsJson(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
     if (schema) {
       return this.splitViaSchema(schema, credsJson);
@@ -1027,10 +1092,7 @@ export class ConnectorInstanceService {
    * registry to cover these, at which point the extra-fields branch below
    * becomes unreachable.
    */
-  private splitViaSchema(
-    schema: CredentialSchemaDTO,
-    credsJson: Record<string, unknown>,
-  ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+  private splitViaSchema(schema: CredentialSchemaDTO, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     const knownKeys = new Set(schema.fields.map((f) => f.key));
     const schemaFields: Record<string, unknown> = {};
     const extraFields: Record<string, unknown> = {};
@@ -1060,10 +1122,7 @@ export class ConnectorInstanceService {
    * - OAUTH2_CLIENT_CREDENTIALS: {clientId, clientSecret} → Vault;
    *   {tokenUrl, scopes?} → metadata (mirrors ADP's tokenUrl placement).
    */
-  private splitGenericHttpCredsJson(
-    authType: ConnectorAuthTypeENUM,
-    credsJson: Record<string, unknown>,
-  ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+  private splitGenericHttpCredsJson(authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     switch (authType) {
       case ConnectorAuthTypeENUM.NONE:
         return { vaultJson: {}, metadata: {} };

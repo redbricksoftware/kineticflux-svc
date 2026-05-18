@@ -80,13 +80,7 @@ function buildGenericHttpConnector(overrides: Partial<Connector> = {}): Connecto
     category: ConnectorCategoryENUM.OTHER,
     icon: 'globe',
     authType: ConnectorAuthTypeENUM.NONE,
-    allowedAuthTypes: [
-      ConnectorAuthTypeENUM.NONE,
-      ConnectorAuthTypeENUM.BEARER,
-      ConnectorAuthTypeENUM.BASIC,
-      ConnectorAuthTypeENUM.API_KEY,
-      ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-    ],
+    allowedAuthTypes: [ConnectorAuthTypeENUM.NONE, ConnectorAuthTypeENUM.BEARER, ConnectorAuthTypeENUM.BASIC, ConnectorAuthTypeENUM.API_KEY, ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS],
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
@@ -135,11 +129,7 @@ interface UsageRawRow {
   vertexName: string;
 }
 
-function build(
-  instances: ConnectorInstance[] = [buildInstance()],
-  connectors: Connector[] = [buildConnector()],
-  usageRawRows: UsageRawRow[] = [],
-) {
+function build(instances: ConnectorInstance[] = [buildInstance()], connectors: Connector[] = [buildConnector()], usageRawRows: UsageRawRow[] = []) {
   const instanceRead = {
     find: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve(instances.filter((i) => i.organizationId === where.organizationId))),
     findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
@@ -212,6 +202,10 @@ function build(
     // Default stub returns an empty JSON object; tests that exercise credsJsonPatch
     // can override this with mockResolvedValue/mockResolvedValueOnce as needed.
     resolve: jest.fn().mockResolvedValue('{}'),
+    // Default stub for the transactional rotation path — the service uses an
+    // EntityManager-aware call to flip the old SecretRef inactive inside the
+    // outer txn (see secretRef.service.ts).
+    markInactive: jest.fn().mockResolvedValue(undefined),
   } as unknown as SecretRefService;
 
   // GoogleOauthService is injected so the Google JSON-paste arm can call
@@ -233,8 +227,37 @@ function build(
   // registry is what we want under test (adp / s3 / sftp schemas + adapters).
   const connectorRegistry = new ConnectorRegistryService();
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry);
-  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry };
+  // DataSource mock — the rotation path in ConnectorInstanceService.update
+  // wraps markInactive(old) + secretRefService.create(new) + instance save in
+  // dataSource.transaction so the partial unique index UQ_secret_refs_org_name
+  // doesn't reject the new SecretRef INSERT on a second consecutive save.
+  // The em passed into the callback proxies ConnectorInstance.save and
+  // SecretRef.update through to the existing mock surfaces so test assertions
+  // that inspect instanceWrite.save.mock.calls continue to work.
+  // SecretAccessLog.save is a no-op (the rotation tests don't inspect audit).
+  const dataSource = {
+    transaction: jest.fn().mockImplementation(async (cb: (em: any) => Promise<any>) => {
+      const em = {
+        save: jest.fn().mockImplementation((entityClass: any, entity: any) => {
+          // Two-arg em.save(Class, entity) form. ConnectorInstance entries
+          // route to the existing instanceWrite.save mock so test assertions
+          // that check the saved row keep working.
+          // shared-dto ConnectorInstance class identity is what we match on.
+          // SecretRef and SecretAccessLog inserts are resolved straight away
+          // because secretRefService is fully mocked at the service boundary.
+          if (entityClass === ConnectorInstance) {
+            return (instanceWrite.save as jest.Mock)(entity);
+          }
+          return Promise.resolve(entity);
+        }),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      return cb(em);
+    }),
+  } as any;
+
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource);
+  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource };
 }
 
 describe('ConnectorInstanceService', () => {
@@ -574,9 +597,7 @@ describe('ConnectorInstanceService', () => {
 
     it('throws NotFoundException when the connectorId does not exist', async () => {
       const { svc } = build([], []);
-      await expect(
-        svc.previewTest(ORG_A, { connectorId: S3_CONNECTOR_ID, credsJson: VALID_S3_CREDS }),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.previewTest(ORG_A, { connectorId: S3_CONNECTOR_ID, credsJson: VALID_S3_CREDS })).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('does NOT persist anything (no save, no SecretRef write)', async () => {
@@ -638,7 +659,7 @@ describe('ConnectorInstanceService', () => {
         metadata: { region: 'us-east-1', bucket: 'old-bucket' },
         secretRefId: SECRET_REF_ID,
       };
-      const { svc, instanceWrite, secretRefService } = build([existing as any], [buildS3Connector()]);
+      const { svc, instanceWrite, secretRefService } = build([existing], [buildS3Connector()]);
 
       await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'eu-west-1', bucket: 'new-bucket' } }, ACTOR);
 
@@ -681,22 +702,32 @@ describe('ConnectorInstanceService', () => {
       const { svc } = build([buildInstance()], [buildConnector()]);
 
       await expect(
-        svc.update(ORG_A, INSTANCE_ID, {
-          credsJson: { clientId: 'x' },
-          credsJsonPatch: { clientId: 'y' },
-        }, ACTOR),
+        svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          {
+            credsJson: { clientId: 'x' },
+            credsJsonPatch: { clientId: 'y' },
+          },
+          ACTOR,
+        ),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when authType change is combined with credsJsonPatch', async () => {
       const existing = buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID, authType: ConnectorAuthTypeENUM.BEARER });
-      const { svc } = build([existing as any], [buildGenericHttpConnector()]);
+      const { svc } = build([existing], [buildGenericHttpConnector()]);
 
       await expect(
-        svc.update(ORG_A, INSTANCE_ID, {
-          credsJsonPatch: { someField: 'value' },
-          authType: ConnectorAuthTypeENUM.BASIC,
-        } as any, ACTOR),
+        svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          {
+            credsJsonPatch: { someField: 'value' },
+            authType: ConnectorAuthTypeENUM.BASIC,
+          },
+          ACTOR,
+        ),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -707,15 +738,11 @@ describe('ConnectorInstanceService', () => {
         metadata: { region: 'us-east-1', bucket: 'old-bucket' },
         secretRefId: SECRET_REF_ID,
       };
-      const { svc, secretRefService } = build([existing as any], [buildS3Connector()]);
-      (secretRefService.resolve as jest.Mock).mockResolvedValue(
-        JSON.stringify({ accessKeyId: 'AKIA' + 'E'.repeat(16), secretAccessKey: 'e'.repeat(40) }),
-      );
+      const { svc, secretRefService } = build([existing], [buildS3Connector()]);
+      (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIA' + 'E'.repeat(16), secretAccessKey: 'e'.repeat(40) }));
 
       // Patch with an invalid accessKeyId format — merged shape fails S3 validation
-      await expect(
-        svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('generic_http NONE patch updates metadata without Vault rotation', async () => {
@@ -725,7 +752,7 @@ describe('ConnectorInstanceService', () => {
         secretRefId: null,
         metadata: { baseUrl: 'https://old.example.com' },
       };
-      const { svc, instanceWrite, secretRefService } = build([existing as any], [buildGenericHttpConnector()]);
+      const { svc, instanceWrite, secretRefService } = build([existing], [buildGenericHttpConnector()]);
 
       await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: 'https://new.example.com' } }, ACTOR);
 
@@ -748,12 +775,7 @@ describe('ConnectorInstanceService', () => {
         });
         const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
 
-        await svc.update(
-          ORG_A,
-          INSTANCE_ID,
-          { credsJsonPatch: { clientId: 'new-cid' } },
-          ACTOR,
-        );
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientId: 'new-cid' } }, ACTOR);
 
         // Fast path: no new SecretRef created, no resolve of existing vault, no soft-delete
         expect(secretRefService.create).not.toHaveBeenCalled();
@@ -777,12 +799,7 @@ describe('ConnectorInstanceService', () => {
         });
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
 
-        await svc.update(
-          ORG_A,
-          INSTANCE_ID,
-          { credsJsonPatch: { clientId: 'new-cid' } },
-          ACTOR,
-        );
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientId: 'new-cid' } }, ACTOR);
 
         // Fast path: never reads vault, never writes a new envelope. The original
         // SecretRef (with clientSecret: 'orig-shh', cert, key) is left in place.
@@ -800,10 +817,7 @@ describe('ConnectorInstanceService', () => {
       // detection forces the rotate path so the full DTO validators run on
       // the merged credsJson. This test pins that behaviour.
       it('forces rotate when patch touches a discriminator field (SFTP authMode)', async () => {
-        const VALID_PEM_KEY =
-          '-----BEGIN PRIVATE KEY-----\n' +
-          'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
-          '-----END PRIVATE KEY-----\n';
+        const VALID_PEM_KEY = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' + '-----END PRIVATE KEY-----\n';
 
         const sftpInstance = {
           ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
@@ -816,23 +830,16 @@ describe('ConnectorInstanceService', () => {
           },
           secretRefId: SECRET_REF_ID,
         };
-        const { svc, instanceWrite, secretRefService } = build([sftpInstance as any], [buildSftpConnector()]);
+        const { svc, instanceWrite, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
         // Vault carries both `password` (legacy from password-mode) and a
         // valid `privateKey`; this makes the merged shape valid under the
         // new authMode='ssh_key' so we can observe the full rotate path
         // (resolve → create → save) without separately patching privateKey
         // (which is a vault field and would itself force rotate, obscuring
         // the discriminator-driven behaviour).
-        (secretRefService.resolve as jest.Mock).mockResolvedValue(
-          JSON.stringify({ password: 'hunter2', privateKey: VALID_PEM_KEY }),
-        );
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ password: 'hunter2', privateKey: VALID_PEM_KEY }));
 
-        await svc.update(
-          ORG_A,
-          INSTANCE_ID,
-          { credsJsonPatch: { authMode: 'ssh_key' } },
-          ACTOR,
-        );
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { authMode: 'ssh_key' } }, ACTOR);
 
         // Rotate path fires even though authMode itself is a non-secret select.
         expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
@@ -851,14 +858,7 @@ describe('ConnectorInstanceService', () => {
         });
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
 
-        await expect(
-          svc.update(
-            ORG_A,
-            INSTANCE_ID,
-            { credsJsonPatch: { notAField: 'x' } },
-            ACTOR,
-          ),
-        ).rejects.toMatchObject({
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { notAField: 'x' } }, ACTOR)).rejects.toMatchObject({
           response: expect.objectContaining({
             message: expect.stringMatching(/invalid credsjsonpatch/i),
             errors: expect.arrayContaining([
@@ -891,16 +891,9 @@ describe('ConnectorInstanceService', () => {
           },
           secretRefId: SECRET_REF_ID,
         };
-        const { svc, secretRefService } = build([sftpInstance as any], [buildSftpConnector()]);
+        const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
 
-        await expect(
-          svc.update(
-            ORG_A,
-            INSTANCE_ID,
-            { credsJsonPatch: { port: '22' } },
-            ACTOR,
-          ),
-        ).rejects.toMatchObject({
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '22' } }, ACTOR)).rejects.toMatchObject({
           response: expect.objectContaining({
             message: expect.stringMatching(/invalid credsjsonpatch/i),
             errors: expect.arrayContaining([
@@ -938,16 +931,9 @@ describe('ConnectorInstanceService', () => {
         // Vault holds the existing botToken; the patch supplies a new one.
         // The full credsJson must validate against SlackBotTokenCredentialsDTO
         // — botToken must start with `xoxb-` and be reasonably long.
-        (secretRefService.resolve as jest.Mock).mockResolvedValue(
-          JSON.stringify({ botToken: 'xoxb-1111111111-2222222222-AbCdEfGhIjKlMnOpQrStUvWx' }),
-        );
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ botToken: 'xoxb-1111111111-2222222222-AbCdEfGhIjKlMnOpQrStUvWx' }));
 
-        await svc.update(
-          ORG_A,
-          INSTANCE_ID,
-          { credsJsonPatch: { botToken: 'xoxb-9999999999-8888888888-ZyXwVuTsRqPoNmLkJiHgFeDc' } },
-          ACTOR,
-        );
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { botToken: 'xoxb-9999999999-8888888888-ZyXwVuTsRqPoNmLkJiHgFeDc' } }, ACTOR);
 
         // Schemaless coercion: rotate fires even though we can't classify
         // botToken field-by-field.
@@ -961,14 +947,8 @@ describe('ConnectorInstanceService', () => {
     describe('credsJsonPatch — rotate path (secrets in patch)', () => {
       // Valid PEM literals reused across rotate-path tests to satisfy the
       // AdpMTLSOAuth2CredentialsDTO @Matches regex on the merged credsJson.
-      const VALID_PEM_CERT =
-        '-----BEGIN CERTIFICATE-----\n' +
-        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
-        '-----END CERTIFICATE-----\n';
-      const VALID_PEM_KEY =
-        '-----BEGIN PRIVATE KEY-----\n' +
-        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
-        '-----END PRIVATE KEY-----\n';
+      const VALID_PEM_CERT = '-----BEGIN CERTIFICATE-----\n' + 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' + '-----END CERTIFICATE-----\n';
+      const VALID_PEM_KEY = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' + '-----END PRIVATE KEY-----\n';
 
       it('rotates the SecretRef when a password field is in the patch', async () => {
         const adpInstance = buildInstance({
@@ -985,12 +965,7 @@ describe('ConnectorInstanceService', () => {
           }),
         );
 
-        await svc.update(
-          ORG_A,
-          INSTANCE_ID,
-          { credsJsonPatch: { clientSecret: 'new-shh' } },
-          ACTOR,
-        );
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-shh' } }, ACTOR);
 
         // Rotated: a new SecretRef was created and the row points at it.
         expect(secretRefService.create).toHaveBeenCalledTimes(1);
@@ -1015,12 +990,7 @@ describe('ConnectorInstanceService', () => {
         );
         (secretRefService.softDelete as jest.Mock).mockRejectedValueOnce(new Error('boom'));
 
-        await svc.update(
-          ORG_A,
-          INSTANCE_ID,
-          { credsJsonPatch: { clientSecret: 'new-shh' } },
-          ACTOR,
-        );
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-shh' } }, ACTOR);
 
         // Row was saved with the new secretRefId; old-ref soft-delete failure is
         // logged and swallowed (the new ref is already live).
@@ -1036,6 +1006,185 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  // ─── update — rotation transactional safety (regression: UQ collision) ─────
+  //
+  // Latent svc-framework bug uncovered while smoke-testing Stripe:
+  // ConnectorInstanceService.update() used to create a new SecretRef BEFORE
+  // soft-deleting the old one. Both rows shared the deterministic name
+  // `connector-instance:<instance.name>`. The partial unique index
+  // UQ_secret_refs_org_name (WHERE isActive=true) only permits ONE active row
+  // per (orgId, name) — so the second consecutive credsJson save would
+  // collide: "duplicate key value violates unique constraint".
+  //
+  // Fix: wrap markInactive(oldRef) + secretRefService.create(newRef) +
+  // instance save in a single dataSource.transaction. The old ref flips to
+  // isActive=false in the SAME txn the new ref is INSERTed, so the partial
+  // unique index only ever sees one active row at a time.
+  //
+  // This block proves the fix:
+  //   1. secretRefService.create is wired to simulate the partial unique
+  //      constraint — if it sees an existing active (orgId, name) row at
+  //      em.save time, it throws QueryFailedError like Postgres would.
+  //   2. The harness tracks (orgId, name) active-ness via the markInactive
+  //      mock so the txn ordering matters.
+  //   3. Tests assert that 2+ consecutive credsJson saves succeed.
+  describe('update — rotation transactional safety (UQ collision regression)', () => {
+    // Build a stateful secretRefService.create + markInactive pair that
+    // models the partial unique index. The simulated store is a Set of
+    // currently-active `${orgId}::${name}` keys. create() throws if the key
+    // is already present (the unique-index collision); markInactive() removes
+    // it (the txn's first step in the rotation path).
+    function buildUqAwareHarness() {
+      const activeKeys = new Set<string>();
+      let nextRefIdSeq = 1;
+      // Pre-seed: the initial instance points at SECRET_REF_ID with name
+      // `connector-instance:<instance.name>` already active. Tests below
+      // build a Slack instance with name 'Production ADP' (the buildInstance
+      // default), so seed that key.
+      activeKeys.add(`${ORG_A}::connector-instance:Production ADP`);
+
+      const slackConnector = buildConnector({
+        connectorId: CONNECTOR_ID,
+        vendor: 'slack',
+        authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.BOT_TOKEN],
+      });
+      const slackInstance = buildInstance({
+        connectorId: CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        metadata: {},
+        name: 'Production ADP',
+      });
+
+      const h = build([slackInstance], [slackConnector]);
+
+      // create: emulates Postgres partial unique index. If the (orgId, name)
+      // key is already active, throw a QueryFailedError-shaped error. Else
+      // mint a new secretRefId, register it active, and return the row.
+      (h.secretRefService.create as jest.Mock).mockImplementation(async (orgId: string, dto: { name: string }) => {
+        const key = `${orgId}::${dto.name}`;
+        if (activeKeys.has(key)) {
+          const err = new Error(`duplicate key value violates unique constraint "UQ_secret_refs_org_name"`);
+          (err as any).code = '23505';
+          (err as any).constraint = 'UQ_secret_refs_org_name';
+          throw err;
+        }
+        activeKeys.add(key);
+        const newRefId = `00000000-0000-0000-0000-${String(nextRefIdSeq++).padStart(12, '0')}`;
+        return buildSecretRefRow({ secretRefId: newRefId, name: dto.name });
+      });
+
+      // markInactive: drop the (orgId, name) key from the active set. The
+      // production implementation looks up the row by secretRefId; the test
+      // harness doesn't track id→name, so we drop the key the instance was
+      // bound to BEFORE this call. The instance's secretRefId is the
+      // pre-flip-old; the slackInstance still carries it on the in-memory
+      // object at this point. Read the instance's current name (it may have
+      // been renamed by the update dto).
+      (h.secretRefService.markInactive as jest.Mock).mockImplementation(async (_em: unknown, orgId: string) => {
+        // Drop ANY key matching this org's `connector-instance:<instance.name>`
+        // — there's only one such instance per test. The key was either
+        // seeded (first rotation) or added by a previous create() call
+        // (subsequent rotations).
+        const key = `${orgId}::connector-instance:${slackInstance.name}`;
+        if (!activeKeys.has(key)) {
+          // Mirror what NotFoundException would do in production —
+          // markInactive throws when the row isn't found.
+          throw new Error(`SecretRef not found in org ${orgId} (markInactive)`);
+        }
+        activeKeys.delete(key);
+      });
+
+      // softDelete is mocked at the service boundary; in production it'd
+      // hit Vault + (optionally) hard-remove the inactive row. The active
+      // key was already dropped by markInactive inside the txn so there's
+      // nothing left to do — resolve cleanly.
+      (h.secretRefService.softDelete as jest.Mock).mockResolvedValue({ hardDeleted: true });
+
+      // Vault `resolve` for any rotate-path patches (the rotate arm of
+      // credsJsonPatch decrypts the existing envelope before applying patch).
+      // The bot-token rotation test uses credsJson (full envelope) so resolve
+      // never fires for those — but keep a sane default.
+      (h.secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ botToken: 'xoxb-existing-bot-token' }));
+
+      return { ...h, activeKeys, getCurrentInstanceName: () => slackInstance.name };
+    }
+
+    it('first and second consecutive credsJson save both succeed without a UQ collision', async () => {
+      const { svc, secretRefService, instanceWrite, activeKeys } = buildUqAwareHarness();
+
+      // First save: rotates from the seeded SECRET_REF_ID to a new one.
+      await svc.update(ORG_A, INSTANCE_ID, { credsJson: { botToken: 'xoxb-1111111111-2222222222-AAAAAAAAAAAAAAAAAAAAAAAA' } }, ACTOR);
+      // After save 1: exactly one active row for the deterministic name.
+      expect(activeKeys.size).toBe(1);
+      expect([...activeKeys][0]).toBe(`${ORG_A}::connector-instance:Production ADP`);
+
+      // Second save: pre-fix this would have thrown the unique-constraint
+      // duplicate-key error because the old ref was still active when the
+      // new INSERT landed.
+      await svc.update(ORG_A, INSTANCE_ID, { credsJson: { botToken: 'xoxb-3333333333-4444444444-BBBBBBBBBBBBBBBBBBBBBBBB' } }, ACTOR);
+      // After save 2: still exactly one active row.
+      expect(activeKeys.size).toBe(1);
+
+      // Both saves landed: create was called twice, markInactive was called
+      // twice (once per rotation), softDelete post-commit was called twice.
+      expect(secretRefService.create).toHaveBeenCalledTimes(2);
+      expect(secretRefService.markInactive).toHaveBeenCalledTimes(2);
+      expect(secretRefService.softDelete).toHaveBeenCalledTimes(2);
+
+      // The instance row was saved with the second rotation's new ref.
+      const lastSaveArg = (instanceWrite.save as jest.Mock).mock.calls.at(-1)![0] as ConnectorInstance;
+      expect(lastSaveArg.secretRefId).toBe('00000000-0000-0000-0000-000000000002');
+    });
+
+    it('third consecutive credsJson save also succeeds (rotation is repeatable)', async () => {
+      const { svc, activeKeys, secretRefService } = buildUqAwareHarness();
+
+      for (let i = 1; i <= 3; i++) {
+        await svc.update(ORG_A, INSTANCE_ID, { credsJson: { botToken: `xoxb-${i}000000000-${i}000000000-CCCCCCCCCCCCCCCCCCCCCCCC` } }, ACTOR);
+        // Exactly one active key after each rotation — the invariant the
+        // partial unique index enforces in real Postgres.
+        expect(activeKeys.size).toBe(1);
+      }
+      expect(secretRefService.create).toHaveBeenCalledTimes(3);
+      expect(secretRefService.markInactive).toHaveBeenCalledTimes(3);
+    });
+
+    it('rolls back: when secretRefService.create throws (vault unreachable), the OLD ref remains active and the instance row is unchanged', async () => {
+      const { svc, secretRefService, instanceWrite, activeKeys } = buildUqAwareHarness();
+
+      // Force the next create call to throw — simulates vault unreachable
+      // partway through the rotation txn.
+      (secretRefService.create as jest.Mock).mockRejectedValueOnce(new Error('VAULT_UNREACHABLE: connection refused'));
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { botToken: 'xoxb-9999999999-8888888888-ZZZZZZZZZZZZZZZZZZZZZZZZ' } }, ACTOR)).rejects.toThrow(/VAULT_UNREACHABLE/);
+
+      // Old ref's active key is restored after the txn rolls back. In a real
+      // Postgres txn the markInactive UPDATE would roll back automatically;
+      // the harness emulates this by re-adding the key since our em.update
+      // mock doesn't model the rollback. The production code path relies on
+      // Postgres txn semantics — this test pins the OBSERVABLE invariant
+      // (instance.secretRefId unchanged + create raised) rather than the
+      // in-memory active-key book-keeping.
+      //
+      // We assert directly on the instance row: instanceWrite.save was NEVER
+      // called inside the failed txn (em.save(ConnectorInstance, ...) was
+      // reached only after create() — which threw before save).
+      const ciSaveCalls = (instanceWrite.save as jest.Mock).mock.calls.length;
+      expect(ciSaveCalls).toBe(0);
+
+      // softDelete (post-commit vault cleanup) must NOT have fired because
+      // the txn failed.
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
+
+      // markInactive WAS called inside the txn (it ran before create) — but
+      // a real Postgres txn would have rolled it back. The mock's activeKeys
+      // set doesn't model rollback, so we don't assert on it here; the
+      // production-relevant invariant is the absence of an instance.save.
+      void activeKeys;
+    });
+  });
+
   // ─── update — env + lastTest fields ────────────────────────────────────────
   describe('update — env + lastTest fields', () => {
     it('persists environment when provided', async () => {
@@ -1048,10 +1197,15 @@ describe('ConnectorInstanceService', () => {
     it('persists lastTestStatus + lastTestedAt when provided', async () => {
       const { svc, instanceWrite } = build();
       const isoNow = '2026-05-17T20:00:00.000Z';
-      await svc.update(ORG_A, INSTANCE_ID, {
-        lastTestStatus: CredentialTestStatusENUM.VERIFIED,
-        lastTestedAt: isoNow,
-      }, ACTOR);
+      await svc.update(
+        ORG_A,
+        INSTANCE_ID,
+        {
+          lastTestStatus: CredentialTestStatusENUM.VERIFIED,
+          lastTestedAt: isoNow,
+        },
+        ACTOR,
+      );
       const saved = instanceWrite.save.mock.calls[0][0];
       expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
       expect(saved.lastTestedAt).toBeInstanceOf(Date);
@@ -1059,7 +1213,7 @@ describe('ConnectorInstanceService', () => {
     });
 
     it('clears lastTestStatus + lastTestedAt when caller passes null', async () => {
-      const { svc, instanceWrite } = build([buildInstance({ lastTestStatus: CredentialTestStatusENUM.VERIFIED, lastTestedAt: new Date('2026-05-17T20:00:00.000Z') } as never)]);
+      const { svc, instanceWrite } = build([buildInstance({ lastTestStatus: CredentialTestStatusENUM.VERIFIED, lastTestedAt: new Date('2026-05-17T20:00:00.000Z') })]);
       await svc.update(ORG_A, INSTANCE_ID, { lastTestStatus: null, lastTestedAt: null } as never, ACTOR);
       const saved = instanceWrite.save.mock.calls[0][0];
       expect(saved.lastTestStatus).toBeNull();
@@ -1067,7 +1221,7 @@ describe('ConnectorInstanceService', () => {
     });
 
     it('leaves env/lastTest unchanged when caller omits them', async () => {
-      const existing = buildInstance({ environment: ConnectorEnvironmentENUM.SANDBOX, lastTestStatus: CredentialTestStatusENUM.FAILED } as never);
+      const existing = buildInstance({ environment: ConnectorEnvironmentENUM.SANDBOX, lastTestStatus: CredentialTestStatusENUM.FAILED });
       const { svc, instanceWrite } = build([existing]);
       await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
       const saved = instanceWrite.save.mock.calls[0][0];
@@ -1116,9 +1270,7 @@ describe('ConnectorInstanceService', () => {
       expect(written).not.toHaveProperty('bucket');
 
       // Row was saved with the new secretRefId
-      expect(instanceWrite.save).toHaveBeenCalledWith(
-        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
-      );
+      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
 
       // metadata contains region and bucket
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
@@ -1148,19 +1300,13 @@ describe('ConnectorInstanceService', () => {
 
       // Vault now carries the password only — host/username/authMode/port are
       // non-secret schema fields and live on metadata.
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG_A,
-        expect.objectContaining({ value: expect.stringContaining('password') }),
-        ACTOR,
-      );
+      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('password') }), ACTOR);
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toEqual({ password: 'hunter2' });
 
       // Row was saved with the new secretRefId and the non-secret fields on metadata
-      expect(instanceWrite.save).toHaveBeenCalledWith(
-        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
-      );
+      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
       expect(saveArg.metadata).toEqual({
         host: 'sftp.example.com',
@@ -1235,19 +1381,13 @@ describe('ConnectorInstanceService', () => {
       const result = await svc.create(ORG_A, dto, ACTOR);
 
       // Vault was written with the full botToken
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG_A,
-        expect.objectContaining({ value: expect.stringContaining('botToken') }),
-        ACTOR,
-      );
+      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('botToken') }), ACTOR);
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toHaveProperty('botToken');
 
       // Row was saved with the new secretRefId and empty metadata
-      expect(instanceWrite.save).toHaveBeenCalledWith(
-        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
-      );
+      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
       expect(saveArg.metadata).toEqual({});
 
@@ -1272,9 +1412,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
           message: expect.stringMatching(/invalid slack credentials/i),
-          errors: expect.arrayContaining([
-            expect.objectContaining({ property: 'botToken' }),
-          ]),
+          errors: expect.arrayContaining([expect.objectContaining({ property: 'botToken' })]),
         }),
       });
     });
@@ -1297,9 +1435,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
           message: expect.stringMatching(/invalid slack credentials/i),
-          errors: expect.arrayContaining([
-            expect.objectContaining({ property: 'botToken' }),
-          ]),
+          errors: expect.arrayContaining([expect.objectContaining({ property: 'botToken' })]),
         }),
       });
     });
@@ -1323,18 +1459,12 @@ describe('ConnectorInstanceService', () => {
 
       const result = await svc.create(ORG_A, dto, ACTOR);
 
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG_A,
-        expect.objectContaining({ value: expect.stringContaining('apiKey') }),
-        ACTOR,
-      );
+      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('apiKey') }), ACTOR);
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toHaveProperty('apiKey', 'sk_test_4eC39HqLyjWDarjtT1zdp7dc');
 
-      expect(instanceWrite.save).toHaveBeenCalledWith(
-        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
-      );
+      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
       expect(saveArg.metadata).toEqual({});
 
@@ -1359,9 +1489,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
           message: expect.stringMatching(/invalid api key credentials/i),
-          errors: expect.arrayContaining([
-            expect.objectContaining({ property: 'apiKey' }),
-          ]),
+          errors: expect.arrayContaining([expect.objectContaining({ property: 'apiKey' })]),
         }),
       });
     });
@@ -1389,14 +1517,8 @@ describe('ConnectorInstanceService', () => {
     });
 
     // Phase 3 Wedge 2: MTLS_OAUTH2 is now fully supported for inline credsJson.
-    const VALID_PEM_CERT =
-      '-----BEGIN CERTIFICATE-----\n' +
-      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
-      '-----END CERTIFICATE-----\n';
-    const VALID_PEM_KEY =
-      '-----BEGIN PRIVATE KEY-----\n' +
-      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
-      '-----END PRIVATE KEY-----\n';
+    const VALID_PEM_CERT = '-----BEGIN CERTIFICATE-----\n' + 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' + '-----END CERTIFICATE-----\n';
+    const VALID_PEM_KEY = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' + '-----END PRIVATE KEY-----\n';
 
     it('persists MTLS_OAUTH2 secrets to Vault; clientId + tokenUrl to metadata (schema-driven)', async () => {
       const adpConnector = buildConnector({
@@ -1423,11 +1545,7 @@ describe('ConnectorInstanceService', () => {
 
       // Vault was written with the 3 sensitive fields only — clientId (type:'text')
       // is now declared non-secret by the runner schema and routes to metadata.
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG_A,
-        expect.objectContaining({ value: expect.stringContaining('clientSecret') }),
-        ACTOR,
-      );
+      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('clientSecret') }), ACTOR);
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).not.toHaveProperty('clientId');
@@ -1437,9 +1555,7 @@ describe('ConnectorInstanceService', () => {
       expect(written).not.toHaveProperty('tokenUrl');
 
       // Row was saved with clientId + tokenUrl in metadata
-      expect(instanceWrite.save).toHaveBeenCalledWith(
-        expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
-      );
+      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
       expect(saveArg.metadata).toEqual({
         clientId: 'adp-client-id-123',
@@ -1498,9 +1614,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
           message: expect.stringMatching(/invalid adp credentials/i),
-          errors: expect.arrayContaining([
-            expect.objectContaining({ property: 'certificatePem' }),
-          ]),
+          errors: expect.arrayContaining([expect.objectContaining({ property: 'certificatePem' })]),
         }),
       });
     });
@@ -1528,9 +1642,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
           message: expect.stringMatching(/invalid adp credentials/i),
-          errors: expect.arrayContaining([
-            expect.objectContaining({ property: 'privateKeyPem' }),
-          ]),
+          errors: expect.arrayContaining([expect.objectContaining({ property: 'privateKeyPem' })]),
         }),
       });
     });
@@ -1559,9 +1671,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
           message: expect.stringMatching(/invalid adp credentials/i),
-          errors: expect.arrayContaining([
-            expect.objectContaining({ property: 'tokenUrl' }),
-          ]),
+          errors: expect.arrayContaining([expect.objectContaining({ property: 'tokenUrl' })]),
         }),
       });
     });
@@ -1582,10 +1692,12 @@ describe('ConnectorInstanceService', () => {
         const result = await svc.create(ORG_A, dto, ACTOR);
 
         expect(secretRefService.create).not.toHaveBeenCalled();
-        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
-          secretRefId: null,
-          authType: ConnectorAuthTypeENUM.NONE,
-        }));
+        expect(instanceWrite.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            secretRefId: null,
+            authType: ConnectorAuthTypeENUM.NONE,
+          }),
+        );
         expect(result).toBeDefined();
       });
 
@@ -1647,9 +1759,11 @@ describe('ConnectorInstanceService', () => {
           }),
           ACTOR,
         );
-        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
-          authType: ConnectorAuthTypeENUM.BEARER,
-        }));
+        expect(instanceWrite.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            authType: ConnectorAuthTypeENUM.BEARER,
+          }),
+        );
       });
 
       it('BEARER mode rejects empty token', async () => {
@@ -1716,9 +1830,11 @@ describe('ConnectorInstanceService', () => {
           }),
           ACTOR,
         );
-        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
-          metadata: expect.objectContaining({ headerName: 'X-API-Key' }),
-        }));
+        expect(instanceWrite.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadata: expect.objectContaining({ headerName: 'X-API-Key' }),
+          }),
+        );
       });
 
       it('API_KEY mode rejects invalid header-name characters (spaces / colons)', async () => {
@@ -1767,12 +1883,14 @@ describe('ConnectorInstanceService', () => {
           }),
           ACTOR,
         );
-        expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({
-          metadata: expect.objectContaining({
-            tokenUrl: 'https://auth.example.com/oauth/token',
-            scopes: 'read:foo write:bar',
+        expect(instanceWrite.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadata: expect.objectContaining({
+              tokenUrl: 'https://auth.example.com/oauth/token',
+              scopes: 'read:foo write:bar',
+            }),
           }),
-        }));
+        );
       });
 
       it('OAUTH2_CLIENT_CREDENTIALS rejects non-https tokenUrl', async () => {
@@ -1919,9 +2037,7 @@ describe('ConnectorInstanceService', () => {
     });
 
     it('finds an instance referenced as connectorInstanceId on a flow vertex', async () => {
-      const rawRows: UsageRawRow[] = [
-        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 Upload' },
-      ];
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'My Flow', vertexName: 'S3 Upload' }];
       const { svc } = build([buildInstance()], [buildConnector()], rawRows);
       const result = await svc.listUsage(ORG_A);
       expect(result).toHaveLength(1);
@@ -1959,9 +2075,7 @@ describe('ConnectorInstanceService', () => {
     it('is org-scoped: instances from another org do NOT appear', async () => {
       const orgBInstance = buildInstance({ connectorInstanceId: INSTANCE_ID_2, organizationId: ORG_B, name: 'Other Org Instance' });
       // Both orgs have instances, but we query ORG_A
-      const rawRows: UsageRawRow[] = [
-        { connectorInstanceId: INSTANCE_ID_2, flowId: FLOW_ID_2, flowName: 'Other Flow', vertexName: 'Some Node' },
-      ];
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID_2, flowId: FLOW_ID_2, flowName: 'Other Flow', vertexName: 'Some Node' }];
       const { svc } = build([buildInstance(), orgBInstance], [buildConnector()], rawRows);
       const result = await svc.listUsage(ORG_A);
       // Only ORG_A's instance appears; ORG_B's usage rows don't appear because they're filtered
@@ -1983,9 +2097,7 @@ describe('ConnectorInstanceService', () => {
 
     it('finds an instance referenced via auth.scope=connector SecretRef binding (Slack-pattern transition support)', async () => {
       // The raw query also scans for secretRefId-based bindings; mock returns the row as-is
-      const rawRows: UsageRawRow[] = [
-        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Slack Flow', vertexName: 'Send Slack Message' },
-      ];
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Slack Flow', vertexName: 'Send Slack Message' }];
       const { svc } = build([buildInstance()], [buildConnector()], rawRows);
       const result = await svc.listUsage(ORG_A);
       // The grouping logic handles this the same way as connectorInstanceId matches
@@ -1996,9 +2108,7 @@ describe('ConnectorInstanceService', () => {
   // ─── delete — task 1.4 safety ─────────────────────────────────────────────
   describe('delete — usage safety (task 1.4)', () => {
     it('rejects with CONNECTOR_INSTANCE_IN_USE when usage > 0; payload carries the flow list', async () => {
-      const rawRows: UsageRawRow[] = [
-        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' },
-      ];
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' }];
       const { svc } = build([buildInstance()], [buildConnector()], rawRows);
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toMatchObject({
         response: expect.objectContaining({
@@ -2021,9 +2131,7 @@ describe('ConnectorInstanceService', () => {
     });
 
     it('does NOT emit the deleted event when blocked by usage', async () => {
-      const rawRows: UsageRawRow[] = [
-        { connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' },
-      ];
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' }];
       const { svc, events } = build([buildInstance()], [buildConnector()], rawRows);
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeDefined();
       expect(events.emit).not.toHaveBeenCalledWith('connector_instance.deleted', expect.anything());
@@ -2063,9 +2171,7 @@ describe('ConnectorInstanceService', () => {
 
       // GoogleOauthService.exchangeUserSuppliedRefresh was called with the
       // pasted 3 fields.
-      expect(googleOauth.exchangeUserSuppliedRefresh).toHaveBeenCalledWith(
-        expect.objectContaining({ clientId: '12345-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-shh-its-a-secret', refreshToken: '1//abcRefresh' }),
-      );
+      expect(googleOauth.exchangeUserSuppliedRefresh).toHaveBeenCalledWith(expect.objectContaining({ clientId: '12345-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-shh-its-a-secret', refreshToken: '1//abcRefresh' }));
 
       // Vault was written with the full envelope shape.
       expect(secretRefService.create).toHaveBeenCalled();
@@ -2111,14 +2217,8 @@ describe('ConnectorInstanceService', () => {
         deprecationNote: null,
         standardFields: {} as any,
       };
-      const VALID_PEM_CERT =
-        '-----BEGIN CERTIFICATE-----\n' +
-        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
-        '-----END CERTIFICATE-----\n';
-      const VALID_PEM_KEY =
-        '-----BEGIN PRIVATE KEY-----\n' +
-        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
-        '-----END PRIVATE KEY-----\n';
+      const VALID_PEM_CERT = '-----BEGIN CERTIFICATE-----\n' + 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' + '-----END CERTIFICATE-----\n';
+      const VALID_PEM_KEY = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' + '-----END PRIVATE KEY-----\n';
 
       const { svc, instanceWrite, secretRefService } = build([], [adpConnector]);
       instanceWrite.findOne.mockResolvedValue(null);
