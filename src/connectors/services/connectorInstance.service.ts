@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, GoogleOAuth2CredentialsInputDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { AdpMTLSOAuth2CredentialsDTO, ApiKeyCredentialsDTO, AzureBlobCredentialsDTO, Connector, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorInstanceUsage, ConnectorAuthTypeENUM, ConnectorInstanceUsageDTO, ConnectorInstanceUsageFlowDTO, CreateConnectorInstanceDTO, CredentialSchemaDTO, FlowVersion, GenericHttpApiKeyCredentialsDTO, GenericHttpBasicCredentialsDTO, GenericHttpBearerCredentialsDTO, GenericHttpNoneCredentialsDTO, GenericHttpOAuth2ClientCredentialsCredentialsDTO, GoogleOAuth2CredentialsInputDTO, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, S3CredentialsDTO, SalesforceUserpassCredentialsDTO, SecretRef, SftpCredentialsDTO, SlackBotTokenCredentialsDTO, UpdateConnectorInstanceDTO, splitCredsByClassification } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
@@ -10,6 +10,7 @@ import { validate } from 'class-validator';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { StringUtil } from '../../utils/string.util';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { CredentialSchemaService } from './credentialSchema.service';
 import { GoogleOauthService } from './googleOauth.service';
 
 @Injectable()
@@ -32,6 +33,7 @@ export class ConnectorInstanceService {
     private readonly events: KFEventEmitterV2,
     private readonly secretRefService: SecretRefService,
     private readonly googleOauth: GoogleOauthService,
+    private readonly credentialSchemaService: CredentialSchemaService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -195,11 +197,11 @@ export class ConnectorInstanceService {
     }
 
     // Partial credential patch: merges the patch on top of the current credsJson and
-    // always performs a full Vault envelope rotation. This avoids a classification
-    // mismatch between splitCredsJson's vault/metadata split and the runner's
-    // credentialSchema (e.g. ADP clientId is declared non-secret by the runner but
-    // lives in vaultJson by splitCredsJson). Always rotating is simpler, correct,
-    // and cheap — Vault writes are not on the hot path.
+    // always performs a full Vault envelope rotation. Task 4 will add a fast-path
+    // that skips rotation when the patch touches only non-secret schema fields,
+    // using the same `CredentialSchemaDTO` the split now consumes. Until then,
+    // always-rotate is simpler, correct, and cheap — Vault writes are not on the
+    // hot path.
     if (dto.credsJsonPatch !== undefined) {
       const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
       if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
@@ -796,53 +798,37 @@ export class ConnectorInstanceService {
    *   - `vaultJson`: the subset that is sensitive and goes to Vault as JSON string
    *   - `metadata`: the non-sensitive defaults that live on `connector_instances.metadata`
    *
-   * The internal resolver (`ConnectorInstanceInternalService`) reads both halves
-   * and merges them into the `ResolvedConnectorCredentialsEnvelope` returned to
-   * the runner. Any field stored in metadata MUST also be stored in vaultJson if
-   * the internal resolver reads it from there (see materialiseS3 / materialiseSftp).
+   * Classification is driven entirely by the runner's per-vendor
+   * `CredentialSchemaDTO` via `splitCredsByClassification` — field `type` is the
+   * single source of truth ('password' | 'file' | 'pem' → vault; everything else
+   * → metadata). This eliminates the duplication between the runner schema and a
+   * local svc switch that previously caused ADP `clientId` (declared `'text'`)
+   * to be miscategorised as a vault field.
    *
-   * S3: Vault ← {accessKeyId, secretAccessKey}; metadata ← {region, bucket, endpoint?, forcePathStyle?}
-   * SFTP: Vault ← full DTO (internal resolver reads host/port/etc. from Vault JSON);
-   *        metadata ← {host, port?, hostKeyFingerprint?} for display / audit purposes
+   * Fields that appear in the validated DTO but are NOT declared in the runner
+   * schema (e.g. ADP `tokenUrl`, S3 `forcePathStyle`) are routed to metadata —
+   * they are non-sensitive by construction (the DTO accepts them as primitives
+   * the schema doesn't yet model). When Task 5 widens the registry, these
+   * fields will be added to their respective schemas and the pre-strip step
+   * becomes a no-op.
+   *
+   * Vendors without a registered schema today (Slack BOT_TOKEN, Stripe API_KEY,
+   * Azure Blob, Salesforce Userpass, Google OAuth2, generic_http) fall through
+   * to the legacy auth-type-keyed split below. Those branches will be removed
+   * as their schemas are added to the runner.
    */
   private splitCredsJson(
     connector: Connector,
     authType: ConnectorAuthTypeENUM,
     credsJson: Record<string, unknown>,
   ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+    const schema = this.tryGetSchema(connector.vendor);
+    if (schema) {
+      return this.splitViaSchema(schema, credsJson);
+    }
+
     if (connector.vendor === 'generic_http') {
       return this.splitGenericHttpCredsJson(authType, credsJson);
-    }
-
-    if (authType === ConnectorAuthTypeENUM.S3_ACCESS_KEY) {
-      const { accessKeyId, secretAccessKey, region, bucket, endpoint, forcePathStyle } = credsJson as {
-        accessKeyId: string;
-        secretAccessKey: string;
-        region: string;
-        bucket: string;
-        endpoint?: string;
-        forcePathStyle?: boolean;
-      };
-      const vaultJson: Record<string, unknown> = { accessKeyId, secretAccessKey };
-      const metadata: Record<string, unknown> = { region, bucket };
-      if (endpoint !== undefined) metadata.endpoint = endpoint;
-      if (forcePathStyle !== undefined) metadata.forcePathStyle = forcePathStyle;
-      return { vaultJson, metadata };
-    }
-
-    if (authType === ConnectorAuthTypeENUM.SFTP) {
-      // The internal resolver (materialiseSftp) reads all fields including host
-      // from the Vault JSON, so store the full DTO in Vault.
-      // Copy non-sensitive fields to metadata for display without Vault reads.
-      const { host, port, hostKeyFingerprint } = credsJson as {
-        host: string;
-        port?: number;
-        hostKeyFingerprint?: string | null;
-      };
-      const metadata: Record<string, unknown> = { host };
-      if (port !== undefined) metadata.port = port;
-      if (hostKeyFingerprint !== undefined) metadata.hostKeyFingerprint = hostKeyFingerprint;
-      return { vaultJson: { ...credsJson }, metadata };
     }
 
     if (authType === ConnectorAuthTypeENUM.BOT_TOKEN) {
@@ -909,31 +895,52 @@ export class ConnectorInstanceService {
       return { vaultJson, metadata };
     }
 
-    if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {
-      // The 4 ADP fields are sensitive (PEM material + client_secret + client_id);
-      // tokenUrl is non-sensitive metadata. The internal resolver (materialiseAdp)
-      // reads creds from Vault and stitches tokenUrl in from metadata.
-      const { clientId, clientSecret, certificatePem, privateKeyPem, tokenUrl } =
-        credsJson as {
-          clientId: string;
-          clientSecret: string;
-          certificatePem: string;
-          privateKeyPem: string;
-          tokenUrl?: string;
-        };
-      const vaultJson: Record<string, unknown> = {
-        clientId,
-        clientSecret,
-        certificatePem,
-        privateKeyPem,
-      };
-      const metadata: Record<string, unknown> = {};
-      if (tokenUrl !== undefined) metadata.tokenUrl = tokenUrl;
-      return { vaultJson, metadata };
-    }
-
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
     throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
+  }
+
+  /**
+   * Returns the runner's `CredentialSchemaDTO` for a vendor if one is registered,
+   * otherwise `null`. Used by `splitCredsJson` to prefer the schema-driven path
+   * when available and fall back to the legacy switch when not.
+   */
+  private tryGetSchema(vendor: string): CredentialSchemaDTO | null {
+    if (!this.credentialSchemaService.vendors().includes(vendor)) {
+      return null;
+    }
+    return this.credentialSchemaService.forVendor(vendor);
+  }
+
+  /**
+   * Schema-driven split. Fields whose key appears in `schema.fields` are
+   * partitioned by the shared-dto `splitCredsByClassification` util (which
+   * routes `'password' | 'file' | 'pem'` to vault, everything else to
+   * metadata). Fields NOT in the schema (e.g. ADP `tokenUrl`, S3
+   * `forcePathStyle`) are routed to metadata — they are accepted by the DTO
+   * but not yet modelled in the runner schema, and by construction are not
+   * the secret-typed primitives that belong in Vault. Task 5 widens the
+   * registry to cover these, at which point the extra-fields branch below
+   * becomes unreachable.
+   */
+  private splitViaSchema(
+    schema: CredentialSchemaDTO,
+    credsJson: Record<string, unknown>,
+  ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
+    const knownKeys = new Set(schema.fields.map((f) => f.key));
+    const schemaFields: Record<string, unknown> = {};
+    const extraFields: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(credsJson)) {
+      if (knownKeys.has(key)) {
+        schemaFields[key] = value;
+      } else {
+        extraFields[key] = value;
+      }
+    }
+    const { metadata, vault } = splitCredsByClassification(schema, schemaFields);
+    return {
+      vaultJson: vault,
+      metadata: { ...metadata, ...extraFields },
+    };
   }
 
   /**

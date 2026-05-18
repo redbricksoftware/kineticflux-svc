@@ -1,8 +1,11 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { splitCredsByClassification } from '@kineticflux/shared-dto';
+import { adpCredentialSchema } from '@kineticflux/runner/dist/connectors/adp';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { CredentialSchemaService } from './credentialSchema.service';
 import { ConnectorInstanceService } from './connectorInstance.service';
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -228,9 +231,81 @@ function build(
     }),
   } as any;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth);
-  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth };
+  // Real CredentialSchemaService — it has no injected deps and the in-process
+  // registry is what we want under test (adp / s3 / sftp schemas).
+  const credentialSchemaService = new CredentialSchemaService();
+
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, credentialSchemaService);
+  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, credentialSchemaService };
 }
+
+describe('connectorInstance — schema-driven split', () => {
+  it('classifies ADP clientId as metadata (non-secret), not vault', () => {
+    const { metadata, vault } = splitCredsByClassification(adpCredentialSchema, {
+      clientId: 'cid-1',
+      clientSecret: 'shh',
+      certificatePem: '<pem>',
+      privateKeyPem: '<key>',
+    });
+    expect(metadata).toMatchObject({ clientId: 'cid-1' });
+    expect(vault).not.toHaveProperty('clientId');
+    expect(vault).toMatchObject({ clientSecret: 'shh', certificatePem: '<pem>', privateKeyPem: '<key>' });
+  });
+
+  it('createConnectorInstance writes clientId to metadata column, NOT to the Vault envelope', async () => {
+    const adpConnector: Connector = {
+      connectorId: CONNECTOR_ID,
+      vendor: 'adp',
+      displayName: 'ADP',
+      category: ConnectorCategoryENUM.HR_PAYROLL,
+      icon: 'adp-logo',
+      authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
+      docsUrl: 'https://developers.adp.com/',
+      status: ConnectorStatusENUM.GA,
+      deprecationNote: null,
+      standardFields: {} as any,
+    };
+    const VALID_PEM_CERT =
+      '-----BEGIN CERTIFICATE-----\n' +
+      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' +
+      '-----END CERTIFICATE-----\n';
+    const VALID_PEM_KEY =
+      '-----BEGIN PRIVATE KEY-----\n' +
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
+      '-----END PRIVATE KEY-----\n';
+
+    const { svc, instanceWrite, secretRefService } = build([], [adpConnector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+
+    await svc.create(
+      ORG_A,
+      {
+        connectorId: CONNECTOR_ID,
+        name: 'Prod ADP (schema-driven)',
+        credsJson: {
+          clientId: 'cid-X',
+          clientSecret: 'shh',
+          certificatePem: VALID_PEM_CERT,
+          privateKeyPem: VALID_PEM_KEY,
+        },
+      },
+      ACTOR,
+    );
+
+    // Row's metadata column carries clientId (the modal-prefill bug fix)
+    const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+    expect(saveArg.metadata).toMatchObject({ clientId: 'cid-X' });
+
+    // The Vault envelope passed to SecretRefService.create does NOT contain clientId
+    const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+    const vaultEnvelope = JSON.parse(createCall.value) as Record<string, unknown>;
+    expect(vaultEnvelope).not.toHaveProperty('clientId');
+    expect(vaultEnvelope).toHaveProperty('clientSecret');
+    expect(vaultEnvelope).toHaveProperty('certificatePem');
+    expect(vaultEnvelope).toHaveProperty('privateKeyPem');
+  });
+});
 
 describe('ConnectorInstanceService', () => {
   // ─── listForOrg ───────────────────────────────────────────────────────────
@@ -661,19 +736,21 @@ describe('ConnectorInstanceService', () => {
     });
 
     // C2: ADP/MTLS_OAUTH2 — clientId is declared non-secret in the runner schema
-    // (type: 'text') but lives in vaultJson in splitCredsJson. With always-rotate,
-    // sending { clientId: 'new-id' } succeeds: we load+merge+validate+rotate.
-    it('(C2) ADP credsJsonPatch with clientId succeeds and rotates the Vault envelope', async () => {
+    // (type:'text'). Under schema-driven classification it lives in metadata, not
+    // vault. With always-rotate, sending { clientId: 'new-id' } still rotates the
+    // Vault envelope (Task 4 will add the fast-path); the new clientId lands on
+    // instance.metadata and the rotated vault keeps only the three secret fields.
+    it('(C2) ADP credsJsonPatch with clientId rotates vault and routes clientId to metadata', async () => {
       const adpInstance = buildInstance({
         connectorId: CONNECTOR_ID, // ADP connector
         secretRefId: SECRET_REF_ID,
-        metadata: {},
+        metadata: { clientId: 'old-client-id' },
       });
       const { svc, instanceWrite, secretRefService } = build([adpInstance], [buildConnector()]);
 
-      // Stub resolve: existing Vault has all 4 required ADP fields
+      // Stub resolve: existing Vault has the three secret fields. clientId lives
+      // on instance.metadata under the new classification.
       const existingVaultJson = {
-        clientId: 'old-client-id',
         clientSecret: 'old-secret',
         certificatePem: '-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END CERTIFICATE-----',
         privateKeyPem: '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----',
@@ -686,16 +763,17 @@ describe('ConnectorInstanceService', () => {
       expect(secretRefService.create).toHaveBeenCalledTimes(1);
       const createArg = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createArg.value) as Record<string, unknown>;
-      // clientId updated in new vault envelope
-      expect(written.clientId).toBe('new-client-id');
-      // other fields preserved
+      // clientId is non-secret — must NOT appear in the rotated vault envelope
+      expect(written).not.toHaveProperty('clientId');
+      // secret fields preserved in vault
       expect(written.clientSecret).toBe('old-secret');
       expect(written.certificatePem).toBe(existingVaultJson.certificatePem);
       expect(written.privateKeyPem).toBe(existingVaultJson.privateKeyPem);
 
-      // Row was saved with the new secretRefId
+      // Row was saved with the new secretRefId and the new clientId on metadata
       const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
       expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
+      expect((saved.metadata as Record<string, unknown>).clientId).toBe('new-client-id');
 
       // Old SecretRef was soft-deleted
       expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
@@ -854,7 +932,7 @@ describe('ConnectorInstanceService', () => {
       expect(result).toBeDefined();
     });
 
-    it('persists SFTP credsJson with password auth mode', async () => {
+    it('persists SFTP password to Vault; host/username/authMode/port to metadata (schema-driven)', async () => {
       const { svc, instanceWrite, secretRefService } = build([], [buildSftpConnector()]);
       instanceWrite.findOne.mockResolvedValue(null);
 
@@ -872,7 +950,8 @@ describe('ConnectorInstanceService', () => {
 
       await svc.create(ORG_A, dto, ACTOR);
 
-      // Vault was written with the full SFTP creds (as JSON)
+      // Vault now carries the password only — host/username/authMode/port are
+      // non-secret schema fields and live on metadata.
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG_A,
         expect.objectContaining({ value: expect.stringContaining('password') }),
@@ -880,14 +959,19 @@ describe('ConnectorInstanceService', () => {
       );
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
-      expect(written).toHaveProperty('username', 'svc');
-      expect(written).toHaveProperty('authMode', 'password');
-      expect(written).toHaveProperty('password', 'hunter2');
+      expect(written).toEqual({ password: 'hunter2' });
 
-      // Row was saved with the new secretRefId
+      // Row was saved with the new secretRefId and the non-secret fields on metadata
       expect(instanceWrite.save).toHaveBeenCalledWith(
         expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
       );
+      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      expect(saveArg.metadata).toEqual({
+        host: 'sftp.example.com',
+        port: 22,
+        username: 'svc',
+        authMode: 'password',
+      });
     });
 
     it('persists SFTP credsJson with ssh_key auth mode — private key in Vault', async () => {
@@ -1114,7 +1198,7 @@ describe('ConnectorInstanceService', () => {
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' +
       '-----END PRIVATE KEY-----\n';
 
-    it('persists MTLS_OAUTH2 credsJson to Vault and tokenUrl to metadata', async () => {
+    it('persists MTLS_OAUTH2 secrets to Vault; clientId + tokenUrl to metadata (schema-driven)', async () => {
       const adpConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'adp',
@@ -1137,31 +1221,35 @@ describe('ConnectorInstanceService', () => {
 
       const result = await svc.create(ORG_A, dto, ACTOR);
 
-      // Vault was written with the 4 sensitive fields only
+      // Vault was written with the 3 sensitive fields only — clientId (type:'text')
+      // is now declared non-secret by the runner schema and routes to metadata.
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG_A,
-        expect.objectContaining({ value: expect.stringContaining('clientId') }),
+        expect.objectContaining({ value: expect.stringContaining('clientSecret') }),
         ACTOR,
       );
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
-      expect(written).toHaveProperty('clientId');
+      expect(written).not.toHaveProperty('clientId');
       expect(written).toHaveProperty('clientSecret');
       expect(written).toHaveProperty('certificatePem');
       expect(written).toHaveProperty('privateKeyPem');
       expect(written).not.toHaveProperty('tokenUrl');
 
-      // Row was saved with tokenUrl in metadata
+      // Row was saved with clientId + tokenUrl in metadata
       expect(instanceWrite.save).toHaveBeenCalledWith(
         expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }),
       );
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect(saveArg.metadata).toEqual({ tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token' });
+      expect(saveArg.metadata).toEqual({
+        clientId: 'adp-client-id-123',
+        tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
+      });
 
       expect(result).toBeDefined();
     });
 
-    it('accepts MTLS_OAUTH2 without tokenUrl — metadata is empty', async () => {
+    it('accepts MTLS_OAUTH2 without tokenUrl — metadata carries clientId only', async () => {
       const adpConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'adp',
@@ -1184,7 +1272,7 @@ describe('ConnectorInstanceService', () => {
       await svc.create(ORG_A, dto, ACTOR);
 
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect(saveArg.metadata).toEqual({});
+      expect(saveArg.metadata).toEqual({ clientId: 'adp-client-id-123' });
     });
 
     it('rejects malformed certificatePem (missing BEGIN markers) with BadRequest on certificatePem', async () => {
