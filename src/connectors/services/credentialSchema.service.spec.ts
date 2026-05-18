@@ -1,0 +1,28 @@
+import { Test } from '@nestjs/testing';
+import { CredentialSchemaService } from './credentialSchema.service';
+
+describe('CredentialSchemaService', () => {
+  let svc: CredentialSchemaService;
+
+  beforeEach(async () => {
+    const m = await Test.createTestingModule({ providers: [CredentialSchemaService] }).compile();
+    svc = m.get(CredentialSchemaService);
+  });
+
+  it('returns ADP schema when vendor=adp', () => {
+    const result = svc.forVendor('adp');
+    expect(result.vendor).toBe('adp');
+    expect(result.testable).toBe(true);
+    expect(result.fields.map((f) => f.key)).toEqual(
+      expect.arrayContaining(['clientId', 'clientSecret', 'certPem', 'keyPem']),
+    );
+  });
+
+  it('throws NotFoundException for unknown vendor', () => {
+    expect(() => svc.forVendor('made-up')).toThrow(/no credential schema/i);
+  });
+
+  it('vendors() lists registered vendors', () => {
+    expect(svc.vendors()).toEqual(expect.arrayContaining(['adp']));
+  });
+});
