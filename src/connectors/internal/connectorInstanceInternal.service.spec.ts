@@ -175,7 +175,9 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, secretRefRead } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID } }));
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID } }),
+      );
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {

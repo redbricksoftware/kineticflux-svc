@@ -300,9 +300,12 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve credentials`);
     }
 
-    // Resolve the SecretRef
+    // Resolve the SecretRef. Include organizationId in the predicate even
+    // though secretRefId is a PK — the dev MissingOrgFilterError guard requires
+    // every tenant-scoped query to scope by orgId (defense-in-depth so a stale
+    // / cross-org id can never leak a secret).
     const secretRef = await this.secretRefRead.findOne({
-      where: { secretRefId: instance.secretRefId },
+      where: { secretRefId: instance.secretRefId, organizationId: instance.organizationId },
     });
     if (!secretRef) {
       throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
