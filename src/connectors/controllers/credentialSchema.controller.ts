@@ -1,7 +1,7 @@
 import { Controller, Get, Param } from '@nestjs/common';
 import { ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
-import { CredentialSchemaService } from '../services/credentialSchema.service';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service';
 
 /**
  * Returns the credential-field shape for a vendor so the in-canvas auth modal
@@ -17,7 +17,7 @@ import { CredentialSchemaService } from '../services/credentialSchema.service';
 @ApiTags('Connectors — Credential Schema')
 @Controller('connectors')
 export class CredentialSchemaController {
-  constructor(private readonly svc: CredentialSchemaService) {}
+  constructor(private readonly registry: ConnectorRegistryService) {}
 
   @Get(':vendor/credential-schema')
   @ApiOperation({
@@ -27,6 +27,6 @@ export class CredentialSchemaController {
   @ApiOkResponse({ type: Object })
   @ApiNotFoundResponse({ description: 'No credential schema registered for the given vendor.' })
   get(@Param('vendor') vendor: string): CredentialSchemaDTO {
-    return this.svc.forVendor(vendor);
+    return this.registry.getSchema(vendor);
   }
 }

@@ -19,8 +19,7 @@ function buildCtx(deleteMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
       secretRefs: {},
       componentAiMetadata: {},
       connectorInstances: { delete: deleteMock },
-      credentialSchema: {},
-      credentialTest: {},
+      connectorRegistry: {},
     },
   };
 }

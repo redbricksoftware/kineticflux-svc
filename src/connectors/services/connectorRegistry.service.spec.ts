@@ -1,0 +1,173 @@
+import { Test } from '@nestjs/testing';
+import { ConnectorRegistryService } from './connectorRegistry.service';
+import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+
+jest.mock('@kineticflux/runner/dist/connectors/adp', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/adp');
+  return { ...actual, adpTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/s3', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/s3');
+  return { ...actual, s3TestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/sftp', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/sftp');
+  return { ...actual, sftpTestCredentials: jest.fn() };
+});
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { s3TestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/s3');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { sftpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/sftp');
+
+describe('ConnectorRegistryService', () => {
+  let svc: ConnectorRegistryService;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const m = await Test.createTestingModule({ providers: [ConnectorRegistryService] }).compile();
+    svc = m.get(ConnectorRegistryService);
+  });
+
+  // ─── completeness — alignment invariants enforced in CI ─────────────────────
+
+  describe('completeness', () => {
+    it('every registered vendor has either testable=false OR a testAdapter (and vice-versa)', () => {
+      for (const [, reg] of svc.entries()) {
+        expect(reg.schema.testable === !!reg.testAdapter).toBe(true);
+      }
+    });
+
+    it('schema.vendor matches the registry key', () => {
+      for (const [vendor, reg] of svc.entries()) {
+        expect(reg.schema.vendor).toBe(vendor);
+      }
+    });
+  });
+
+  // ─── getSchema ──────────────────────────────────────────────────────────────
+
+  describe('getSchema', () => {
+    it('returns the schema for adp', () => {
+      const result = svc.getSchema('adp');
+      expect(result.vendor).toBe('adp');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(
+        expect.arrayContaining(['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem']),
+      );
+    });
+
+    it('returns the schema for s3', () => {
+      const result = svc.getSchema('s3');
+      expect(result.vendor).toBe('s3');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(
+        expect.arrayContaining(['accessKeyId', 'secretAccessKey', 'region', 'bucket', 'endpoint']),
+      );
+    });
+
+    it('returns the schema for sftp', () => {
+      const result = svc.getSchema('sftp');
+      expect(result.vendor).toBe('sftp');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(
+        expect.arrayContaining(['host', 'port', 'username', 'authMode', 'password', 'privateKey', 'passphrase', 'hostKeyFingerprint']),
+      );
+      const authMode = result.fields.find((f) => f.key === 'authMode');
+      expect(authMode?.type).toBe('select');
+      expect(authMode?.options).toHaveLength(3);
+    });
+
+    it('throws NotFoundException for unknown vendor', () => {
+      expect(() => svc.getSchema('made-up')).toThrow(/no credential schema/i);
+    });
+  });
+
+  // ─── tryGetSchema — soft lookup used by classify/split fall-back ────────────
+
+  describe('tryGetSchema', () => {
+    it('returns the schema for a known vendor', () => {
+      expect(svc.tryGetSchema('adp')?.vendor).toBe('adp');
+    });
+
+    it('returns null for an unregistered vendor (no throw)', () => {
+      expect(svc.tryGetSchema('made-up')).toBeNull();
+    });
+  });
+
+  // ─── vendors / entries ──────────────────────────────────────────────────────
+
+  describe('vendors / entries', () => {
+    it('vendors() lists registered slugs', () => {
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp']));
+    });
+
+    it('entries() yields every registration', () => {
+      const got = [...svc.entries()].map(([v]) => v);
+      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp']));
+    });
+  });
+
+  // ─── getTestAdapter / run ───────────────────────────────────────────────────
+
+  describe('getTestAdapter / run', () => {
+    it('run() returns VERIFIED + durationMs when the adapter returns ok', async () => {
+      adpTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.run('adp', { clientId: 'x' });
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+      expect(result.durationMs).toBeGreaterThanOrEqual(0);
+      expect(result.reason).toBeUndefined();
+    });
+
+    it('run() returns FAILED + reason when adapter returns ok=false', async () => {
+      adpTestCredentials.mockResolvedValue({ ok: false, reason: 'invalid_client' });
+      const result = await svc.run('adp', {});
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('invalid_client');
+    });
+
+    it('run() throws NotFound for an unregistered vendor', async () => {
+      await expect(svc.run('unknown-vendor', {})).rejects.toThrow(/no connector registered/i);
+    });
+
+    it('routes s3 to s3TestCredentials and returns VERIFIED on ok', async () => {
+      s3TestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.run('s3', { accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' });
+      expect(s3TestCredentials).toHaveBeenCalledWith({ accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' });
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes s3 to s3TestCredentials and returns FAILED on error', async () => {
+      s3TestCredentials.mockResolvedValue({ ok: false, reason: 'Forbidden: Access Denied' });
+      const result = await svc.run('s3', {});
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('Forbidden: Access Denied');
+    });
+
+    it('routes sftp to sftpTestCredentials and returns VERIFIED on ok', async () => {
+      sftpTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.run('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' });
+      expect(sftpTestCredentials).toHaveBeenCalledWith({ host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' });
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes sftp to sftpTestCredentials and returns FAILED on error', async () => {
+      sftpTestCredentials.mockResolvedValue({ ok: false, reason: 'AuthError: Authentication failed' });
+      const result = await svc.run('sftp', {});
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('AuthError: Authentication failed');
+    });
+
+    it('getTestAdapter() returns the raw adapter for a testable vendor', async () => {
+      adpTestCredentials.mockResolvedValue({ ok: true });
+      const adapter = svc.getTestAdapter('adp');
+      const out = await adapter({ clientId: 'x' });
+      expect(out).toEqual({ ok: true });
+    });
+
+    it('getTestAdapter() throws NotFound for an unregistered vendor', () => {
+      expect(() => svc.getTestAdapter('made-up')).toThrow(/no connector registered/i);
+    });
+  });
+});

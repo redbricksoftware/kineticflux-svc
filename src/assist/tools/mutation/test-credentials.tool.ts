@@ -24,7 +24,7 @@ const Output = z.union([
   }),
 ]);
 
-interface CredentialTestServiceLike {
+interface ConnectorRegistryServiceLike {
   run(
     vendor: string,
     fields: Record<string, string>,
@@ -46,9 +46,9 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
   mcpReadOnly: false,
   surface: 'flow',
   handler: async (args, ctx) => {
-    const svc = ctx.services.credentialTest as CredentialTestServiceLike;
+    const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
     try {
-      const result = await svc.run(args.vendor, args.fields);
+      const result = await registry.run(args.vendor, args.fields);
       return {
         status: result.status,
         durationMs: result.durationMs,

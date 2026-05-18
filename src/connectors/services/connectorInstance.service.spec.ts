@@ -5,7 +5,7 @@ import { splitCredsByClassification } from '@kineticflux/shared-dto';
 import { adpCredentialSchema } from '@kineticflux/runner/dist/connectors/adp';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { CredentialSchemaService } from './credentialSchema.service';
+import { ConnectorRegistryService } from './connectorRegistry.service';
 import { ConnectorInstanceService } from './connectorInstance.service';
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -231,12 +231,12 @@ function build(
     }),
   } as any;
 
-  // Real CredentialSchemaService — it has no injected deps and the in-process
-  // registry is what we want under test (adp / s3 / sftp schemas).
-  const credentialSchemaService = new CredentialSchemaService();
+  // Real ConnectorRegistryService — it has no injected deps and the in-process
+  // registry is what we want under test (adp / s3 / sftp schemas + adapters).
+  const connectorRegistry = new ConnectorRegistryService();
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, credentialSchemaService);
-  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, credentialSchemaService };
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry);
+  return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry };
 }
 
 describe('connectorInstance — schema-driven split', () => {

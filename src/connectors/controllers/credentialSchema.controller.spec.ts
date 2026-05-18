@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { CredentialSchemaController } from './credentialSchema.controller';
-import { CredentialSchemaService } from '../services/credentialSchema.service';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service';
 
 describe('CredentialSchemaController', () => {
   let ctl: CredentialSchemaController;
@@ -8,7 +8,7 @@ describe('CredentialSchemaController', () => {
   beforeEach(async () => {
     const m = await Test.createTestingModule({
       controllers: [CredentialSchemaController],
-      providers: [CredentialSchemaService],
+      providers: [ConnectorRegistryService],
     }).compile();
     ctl = m.get(CredentialSchemaController);
   });

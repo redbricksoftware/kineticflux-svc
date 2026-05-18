@@ -19,8 +19,7 @@ function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
       secretRefs: {},
       componentAiMetadata: {},
       connectorInstances: { update: updateMock },
-      credentialSchema: {},
-      credentialTest: {},
+      connectorRegistry: {},
     },
   };
 }

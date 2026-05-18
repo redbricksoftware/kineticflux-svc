@@ -18,7 +18,7 @@ import {
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CredentialTestService } from '../services/credentialTest.service';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service';
 
 // Per-IP throttle for the credential-test probe. Caps the brute-force surface
 // against vendor token endpoints (an attacker who has CONNECTOR_MANAGE could
@@ -34,7 +34,7 @@ const CREDENTIAL_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const
 @Controller('organizations/:orgId/connectors')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class CredentialTestController {
-  constructor(private readonly svc: CredentialTestService) {}
+  constructor(private readonly registry: ConnectorRegistryService) {}
 
   @Post(':vendor/credential-test')
   @HttpCode(HttpStatus.OK)
@@ -56,6 +56,6 @@ export class CredentialTestController {
     @Param('vendor') vendor: string,
     @Body() body: CredentialTestRequestDTO,
   ): Promise<CredentialTestResponseDTO> {
-    return this.svc.run(vendor, body.fields);
+    return this.registry.run(vendor, body.fields);
   }
 }

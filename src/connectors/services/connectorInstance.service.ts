@@ -10,7 +10,7 @@ import { validate } from 'class-validator';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { StringUtil } from '../../utils/string.util';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { CredentialSchemaService } from './credentialSchema.service';
+import { ConnectorRegistryService } from './connectorRegistry.service';
 import { GoogleOauthService } from './googleOauth.service';
 
 @Injectable()
@@ -33,7 +33,7 @@ export class ConnectorInstanceService {
     private readonly events: KFEventEmitterV2,
     private readonly secretRefService: SecretRefService,
     private readonly googleOauth: GoogleOauthService,
-    private readonly credentialSchemaService: CredentialSchemaService,
+    private readonly connectorRegistry: ConnectorRegistryService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -240,7 +240,7 @@ export class ConnectorInstanceService {
       // discriminator field — the rotate path decrypts vault, merges in the
       // full credsJson, runs the DTO-level validators that enforce the
       // `ValidateIf` constraints, and writes a fresh SecretRef.
-      const schema = this.tryGetSchema(connector.vendor);
+      const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
       const fieldByKey = schema ? new Map(schema.fields.map((f) => [f.key, f])) : null;
       const discriminators = schema ? discriminatorFieldKeys(schema) : null;
       const patchTouchesSecretsOrDiscriminator =
@@ -927,7 +927,7 @@ export class ConnectorInstanceService {
     authType: ConnectorAuthTypeENUM,
     credsJson: Record<string, unknown>,
   ): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
-    const schema = this.tryGetSchema(connector.vendor);
+    const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
     if (schema) {
       return this.splitViaSchema(schema, credsJson);
     }
@@ -1002,18 +1002,6 @@ export class ConnectorInstanceService {
 
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
     throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
-  }
-
-  /**
-   * Returns the runner's `CredentialSchemaDTO` for a vendor if one is registered,
-   * otherwise `null`. Used by `splitCredsJson` to prefer the schema-driven path
-   * when available and fall back to the legacy switch when not.
-   */
-  private tryGetSchema(vendor: string): CredentialSchemaDTO | null {
-    if (!this.credentialSchemaService.vendors().includes(vendor)) {
-      return null;
-    }
-    return this.credentialSchemaService.forVendor(vendor);
   }
 
   /**

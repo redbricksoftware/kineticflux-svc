@@ -14,8 +14,7 @@ import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { AssistConfigModule } from '../assist-config/assist-config.module';
 import { ConnectorsModule } from '../connectors/connectors.module';
 import { ConnectorInstanceService } from '../connectors/services/connectorInstance.service';
-import { CredentialSchemaService } from '../connectors/services/credentialSchema.service';
-import { CredentialTestService } from '../connectors/services/credentialTest.service';
+import { ConnectorRegistryService } from '../connectors/services/connectorRegistry.service';
 import { CostModule } from '../cost/cost.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { AssistController } from './controllers/assist.controller';
@@ -62,8 +61,7 @@ import { SecretFromFormService } from './services/secret-from-form.service';
     { provide: 'ComponentsService', useExisting: ComponentService },
     { provide: 'ComponentAIMetadataService', useExisting: ComponentAIMetadataService },
     { provide: 'ConnectorInstanceService', useExisting: ConnectorInstanceService },
-    { provide: 'CredentialSchemaService', useExisting: CredentialSchemaService },
-    { provide: 'CredentialTestService', useExisting: CredentialTestService },
+    { provide: 'ConnectorRegistryService', useExisting: ConnectorRegistryService },
   ],
   exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService],
 })

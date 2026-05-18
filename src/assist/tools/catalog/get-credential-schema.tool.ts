@@ -35,8 +35,8 @@ const Output = z.union([
   }),
 ]);
 
-interface CredentialSchemaServiceLike {
-  forVendor(vendor: string): {
+interface ConnectorRegistryServiceLike {
+  getSchema(vendor: string): {
     vendor: string;
     testable: boolean;
     fields: Array<{
@@ -61,9 +61,9 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
   handler: async (args, ctx) => {
-    const svc = ctx.services.credentialSchema as CredentialSchemaServiceLike;
+    const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
     try {
-      const schema = svc.forVendor(args.vendor);
+      const schema = registry.getSchema(args.vendor);
       return {
         vendor: schema.vendor,
         testable: schema.testable,

@@ -20,8 +20,7 @@ function buildCtx(runMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1')
       secretRefs: {},
       componentAiMetadata: {},
       connectorInstances: {},
-      credentialSchema: {},
-      credentialTest: { run: runMock },
+      connectorRegistry: { run: runMock },
     },
   };
 }
