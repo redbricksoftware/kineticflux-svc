@@ -82,6 +82,7 @@ describe('RateLimits (e2e)', () => {
           category: ConnectorCategoryENUM.OTHER,
           icon: null,
           authType: ConnectorAuthTypeENUM.NONE,
+          allowedAuthTypes: [ConnectorAuthTypeENUM.NONE],
           status: ConnectorStatusENUM.GA,
           docsUrl: null,
           deprecationNote: null,
