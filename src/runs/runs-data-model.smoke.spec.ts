@@ -4,12 +4,8 @@ loadEnv();
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Category, Flow, FlowRun, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, Template, User } from '@kineticflux/shared-dto';
-
-// Flow has @ManyToOne relations to Template + FlowVersion; Template has
-// @ManyToMany to Category. TypeORM refuses to build metadata if any
-// referenced entity is absent from the connection.
-const ENTITIES = [Category, Flow, FlowRun, FlowVersion, Organization, Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, Template, User];
+import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { ENTITIES } from '../app.module';
 
 describe('runs data model — smoke', () => {
   let moduleRef: TestingModule;
@@ -53,18 +49,19 @@ describe('runs data model — smoke', () => {
 
   it('Flow + FlowRun round-trip with parent-rerun chain', async () => {
     const org = await orgRepo.save(orgRepo.create({ name: 'smoke-org-2', slug: `smoke2-${Date.now()}` }));
-    const flowData = {
-      nodes: [],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
     const flow = await flowRepo.save(
       flowRepo.create({
         organizationId: org.organizationId,
         name: 'smoke-flow',
-        data: flowData,
       }),
     );
+    // Flow.data was retired in the FlowVersion split; the smoke test now uses
+    // an empty FlowGraph directly on FlowRun.flowSnapshot.
+    const flowSnapshot = {
+      nodes: [],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
 
     const original = await runRepo.save(
       runRepo.create({
@@ -77,7 +74,7 @@ describe('runs data model — smoke', () => {
         maxRetries: 3,
         autoRetry: true,
         inputs: { hello: 'world' },
-        flowSnapshot: flowData,
+        flowSnapshot,
         error: { type: 'BoomError', message: 'kaboom' },
       }),
     );
@@ -94,7 +91,7 @@ describe('runs data model — smoke', () => {
         maxRetries: 3,
         autoRetry: true,
         inputs: { hello: 'world' },
-        flowSnapshot: flowData,
+        flowSnapshot,
       }),
     );
 

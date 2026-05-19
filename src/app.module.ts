@@ -81,7 +81,7 @@ import { ComponentDriftModule } from './component-drift/component-drift.module';
 import { PlatformModule } from './platform/platform.module';
 import { runLevel } from './shared/config/runLevel';
 
-const ENTITIES = [
+export const ENTITIES = [
   Alert,
   AssistConversation,
   AssistMessage,
