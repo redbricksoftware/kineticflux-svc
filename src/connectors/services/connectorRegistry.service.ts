@@ -5,6 +5,13 @@ import { adpCredentialSchema, adpTestCredentials } from '@kineticflux/runner/dis
 import { s3CredentialSchema, s3TestCredentials } from '@kineticflux/runner/dist/connectors/s3';
 import { sftpCredentialSchema, sftpTestCredentials } from '@kineticflux/runner/dist/connectors/sftp';
 import { stripeCredentialSchema, stripeTestCredentials } from '@kineticflux/runner/dist/connectors/stripe';
+import { hubspotCredentialSchema, hubspotTestCredentials } from '@kineticflux/runner/dist/connectors/hubspot';
+import { pipedriveCredentialSchema, pipedriveTestCredentials } from '@kineticflux/runner/dist/connectors/pipedrive';
+import { calendlyCredentialSchema, calendlyTestCredentials } from '@kineticflux/runner/dist/connectors/calendly';
+import { azureBlobCredentialSchema, azureBlobTestCredentials } from '@kineticflux/runner/dist/connectors/azure-blob';
+import { salesforceCredentialSchema, salesforceTestCredentials } from '@kineticflux/runner/dist/connectors/salesforce';
+import { anthropicCredentialSchema, anthropicTestCredentials } from '@kineticflux/runner/dist/connectors/anthropic';
+import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
 
 /**
  * Per-vendor test adapter contract. Each adapter runs the smallest authenticated
@@ -46,6 +53,13 @@ export class ConnectorRegistryService {
     ['s3', { schema: s3CredentialSchema, testAdapter: s3TestCredentials as unknown as TestAdapter }],
     ['sftp', { schema: sftpCredentialSchema, testAdapter: sftpTestCredentials as unknown as TestAdapter }],
     ['stripe', { schema: stripeCredentialSchema, testAdapter: stripeTestCredentials as unknown as TestAdapter }],
+    ['hubspot', { schema: hubspotCredentialSchema, testAdapter: hubspotTestCredentials as unknown as TestAdapter }],
+    ['pipedrive', { schema: pipedriveCredentialSchema, testAdapter: pipedriveTestCredentials as unknown as TestAdapter }],
+    ['calendly', { schema: calendlyCredentialSchema, testAdapter: calendlyTestCredentials as unknown as TestAdapter }],
+    ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: azureBlobTestCredentials as unknown as TestAdapter }],
+    ['salesforce', { schema: salesforceCredentialSchema, testAdapter: salesforceTestCredentials as unknown as TestAdapter }],
+    ['anthropic', { schema: anthropicCredentialSchema, testAdapter: anthropicTestCredentials as unknown as TestAdapter }],
+    ['generic_http', { schema: genericHttpCredentialSchema }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

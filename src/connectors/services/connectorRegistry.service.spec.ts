@@ -18,14 +18,51 @@ jest.mock('@kineticflux/runner/dist/connectors/stripe', () => {
   const actual = jest.requireActual('@kineticflux/runner/dist/connectors/stripe');
   return { ...actual, stripeTestCredentials: jest.fn() };
 });
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+jest.mock('@kineticflux/runner/dist/connectors/hubspot', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/hubspot');
+  return { ...actual, hubspotTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/pipedrive', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/pipedrive');
+  return { ...actual, pipedriveTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/calendly', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/calendly');
+  return { ...actual, calendlyTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/azure-blob', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/azure-blob');
+  return { ...actual, azureBlobTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/salesforce', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/salesforce');
+  return { ...actual, salesforceTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/anthropic', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/anthropic');
+  return { ...actual, anthropicTestCredentials: jest.fn() };
+});
+// generic_http has no test adapter (testable: false) — no mock needed.
+
 const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+
 const { s3TestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/s3');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+
 const { sftpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/sftp');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+
 const { stripeTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/stripe');
+
+const { hubspotTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/hubspot');
+
+const { pipedriveTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/pipedrive');
+
+const { calendlyTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/calendly');
+
+const { azureBlobTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/azure-blob');
+
+const { salesforceTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/salesforce');
+
+const { anthropicTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/anthropic');
 
 describe('ConnectorRegistryService', () => {
   let svc: ConnectorRegistryService;
@@ -59,27 +96,21 @@ describe('ConnectorRegistryService', () => {
       const result = svc.getSchema('adp');
       expect(result.vendor).toBe('adp');
       expect(result.testable).toBe(true);
-      expect(result.fields.map((f) => f.key)).toEqual(
-        expect.arrayContaining(['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem']),
-      );
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem']));
     });
 
     it('returns the schema for s3', () => {
       const result = svc.getSchema('s3');
       expect(result.vendor).toBe('s3');
       expect(result.testable).toBe(true);
-      expect(result.fields.map((f) => f.key)).toEqual(
-        expect.arrayContaining(['accessKeyId', 'secretAccessKey', 'region', 'bucket', 'endpoint']),
-      );
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['accessKeyId', 'secretAccessKey', 'region', 'bucket', 'endpoint']));
     });
 
     it('returns the schema for sftp', () => {
       const result = svc.getSchema('sftp');
       expect(result.vendor).toBe('sftp');
       expect(result.testable).toBe(true);
-      expect(result.fields.map((f) => f.key)).toEqual(
-        expect.arrayContaining(['host', 'port', 'username', 'authMode', 'password', 'privateKey', 'passphrase', 'hostKeyFingerprint']),
-      );
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['host', 'port', 'username', 'authMode', 'password', 'privateKey', 'passphrase', 'hostKeyFingerprint']));
       const authMode = result.fields.find((f) => f.key === 'authMode');
       expect(authMode?.type).toBe('select');
       expect(authMode?.options).toHaveLength(3);
@@ -93,6 +124,66 @@ describe('ConnectorRegistryService', () => {
       const apiKey = result.fields.find((f) => f.key === 'apiKey');
       expect(apiKey?.type).toBe('password');
       expect(apiKey?.required).toBe(true);
+    });
+
+    it('returns the schema for hubspot', () => {
+      const result = svc.getSchema('hubspot');
+      expect(result.vendor).toBe('hubspot');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['apiKey']);
+    });
+
+    it('returns the schema for pipedrive', () => {
+      const result = svc.getSchema('pipedrive');
+      expect(result.vendor).toBe('pipedrive');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['apiKey']);
+    });
+
+    it('returns the schema for calendly', () => {
+      const result = svc.getSchema('calendly');
+      expect(result.vendor).toBe('calendly');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['apiKey']);
+    });
+
+    it('returns the schema for azure-blob', () => {
+      const result = svc.getSchema('azure-blob');
+      expect(result.vendor).toBe('azure-blob');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['accountName', 'accountKey']));
+    });
+
+    it('returns the schema for salesforce', () => {
+      const result = svc.getSchema('salesforce');
+      expect(result.vendor).toBe('salesforce');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['loginUrl', 'username', 'password', 'securityToken']));
+    });
+
+    it('returns the schema for anthropic', () => {
+      const result = svc.getSchema('anthropic');
+      expect(result.vendor).toBe('anthropic');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['apiKey']);
+    });
+
+    it('returns the schema for generic_http (multi-mode discriminator, testable=false)', () => {
+      const result = svc.getSchema('generic_http');
+      expect(result.vendor).toBe('generic_http');
+      expect(result.testable).toBe(false);
+      // The discriminator + all per-mode field keys must be present.
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['authType', 'token', 'username', 'password', 'headerName', 'value', 'clientId', 'clientSecret', 'tokenUrl']));
+      const authType = result.fields.find((f) => f.key === 'authType');
+      expect(authType?.type).toBe('select');
+      expect(authType?.required).toBe(true);
+      // Five auth modes exposed (NONE, BEARER, BASIC, API_KEY, OAUTH2_CLIENT_CREDENTIALS).
+      expect(authType?.options).toHaveLength(5);
+      // Every non-discriminator field is gated by requiredWhen on authType.
+      for (const field of result.fields) {
+        if (field.key === 'authType') continue;
+        expect(field.requiredWhen?.fieldKey).toBe('authType');
+      }
     });
 
     it('throws NotFoundException for unknown vendor', () => {
@@ -117,12 +208,12 @@ describe('ConnectorRegistryService', () => {
 
   describe('vendors / entries', () => {
     it('vendors() lists registered slugs', () => {
-      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe']));
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'generic_http']));
     });
 
     it('entries() yields every registration', () => {
       const got = [...svc.entries()].map(([v]) => v);
-      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe']));
+      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'generic_http']));
     });
   });
 
@@ -145,6 +236,19 @@ describe('ConnectorRegistryService', () => {
   const VALID_S3 = { accessKeyId: 'x', secretAccessKey: 'y', region: 'us-east-1', bucket: 'b' };
   const VALID_SFTP = { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'secret' };
   const VALID_STRIPE = { apiKey: 'sk_test_abc123' };
+  const VALID_HUBSPOT = { apiKey: 'pat-na1-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' };
+  const VALID_PIPEDRIVE = { apiKey: 'a'.repeat(40) };
+  const VALID_CALENDLY = { apiKey: 'eyJhAAAAAAAA.test.token' };
+  const VALID_AZURE_BLOB = { accountName: 'mystorage', accountKey: 'EXAMPLE_BASE64_KEY_88_CHARS=' };
+  const VALID_SALESFORCE = {
+    loginUrl: 'https://login.salesforce.com',
+    username: 'a@b.com',
+    password: 'pw',
+    securityToken: 'tok',
+  };
+  const VALID_ANTHROPIC = { apiKey: 'sk-ant-aaa-bbb-ccc' };
+  const VALID_GENERIC_HTTP_NONE = { authType: 'NONE' };
+  const VALID_GENERIC_HTTP_BEARER = { authType: 'BEARER', token: 'xyz' };
 
   describe('validateAndRun — adapter dispatch', () => {
     it('returns VERIFIED + durationMs when the adapter returns ok', async () => {
@@ -209,9 +313,7 @@ describe('ConnectorRegistryService', () => {
     });
 
     it('stripe shape gate rejects unknown keys (typo defence) and does not invoke adapter', async () => {
-      await expect(
-        svc.validateAndRun('stripe', { apiKey: 'sk_test_x', wrongField: 'oops' }),
-      ).rejects.toThrow(/invalid credential shape/i);
+      await expect(svc.validateAndRun('stripe', { apiKey: 'sk_test_x', wrongField: 'oops' })).rejects.toThrow(/invalid credential shape/i);
       expect(stripeTestCredentials).not.toHaveBeenCalled();
     });
 
@@ -219,6 +321,123 @@ describe('ConnectorRegistryService', () => {
       adpTestCredentials.mockResolvedValue({ ok: true });
       await svc.validateAndRun('adp', VALID_ADP);
       expect(adpTestCredentials).toHaveBeenCalledWith(VALID_ADP);
+    });
+
+    it('routes hubspot to hubspotTestCredentials and returns VERIFIED on ok', async () => {
+      hubspotTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('hubspot', VALID_HUBSPOT);
+      expect(hubspotTestCredentials).toHaveBeenCalledWith(VALID_HUBSPOT);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes hubspot to hubspotTestCredentials and returns FAILED on error', async () => {
+      hubspotTestCredentials.mockResolvedValue({ ok: false, reason: 'unauthorized' });
+      const result = await svc.validateAndRun('hubspot', VALID_HUBSPOT);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('unauthorized');
+    });
+
+    it('routes pipedrive to pipedriveTestCredentials and returns VERIFIED on ok', async () => {
+      pipedriveTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('pipedrive', VALID_PIPEDRIVE);
+      expect(pipedriveTestCredentials).toHaveBeenCalledWith(VALID_PIPEDRIVE);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes pipedrive to pipedriveTestCredentials and returns FAILED on error', async () => {
+      pipedriveTestCredentials.mockResolvedValue({ ok: false, reason: 'invalid_api_token' });
+      const result = await svc.validateAndRun('pipedrive', VALID_PIPEDRIVE);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('invalid_api_token');
+    });
+
+    it('routes calendly to calendlyTestCredentials and returns VERIFIED on ok', async () => {
+      calendlyTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('calendly', VALID_CALENDLY);
+      expect(calendlyTestCredentials).toHaveBeenCalledWith(VALID_CALENDLY);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes calendly to calendlyTestCredentials and returns FAILED on error', async () => {
+      calendlyTestCredentials.mockResolvedValue({ ok: false, reason: 'invalid_token' });
+      const result = await svc.validateAndRun('calendly', VALID_CALENDLY);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('invalid_token');
+    });
+
+    it('routes azure-blob to azureBlobTestCredentials and returns VERIFIED on ok', async () => {
+      azureBlobTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('azure-blob', VALID_AZURE_BLOB);
+      expect(azureBlobTestCredentials).toHaveBeenCalledWith(VALID_AZURE_BLOB);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes azure-blob to azureBlobTestCredentials and returns FAILED on error', async () => {
+      azureBlobTestCredentials.mockResolvedValue({ ok: false, reason: 'AuthenticationFailed' });
+      const result = await svc.validateAndRun('azure-blob', VALID_AZURE_BLOB);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('AuthenticationFailed');
+    });
+
+    it('routes salesforce to salesforceTestCredentials and returns VERIFIED on ok', async () => {
+      salesforceTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('salesforce', VALID_SALESFORCE);
+      expect(salesforceTestCredentials).toHaveBeenCalledWith(VALID_SALESFORCE);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes salesforce to salesforceTestCredentials and returns FAILED on error', async () => {
+      salesforceTestCredentials.mockResolvedValue({ ok: false, reason: 'INVALID_LOGIN' });
+      const result = await svc.validateAndRun('salesforce', VALID_SALESFORCE);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('INVALID_LOGIN');
+    });
+
+    it('routes anthropic to anthropicTestCredentials and returns VERIFIED on ok', async () => {
+      anthropicTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('anthropic', VALID_ANTHROPIC);
+      expect(anthropicTestCredentials).toHaveBeenCalledWith(VALID_ANTHROPIC);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes anthropic to anthropicTestCredentials and returns FAILED on error', async () => {
+      anthropicTestCredentials.mockResolvedValue({ ok: false, reason: 'authentication_error' });
+      const result = await svc.validateAndRun('anthropic', VALID_ANTHROPIC);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('authentication_error');
+    });
+
+    // generic_http — testable: false → validateAndRun must THROW
+    // MethodNotAllowedException regardless of payload shape. Shape gate runs
+    // first, so a malformed payload yields BadRequest; a well-shaped payload
+    // makes it to the adapter-dispatch step and surfaces MethodNotAllowed.
+    it('generic_http: validateAndRun throws MethodNotAllowedException for a well-shaped NONE payload', async () => {
+      await expect(svc.validateAndRun('generic_http', VALID_GENERIC_HTTP_NONE)).rejects.toThrow(/no test adapter/i);
+    });
+
+    it('generic_http: validateAndRun throws MethodNotAllowedException for a well-shaped BEARER payload', async () => {
+      await expect(svc.validateAndRun('generic_http', VALID_GENERIC_HTTP_BEARER)).rejects.toThrow(/no test adapter/i);
+    });
+
+    it('generic_http: validateAndRun rejects a bad shape (missing required token for BEARER) with BadRequest before reaching the adapter gate', async () => {
+      await expect(svc.validateAndRun('generic_http', { authType: 'BEARER' /* token omitted */ })).rejects.toThrow(/invalid credential shape/i);
+    });
+
+    it('generic_http: validateAndRun rejects unknown keys', async () => {
+      await expect(svc.validateAndRun('generic_http', { authType: 'NONE', extraTypo: 'oops' })).rejects.toThrow(/invalid credential shape/i);
+    });
+
+    it('generic_http: honors requiredWhen — NONE auth requires nothing beyond authType (shape gate passes, then MethodNotAllowed)', async () => {
+      // The shape gate must accept { authType: 'NONE' } with no other fields
+      // because every non-discriminator field has requiredWhen pointing at a
+      // different authType value. The only way to know the shape gate passed
+      // is that the error we see is MethodNotAllowed (testable:false), NOT
+      // BadRequest (shape error).
+      await expect(svc.validateAndRun('generic_http', { authType: 'NONE' })).rejects.toThrow(/no test adapter/i);
+    });
+
+    it('generic_http: honors requiredWhen — BEARER auth requires token (shape gate passes when token present)', async () => {
+      await expect(svc.validateAndRun('generic_http', { authType: 'BEARER', token: 'xyz' })).rejects.toThrow(/no test adapter/i);
     });
   });
 
