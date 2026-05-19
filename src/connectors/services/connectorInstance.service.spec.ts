@@ -958,6 +958,201 @@ describe('ConnectorInstanceService', () => {
         const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
         expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
       });
+
+      // ─── Task 10: fast-path runs per-vendor class-validator decorators ─────
+      //
+      // Pre-Task-29 the fast-path was safe because schemaless vendors took the
+      // rotate path (full DTO validation). Post-Task-29 we have schemas for
+      // s3/sftp/generic_http/etc., which routed metadata edits through the
+      // fast-path — but only checked schema primitive kind. A user editing
+      // `{endpoint: 'not-a-url'}` or `{accessKeyId: 'bad'}` landed invalid data
+      // on `instance.metadata` and the failure only surfaced at vendor runtime.
+      // These tests pin the upgraded contract: the per-(vendor, authType) DTO's
+      // class-validator decorators (`@Matches`, `@IsUrl`, `@Length`) run on the
+      // partial patch with `skipMissingProperties: true`.
+      describe('class-validator decorators on the partial patch (Task 10)', () => {
+        function buildS3FastPathInstance() {
+          return {
+            ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
+            metadata: { accessKeyId: 'AKIA' + 'X'.repeat(16), region: 'us-east-1', bucket: 'old-bucket' },
+            secretRefId: SECRET_REF_ID,
+          };
+        }
+
+        it('S3 PATCH with invalid endpoint URL is rejected (BadRequestException, property=endpoint)', async () => {
+          const { svc, secretRefService } = build([buildS3FastPathInstance()], [buildS3Connector()]);
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'not-a-url' } }, ACTOR)).rejects.toMatchObject({
+            response: expect.objectContaining({
+              message: expect.stringMatching(/invalid credsjsonpatch/i),
+              errors: expect.arrayContaining([
+                expect.objectContaining({
+                  property: 'endpoint',
+                  constraints: expect.objectContaining({ isUrl: expect.any(String) }),
+                }),
+              ]),
+            }),
+          });
+          // Rejection happens before vault.
+          expect(secretRefService.resolve).not.toHaveBeenCalled();
+          expect(secretRefService.create).not.toHaveBeenCalled();
+        });
+
+        it('S3 PATCH with a valid endpoint URL succeeds (instance.metadata updated)', async () => {
+          const { svc, instanceWrite, secretRefService } = build([buildS3FastPathInstance()], [buildS3Connector()]);
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'https://minio.example.com' } }, ACTOR);
+          expect(secretRefService.resolve).not.toHaveBeenCalled();
+          expect(secretRefService.create).not.toHaveBeenCalled();
+          const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+          expect((saved.metadata as Record<string, unknown>).endpoint).toBe('https://minio.example.com');
+        });
+
+        it('S3 PATCH with bad accessKeyId format is rejected (constraint mentions matches regex)', async () => {
+          const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
+          // S3 accessKeyId regex is /^[A-Z0-9]{16,128}$/. 'bad' fails both length and char class.
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR)).rejects.toMatchObject({
+            response: expect.objectContaining({
+              message: expect.stringMatching(/invalid credsjsonpatch/i),
+              errors: expect.arrayContaining([
+                expect.objectContaining({
+                  property: 'accessKeyId',
+                  // class-validator @Matches reports a `matches` constraint key.
+                  constraints: expect.objectContaining({ matches: expect.any(String) }),
+                }),
+              ]),
+            }),
+          });
+        });
+
+        it('S3 PATCH with a valid accessKeyId succeeds', async () => {
+          const { svc, instanceWrite } = build([buildS3FastPathInstance()], [buildS3Connector()]);
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'AKIAIOSFODNN7EXAMPLE' } }, ACTOR);
+          const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+          expect((saved.metadata as Record<string, unknown>).accessKeyId).toBe('AKIAIOSFODNN7EXAMPLE');
+        });
+
+        it('S3 PATCH with bad bucket name is rejected (uppercase + underscore fails @Matches)', async () => {
+          const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { bucket: 'Invalid_Bucket' } }, ACTOR)).rejects.toMatchObject({
+            response: expect.objectContaining({
+              errors: expect.arrayContaining([
+                expect.objectContaining({
+                  property: 'bucket',
+                  constraints: expect.objectContaining({ matches: expect.any(String) }),
+                }),
+              ]),
+            }),
+          });
+        });
+
+        it('S3 PATCH with bad region (uppercase) is rejected by @Matches', async () => {
+          const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'US-EAST-1' } }, ACTOR)).rejects.toMatchObject({
+            response: expect.objectContaining({
+              errors: expect.arrayContaining([
+                expect.objectContaining({
+                  property: 'region',
+                  constraints: expect.objectContaining({ matches: expect.any(String) }),
+                }),
+              ]),
+            }),
+          });
+        });
+
+        it('generic_http API_KEY PATCH with bad header name is rejected (RFC-7230 token)', async () => {
+          // Multi-auth generic_http: instance carries authType=API_KEY so
+          // resolveEffectiveAuthType picks the per-mode DTO. `headerName` is
+          // type:'text' in the schema (non-vault, non-discriminator) so a patch
+          // on it alone takes the fast path. The DTO's @Matches rejects spaces.
+          const ghInstance = buildInstance({
+            connectorId: GENERIC_HTTP_CONNECTOR_ID,
+            authType: ConnectorAuthTypeENUM.API_KEY,
+            metadata: { headerName: 'X-API-Key' },
+            secretRefId: SECRET_REF_ID,
+          });
+          const { svc } = build([ghInstance], [buildGenericHttpConnector()]);
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { headerName: 'has space' } }, ACTOR)).rejects.toMatchObject({
+            response: expect.objectContaining({
+              errors: expect.arrayContaining([
+                expect.objectContaining({
+                  property: 'headerName',
+                  constraints: expect.objectContaining({ matches: expect.any(String) }),
+                }),
+              ]),
+            }),
+          });
+        });
+
+        it('generic_http OAUTH2 PATCH with non-https tokenUrl is rejected (@IsUrl protocols=https)', async () => {
+          // GenericHttpOAuth2ClientCredentialsCredentialsDTO declares tokenUrl
+          // with @IsUrl({ require_protocol: true, protocols: ['https'] }).
+          // A http:// URL trips the gate even though it parses as a URL.
+          const ghInstance = buildInstance({
+            connectorId: GENERIC_HTTP_CONNECTOR_ID,
+            authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+            metadata: { tokenUrl: 'https://auth.example.com/oauth/token' },
+            secretRefId: SECRET_REF_ID,
+          });
+          const { svc } = build([ghInstance], [buildGenericHttpConnector()]);
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: 'http://insecure.example.com' } }, ACTOR)).rejects.toMatchObject({
+            response: expect.objectContaining({
+              errors: expect.arrayContaining([
+                expect.objectContaining({
+                  property: 'tokenUrl',
+                  constraints: expect.objectContaining({ isUrl: expect.any(String) }),
+                }),
+              ]),
+            }),
+          });
+        });
+
+        describe('SFTP host SSRF guard on fast-path patch (NODE_ENV=production)', () => {
+          const originalNodeEnv = process.env.NODE_ENV;
+          beforeEach(() => {
+            process.env.NODE_ENV = 'production';
+          });
+          afterEach(() => {
+            process.env.NODE_ENV = originalNodeEnv;
+          });
+
+          it('SFTP PATCH with private host (10.0.0.5) is rejected (SSRF constraint)', async () => {
+            const sftpInstance = {
+              ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+              authType: ConnectorAuthTypeENUM.SFTP,
+              metadata: { host: 'sftp.example.com', port: 22, username: 'svc_user', authMode: 'password' },
+              secretRefId: SECRET_REF_ID,
+            };
+            const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
+            await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR)).rejects.toMatchObject({
+              response: expect.objectContaining({
+                message: expect.stringMatching(/invalid sftp credentials/i),
+                errors: expect.arrayContaining([
+                  expect.objectContaining({
+                    property: 'host',
+                    constraints: expect.objectContaining({ ssrf: expect.any(String) }),
+                  }),
+                ]),
+              }),
+            });
+            // SSRF gate fires before vault even though it lives after the
+            // class-validator block — fast-path never reaches resolve/create.
+            expect(secretRefService.resolve).not.toHaveBeenCalled();
+            expect(secretRefService.create).not.toHaveBeenCalled();
+          });
+
+          it('SFTP PATCH with public host (sftp.example.com) succeeds in production', async () => {
+            const sftpInstance = {
+              ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+              authType: ConnectorAuthTypeENUM.SFTP,
+              metadata: { host: 'sftp.old.example.com', port: 22, username: 'svc_user', authMode: 'password' },
+              secretRefId: SECRET_REF_ID,
+            };
+            const { svc, instanceWrite } = build([sftpInstance], [buildSftpConnector()]);
+            await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'sftp.example.com' } }, ACTOR);
+            const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+            expect((saved.metadata as Record<string, unknown>).host).toBe('sftp.example.com');
+          });
+        });
+      });
     });
 
     describe('credsJsonPatch — rotate path (secrets in patch)', () => {

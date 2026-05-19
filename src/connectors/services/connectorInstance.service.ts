@@ -306,7 +306,7 @@ export class ConnectorInstanceService {
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
-        this.validateMetadataPatch(schema, dto.credsJsonPatch);
+        await this.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch);
         instance.metadata = {
           ...(instance.metadata ?? {}),
           ...dto.credsJsonPatch,
@@ -776,20 +776,11 @@ export class ConnectorInstanceService {
         // the gate is only enforced when NODE_ENV=production. The check is
         // hostname-only string match — a public DNS name resolving to a
         // private IP still bypasses (DNS-rebinding hole tracked platform-wide).
-        if (process.env.NODE_ENV === 'production' && typeof instance.host === 'string') {
-          const blocked = [/^localhost$/i, /^127\./, /^169\.254\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^0\./, /^\[?::1\]?$/, /^\[?fe[89ab][0-9a-f]:/i, /^\[?f[cd][0-9a-f]{2}:/i];
-          if (blocked.some((p) => p.test(instance.host))) {
-            throw new BadRequestException({
-              message: 'Invalid SFTP credentials',
-              errors: [
-                {
-                  property: 'host',
-                  constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
-                },
-              ],
-            });
-          }
-        }
+        //
+        // The blocklist + thrown shape is extracted to enforceSftpHostSsrfGuard
+        // so the fast-path credsJsonPatch validator can re-apply the same gate
+        // when an edit touches `host` alone (without the full credsJson rotate).
+        this.enforceSftpHostSsrfGuard(instance.host);
         break;
       }
       case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
@@ -888,26 +879,32 @@ export class ConnectorInstanceService {
   }
 
   /**
-   * Validates a `credsJsonPatch` against the runner schema for the fast-path
-   * dispatch in `update`. Unlike `validateCredsShape`, this does NOT require
-   * every required field to be present — the patch is a partial overlay on
-   * `instance.metadata`, and vault-resident fields are by definition absent
-   * from a fast-path patch.
+   * Validates a `credsJsonPatch` against the runner schema AND the vendor's
+   * class-validator DTO for the fast-path dispatch in `update`.
+   *
+   * Unlike `validateCredsShape`, this does NOT require every required field to
+   * be present — the patch is a partial overlay on `instance.metadata`, and
+   * vault-resident fields are by definition absent from a fast-path patch.
    *
    * The contract is:
-   *   1. Every key in the patch must be a declared schema field. Unknown keys
-   *      are rejected — a typo from the modal must not silently land on
+   *   1. Every key in the patch must be a declared schema field (the schema's
+   *      unknown-key gate). A typo from the modal must not silently land on
    *      `metadata` and corrupt the row's shape.
-   *   2. Each value must match the declared field type's primitive kind
-   *      (string for text/url/password/pem/select; number for number). Deeper
-   *      validation (URL parse, regex match) is intentionally deferred to the
-   *      next full `credsJson` rotation — this method is for the metadata-only
-   *      patch path where the values are display labels, not security-sensitive.
+   *   2. Each value must match the declared schema field type's primitive
+   *      kind (string for text/url/password/pem/select; number for number).
+   *   3. Each present field must satisfy the per-vendor DTO's class-validator
+   *      decorators (`@Matches`, `@IsUrl`, `@Length`, etc.). `skipMissingProperties`
+   *      keeps a partial patch from failing on absent required fields — only
+   *      the keys actually present in the patch are validated.
+   *   4. For SFTP, when the patch contains `host`, re-apply the production
+   *      SSRF blocklist guard so a fast-path edit can't sneak a private IP
+   *      past the same gate `create` enforces.
    *
-   * Caller has already ensured `patchTouchesSecrets === false`, so the patch
-   * contains only metadata-classified fields by construction.
+   * Caller has already ensured `patchTouchesSecretsOrDiscriminator === false`,
+   * so the patch contains only metadata-classified non-discriminator fields by
+   * construction.
    */
-  private validateMetadataPatch(schema: CredentialSchemaDTO, patch: Record<string, unknown>): void {
+  private async validateMetadataPatch(connector: Connector, authType: ConnectorAuthTypeENUM, schema: CredentialSchemaDTO, patch: Record<string, unknown>): Promise<void> {
     const fieldByKey = new Map(schema.fields.map((f) => [f.key, f]));
     const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
     for (const [key, value] of Object.entries(patch)) {
@@ -919,8 +916,8 @@ export class ConnectorInstanceService {
         });
         continue;
       }
-      // Light primitive-type check. Tighter validation happens on full
-      // credsJson rotation; this is the metadata-patch path.
+      // Schema-driven primitive-kind check. Tighter format validation runs
+      // below via the per-vendor class-validator DTO.
       const expected = field.type === 'number' ? 'number' : 'string';
       if (typeof value !== expected) {
         errors.push({
@@ -933,6 +930,118 @@ export class ConnectorInstanceService {
       throw new BadRequestException({
         message: 'Invalid credsJsonPatch',
         errors,
+      });
+    }
+
+    // Class-validator pass: pick the per-vendor DTO and run its decorators
+    // against the partial patch. `skipMissingProperties: true` is load-bearing
+    // — decorators on properties NOT present in the patch are skipped so a
+    // partial overlay can't fail on absent required fields. Decorators on
+    // properties present in the patch (regex, URL parse, length) DO fire,
+    // which is what catches the post-Task-29 fast-path validation gap.
+    //
+    // `whitelist: true` is set WITHOUT `forbidNonWhitelisted: true` because
+    // the schema-driven unknown-key block above already rejects extra keys;
+    // adding the class-validator gate here would double-report on a typo.
+    const DtoClass = this.getCredsDTOClass(connector, authType);
+    if (DtoClass) {
+      const instance = plainToInstance(DtoClass, patch);
+      const dtoErrors = await validate(instance, {
+        whitelist: true,
+        skipMissingProperties: true,
+      });
+      if (dtoErrors.length > 0) {
+        throw new BadRequestException({
+          message: 'Invalid credsJsonPatch',
+          errors: dtoErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
+        });
+      }
+    }
+
+    // SFTP-only SSRF guard: a fast-path edit to `host` must re-run the same
+    // production blocklist that `create` enforces. The class-validator DTO's
+    // host @Matches only checks hostname format, not address class — the
+    // blocklist is separate. Runs AFTER the class-validator block so format
+    // errors surface first.
+    if (connector.vendor === 'sftp' && 'host' in patch) {
+      this.enforceSftpHostSsrfGuard(patch.host);
+    }
+  }
+
+  /**
+   * Returns the per-(vendor, authType) credentials DTO class used by
+   * class-validator, or null if no DTO is registered for the pair. Shared by
+   * `validateMetadataPatch` so the fast-path edit gets the same format
+   * decorators that `validateCredsShape` would have applied on a full rotate.
+   *
+   * Kept separate from `validateCredsShape` / `validateGenericHttpCredsShape`
+   * because those two methods carry per-vendor error messages
+   * (`'Invalid S3 credentials'`, `'Invalid Slack credentials'`, etc.) that
+   * external callers may pivot on. The picker returns just the class; the
+   * caller (here, validateMetadataPatch) supplies its own thrown shape.
+   */
+  private getCredsDTOClass(connector: Connector, authType: ConnectorAuthTypeENUM): (new () => object) | null {
+    if (connector.vendor === 'generic_http') {
+      switch (authType) {
+        case ConnectorAuthTypeENUM.NONE:
+          return GenericHttpNoneCredentialsDTO;
+        case ConnectorAuthTypeENUM.BEARER:
+          return GenericHttpBearerCredentialsDTO;
+        case ConnectorAuthTypeENUM.BASIC:
+          return GenericHttpBasicCredentialsDTO;
+        case ConnectorAuthTypeENUM.API_KEY:
+          return GenericHttpApiKeyCredentialsDTO;
+        case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
+          return GenericHttpOAuth2ClientCredentialsCredentialsDTO;
+        default:
+          return null;
+      }
+    }
+    switch (authType) {
+      case ConnectorAuthTypeENUM.SFTP:
+        return SftpCredentialsDTO;
+      case ConnectorAuthTypeENUM.S3_ACCESS_KEY:
+        return S3CredentialsDTO;
+      case ConnectorAuthTypeENUM.BOT_TOKEN:
+        return SlackBotTokenCredentialsDTO;
+      case ConnectorAuthTypeENUM.MTLS_OAUTH2:
+        return AdpMTLSOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.API_KEY:
+        return ApiKeyCredentialsDTO;
+      case ConnectorAuthTypeENUM.AZURE_BLOB_KEY:
+        return AzureBlobCredentialsDTO;
+      case ConnectorAuthTypeENUM.SALESFORCE_USERPASS:
+        return SalesforceUserpassCredentialsDTO;
+      case ConnectorAuthTypeENUM.GOOGLE_OAUTH2:
+        return GoogleOAuth2CredentialsInputDTO;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Production-only SSRF blocklist for SFTP `host`. Shared by `validateCredsShape`
+   * (full credsJson) and `validateMetadataPatch` (fast-path partial patch) so
+   * both code paths enforce the same gate.
+   *
+   * Hostname-only string match — a public DNS name that resolves to a private IP
+   * still bypasses (DNS-rebinding hole tracked platform-wide). Dev gate
+   * (`NODE_ENV !== 'production'`) is preserved because local SFTP targets
+   * (localhost, 127.0.0.1) are common in development.
+   */
+  private enforceSftpHostSsrfGuard(host: unknown): void {
+    if (process.env.NODE_ENV !== 'production') return;
+    if (typeof host !== 'string') return;
+    const blocked = [/^localhost$/i, /^127\./, /^169\.254\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^0\./, /^\[?::1\]?$/, /^\[?fe[89ab][0-9a-f]:/i, /^\[?f[cd][0-9a-f]{2}:/i];
+    if (blocked.some((p) => p.test(host))) {
+      throw new BadRequestException({
+        message: 'Invalid SFTP credentials',
+        errors: [
+          {
+            property: 'host',
+            constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
+          },
+        ],
       });
     }
   }
