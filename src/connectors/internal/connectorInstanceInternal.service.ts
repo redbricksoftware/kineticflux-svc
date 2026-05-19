@@ -142,9 +142,13 @@ export interface ResolvedSalesforceCredentials {
  * Single vendor covers Gmail + Drive + future Sheets/Calendar/GCS — the
  * runner picks the right client SDK based on the component, not on a
  * per-product cred type. `grantedScopes` is authoritative for the
- * `requiredScopes ⊆ grantedScopes` runtime check; the runner uses
- * `refreshToken` to mint a fresh access token if `accessToken` is missing
- * or `accessTokenExpiresAt` is in the past.
+ * `requiredScopes ⊆ grantedScopes` runtime check.
+ *
+ * The runner refreshes from `refreshToken` on every call (see
+ * `toGoogleSdkCredentials` in `runner/src/connectors/_google-oauth-resolver.ts`),
+ * so svc never populates `accessToken` / `accessTokenExpiresAt`. The fields
+ * remain on the interface for runner-side forward-compat — see the inline
+ * comment at the populator (~line 614) for the always-undefined invariant.
  */
 export interface ResolvedGoogleOAuth2Credentials {
   readonly refreshToken: string;
