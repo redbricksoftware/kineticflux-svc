@@ -123,4 +123,31 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
       .send(body({ status: 'SUCCEEDED', errorType: null, errorMessage: null }))
       .expect(204);
   });
+
+  it('SUCCEEDED resolves the prior RUN_FAILED incident (bug #13 regression)', async () => {
+    // The previous test left a RUN_FAILED alert with resolvedAt=null. A
+    // SUCCEEDED terminal for the same flow should trip the recovery flow:
+    // insert a RUN_RECOVERED row + UPDATE the incident's resolvedAt. Pre-fix,
+    // a CHECK constraint blocked the UPDATE and the listener swallowed the
+    // QueryFailedError — incident stayed unresolved and no recovery row.
+    await request(app.getHttpServer())
+      .post(`/internal/runs/${flowRunId}/terminal`)
+      .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+      .send(body({ status: 'SUCCEEDED', errorType: null, errorMessage: null }))
+      .expect(204);
+
+    const alertRepo = ds.getRepository(Alert);
+    let incident: Alert | null = null;
+    let recovery: Alert | null = null;
+    for (let i = 0; i < 20; i++) {
+      incident = await alertRepo.findOne({ where: { organizationId: orgId, sourceId: flowId, kind: 'RUN_FAILED' as Alert['kind'] } });
+      recovery = await alertRepo.findOne({ where: { organizationId: orgId, sourceId: flowId, kind: 'RUN_RECOVERED' as Alert['kind'] } });
+      if (incident?.resolvedAt && recovery) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(incident).not.toBeNull();
+    expect(incident?.resolvedAt).toBeTruthy();
+    expect(recovery).not.toBeNull();
+    expect(recovery?.relatedAlertId).toBe(incident?.alertId);
+  });
 });
