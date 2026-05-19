@@ -42,6 +42,10 @@ jest.mock('@kineticflux/runner/dist/connectors/anthropic', () => {
   const actual = jest.requireActual('@kineticflux/runner/dist/connectors/anthropic');
   return { ...actual, anthropicTestCredentials: jest.fn() };
 });
+jest.mock('@kineticflux/runner/dist/connectors/slack', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/slack');
+  return { ...actual, slackTestCredentials: jest.fn() };
+});
 // generic_http has no test adapter (testable: false) — no mock needed.
 
 const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
@@ -63,6 +67,8 @@ const { azureBlobTestCredentials } = jest.requireMock('@kineticflux/runner/dist/
 const { salesforceTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/salesforce');
 
 const { anthropicTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/anthropic');
+
+const { slackTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/slack');
 
 describe('ConnectorRegistryService', () => {
   let svc: ConnectorRegistryService;
@@ -168,6 +174,16 @@ describe('ConnectorRegistryService', () => {
       expect(result.fields.map((f) => f.key)).toEqual(['apiKey']);
     });
 
+    it('returns the schema for slack', () => {
+      const result = svc.getSchema('slack');
+      expect(result.vendor).toBe('slack');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['botToken']);
+      const botToken = result.fields.find((f) => f.key === 'botToken');
+      expect(botToken?.type).toBe('password');
+      expect(botToken?.required).toBe(true);
+    });
+
     it('returns the schema for generic_http (multi-mode discriminator, testable=false)', () => {
       const result = svc.getSchema('generic_http');
       expect(result.vendor).toBe('generic_http');
@@ -208,12 +224,12 @@ describe('ConnectorRegistryService', () => {
 
   describe('vendors / entries', () => {
     it('vendors() lists registered slugs', () => {
-      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'generic_http']));
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'slack', 'generic_http']));
     });
 
     it('entries() yields every registration', () => {
       const got = [...svc.entries()].map(([v]) => v);
-      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'generic_http']));
+      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'slack', 'generic_http']));
     });
   });
 
@@ -247,6 +263,7 @@ describe('ConnectorRegistryService', () => {
     securityToken: 'tok',
   };
   const VALID_ANTHROPIC = { apiKey: 'sk-ant-aaa-bbb-ccc' };
+  const VALID_SLACK = { botToken: 'xoxb-1111111111-2222222222-AbCdEfGhIjKlMnOpQrStUvWx' };
   const VALID_GENERIC_HTTP_NONE = { authType: 'NONE' };
   const VALID_GENERIC_HTTP_BEARER = { authType: 'BEARER', token: 'xyz' };
 
@@ -405,6 +422,20 @@ describe('ConnectorRegistryService', () => {
       const result = await svc.validateAndRun('anthropic', VALID_ANTHROPIC);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('authentication_error');
+    });
+
+    it('routes slack to slackTestCredentials and returns VERIFIED on ok', async () => {
+      slackTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('slack', VALID_SLACK);
+      expect(slackTestCredentials).toHaveBeenCalledWith(VALID_SLACK);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes slack to slackTestCredentials and returns FAILED on error', async () => {
+      slackTestCredentials.mockResolvedValue({ ok: false, reason: 'Authentication failed — verify your Slack bot token' });
+      const result = await svc.validateAndRun('slack', VALID_SLACK);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('Authentication failed — verify your Slack bot token');
     });
 
     // generic_http — testable: false → validateAndRun must THROW

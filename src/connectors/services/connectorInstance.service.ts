@@ -1107,21 +1107,14 @@ export class ConnectorInstanceService {
    * fields will be added to their respective schemas and the pre-strip step
    * becomes a no-op.
    *
-   * Vendors without a registered schema today (Slack BOT_TOKEN, Google OAuth2)
-   * fall through to the legacy auth-type-keyed split below. Those branches
-   * will be removed as their schemas are added to the runner (Task 31 for
-   * Slack, Task 32 for Google).
+   * Vendors without a registered schema today (Google OAuth2) fall through
+   * to the legacy auth-type-keyed split below. That branch will be removed
+   * once the Google schema lands (Task 32).
    */
   private splitCredsJson(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
     if (schema) {
       return this.splitViaSchema(schema, credsJson);
-    }
-
-    if (authType === ConnectorAuthTypeENUM.BOT_TOKEN) {
-      // botToken is sensitive — goes entirely to Vault. No non-sensitive defaults today.
-      const { botToken } = credsJson as { botToken: string };
-      return { vaultJson: { botToken }, metadata: {} };
     }
 
     if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {

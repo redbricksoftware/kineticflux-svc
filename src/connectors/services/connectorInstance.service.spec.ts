@@ -924,14 +924,13 @@ describe('ConnectorInstanceService', () => {
         expect(secretRefService.create).not.toHaveBeenCalled();
       });
 
-      // ─── Issue 3: schemaless vendor always rotates ─────────────────────────
+      // ─── schema-driven rotate path for Slack (Task 31) ─────────────────────
       //
-      // Slack (BOT_TOKEN) has no CredentialSchema registered. The defensive
-      // null-coercion in the dispatch (`fieldByKey === null ? true : …`)
-      // forces every credsJsonPatch on a schemaless vendor through the
-      // rotate path because we can't classify field-by-field. This test pins
-      // that behaviour so a future refactor can't silently break it.
-      it('forces rotate for a schemaless vendor (Slack) credsJsonPatch', async () => {
+      // Slack now has a CredentialSchema registered (Task 31), so it follows
+      // the schema-driven path like Stripe / S3 / HubSpot. The single
+      // `botToken` field is declared `type: 'password'`, which routes to
+      // vault and triggers a rotation when patched.
+      it('rotates the SecretRef when slack botToken is in the credsJsonPatch (schema-driven)', async () => {
         const slackConnector = buildConnector({
           connectorId: CONNECTOR_ID,
           vendor: 'slack',
@@ -951,8 +950,8 @@ describe('ConnectorInstanceService', () => {
 
         await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { botToken: 'xoxb-9999999999-8888888888-ZyXwVuTsRqPoNmLkJiHgFeDc' } }, ACTOR);
 
-        // Schemaless coercion: rotate fires even though we can't classify
-        // botToken field-by-field.
+        // Password field → rotate path: existing envelope is resolved, a new
+        // SecretRef is created, and the instance row points at the new ref.
         expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
         expect(secretRefService.create).toHaveBeenCalledTimes(1);
         const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
