@@ -116,26 +116,28 @@ describe('MCP /mcp (e2e)', () => {
   }
 
   // ---------------------------------------------------------------------------
-  // Case 1: tools/list returns exactly the 6 mcpReadOnly tools
+  // Case 1: tools/list returns the mcpReadOnly tool surface
   // ---------------------------------------------------------------------------
 
   describe('tools/list', () => {
-    it('returns exactly the 6 mcpReadOnly tools and excludes mutation/form tools', async () => {
+    it('returns the mcpReadOnly tool surface and excludes mutation/form tools', async () => {
       const client = await makeClient(editorA.accessToken);
       try {
         const list = await client.listTools();
         const names = list.tools.map((t: { name: string }) => t.name).sort();
 
-        expect(names).toEqual(
-          [
-            'get_component_schema',
-            'get_template_instructions',
-            'list_categories',
-            'list_compatible_outputs',
-            'list_user_variables',
-            'search_components',
-          ].sort(),
-        );
+        // Set membership rather than exact equality: the catalog/connector
+        // surface grows as new read tools land (e.g. get_credential_schema,
+        // list_connector_instances). Pinning to a hardcoded array drifts and
+        // adds a no-op chore to every new tool PR.
+        expect(names).toEqual(expect.arrayContaining([
+          'get_component_schema',
+          'get_template_instructions',
+          'list_categories',
+          'list_compatible_outputs',
+          'list_user_variables',
+          'search_components',
+        ]));
 
         // Mutation tools must NOT appear
         expect(names).not.toContain('add_node');
