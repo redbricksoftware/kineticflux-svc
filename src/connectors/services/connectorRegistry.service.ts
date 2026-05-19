@@ -11,6 +11,7 @@ import { calendlyCredentialSchema, calendlyTestCredentials } from '@kineticflux/
 import { azureBlobCredentialSchema, azureBlobTestCredentials } from '@kineticflux/runner/dist/connectors/azure-blob';
 import { salesforceCredentialSchema, salesforceTestCredentials } from '@kineticflux/runner/dist/connectors/salesforce';
 import { anthropicCredentialSchema, anthropicTestCredentials } from '@kineticflux/runner/dist/connectors/anthropic';
+import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
 
@@ -60,6 +61,7 @@ export class ConnectorRegistryService {
     ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: azureBlobTestCredentials as unknown as TestAdapter }],
     ['salesforce', { schema: salesforceCredentialSchema, testAdapter: salesforceTestCredentials as unknown as TestAdapter }],
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: anthropicTestCredentials as unknown as TestAdapter }],
+    ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
   ]);

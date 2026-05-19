@@ -437,7 +437,7 @@ export class ConnectorInstanceInternalService {
     }
 
     if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
-      const creds = this.materialiseGoogleOAuth2(connectorInstanceId, parsed);
+      const creds = this.materialiseGoogleOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, creds };
     }
 
@@ -583,23 +583,42 @@ export class ConnectorInstanceInternalService {
 
   private materialiseGoogleOAuth2(
     connectorInstanceId: string,
+    instance: ConnectorInstance,
     parsed: Record<string, unknown>,
   ): ResolvedGoogleOAuth2Credentials {
-    const refreshToken = parsed.refreshToken;
+    // Schema-driven `splitCredsByClassification` places `refreshToken` and
+    // (BYO) `clientSecret` in vault and routes `clientId` (type='text') to
+    // metadata. `grantedScopes` + `googleAccountEmail` aren't declared in
+    // the runner schema — splitViaSchema funnels those non-schema extras to
+    // metadata too. Merge so every field is read from a single view; vault
+    // wins on overlap as a defensive measure against any future regression
+    // that double-stores a secret in metadata. Mirrors `materialiseSftp` /
+    // `materialiseAdp`.
+    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
+
+    const refreshToken = merged.refreshToken;
     if (typeof refreshToken !== 'string' || !refreshToken) {
       throw new BadRequestException(`Google vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
-    const rawScopes = parsed.grantedScopes;
+    const rawScopes = merged.grantedScopes;
     if (!Array.isArray(rawScopes)) {
-      throw new BadRequestException(`Google vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid grantedScopes (expected array)`);
+      throw new BadRequestException(`Google ConnectorInstance ${connectorInstanceId} metadata is missing or invalid grantedScopes (expected array)`);
     }
     const grantedScopes: string[] = [];
     for (const s of rawScopes) {
       if (typeof s !== 'string' || !s) {
-        throw new BadRequestException(`Google vault secret for ConnectorInstance ${connectorInstanceId} has a non-string entry in grantedScopes`);
+        throw new BadRequestException(`Google ConnectorInstance ${connectorInstanceId} has a non-string entry in metadata.grantedScopes`);
       }
       grantedScopes.push(s);
     }
+    // `accessToken` / `accessTokenExpiresAt` are kept as optional on
+    // `ResolvedGoogleOAuth2Credentials` to match the runner-side
+    // `ResolvedGoogleOAuth2` interface (which still declares them for
+    // forward-compat). svc never populates them — `toGoogleSdkCredentials`
+    // in `runner/src/connectors/_google-oauth-resolver.ts` refreshes from
+    // `refreshToken` on every call, so caching here is dead code. The fields
+    // are intentionally always-undefined; a future reader chasing "why are
+    // these never set?" should look at this comment, not file a bug.
     const result: {
       refreshToken: string;
       clientId?: string;
@@ -611,17 +630,11 @@ export class ConnectorInstanceInternalService {
       refreshToken,
       grantedScopes,
     };
-    if (typeof parsed.clientId === 'string' && parsed.clientId) {
-      result.clientId = parsed.clientId;
+    if (typeof merged.clientId === 'string' && merged.clientId) {
+      result.clientId = merged.clientId;
     }
-    if (typeof parsed.clientSecret === 'string' && parsed.clientSecret) {
-      result.clientSecret = parsed.clientSecret;
-    }
-    if (typeof parsed.accessToken === 'string' && parsed.accessToken) {
-      result.accessToken = parsed.accessToken;
-    }
-    if (typeof parsed.accessTokenExpiresAt === 'string' && parsed.accessTokenExpiresAt) {
-      result.accessTokenExpiresAt = parsed.accessTokenExpiresAt;
+    if (typeof merged.clientSecret === 'string' && merged.clientSecret) {
+      result.clientSecret = merged.clientSecret;
     }
     return result;
   }

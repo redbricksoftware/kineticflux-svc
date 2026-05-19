@@ -150,17 +150,26 @@ export class GoogleOauthService {
       throw new BadRequestException({ code: 'GOOGLE_CONNECTOR_NOT_SEEDED' });
     }
 
-    // SecretRef carries the full GoogleOAuth2 envelope JSON. Naming includes
-    // the email so a re-connect of the same account produces a recognizable
-    // (and unique-per-account) ref name. clientId + clientSecret intentionally
-    // omitted from the persisted envelope: platform-OAuth instances always
+    // SecretRef carries the vault-resident half of the Google envelope.
+    // Naming includes the email so a re-connect of the same account produces
+    // a recognizable (and unique-per-account) ref name.
+    //
+    // Envelope split:
+    //   vault    → refreshToken (the only secret platform-OAuth needs at
+    //              refresh time)
+    //   metadata → googleAccountEmail, grantedScopes (display + the
+    //              `requiredScopes ⊆ grantedScopes` runtime check, both
+    //              readable without a Vault round-trip)
+    //
+    // clientId + clientSecret intentionally omitted: platform-OAuth instances
     // refresh with the deployment-wide GOOGLE_CLIENT_ID/SECRET env, which is
     // already the client_id Google bound this refresh_token to.
+    //
+    // accessToken + accessTokenExpiresAt intentionally omitted:
+    // `toGoogleSdkCredentials` in the runner refreshes from `refreshToken`
+    // on every call, so caching them here would be dead code.
     const credsJson = {
       refreshToken: tokens.refresh_token,
-      accessToken: tokens.access_token,
-      accessTokenExpiresAt: this.computeExpiresAt(tokens.expires_in),
-      grantedScopes,
     };
     const secretName = `Google OAuth — ${accountEmail}`;
     const secret = await this.secretRefService.create(
@@ -178,8 +187,6 @@ export class GoogleOauthService {
       enabled: true,
       metadata: {
         googleAccountEmail: accountEmail,
-        // grantedScopes is also persisted on the credsJson side; mirror to
-        // metadata so list views can show it without a Vault read.
         grantedScopes,
       },
     });

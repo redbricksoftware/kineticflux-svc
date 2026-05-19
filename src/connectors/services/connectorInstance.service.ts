@@ -1106,45 +1106,11 @@ export class ConnectorInstanceService {
    * the schema doesn't yet model). When Task 5 widens the registry, these
    * fields will be added to their respective schemas and the pre-strip step
    * becomes a no-op.
-   *
-   * Vendors without a registered schema today (Google OAuth2) fall through
-   * to the legacy auth-type-keyed split below. That branch will be removed
-   * once the Google schema lands (Task 32).
    */
   private splitCredsJson(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
     if (schema) {
       return this.splitViaSchema(schema, credsJson);
-    }
-
-    if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
-      // By the time we reach this method, expandGoogleOAuth2InputToEnvelope
-      // (BYO path) has already produced the full envelope. Platform-OAuth
-      // instances are persisted by GoogleOauthService.completeCallback and
-      // never reach this method, so any envelope here is BYO (and includes
-      // clientId + clientSecret).
-      //
-      // Vault gets: refreshToken + clientId? + clientSecret? + grantedScopes
-      //             + cached access token pair.
-      // Metadata gets: googleAccountEmail + grantedScopes (display-only;
-      // listing UIs read without a Vault round-trip).
-      const { refreshToken, clientId, clientSecret, accessToken, accessTokenExpiresAt, grantedScopes, googleAccountEmail } = credsJson as {
-        refreshToken: string;
-        clientId?: string;
-        clientSecret?: string;
-        accessToken?: string;
-        accessTokenExpiresAt?: string;
-        grantedScopes: string[];
-        googleAccountEmail?: string;
-      };
-      const vaultJson: Record<string, unknown> = { refreshToken, grantedScopes };
-      if (clientId !== undefined) vaultJson.clientId = clientId;
-      if (clientSecret !== undefined) vaultJson.clientSecret = clientSecret;
-      if (accessToken !== undefined) vaultJson.accessToken = accessToken;
-      if (accessTokenExpiresAt !== undefined) vaultJson.accessTokenExpiresAt = accessTokenExpiresAt;
-      const metadata: Record<string, unknown> = { grantedScopes };
-      if (googleAccountEmail !== undefined) metadata.googleAccountEmail = googleAccountEmail;
-      return { vaultJson, metadata };
     }
 
     // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
@@ -1182,9 +1148,24 @@ export class ConnectorInstanceService {
 
   /**
    * Convert the 3-field GoogleOAuth2CredentialsInputDTO that arrives via the
-   * JSON-paste fallback into the full GoogleOAuth2CredentialsDTO envelope by
-   * performing a one-shot refresh→access exchange against Google's token
-   * endpoint. The full envelope is what splitCredsJson + Vault expect.
+   * JSON-paste fallback into the persisted envelope shape by performing a
+   * one-shot refresh→access exchange against Google's token endpoint. The
+   * exchange is needed to capture `grantedScopes` (authoritative for the
+   * `requiredScopes ⊆ grantedScopes` runtime check) and the user's
+   * `googleAccountEmail` (for instance naming) before persistence.
+   *
+   * The post-expansion envelope contains only fields that survive on-disk:
+   * `refreshToken`, `clientId`, `clientSecret`, `grantedScopes`,
+   * `googleAccountEmail`. The exchange's `accessToken` /
+   * `accessTokenExpiresAt` are intentionally dropped — `toGoogleSdkCredentials`
+   * in the runner refreshes from `refreshToken` on every call, so caching the
+   * access token here was always dead code (DTO comment: "callers should never
+   * assume the access token is still valid").
+   *
+   * `splitViaSchema` then partitions the envelope by the Google schema:
+   *   - vault:    `clientSecret` (password), `refreshToken` (password)
+   *   - metadata: `clientId` (text), plus the non-schema extras
+   *               `grantedScopes` + `googleAccountEmail`
    *
    * The popup OAuth path persists directly via GoogleOauthService.completeCallback
    * — that path never reaches this method.
@@ -1202,14 +1183,13 @@ export class ConnectorInstanceService {
     });
     return {
       refreshToken: exchanged.refreshToken,
-      // BYO path: carry the user's clientId + clientSecret on the envelope so
-      // splitCredsJson persists them to Vault. The runner reads them back
-      // to refresh access tokens (platform GOOGLE_CLIENT_ID would be the
-      // wrong client and Google would reject).
+      // BYO path: carry the user's clientId + clientSecret on the envelope.
+      // splitViaSchema persists clientId to metadata (type='text') and
+      // clientSecret to vault (type='password'). The runner reads them back
+      // to refresh access tokens — the platform GOOGLE_CLIENT_ID env binds
+      // to a different Google project and Google would reject.
       clientId: exchanged.clientId,
       clientSecret: exchanged.clientSecret,
-      accessToken: exchanged.accessToken,
-      accessTokenExpiresAt: exchanged.accessTokenExpiresAt,
       grantedScopes: exchanged.grantedScopes,
       googleAccountEmail: exchanged.accountEmail,
     };

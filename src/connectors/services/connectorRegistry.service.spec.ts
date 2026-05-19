@@ -46,6 +46,10 @@ jest.mock('@kineticflux/runner/dist/connectors/slack', () => {
   const actual = jest.requireActual('@kineticflux/runner/dist/connectors/slack');
   return { ...actual, slackTestCredentials: jest.fn() };
 });
+jest.mock('@kineticflux/runner/dist/connectors/google', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/google');
+  return { ...actual, googleTestCredentials: jest.fn() };
+});
 // generic_http has no test adapter (testable: false) — no mock needed.
 
 const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp');
@@ -69,6 +73,8 @@ const { salesforceTestCredentials } = jest.requireMock('@kineticflux/runner/dist
 const { anthropicTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/anthropic');
 
 const { slackTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/slack');
+
+const { googleTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/google');
 
 describe('ConnectorRegistryService', () => {
   let svc: ConnectorRegistryService;
@@ -184,6 +190,21 @@ describe('ConnectorRegistryService', () => {
       expect(botToken?.required).toBe(true);
     });
 
+    it('returns the schema for google (BYO 3-field paste path; secret-typed fields split to vault)', () => {
+      const result = svc.getSchema('google');
+      expect(result.vendor).toBe('google');
+      expect(result.testable).toBe(true);
+      expect(result.fields.map((f) => f.key)).toEqual(['clientId', 'clientSecret', 'refreshToken']);
+      // clientId is text-typed → metadata; clientSecret + refreshToken are
+      // password-typed → vault under splitCredsByClassification.
+      expect(result.fields.find((f) => f.key === 'clientId')?.type).toBe('text');
+      expect(result.fields.find((f) => f.key === 'clientSecret')?.type).toBe('password');
+      expect(result.fields.find((f) => f.key === 'refreshToken')?.type).toBe('password');
+      for (const field of result.fields) {
+        expect(field.required).toBe(true);
+      }
+    });
+
     it('returns the schema for generic_http (multi-mode discriminator, testable=false)', () => {
       const result = svc.getSchema('generic_http');
       expect(result.vendor).toBe('generic_http');
@@ -224,7 +245,7 @@ describe('ConnectorRegistryService', () => {
 
   describe('vendors / entries', () => {
     it('vendors() lists registered slugs', () => {
-      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'slack', 'generic_http']));
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'google', 'slack', 'generic_http']));
     });
 
     it('entries() yields every registration', () => {
@@ -264,6 +285,11 @@ describe('ConnectorRegistryService', () => {
   };
   const VALID_ANTHROPIC = { apiKey: 'sk-ant-aaa-bbb-ccc' };
   const VALID_SLACK = { botToken: 'xoxb-1111111111-2222222222-AbCdEfGhIjKlMnOpQrStUvWx' };
+  const VALID_GOOGLE = {
+    clientId: '12345-abc.apps.googleusercontent.com',
+    clientSecret: 'GOCSPX-shh-its-a-secret',
+    refreshToken: '1//abcRefresh',
+  };
   const VALID_GENERIC_HTTP_NONE = { authType: 'NONE' };
   const VALID_GENERIC_HTTP_BEARER = { authType: 'BEARER', token: 'xyz' };
 
@@ -436,6 +462,20 @@ describe('ConnectorRegistryService', () => {
       const result = await svc.validateAndRun('slack', VALID_SLACK);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('Authentication failed — verify your Slack bot token');
+    });
+
+    it('routes google to googleTestCredentials and returns VERIFIED on ok', async () => {
+      googleTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('google', VALID_GOOGLE);
+      expect(googleTestCredentials).toHaveBeenCalledWith(VALID_GOOGLE);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes google to googleTestCredentials and returns FAILED on error', async () => {
+      googleTestCredentials.mockResolvedValue({ ok: false, reason: 'invalid_grant' });
+      const result = await svc.validateAndRun('google', VALID_GOOGLE);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('invalid_grant');
     });
 
     // generic_http — testable: false → validateAndRun must THROW

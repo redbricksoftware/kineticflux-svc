@@ -214,8 +214,17 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // (the Google create-test below) gets a predictable expansion.
   const googleOauth = {
     isConfigured: jest.fn().mockReturnValue(false),
+    // Mirrors `exchangeUserSuppliedRefresh`'s real return shape — the BYO
+    // clientId + clientSecret are echoed back alongside the refresh artefacts,
+    // because `expandGoogleOAuth2InputToEnvelope` reads them off the exchange
+    // result to thread them into the persisted envelope. (clientId →
+    // metadata, clientSecret → vault under splitViaSchema; accessToken +
+    // accessTokenExpiresAt are dropped from the persisted shape — runner
+    // refreshes from refreshToken on every call.)
     exchangeUserSuppliedRefresh: jest.fn().mockResolvedValue({
       refreshToken: '1//abcRefresh',
+      clientId: '12345-abc.apps.googleusercontent.com',
+      clientSecret: 'GOCSPX-shh-its-a-secret',
       accessToken: 'ya29.fresh',
       accessTokenExpiresAt: '2026-12-31T00:00:00.000Z',
       grantedScopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.send'],
@@ -2385,7 +2394,7 @@ describe('ConnectorInstanceService', () => {
       });
     }
 
-    it('exchanges the user-supplied refresh token and persists the full envelope to Vault', async () => {
+    it('exchanges the user-supplied refresh token and persists the reshaped envelope (vault: refreshToken+clientSecret; metadata: clientId+grantedScopes+googleAccountEmail)', async () => {
       const { svc, instanceWrite, secretRefService, googleOauth } = build([], [buildGoogleConnector()]);
       instanceWrite.findOne.mockResolvedValue(null);
 
@@ -2405,18 +2414,32 @@ describe('ConnectorInstanceService', () => {
       // pasted 3 fields.
       expect(googleOauth.exchangeUserSuppliedRefresh).toHaveBeenCalledWith(expect.objectContaining({ clientId: '12345-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-shh-its-a-secret', refreshToken: '1//abcRefresh' }));
 
-      // Vault was written with the full envelope shape.
+      // Vault holds only the secret-typed schema fields: refreshToken (password)
+      // and clientSecret (password). clientId is text-typed → metadata.
+      // accessToken / accessTokenExpiresAt are dropped entirely (the runner
+      // refreshes from refreshToken on every call).
       expect(secretRefService.create).toHaveBeenCalled();
       const written = JSON.parse((secretRefService.create as jest.Mock).mock.calls[0][1].value) as Record<string, unknown>;
       expect(written).toHaveProperty('refreshToken', '1//abcRefresh');
-      expect(written).toHaveProperty('accessToken', 'ya29.fresh');
-      expect(written).toHaveProperty('accessTokenExpiresAt');
-      expect(written).toHaveProperty('grantedScopes', expect.arrayContaining(['openid', 'email']));
+      expect(written).toHaveProperty('clientSecret', 'GOCSPX-shh-its-a-secret');
+      expect(written).not.toHaveProperty('clientId');
+      expect(written).not.toHaveProperty('accessToken');
+      expect(written).not.toHaveProperty('accessTokenExpiresAt');
+      expect(written).not.toHaveProperty('grantedScopes');
+      expect(written).not.toHaveProperty('googleAccountEmail');
 
-      // Row metadata carries googleAccountEmail + grantedScopes for display.
+      // Row metadata carries clientId + googleAccountEmail + grantedScopes —
+      // splitViaSchema routes the text-typed clientId to metadata, and
+      // grantedScopes + googleAccountEmail are non-schema extras that also
+      // flow to metadata (display + runtime scope-subset check, both
+      // readable without a Vault round-trip).
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect((saveArg.metadata as Record<string, unknown>)?.googleAccountEmail).toBe('user@example.com');
-      expect((saveArg.metadata as Record<string, unknown>)?.grantedScopes).toEqual(expect.arrayContaining(['openid', 'email']));
+      const metadata = (saveArg.metadata ?? {}) as Record<string, unknown>;
+      expect(metadata.clientId).toBe('12345-abc.apps.googleusercontent.com');
+      expect(metadata.googleAccountEmail).toBe('user@example.com');
+      expect(metadata.grantedScopes).toEqual(expect.arrayContaining(['openid', 'email']));
+      expect(metadata).not.toHaveProperty('clientSecret');
+      expect(metadata).not.toHaveProperty('refreshToken');
     });
 
     it('rejects the create when the input shape is missing refreshToken', async () => {
