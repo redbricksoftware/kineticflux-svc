@@ -101,11 +101,11 @@ export class ArtifactValidationService {
    * Walk the flow graph nodes to find vertices with Destination-typed inputs.
    *
    * Components declare destination inputs via a `destinationInputs` manifest hint.
-   * File Exporter will set `destinationInputs: ['destination']`. For Phase 1, the
-   * File Exporter component hasn't shipped yet, so this walker returns an empty
+   * Record Artifact sets `destinationInputs: ['destination']`. For Phase 1, the
+   * Record Artifact component hasn't shipped yet, so this walker returns an empty
    * array for all graphs.
    *
-   * The walker is intentionally forward-compatible — once File Exporter ships,
+   * The walker is intentionally forward-compatible — once Record Artifact ships,
    * it will pick up its destination inputs automatically.
    */
   private walkFlowGraphForDestinations(flowGraph: FlowGraph): Array<{ vertexId: string; destination: { kind: string } | null }> {
