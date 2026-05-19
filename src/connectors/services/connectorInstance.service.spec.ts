@@ -218,15 +218,13 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     // clientId + clientSecret are echoed back alongside the refresh artefacts,
     // because `expandGoogleOAuth2InputToEnvelope` reads them off the exchange
     // result to thread them into the persisted envelope. (clientId →
-    // metadata, clientSecret → vault under splitViaSchema; accessToken +
-    // accessTokenExpiresAt are dropped from the persisted shape — runner
-    // refreshes from refreshToken on every call.)
+    // metadata, clientSecret → vault under splitViaSchema. accessToken +
+    // accessTokenExpiresAt are not part of the contract — the runner refreshes
+    // from refreshToken on every call.)
     exchangeUserSuppliedRefresh: jest.fn().mockResolvedValue({
       refreshToken: '1//abcRefresh',
       clientId: '12345-abc.apps.googleusercontent.com',
       clientSecret: 'GOCSPX-shh-its-a-secret',
-      accessToken: 'ya29.fresh',
-      accessTokenExpiresAt: '2026-12-31T00:00:00.000Z',
       grantedScopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.send'],
       accountEmail: 'user@example.com',
     }),

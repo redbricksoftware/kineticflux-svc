@@ -218,8 +218,6 @@ export class GoogleOauthService {
     refreshToken: string;
     clientId: string;
     clientSecret: string;
-    accessToken: string;
-    accessTokenExpiresAt: string;
     grantedScopes: string[];
     accountEmail: string;
   }> {
@@ -265,8 +263,6 @@ export class GoogleOauthService {
       // against a refresh_token issued by a different client_id.
       clientId: input.clientId,
       clientSecret: input.clientSecret,
-      accessToken: json.access_token,
-      accessTokenExpiresAt: this.computeExpiresAt(json.expires_in),
       grantedScopes,
       accountEmail,
     };
@@ -378,11 +374,6 @@ export class GoogleOauthService {
     }
     const data = (await resp.json()) as GoogleUserinfoResponse;
     return data.email && data.email.length > 0 ? data.email : 'unknown account';
-  }
-
-  private computeExpiresAt(expiresIn: number | undefined): string {
-    const seconds = typeof expiresIn === 'number' && expiresIn > 0 ? expiresIn : 3600;
-    return new Date(Date.now() + seconds * 1000).toISOString();
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

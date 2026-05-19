@@ -256,14 +256,29 @@ describe('GoogleOauthService', () => {
         return { ok: true, status: 200, json: async () => ({ email: 'byo@example.com' }) } as unknown as Response;
       });
 
+      const fetchSpy = jest.spyOn(global, 'fetch');
       const result = await svc.exchangeUserSuppliedRefresh({ clientId: 'client', clientSecret: 'secret', refreshToken: '1//abcRefresh' });
 
+      // Return-shape contract: only fields the persistence layer (or the
+      // runner-side refresh) actually consumes. accessToken / accessTokenExpiresAt
+      // are NOT returned — the runner refreshes from refreshToken on every call.
       expect(result.refreshToken).toBe('1//abcRefresh');
-      expect(result.accessToken).toBe('ya29.fresh');
+      expect(result.clientId).toBe('client');
+      expect(result.clientSecret).toBe('secret');
       expect(result.grantedScopes).toEqual(expect.arrayContaining(['openid', 'email', 'https://www.googleapis.com/auth/drive.file']));
       expect(result.accountEmail).toBe('byo@example.com');
-      // expires roughly 1800s in the future
-      expect(new Date(result.accessTokenExpiresAt).getTime()).toBeGreaterThan(Date.now() + 1_700_000);
+      expect(result).not.toHaveProperty('accessToken');
+      expect(result).not.toHaveProperty('accessTokenExpiresAt');
+
+      // Behaviour contract: the access token IS minted (we exchange the refresh
+      // token), it's just not surfaced on the return value. Verify by looking
+      // at how Google was called — the grant_type=refresh_token request body
+      // proves the exchange happened.
+      const tokenCall = fetchSpy.mock.calls.find(([url]) => String(url).includes('/token'));
+      expect(tokenCall).toBeDefined();
+      const body = String((tokenCall![1] as RequestInit).body);
+      expect(body).toContain('grant_type=refresh_token');
+      expect(body).toContain('refresh_token=1%2F%2FabcRefresh');
     });
 
     it('throws GOOGLE_OAUTH_REFRESH_FAILED on non-2xx', async () => {
