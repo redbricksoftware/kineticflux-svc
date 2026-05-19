@@ -732,17 +732,33 @@ describe('ConnectorInstanceService', () => {
     });
 
     it('rejects merged credsJson that fails shape validation (invalid patch)', async () => {
-      // S3 instance: patch removes required bucket — merged shape is invalid.
+      // S3 instance with the schema-driven split applied: secretAccessKey is
+      // the only vault field; accessKeyId/region/bucket live on metadata.
+      // The patch touches secretAccessKey (forces rotate path) AND supplies a
+      // malformed accessKeyId, so the merged shape fails S3 DTO validation.
       const existing = {
         ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
-        metadata: { region: 'us-east-1', bucket: 'old-bucket' },
+        metadata: { accessKeyId: 'AKIA' + 'E'.repeat(16), region: 'us-east-1', bucket: 'old-bucket' },
         secretRefId: SECRET_REF_ID,
       };
       const { svc, secretRefService } = build([existing], [buildS3Connector()]);
-      (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIA' + 'E'.repeat(16), secretAccessKey: 'e'.repeat(40) }));
+      (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ secretAccessKey: 'e'.repeat(40) }));
 
-      // Patch with an invalid accessKeyId format — merged shape fails S3 validation
-      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      // Rotate the secret AND supply an invalid accessKeyId — merged shape
+      // fails S3 validation (accessKeyId regex).
+      await expect(
+        svc.update(
+          ORG_A,
+          INSTANCE_ID,
+          {
+            credsJsonPatch: {
+              accessKeyId: 'bad',
+              secretAccessKey: 'f'.repeat(40),
+            },
+          },
+          ACTOR,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('generic_http NONE patch updates metadata without Vault rotation', async () => {
@@ -1237,7 +1253,7 @@ describe('ConnectorInstanceService', () => {
 
   // ─── create — credsJson Vault persistence ─────────────────────────────────
   describe('create — credsJson Vault persistence', () => {
-    it('persists S3 credsJson to Vault and metadata to row', async () => {
+    it('persists S3 credsJson to Vault and metadata to row (schema-driven)', async () => {
       const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
       instanceWrite.findOne.mockResolvedValue(null);
 
@@ -1254,28 +1270,30 @@ describe('ConnectorInstanceService', () => {
 
       const result = await svc.create(ORG_A, dto, ACTOR);
 
-      // SecretRefService.create was called with the sensitive split only
+      // Schema-driven split: secretAccessKey is the only `type: 'password'`
+      // field; accessKeyId / region / bucket are `type: 'text'` and land in
+      // metadata. The optional `endpoint` (type: 'url') and any extra fields
+      // (e.g. forcePathStyle) would also be metadata.
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG_A,
         expect.objectContaining({
-          value: expect.stringContaining('accessKeyId'),
+          value: expect.stringContaining('secretAccessKey'),
         }),
         ACTOR,
       );
       const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
-      expect(written).toHaveProperty('accessKeyId');
-      expect(written).toHaveProperty('secretAccessKey');
-      expect(written).not.toHaveProperty('region');
-      expect(written).not.toHaveProperty('bucket');
+      expect(written).toEqual({ secretAccessKey: 'x'.repeat(40) });
 
       // Row was saved with the new secretRefId
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
 
-      // metadata contains region and bucket
+      // metadata contains accessKeyId, region, and bucket
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      expect((saveArg.metadata as Record<string, unknown>)?.region).toBe('us-east-1');
-      expect((saveArg.metadata as Record<string, unknown>)?.bucket).toBe('my-data');
+      const metadata = saveArg.metadata as Record<string, unknown>;
+      expect(metadata?.accessKeyId).toBe('AKIA' + 'X'.repeat(16));
+      expect(metadata?.region).toBe('us-east-1');
+      expect(metadata?.bucket).toBe('my-data');
 
       expect(result).toBeDefined();
     });
@@ -1786,7 +1804,7 @@ describe('ConnectorInstanceService', () => {
         });
       });
 
-      it('BASIC mode persists {username, password} to Vault', async () => {
+      it('BASIC mode persists {password} to Vault and {username} to metadata (schema-driven)', async () => {
         const httpConnector = buildGenericHttpConnector();
         const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
         instanceWrite.findOne.mockResolvedValue(null);
@@ -1800,12 +1818,22 @@ describe('ConnectorInstanceService', () => {
 
         await svc.create(ORG_A, dto, ACTOR);
 
+        // Per the multi-mode generic_http schema: `password` is the only
+        // type:'password' field → vault. `username` (type:'text') →
+        // metadata. The BASIC discriminator lives on the row's `authType`
+        // column (not inside credsJson), so it is not part of metadata.
         expect(secretRefService.create).toHaveBeenCalledWith(
           ORG_A,
           expect.objectContaining({
-            value: JSON.stringify({ username: 'svc', password: 'hunter2' }),
+            value: JSON.stringify({ password: 'hunter2' }),
           }),
           ACTOR,
+        );
+        expect(instanceWrite.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            authType: ConnectorAuthTypeENUM.BASIC,
+            metadata: expect.objectContaining({ username: 'svc' }),
+          }),
         );
       });
 
@@ -1857,7 +1885,7 @@ describe('ConnectorInstanceService', () => {
         });
       });
 
-      it('OAUTH2_CLIENT_CREDENTIALS persists {clientId, clientSecret} to Vault and {tokenUrl, scopes} to metadata', async () => {
+      it('OAUTH2_CLIENT_CREDENTIALS persists {clientSecret} to Vault and {clientId, tokenUrl, scopes} to metadata (schema-driven)', async () => {
         const httpConnector = buildGenericHttpConnector();
         const { svc, instanceWrite, secretRefService } = build([], [httpConnector]);
         instanceWrite.findOne.mockResolvedValue(null);
@@ -1876,16 +1904,26 @@ describe('ConnectorInstanceService', () => {
 
         await svc.create(ORG_A, dto, ACTOR);
 
+        // Schema-driven split: only `clientSecret` is type:'password' →
+        // vault. `clientId` is type:'text' and `tokenUrl` is type:'url' →
+        // metadata. `scopes` is NOT declared in the runner schema
+        // (intentionally omitted; see generic_http _credentialSchema.js),
+        // so the extra-fields branch in splitViaSchema routes it to
+        // metadata. Note: the OAUTH2_CLIENT_CREDENTIALS discriminator
+        // travels on dto.authType / instance.authType (the row column),
+        // not inside credsJson, so it does not appear in metadata here.
         expect(secretRefService.create).toHaveBeenCalledWith(
           ORG_A,
           expect.objectContaining({
-            value: JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret-very-very-secret' }),
+            value: JSON.stringify({ clientSecret: 'app-secret-very-very-secret' }),
           }),
           ACTOR,
         );
         expect(instanceWrite.save).toHaveBeenCalledWith(
           expect.objectContaining({
+            authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
             metadata: expect.objectContaining({
+              clientId: 'app-id',
               tokenUrl: 'https://auth.example.com/oauth/token',
               scopes: 'read:foo write:bar',
             }),

@@ -998,10 +998,10 @@ export class ConnectorInstanceService {
    * fields will be added to their respective schemas and the pre-strip step
    * becomes a no-op.
    *
-   * Vendors without a registered schema today (Slack BOT_TOKEN, Stripe API_KEY,
-   * Azure Blob, Salesforce Userpass, Google OAuth2, generic_http) fall through
-   * to the legacy auth-type-keyed split below. Those branches will be removed
-   * as their schemas are added to the runner.
+   * Vendors without a registered schema today (Slack BOT_TOKEN, Google OAuth2)
+   * fall through to the legacy auth-type-keyed split below. Those branches
+   * will be removed as their schemas are added to the runner (Task 31 for
+   * Slack, Task 32 for Google).
    */
   private splitCredsJson(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
@@ -1009,42 +1009,10 @@ export class ConnectorInstanceService {
       return this.splitViaSchema(schema, credsJson);
     }
 
-    if (connector.vendor === 'generic_http') {
-      return this.splitGenericHttpCredsJson(authType, credsJson);
-    }
-
     if (authType === ConnectorAuthTypeENUM.BOT_TOKEN) {
       // botToken is sensitive — goes entirely to Vault. No non-sensitive defaults today.
       const { botToken } = credsJson as { botToken: string };
       return { vaultJson: { botToken }, metadata: {} };
-    }
-
-    if (authType === ConnectorAuthTypeENUM.API_KEY) {
-      // apiKey is sensitive — goes entirely to Vault. No vendor metadata today
-      // (Stripe / HubSpot / Pipedrive / Calendly all expose a single key field).
-      const { apiKey } = credsJson as { apiKey: string };
-      return { vaultJson: { apiKey }, metadata: {} };
-    }
-
-    if (authType === ConnectorAuthTypeENUM.AZURE_BLOB_KEY) {
-      // accountName is non-sensitive (visible in URLs); accountKey is the
-      // shared key. Mirror the S3_ACCESS_KEY split.
-      const { accountName, accountKey } = credsJson as { accountName: string; accountKey: string };
-      return { vaultJson: { accountKey }, metadata: { accountName } };
-    }
-
-    if (authType === ConnectorAuthTypeENUM.SALESFORCE_USERPASS) {
-      // loginUrl is non-sensitive (test vs prod selector); the other 3 are.
-      const { loginUrl, username, password, securityToken } = credsJson as {
-        loginUrl: string;
-        username: string;
-        password: string;
-        securityToken: string;
-      };
-      return {
-        vaultJson: { username, password, securityToken },
-        metadata: { loginUrl },
-      };
     }
 
     if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
@@ -1108,55 +1076,6 @@ export class ConnectorInstanceService {
       vaultJson: vault,
       metadata: { ...metadata, ...extraFields },
     };
-  }
-
-  /**
-   * Per-mode Vault/metadata split for generic_http instances.
-   *
-   * - NONE: nothing to persist. Caller should not write to Vault at all.
-   * - BEARER: {token} → Vault.
-   * - BASIC: {username, password} → Vault (username co-located with password
-   *   rather than metadata; the values are useless without each other).
-   * - API_KEY: {value} → Vault; {headerName} → metadata (non-sensitive,
-   *   useful for display without a Vault read).
-   * - OAUTH2_CLIENT_CREDENTIALS: {clientId, clientSecret} → Vault;
-   *   {tokenUrl, scopes?} → metadata (mirrors ADP's tokenUrl placement).
-   */
-  private splitGenericHttpCredsJson(authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
-    switch (authType) {
-      case ConnectorAuthTypeENUM.NONE:
-        return { vaultJson: {}, metadata: {} };
-
-      case ConnectorAuthTypeENUM.BEARER: {
-        const { token } = credsJson as { token: string };
-        return { vaultJson: { token }, metadata: {} };
-      }
-
-      case ConnectorAuthTypeENUM.BASIC: {
-        const { username, password } = credsJson as { username: string; password: string };
-        return { vaultJson: { username, password }, metadata: {} };
-      }
-
-      case ConnectorAuthTypeENUM.API_KEY: {
-        const { headerName, value } = credsJson as { headerName: string; value: string };
-        return { vaultJson: { value }, metadata: { headerName } };
-      }
-
-      case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS: {
-        const { clientId, clientSecret, tokenUrl, scopes } = credsJson as {
-          clientId: string;
-          clientSecret: string;
-          tokenUrl: string;
-          scopes?: string;
-        };
-        const metadata: Record<string, unknown> = { tokenUrl };
-        if (scopes !== undefined) metadata.scopes = scopes;
-        return { vaultJson: { clientId, clientSecret }, metadata };
-      }
-
-      default:
-        throw new BadRequestException(`splitGenericHttpCredsJson: unsupported authType='${authType}'`);
-    }
   }
 
   /**
