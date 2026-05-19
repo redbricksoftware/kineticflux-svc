@@ -10,7 +10,7 @@ import { AppModule } from '../../src/app.module';
 import { GlobalExceptionFilter } from '../../src/exception.filter';
 import { VaultClient } from '../../src/secretRefs/services/vault.client';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
 
 /**
  * End-to-end webhook trigger secret wiring: save → reveal → use → rotate →
@@ -123,6 +123,13 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     const trigger = (listRes.body as Array<{ vertexId: string; triggerId: string }>).find((t) => t.vertexId === vertexId);
     expect(trigger).toBeDefined();
     const triggerId = trigger!.triggerId;
+
+    // 2b. Bring the new webhook vertex into the published version so the
+    // bug-#19 publish-gate accepts the upcoming POSTs. The PATCH above only
+    // updates the draft; in production users would click Publish, but this
+    // test does not have FLOW_PUBLISH permission and is exercising the
+    // signing-secret flow, not the publish flow.
+    await addVertexToPublishedVersion(ds, org.flow.flowId, { id: vertexId });
 
     // 3. POST signed with secret1 → 202.
     const body1 = JSON.stringify({ hello: 'world' });

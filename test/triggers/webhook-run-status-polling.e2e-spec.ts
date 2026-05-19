@@ -13,7 +13,7 @@ import { VaultClient } from '../../src/secretRefs/services/vault.client';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
 import { WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from '../../src/triggers/guards/webhook-poll-rate-limit.guard';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
 
 /**
  * E2e suite for GET /webhooks/:flowId/:triggerId/runs/:flowRunId
@@ -69,6 +69,10 @@ describe('Webhook run-status polling (e2e)', () => {
         },
       })
       .expect(201);
+    // Bug-#19 publish gate: webhook ingress now rejects any trigger whose
+    // vertex is not in the published FlowVersion's graph. Patch the published
+    // version directly so subsequent fireWebhook() calls hit the happy path.
+    await addVertexToPublishedVersion(ds, fixture.flow.flowId, { id: vertexId });
     return {
       triggerId: res.body.triggerId,
       vertexId,

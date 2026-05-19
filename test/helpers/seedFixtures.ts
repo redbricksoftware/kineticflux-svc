@@ -73,6 +73,40 @@ export async function seedOrgAndFlow(ds: DataSource, opts: { tier?: RunPriorityT
   return { org, flow, seedUserId: seedUser.userId };
 }
 
+/**
+ * Adds a vertex to the flow's currently published FlowVersion's graph in-place.
+ * Used by webhook e2e suites that need to bring trigger vertices into the
+ * published version (the webhook ingress publish-gate from bug #19 rejects any
+ * trigger whose vertex is not present in the published graph).
+ *
+ * Production code path is POST /flows/:id/publish, which mints a new version;
+ * tests can short-circuit that and edit the existing published row directly.
+ */
+export async function addVertexToPublishedVersion(ds: DataSource, flowId: string, vertex: { id: string; type?: string; componentId?: string }): Promise<void> {
+  const flow = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
+  if (!flow.publishedVersionId) {
+    throw new Error(`Flow ${flowId} has no publishedVersionId — seed it first.`);
+  }
+  const versionRepo = ds.getRepository(FlowVersion);
+  const version = await versionRepo.findOneOrFail({ where: { flowVersionId: flow.publishedVersionId } });
+  const data = version.data;
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  if (nodes.some((n) => n.id === vertex.id)) return;
+  const newGraph: FlowGraph = {
+    ...data,
+    nodes: [
+      ...nodes,
+      {
+        id: vertex.id,
+        type: vertex.type ?? 'trigger',
+        position: { x: 0, y: 0 },
+        data: vertex.componentId ? { componentId: vertex.componentId } : {},
+      },
+    ] as FlowGraph['nodes'],
+  };
+  await versionRepo.update({ flowVersionId: version.flowVersionId }, { data: newGraph });
+}
+
 export async function deleteSeededOrg(ds: DataSource, organizationId: string): Promise<void> {
   // Delete in FK order: FlowSecretBindings → FlowRun → FlowVersion → Flow →
   // SecretRefs → RoleMembership (via test user) → Organization → seed users

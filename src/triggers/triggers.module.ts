@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
-import { Flow, FlowRun, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { RunsModule } from '../runs/runs.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
@@ -24,7 +24,7 @@ import { ApiKeyStrategy } from './strategies/apiKey.strategy';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy';
 import { NoneStrategy } from './strategies/none.strategy';
 
-const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowRun, SecretRef];
+const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
 
 @Module({
   imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],

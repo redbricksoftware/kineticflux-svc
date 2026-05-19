@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -62,6 +62,7 @@ export class WebhookIngressService {
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     @InjectRepository(SecretRef, 'read') private readonly secretRefsRead: Repository<SecretRef>,
     @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
+    @InjectRepository(FlowVersion, 'read') private readonly flowVersionsRead: Repository<FlowVersion>,
     private readonly vault: VaultClient,
     private readonly enqueue: RunsEnqueueService,
     private readonly signatures: TriggerSignatureService,
@@ -144,7 +145,7 @@ export class WebhookIngressService {
     // include organizationId in the where clause on tenant-scoped tables.
     const flowRow = await this.flowsRead.findOne({
       where: { flowId: trigger.flowId, organizationId: trigger.organizationId },
-      select: { flowId: true, deletedAt: true },
+      select: { flowId: true, deletedAt: true, publishedVersionId: true },
     });
     if (flowRow?.deletedAt) {
       await this.recordReject({
@@ -161,6 +162,43 @@ export class WebhookIngressService {
         errorMessage: 'Flow has been deleted.',
       });
       throw new GoneException({ error: 'flow_deleted' });
+    }
+
+    // Publish gate (bug #19): a Trigger row is allocated as soon as the user
+    // drops a trigger node onto the canvas, but Publish is the user's intent
+    // gate. Reject any ingress whose owning flow has no publishedVersionId, OR
+    // whose trigger vertex is not present in the published version's graph.
+    // Done BEFORE signature verification so unpublished triggers don't consume
+    // crypto / Vault cycles and don't leak via timing in the verify path.
+    // Response is uniform 401 (matches NOT_FOUND, audit I4) so external callers
+    // cannot distinguish draft-only triggers from non-existent ones.
+    const publishedVersionId = flowRow?.publishedVersionId ?? null;
+    let publishedVersionVertexFound = false;
+    if (publishedVersionId) {
+      const publishedVersion = await this.flowVersionsRead.findOne({
+        where: { flowVersionId: publishedVersionId, organizationId: trigger.organizationId },
+        select: { flowVersionId: true, data: true },
+      });
+      const nodes = publishedVersion?.data?.nodes ?? [];
+      publishedVersionVertexFound = nodes.some((n) => n.id === trigger.vertexId);
+    }
+    if (!publishedVersionVertexFound) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED,
+        // Delivery-log status 404 so operators can grep TRIGGER_UNPUBLISHED rows
+        // alongside NOT_FOUND ones; the HTTP response remains uniform 401.
+        status: 404,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: publishedVersionId ? 'Trigger vertex is not in the published flow version.' : 'Flow has no published version.',
+      });
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     const cfg: WebhookTriggerConfig = {

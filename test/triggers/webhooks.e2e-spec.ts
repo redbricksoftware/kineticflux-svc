@@ -10,7 +10,7 @@ import { AppModule } from '../../src/app.module';
 import { GlobalExceptionFilter } from '../../src/exception.filter';
 import { VaultClient } from '../../src/secretRefs/services/vault.client';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
 
 /**
  * Phase-1 webhook triggers e2e. The signature path is fully exercised
@@ -98,6 +98,11 @@ describe('Webhook ingress (e2e)', () => {
     if (overrides?.enabled === false) {
       await ds.getRepository(Trigger).update({ triggerId: res.body.triggerId }, { enabled: false });
     }
+    // Satisfy the bug-#19 publish-gate: the webhook ingress requires the
+    // trigger's vertex to be present in the published FlowVersion's graph.
+    // Tests short-circuit the real publish path by editing the existing
+    // published version row in place.
+    await addVertexToPublishedVersion(ds, org.flow.flowId, { id: vertexId });
     return {
       triggerId: res.body.triggerId,
       vertexId,
