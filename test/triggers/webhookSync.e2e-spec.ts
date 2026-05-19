@@ -34,7 +34,14 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
           id: vertexId,
           type: 'component',
           position: { x: 0, y: 0 },
-          data: { componentId: 'generic.webhook_trigger' },
+          data: {
+            componentId: 'generic.webhook_trigger',
+            // Opt into HMAC_SHA256 mode — the default trigger config is
+            // API_KEY (canvas "Require signed body" toggle off). The suite
+            // exercises body-signing, so flip the toggle on every webhook
+            // vertex it provisions. See TriggerSyncService#configFromToggle.
+            requireSignature: true,
+          },
         },
       ] as FlowGraph['nodes'],
       edges: [],
@@ -92,15 +99,12 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
   });
 
   /**
-   * The default WebhookTriggerConfig that TriggerSyncService applies on
-   * create requires a timestamp header in the signed payload — `<ts>.<body>`
-   * is the canonical signed form. Helper consolidates that so each step
-   * builds the signature consistently.
+   * HMAC_SHA256 mode (per configFromToggle when requireSignature=true) signs
+   * the raw body bytes — `timestampHeader` is null, so there is no
+   * `<ts>.<body>` envelope. Helper returns just the signature.
    */
-  function signWithTimestamp(secret: string, body: string): { sig: string; ts: string } {
-    const ts = new Date().toISOString();
-    const signed = Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), Buffer.from(body, 'utf8')]);
-    return { sig: signHmacSha256({ secret, body: signed }), ts };
+  function signBody(secret: string, body: string): string {
+    return signHmacSha256({ secret, body: Buffer.from(body, 'utf8') });
   }
 
   it('save reveals secret; signed request enqueues; rotate invalidates old', async () => {
@@ -111,7 +115,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     const saveRes = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
 
     expect(saveRes.body.triggerSecrets).toBeDefined();
-    const secret1: string = saveRes.body.triggerSecrets[vertexId];
+    const secret1: string = saveRes.body.triggerSecrets[vertexId].signingSecret;
     expect(secret1).toMatch(/^[0-9a-f]{64}$/);
 
     // 2. Resolve triggerId via list endpoint.
@@ -122,8 +126,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
 
     // 3. POST signed with secret1 → 202.
     const body1 = JSON.stringify({ hello: 'world' });
-    const { sig: sig1, ts: ts1 } = signWithTimestamp(secret1, body1);
-    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig1).set('X-Kf-Timestamp', ts1).send(body1).expect(202);
+    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signBody(secret1, body1)).send(body1).expect(202);
 
     // 4. Rotate via by-vertex endpoint.
     const rotateRes = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/${vertexId}/rotate`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(200);
@@ -133,12 +136,10 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
 
     // 5. POST signed with secret1 (old) → 401.
     const body2 = JSON.stringify({ post: 'rotate' });
-    const { sig: sigOld, ts: tsOld } = signWithTimestamp(secret1, body2);
-    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sigOld).set('X-Kf-Timestamp', tsOld).send(body2).expect(401);
+    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signBody(secret1, body2)).send(body2).expect(401);
 
     // 6. POST signed with secret2 (new) → 202.
-    const { sig: sigNew, ts: tsNew } = signWithTimestamp(secret2, body2);
-    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sigNew).set('X-Kf-Timestamp', tsNew).send(body2).expect(202);
+    await request(app.getHttpServer()).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signBody(secret2, body2)).send(body2).expect(202);
   });
 
   it('second save with same graph returns no new secrets', async () => {
@@ -146,7 +147,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     const graph = makeWebhookGraph(vertexId);
 
     const first = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
-    expect(first.body.triggerSecrets?.[vertexId]).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.body.triggerSecrets?.[vertexId].signingSecret).toMatch(/^[0-9a-f]{64}$/);
 
     const second = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
     expect(second.body.triggerSecrets).toBeUndefined();
@@ -157,7 +158,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     const graph = makeWebhookGraph(vertexId);
 
     const saveRes = await request(app.getHttpServer()).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
-    expect(saveRes.body.triggerSecrets?.[vertexId]).toMatch(/^[0-9a-f]{64}$/);
+    expect(saveRes.body.triggerSecrets?.[vertexId].signingSecret).toMatch(/^[0-9a-f]{64}$/);
 
     // Remove the vertex.
     await request(app.getHttpServer())
