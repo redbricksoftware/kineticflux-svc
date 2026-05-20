@@ -5,6 +5,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator'
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RunErrorDTO } from '../dto/runError.dto';
+import { RunVertexInputDTO } from '../dto/runVertexInput.dto';
 import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto';
 import { RunInspectorService } from '../services/runInspector.service';
 
@@ -30,6 +31,21 @@ export class RunInspectorController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   getVertexOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string): Promise<RunVertexOutputDTO> {
     return this.inspector.getVertexOutput(orgId, flowRunId, vertexId);
+  }
+
+  @Get('vertices/:vertexId/input')
+  @ApiOperation({
+    summary: 'Get the input a vertex received within a finished run',
+    description: 'Reassembles the input the vertex received from FlowRuns.flowSnapshot (static node.data) merged with FlowRuns.result.outputs[upstreamVertexId] indexed by edge.sourceHandle. Returns { input: null } when the vertex is not in the snapshot. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id' })
+  @ApiParam({ name: 'vertexId', type: String, description: 'Vertex id within the flow graph' })
+  @ApiOkResponse({ type: RunVertexInputDTO, description: 'The reconstructed vertex input (or null when the vertex is not in the snapshot).' })
+  @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  getVertexInput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string): Promise<RunVertexInputDTO> {
+    return this.inspector.getVertexInput(orgId, flowRunId, vertexId);
   }
 
   @Get('error')

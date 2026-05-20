@@ -12,6 +12,7 @@ describe('RunInspectorController', () => {
   beforeEach(async () => {
     service = {
       getVertexOutput: jest.fn(),
+      getVertexInput: jest.fn(),
       getError: jest.fn(),
     };
 
@@ -30,6 +31,13 @@ describe('RunInspectorController', () => {
     expect(out).toEqual({ output: { ok: true } });
   });
 
+  it('getVertexInput delegates to the service (bug #6)', async () => {
+    service.getVertexInput.mockResolvedValueOnce({ input: { url: 'https://wired' } });
+    const out = await controller.getVertexInput('org-1', 'fr-1', 'v-1');
+    expect(service.getVertexInput).toHaveBeenCalledWith('org-1', 'fr-1', 'v-1');
+    expect(out).toEqual({ input: { url: 'https://wired' } });
+  });
+
   it('getError delegates to the service', async () => {
     service.getError.mockResolvedValueOnce({ error: { type: 'X', message: 'y' } });
     const out = await controller.getError('org-1', 'fr-1');
@@ -40,8 +48,10 @@ describe('RunInspectorController', () => {
   it('routes carry FLOW_READ permission decorator', () => {
     const reflector = new Reflector();
     const outputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getVertexOutput);
+    const inputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getVertexInput);
     const errorPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getError);
     expect(outputPerms).toContain(PermissionENUM.FLOW_READ);
+    expect(inputPerms).toContain(PermissionENUM.FLOW_READ);
     expect(errorPerms).toContain(PermissionENUM.FLOW_READ);
   });
 });

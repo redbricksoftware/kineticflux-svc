@@ -1,13 +1,18 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowRun, LatestVertexOutputDTO } from '@kineticflux/shared-dto';
+import { FlowEdge, FlowNode, FlowRun, LatestVertexOutputDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RunErrorDTO } from '../dto/runError.dto';
+import { RunVertexInputDTO } from '../dto/runVertexInput.dto';
 import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto';
 
 interface RunResult {
   outputs?: Record<string, unknown>;
 }
+
+// Reserved keys on FlowNode.data that are not user inputs — we strip them
+// when surfacing static config so the Input tab doesn't show internal meta.
+const NODE_DATA_META_KEYS: ReadonlySet<string> = new Set(['componentId', '__handles']);
 
 @Injectable()
 export class RunInspectorService {
@@ -24,6 +29,48 @@ export class RunInspectorService {
     const outputs = (row.result as RunResult | null)?.outputs;
     const output = outputs && Object.prototype.hasOwnProperty.call(outputs, vertexId) ? outputs[vertexId] : null;
     return { output: output ?? null };
+  }
+
+  /**
+   * Reassemble the input the vertex received within this run from the
+   * persisted flow snapshot + upstream vertex outputs. See RunVertexInputDTO
+   * for the merge contract. Bug #6.
+   */
+  async getVertexInput(organizationId: string, flowRunId: string, vertexId: string): Promise<RunVertexInputDTO> {
+    const row = await this.runsRead.findOne({
+      where: { flowRunId, organizationId },
+    });
+    if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
+
+    const snapshot = row.flowSnapshot as { nodes?: FlowNode[]; edges?: FlowEdge[] } | null;
+    const node = snapshot?.nodes?.find((n) => n.id === vertexId);
+    if (!node) return { input: null };
+
+    // Static config: everything on node.data except reserved meta keys.
+    const input: Record<string, unknown> = {};
+    const data = node.data as Record<string, unknown> | undefined;
+    if (data) {
+      for (const [k, v] of Object.entries(data)) {
+        if (NODE_DATA_META_KEYS.has(k)) continue;
+        input[k] = v;
+      }
+    }
+
+    // Wired inputs: for each incoming edge, look up the upstream output by
+    // handle and write under the target input name. Wired values win on
+    // collision (an edge always supersedes any pre-set static value).
+    const outputs = (row.result as RunResult | null)?.outputs;
+    const incoming = snapshot?.edges?.filter((e) => e.target === vertexId) ?? [];
+    for (const e of incoming) {
+      if (!e.targetHandle) continue;
+      const upstream = outputs && Object.prototype.hasOwnProperty.call(outputs, e.source) ? (outputs[e.source] as Record<string, unknown> | undefined) : undefined;
+      if (!upstream) continue;
+      const handle = e.sourceHandle ?? undefined;
+      const value = handle && Object.prototype.hasOwnProperty.call(upstream, handle) ? upstream[handle] : upstream;
+      input[e.targetHandle] = value;
+    }
+
+    return { input };
   }
 
   async getError(organizationId: string, flowRunId: string): Promise<RunErrorDTO> {

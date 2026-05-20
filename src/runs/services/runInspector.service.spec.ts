@@ -74,6 +74,90 @@ describe('RunInspectorService', () => {
     });
   });
 
+  describe('getVertexInput (bug #6)', () => {
+    const baseSnapshot = {
+      nodes: [
+        { id: 'webhook-v', data: { componentId: 'generic.webhook_trigger', path: '/hook' } },
+        { id: 'log-v', data: { componentId: 'core.logger', level: 'info' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'webhook-v', sourceHandle: 'body', target: 'log-v', targetHandle: 'message' },
+      ],
+    };
+
+    it('returns static node.data + wired upstream outputs merged by edge', async () => {
+      runsReadRepo.findOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        flowSnapshot: baseSnapshot,
+        result: { outputs: { 'webhook-v': { body: { customerId: 42 }, headers: { 'x-foo': '1' } } } },
+      });
+      const out = await service.getVertexInput('org-1', 'fr-1', 'log-v');
+      expect(out.input).toEqual({
+        level: 'info',
+        message: { customerId: 42 },
+      });
+    });
+
+    it('strips reserved meta keys (componentId, __handles) from static node.data', async () => {
+      runsReadRepo.findOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        flowSnapshot: {
+          nodes: [{ id: 'v-1', data: { componentId: 'core.logger', __handles: { foo: 1 }, level: 'warn' } }],
+          edges: [],
+        },
+        result: { outputs: {} },
+      });
+      const out = await service.getVertexInput('org-1', 'fr-1', 'v-1');
+      expect(out.input).toEqual({ level: 'warn' });
+    });
+
+    it('wired edge value overrides a static value of the same input name', async () => {
+      runsReadRepo.findOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        flowSnapshot: {
+          nodes: [
+            { id: 'a', data: { componentId: 'x.src' } },
+            { id: 'b', data: { componentId: 'x.dest', url: 'https://static' } },
+          ],
+          edges: [{ id: 'e1', source: 'a', sourceHandle: 'body', target: 'b', targetHandle: 'url' }],
+        },
+        result: { outputs: { a: { body: 'https://wired' } } },
+      });
+      const out = await service.getVertexInput('org-1', 'fr-1', 'b');
+      expect(out.input).toEqual({ url: 'https://wired' });
+    });
+
+    it('skips edges where upstream output is not present (upstream did not run)', async () => {
+      runsReadRepo.findOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        flowSnapshot: baseSnapshot,
+        result: { outputs: {} },
+      });
+      const out = await service.getVertexInput('org-1', 'fr-1', 'log-v');
+      expect(out.input).toEqual({ level: 'info' });
+    });
+
+    it('returns { input: null } when vertex is not in the snapshot', async () => {
+      runsReadRepo.findOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        flowSnapshot: baseSnapshot,
+        result: { outputs: {} },
+      });
+      const out = await service.getVertexInput('org-1', 'fr-1', 'ghost-v');
+      expect(out.input).toBeNull();
+    });
+
+    it('throws NotFoundException for org-mismatch / missing row', async () => {
+      runsReadRepo.findOne.mockResolvedValueOnce(null);
+      await expect(service.getVertexInput('org-x', 'fr-1', 'v-1')).rejects.toThrow(NotFoundException);
+    });
+  });
+
   describe('getError', () => {
     it('returns the terminal error JSON when present', async () => {
       const err = { type: 'ComponentExecutionError', message: 'boom', stack: '...', details: { vertexId: 'v-2', componentType: 'http_request' } };
