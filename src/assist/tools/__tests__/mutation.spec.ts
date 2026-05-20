@@ -81,6 +81,48 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       await expect(addNodeTool.handler({ componentId: 'nope', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(/unknown/i);
     });
+
+    it('unknown componentId error includes fuzzy-matched suggestions (bug #24-A)', async () => {
+      const ctx = buildCtx({
+        services: {
+          components: {
+            listManifests: () => [
+              { componentId: 'generic.webhook_trigger', displayName: 'Webhook Trigger', inputs: [], outputs: [] },
+              { componentId: 'slack.slack_events_trigger', displayName: 'Slack Events Trigger', inputs: [], outputs: [] },
+              { componentId: 'core.logger', displayName: 'Logger', inputs: [], outputs: [] },
+            ],
+          },
+          flows: {},
+          templates: { applyTo: jest.fn() },
+          secretRefs: {},
+          componentAiMetadata: {},
+        } as unknown as AssistToolContext['services'],
+      });
+      // Pre-fix: model retried "manual.trigger" 3 times and burned its loop
+      // budget. Post-fix: first failed call surfaces a "Did you mean" list.
+      await expect(addNodeTool.handler({ componentId: 'manual.trigger', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(
+        /unknown componentId: manual\.trigger.*Did you mean.*generic\.webhook_trigger.*slack\.slack_events_trigger/,
+      );
+    });
+
+    it('unknown componentId with no fuzzy matches surfaces the "tell the user" instruction', async () => {
+      const ctx = buildCtx({
+        services: {
+          components: {
+            listManifests: () => [
+              { componentId: 'core.logger', displayName: 'Logger', inputs: [], outputs: [] },
+            ],
+          },
+          flows: {},
+          templates: { applyTo: jest.fn() },
+          secretRefs: {},
+          componentAiMetadata: {},
+        } as unknown as AssistToolContext['services'],
+      });
+      await expect(addNodeTool.handler({ componentId: 'salesforce.opportunity_create', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(
+        /No similar components found.*tell the user/,
+      );
+    });
   });
 
   describe('add_edge', () => {

@@ -28,6 +28,9 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 ## Template context (only when fullscreen entry from a template)
 ${inputs.flowTemplateContext || '(no template context)'}
 
+## Unknown components — stop retrying
+If add_node returns "unknown componentId" with a list of suggestions, pick one of the suggestions on the NEXT call. Do NOT retry add_node with the same invented id, and do NOT invent variations of the same id (e.g. "manual.trigger" → "manual_trigger" → "manualtrigger"). If none of the suggestions fits, stop calling add_node and tell the user plainly that the requested component doesn't exist and what alternatives are available.
+
 ## Handle types and adapters
 Outputs and inputs carry handleTypes (e.g. 'json', 'file', 'Tool[]'). add_edge rejects mismatches synchronously with a structured error. For a 'json' source → 'file' target (e.g. webhook body → S3 Upload file), first add a kineticflux.create_file vertex whose data input accepts 'json' and whose file output emits 'file', then wire source → create_file.data and create_file.file → target.
 

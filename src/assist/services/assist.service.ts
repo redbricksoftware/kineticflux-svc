@@ -484,6 +484,21 @@ export class AssistService {
       this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { flowId, conversationId: conv.id, organizationId: orgId });
     }
 
+    // End-of-turn lint: if this turn called add_node AND the resulting flow
+    // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
+    // wiring failure (model ran out of iterations on a budget burn — see
+    // bugs #8, #24-B) doesn't render as silent success on the canvas. The
+    // model's own text block may or may not have explained it; this block
+    // makes it unambiguous to the user.
+    const addedNodeThisTurn = blocks.some((b) => b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.ADD_NODE);
+    if (addedNodeThisTurn && workingFlowData.nodes.length >= 2 && workingFlowData.edges.length === 0) {
+      blocks.push({
+        kind: 'error',
+        code: 'unwired_multi_node_flow',
+        message: `Heads up: the canvas now has ${workingFlowData.nodes.length} nodes but no edges. The flow won't execute until they're connected. Re-prompt Assist to wire them, or drag connections on the canvas.`,
+      });
+    }
+
     // Loop ended without deferral. Persist mutated flow if changed.
     await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
     await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);

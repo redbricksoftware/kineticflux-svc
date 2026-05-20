@@ -20,9 +20,9 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   mcpReadOnly: false,
   surface: 'flow',
   handler: async (args, ctx) => {
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string }> }).listManifests();
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
     if (!manifests.find((m) => m.componentId === args.componentId)) {
-      throw new Error(`unknown componentId: ${args.componentId}`);
+      throw new Error(unknownComponentError(args.componentId, manifests));
     }
     const id = uuidv7();
     const node: FlowNode = {
@@ -35,3 +35,29 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     return { vertexId: id };
   },
 };
+
+// Build a model-actionable error for unknown componentId. Includes up to 5
+// fuzzy-matched suggestions from the catalog so the model can self-correct
+// to a real component on the next iteration instead of retrying the same
+// invented id. Tracker entry #24 sub-A.
+export function unknownComponentError(invented: string, manifests: ReadonlyArray<{ componentId: string; displayName?: string }>): string {
+  const tokens = invented
+    .toLowerCase()
+    .split(/[._\-\s]+/)
+    .filter((t) => t.length > 1);
+  // Score each manifest by how many of the invented id's tokens appear in
+  // its componentId or displayName. Ties broken alphabetically.
+  const scored: Array<{ id: string; score: number }> = [];
+  for (const m of manifests) {
+    const hay = `${m.componentId.toLowerCase()} ${(m.displayName ?? '').toLowerCase()}`;
+    let score = 0;
+    for (const tok of tokens) {
+      if (hay.includes(tok)) score += 1;
+    }
+    if (score > 0) scored.push({ id: m.componentId, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+  const suggestions = scored.slice(0, 5).map((s) => s.id);
+  const suggestionLine = suggestions.length > 0 ? ` Did you mean one of: [${suggestions.join(', ')}]?` : ' (No similar components found — call search_components with a different query, or tell the user the requested component does not exist.)';
+  return `unknown componentId: ${invented}.${suggestionLine}`;
+}
