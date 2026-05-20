@@ -13,6 +13,7 @@ import {
   ConnectorInstanceUsageFlowDTO,
   CreateConnectorInstanceDTO,
   CredentialSchemaDTO,
+  CredentialTestResponseDTO,
   discriminatorFieldKeys,
   FlowVersion,
   GenericHttpApiKeyCredentialsDTO,
@@ -620,6 +621,86 @@ export class ConnectorInstanceService {
       organizationId,
       actorUserId,
     });
+  }
+
+  /**
+   * Test an existing connector instance's credentials, optionally overriding
+   * individual fields via `credsJsonPatch`.
+   *
+   * Edit-mode UX path — mirrors the vault-merge logic from the `update()`
+   * rotate arm so the test adapter receives the same merged credsJson shape
+   * that a full rotation would produce. This lets the canvas auth modal's
+   * "Test connection" button work without forcing the user to re-type every
+   * secret field.
+   *
+   * Flow:
+   *   1. Load the instance (org-scoped → 404 for cross-org attempts).
+   *   2. Resolve the Connector row to get vendor + effectiveAuthType.
+   *   3. Resolve the stored vault via secretRefService.resolve().
+   *   4. Merge: { metadata, ...vault, ...credsJsonPatch } — patch wins.
+   *   5. Delegate to ConnectorRegistryService.validateAndRun() which shape-
+   *      validates then calls the runner test adapter.
+   *   6. Return the CredentialTestResponseDTO (same shape as the create-mode
+   *      test endpoint). No persistence.
+   *
+   * Throws:
+   *   - NotFoundException  when the instance doesn't exist in this org.
+   *   - NotFoundException  when the connector catalog row is missing.
+   *   - BadRequestException when the merged shape fails schema validation.
+   *   - MethodNotAllowedException when the vendor has testable=false.
+   *
+   * Edge case — user toggled authMode AND left the new mode's secret blank:
+   * the merged shape will be missing the now-required secret field, which
+   * `validateAndRun` catches as a 400 (the same behaviour create-mode would
+   * produce for an incomplete payload). This is intentional — an incoherent
+   * authMode-change-with-no-new-secret is a genuine user error.
+   *
+   * Security: org-scoping enforced at step 1 via `findOne({ where: { organizationId } })`.
+   * vault payload and merged credsJson are NEVER logged or returned to the caller.
+   */
+  async testInstance(
+    organizationId: string,
+    connectorInstanceId: string,
+    credsJsonPatch: Record<string, unknown>,
+  ): Promise<CredentialTestResponseDTO> {
+    const instance = await this.instanceRead.findOne({
+      where: { connectorInstanceId, organizationId },
+    });
+    if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+
+    const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
+    if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
+
+    const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
+    const vendor = connector.vendor;
+
+    // Build merged credsJson: stored metadata + vault (when present) + caller patch.
+    // Vault is authoritative for any key that appears in both metadata and vault
+    // (same merge order as the rotate arm in update()). The caller patch wins
+    // over both so user-typed overrides take effect.
+    let mergedCredsJson: Record<string, unknown>;
+
+    if (instance.secretRefId) {
+      const vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+      const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
+      mergedCredsJson = {
+        ...(instance.metadata ?? {}),
+        ...vaultJson,
+        ...credsJsonPatch,
+      };
+    } else {
+      // NONE-mode vaultless instance (e.g. generic_http/NONE) — no vault to load.
+      mergedCredsJson = {
+        ...(instance.metadata ?? {}),
+        ...credsJsonPatch,
+      };
+    }
+
+    this.logger.debug(`testInstance org=${organizationId} vendor=${vendor} instanceId=${connectorInstanceId} patchKeys=[${Object.keys(credsJsonPatch).join(',')}]`);
+
+    // validateAndRun shape-validates then dispatches to the runner adapter.
+    // The merged payload is NEVER logged (every field is a candidate secret).
+    return this.connectorRegistry.validateAndRun(vendor, mergedCredsJson);
   }
 
   /**

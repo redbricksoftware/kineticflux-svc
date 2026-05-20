@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
-import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller';
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
 
@@ -48,6 +48,7 @@ function build() {
     delete: jest.fn().mockResolvedValue(undefined),
     listUsage: jest.fn().mockResolvedValue([buildUsageDTO()]),
     previewTest: jest.fn().mockResolvedValue({ ok: true }),
+    testInstance: jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 10 }),
   } as unknown as ConnectorInstanceService;
 
   const ctrl = new ConnectorInstanceController(instanceService);
@@ -180,6 +181,41 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService } = build();
       await ctrl.listUsage(ORG_A, `${INSTANCE_ID},`);
       expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, [INSTANCE_ID]);
+    });
+  });
+
+  // ─── testInstance (bug #21: vault-merge test path) ────────────────────────
+  describe('testInstance', () => {
+    it('delegates to instanceService.testInstance with org, instanceId, and patch from body.fields', async () => {
+      const { ctrl, instanceService } = build();
+
+      const result = await ctrl.testInstance(ORG_A, 'stripe', INSTANCE_ID, {
+        fields: { apiKey: 'sk_test_override' },
+      });
+
+      expect(instanceService.testInstance).toHaveBeenCalledWith(
+        ORG_A,
+        INSTANCE_ID,
+        { apiKey: 'sk_test_override' },
+      );
+      expect(result).toMatchObject({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 10 });
+    });
+
+    it('passes an empty patch when body.fields is absent (test exactly what is stored)', async () => {
+      const { ctrl, instanceService } = build();
+
+      await ctrl.testInstance(ORG_A, 'adp', INSTANCE_ID, {});
+
+      expect(instanceService.testInstance).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, {});
+    });
+
+    it('propagates NotFoundException from the service (cross-org or missing instance)', async () => {
+      const { ctrl, instanceService } = build();
+      (instanceService.testInstance as jest.Mock).mockRejectedValueOnce(
+        new NotFoundException('ConnectorInstance not found'),
+      );
+
+      await expect(ctrl.testInstance(ORG_A, 'adp', INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });

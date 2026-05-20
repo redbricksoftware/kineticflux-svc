@@ -2504,4 +2504,188 @@ describe('ConnectorInstanceService', () => {
       expect(vaultEnvelope).toHaveProperty('privateKeyPem');
     });
   });
+
+  // ─── testInstance (bug #21: vault-merge test path) ───────────────────────
+  //
+  // The canvas Edit-modal "Test connection" button used to post only the
+  // visible (non-blank) form fields. In edit mode with the "leave blank to
+  // keep existing" sentinel, secret fields were absent — svc's shape gate
+  // returned 400. Fix: a new instance-scoped test path loads the stored vault,
+  // merges any caller-supplied patch on top, then delegates to validateAndRun.
+  describe('testInstance', () => {
+    const STRIPE_CONNECTOR_ID = 'stripe-connector-id-0000-000000000000';
+
+    function buildStripeConnector(overrides: Partial<Connector> = {}): Connector {
+      return {
+        connectorId: STRIPE_CONNECTOR_ID,
+        vendor: 'stripe',
+        displayName: 'Stripe',
+        category: ConnectorCategoryENUM.FINANCE,
+        icon: 'stripe',
+        authType: ConnectorAuthTypeENUM.API_KEY,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+        docsUrl: null,
+        status: ConnectorStatusENUM.GA,
+        deprecationNote: null,
+        standardFields: {} as any,
+        ...overrides,
+      };
+    }
+
+    function buildStripeInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_A,
+        connectorId: STRIPE_CONNECTOR_ID,
+        name: 'My Stripe',
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {},
+        connector: buildStripeConnector(),
+        standardFields: {} as any,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('loads vault, merges empty patch, and calls validateAndRun with merged credsJson', async () => {
+      const stripeInstance = buildStripeInstance();
+      const { svc, secretRefService, connectorRegistry } = build(
+        [stripeInstance],
+        [buildStripeConnector()],
+      );
+
+      // Vault holds the stored secret key
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_stored' }));
+
+      // Spy on validateAndRun to intercept without hitting real Stripe API
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValueOnce({
+        status: CredentialTestStatusENUM.VERIFIED,
+        durationMs: 42,
+      });
+
+      const result = await svc.testInstance(ORG_A, INSTANCE_ID, {});
+
+      expect(secretRefService.resolve).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID);
+      // With an empty patch, the merged shape is exactly what's in vault
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_stored' });
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+
+      validateAndRunSpy.mockRestore();
+    });
+
+    it('merges caller patch on top of vault — patch wins over stored value', async () => {
+      const stripeInstance = buildStripeInstance();
+      const { svc, secretRefService, connectorRegistry } = build(
+        [stripeInstance],
+        [buildStripeConnector()],
+      );
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_old' }));
+
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValueOnce({
+        status: CredentialTestStatusENUM.VERIFIED,
+        durationMs: 10,
+      });
+
+      await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'sk_test_new' });
+
+      // Patch value wins over vault
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_new' });
+
+      validateAndRunSpy.mockRestore();
+    });
+
+    it('merges metadata + vault + patch in the correct priority order', async () => {
+      // Instance with both metadata (non-secret) and vault (secret)
+      const instanceWithMeta = buildStripeInstance({
+        metadata: { mode: 'live' },
+      });
+      const { svc, secretRefService, connectorRegistry } = build(
+        [instanceWithMeta],
+        [buildStripeConnector()],
+      );
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_vault' }));
+
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValueOnce({
+        status: CredentialTestStatusENUM.VERIFIED,
+        durationMs: 5,
+      });
+
+      await svc.testInstance(ORG_A, INSTANCE_ID, {});
+
+      // Merged = metadata + vault (vault wins where keys overlap; no patch supplied)
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', {
+        mode: 'live',
+        apiKey: 'sk_test_vault',
+      });
+
+      validateAndRunSpy.mockRestore();
+    });
+
+    it('throws NotFoundException when the instance does not exist in the org', async () => {
+      const { svc } = build([], [buildStripeConnector()]);
+
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('enforces org-scoping: cross-org access returns 404 (not 200)', async () => {
+      // Instance belongs to ORG_A; caller claims ORG_B
+      const stripeInstance = buildStripeInstance({ organizationId: ORG_A });
+      const { svc } = build([stripeInstance], [buildStripeConnector()]);
+
+      await expect(svc.testInstance(ORG_B, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('vaultless NONE-mode instance: no vault resolve, merges metadata + patch', async () => {
+      // generic_http/NONE instances have secretRefId=null — no vault to load.
+      // authType must be set on multi-auth connector instances.
+      const noneInstance = buildInstance({
+        connectorId: GENERIC_HTTP_CONNECTOR_ID,
+        authType: ConnectorAuthTypeENUM.NONE,
+        secretRefId: null,
+        metadata: { baseUrl: 'https://api.example.com' },
+      });
+      const { svc, secretRefService, connectorRegistry } = build(
+        [noneInstance],
+        [buildGenericHttpConnector()],
+      );
+
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValueOnce({
+        status: CredentialTestStatusENUM.VERIFIED,
+        durationMs: 3,
+      });
+
+      await svc.testInstance(ORG_A, INSTANCE_ID, { baseUrl: 'https://override.example.com' });
+
+      // No vault resolve for NONE-mode
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+      // Patch wins over metadata
+      expect(validateAndRunSpy).toHaveBeenCalledWith('generic_http', { baseUrl: 'https://override.example.com' });
+
+      validateAndRunSpy.mockRestore();
+    });
+
+    it('propagates BadRequestException from validateAndRun (shape validation failure)', async () => {
+      const stripeInstance = buildStripeInstance();
+      const { svc, secretRefService, connectorRegistry } = build(
+        [stripeInstance],
+        [buildStripeConnector()],
+      );
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_stored' }));
+
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(
+        new (require('@nestjs/common').BadRequestException)('Invalid credential shape'),
+      );
+
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(
+        require('@nestjs/common').BadRequestException,
+      );
+
+      validateAndRunSpy.mockRestore();
+    });
+  });
 });

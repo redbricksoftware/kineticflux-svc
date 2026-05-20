@@ -1,11 +1,13 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import type { CredentialTestResponseDTO } from '@kineticflux/shared-dto';
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiMethodNotAllowedResponse,
   ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -36,6 +38,8 @@ const PREVIEW_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 @Controller('organizations/:orgId/connectors')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class ConnectorInstanceController {
+  private readonly logger = new Logger(ConnectorInstanceController.name);
+
   constructor(private readonly instanceService: ConnectorInstanceService) {}
 
   @Get()
@@ -176,6 +180,40 @@ export class ConnectorInstanceController {
     await this.instanceService.update(organizationId, instanceId, body, user.sub);
     const row = await this.instanceService.findById(organizationId, instanceId);
     return toRowDTO(row);
+  }
+
+  @Post(':vendor/instances/:instanceId/credential-test')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
+  @Throttle({ default: { ttl: 60_000, limit: 5 } })
+  @Version('1')
+  @ApiOperation({
+    summary: 'Test an existing connector instance\'s credentials (vault-merge path)',
+    description:
+      'Loads the stored vault for the instance, merges the caller-supplied `fields` patch on top ' +
+      '(empty patch = test exactly what\'s stored), validates the merged shape, then calls the ' +
+      'runner test adapter. Returns the same {status, durationMs, reason?} shape as the create-mode ' +
+      'test endpoint. No persistence, no SecretRef rotation. ' +
+      'Enables the canvas Edit-modal "Test connection" button to work without the user re-typing secrets. ' +
+      'Org-scoped: 404 when the instance does not belong to :orgId. ' +
+      'Rate-limited to 5 req/min per (user, vendor). Requires CONNECTOR_MANAGE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'vendor', type: String, description: 'Connector vendor slug. Used for routing only; the instance is identified by instanceId.' })
+  @ApiParam({ name: 'instanceId', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiOkResponse({ description: 'Test result (same shape as the vendor-level credential-test endpoint).' })
+  @ApiBadRequestResponse({ description: 'Merged credential shape fails schema validation.' })
+  @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
+  @ApiMethodNotAllowedResponse({ description: 'Vendor does not support credential testing.' })
+  async testInstance(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('vendor') _vendor: string,
+    @Param('instanceId', ParseUUIDPipe) instanceId: string,
+    @Body() body: { fields?: Record<string, unknown> },
+  ): Promise<CredentialTestResponseDTO> {
+    this.logger.debug(`testInstance org=${organizationId} instance=${instanceId}`);
+    const patch = body?.fields ?? {};
+    return this.instanceService.testInstance(organizationId, instanceId, patch);
   }
 
   @Delete(':id')
