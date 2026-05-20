@@ -178,6 +178,77 @@ describe('mutation tools', () => {
       expect(parse.success).toBe(true);
     });
 
+    it('rejects json→file edge with a Create File hint (bug #21)', async () => {
+      // Webhook outputs body/headers/query as Output.handle({ handleType: 'json' }).
+      // S3 Upload's file input is Input.handle({ accepts: 'file' }).
+      // Wiring them directly is a common model mistake — used to slip past
+      // add_edge and detonate at end-of-turn FlowGraph validation. Now we
+      // catch it synchronously with a structured hint naming Create File
+      // as the bridge.
+      const ctx = buildCtx({
+        services: {
+          components: {
+            listManifests: () => [
+              { componentId: 'generic.webhook_trigger', inputs: [], outputs: [{ name: 'body', type: 'HANDLE', handleType: 'json' }] },
+              { componentId: 's3.s3_upload', inputs: [{ name: 'file', type: InputTypeENUM.HANDLE, accepts: 'file' }], outputs: [] },
+            ],
+          },
+          flows: {},
+          templates: { applyTo: jest.fn() },
+          secretRefs: {},
+          componentAiMetadata: {},
+        } as unknown as AssistToolContext['services'],
+      });
+      pushNode(ctx, 'v-trigger', 'generic.webhook_trigger');
+      pushNode(ctx, 'v-upload', 's3.s3_upload');
+      await expect(
+        addEdgeTool.handler({ sourceVertexId: 'v-trigger', sourceOutput: 'body', targetVertexId: 'v-upload', targetInput: 'file' }, ctx),
+      ).rejects.toThrow(/handle-type mismatch.*emits "json".*accepts \[file\].*Insert a "kineticflux\.create_file" vertex/);
+    });
+
+    it('rejects other handle-type mismatches with a generic structured error', async () => {
+      const ctx = buildCtx({
+        services: {
+          components: {
+            listManifests: () => [
+              { componentId: 'a.src', inputs: [], outputs: [{ name: 'tools', type: 'HANDLE', handleType: 'Tool[]' }] },
+              { componentId: 'b.dest', inputs: [{ name: 'data', type: InputTypeENUM.HANDLE, accepts: 'json' }], outputs: [] },
+            ],
+          },
+          flows: {},
+          templates: { applyTo: jest.fn() },
+          secretRefs: {},
+          componentAiMetadata: {},
+        } as unknown as AssistToolContext['services'],
+      });
+      pushNode(ctx, 'v-1', 'a.src');
+      pushNode(ctx, 'v-2', 'b.dest');
+      await expect(
+        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'tools', targetVertexId: 'v-2', targetInput: 'data' }, ctx),
+      ).rejects.toThrow(/handle-type mismatch.*emits "Tool\[\]".*accepts \[json\]/);
+    });
+
+    it('DATA output → handle:json input passes (DATA defaults to json)', async () => {
+      const ctx = buildCtx({
+        services: {
+          components: {
+            listManifests: () => [
+              { componentId: 'a.src', inputs: [], outputs: [{ name: 'result', type: 'DATA' }] },
+              { componentId: 'b.dest', inputs: [{ name: 'data', type: InputTypeENUM.HANDLE, accepts: 'json' }], outputs: [] },
+            ],
+          },
+          flows: {},
+          templates: { applyTo: jest.fn() },
+          secretRefs: {},
+          componentAiMetadata: {},
+        } as unknown as AssistToolContext['services'],
+      });
+      pushNode(ctx, 'v-1', 'a.src');
+      pushNode(ctx, 'v-2', 'b.dest');
+      const r = (await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'result', targetVertexId: 'v-2', targetInput: 'data' }, ctx)) as { edgeId: string };
+      expect(typeof r.edgeId).toBe('string');
+    });
+
     it('allows fan-in: different source into the same target handle', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');

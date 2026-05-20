@@ -28,6 +28,9 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 ## Template context (only when fullscreen entry from a template)
 ${inputs.flowTemplateContext || '(no template context)'}
 
+## Handle types and adapters
+Outputs and inputs carry handleTypes (e.g. 'json', 'file', 'Tool[]'). add_edge rejects mismatches synchronously with a structured error. For a 'json' source → 'file' target (e.g. webhook body → S3 Upload file), first add a kineticflux.create_file vertex whose data input accepts 'json' and whose file output emits 'file', then wire source → create_file.data and create_file.file → target.
+
 ## UUIDs (vertexId, connectorInstanceId)
 When a tool returns a UUID (e.g. add_node returns vertexId), and you need to pass that UUID back to another tool, you MUST copy the UUID character-for-character. Do not retype, abbreviate, shorten, or reformat it. If a tool rejects your input as a "malformed UUID", re-read the most recent tool result and copy the exact string again — do not retry with a different variant.
 
