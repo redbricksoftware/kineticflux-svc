@@ -67,6 +67,38 @@ describe('PlatformAuditLogService', () => {
       expect(qb.limit).toHaveBeenCalledWith(21);
       expect(result).toEqual({ items: [], nextCursor: null });
     });
+
+    it('filters by impersonationSessionId when provided', async () => {
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      };
+      readRepo.createQueryBuilder.mockReturnValue(qb);
+      await svc.listAuditLog({ limit: 20, impersonationSessionId: 'sess-abc' });
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        'a.impersonationSessionId = :sid',
+        { sid: 'sess-abc' },
+      );
+    });
+
+    it('omits the impersonationSessionId predicate when not provided', async () => {
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      };
+      readRepo.createQueryBuilder.mockReturnValue(qb);
+      await svc.listAuditLog({ limit: 20 });
+      const sidCalls = qb.andWhere.mock.calls.filter(
+        ([sql]) => typeof sql === 'string' && sql.includes('impersonationSessionId'),
+      );
+      expect(sidCalls).toHaveLength(0);
+    });
   });
 
   describe('auditPlatformAction — impersonation tagging', () => {

@@ -1,6 +1,6 @@
 import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionENUM, PlatformAuditLogListDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -17,6 +17,7 @@ class PlatformAuditLogQueryDTO {
   @IsOptional() @IsString() actorUserId?: string;
   @IsOptional() @IsString() targetOrgId?: string;
   @IsOptional() @IsString() action?: string;
+  @IsOptional() @IsUUID() impersonationSessionId?: string;
 }
 
 @ApiTags('Platform — Audit Log')
@@ -38,6 +39,7 @@ export class PlatformAuditLogController {
         actorUserId: q.actorUserId,
         targetOrgId: q.targetOrgId,
         action: q.action,
+        impersonationSessionId: q.impersonationSessionId,
       }),
     );
   }

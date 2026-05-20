@@ -21,6 +21,7 @@ export interface ListAuditLogInput {
   actorUserId?: string;
   targetOrgId?: string;
   action?: string;
+  impersonationSessionId?: string;
 }
 
 @Injectable()
@@ -65,6 +66,9 @@ export class PlatformAuditLogService {
     if (input.actorUserId) qb.andWhere('a.actorUserId = :uid', { uid: input.actorUserId });
     if (input.targetOrgId) qb.andWhere('a.targetOrgId = :tid', { tid: input.targetOrgId });
     if (input.action) qb.andWhere('a.action = :action', { action: input.action });
+    if (input.impersonationSessionId) {
+      qb.andWhere('a.impersonationSessionId = :sid', { sid: input.impersonationSessionId });
+    }
 
     const rows = await qb.getMany();
     const hasMore = rows.length > input.limit;
