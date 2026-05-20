@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, FlowVersion, Organization } from '@kineticflux/shared-dto';
+import { Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
 import { PlatformFlowDetailDTO, PlatformFlowListDTO, PlatformFlowRowDTO } from '../dto/platformFlows.dto';
 
 export interface ListFlowsInput {
@@ -22,6 +22,8 @@ type RawFlowRow = {
   isActive: boolean;
   /** Raw alias for standardFields.updatedDate */
   updatedDate: Date;
+  lastEditedByUserId: string | null;
+  lastEditedByEmail: string | null;
 };
 
 @Injectable()
@@ -35,6 +37,7 @@ export class PlatformFlowsService {
     const qb = this.flows
       .createQueryBuilder('f')
       .innerJoin(Organization, 'o', 'o.organizationId = f.organizationId')
+      .leftJoin(User, 'u', 'u.userId = f.standardFields.modifiedByUserId')
       .select('f.flowId', 'flowId')
       .addSelect('f.name', 'name')
       .addSelect('f.organizationId', 'organizationId')
@@ -43,6 +46,8 @@ export class PlatformFlowsService {
       .addSelect('f.isActive', 'isActive')
       // standardFields is an embedded entity; TypeORM exposes the column as 'updatedDate'
       .addSelect('f.standardFields.updatedDate', 'updatedDate')
+      .addSelect('f.standardFields.modifiedByUserId', 'lastEditedByUserId')
+      .addSelect('u.emailOrUserName', 'lastEditedByEmail')
       .orderBy('"updatedDate"', 'DESC')
       .limit(input.limit + 1);
 
@@ -74,6 +79,8 @@ export class PlatformFlowsService {
       updatedAt: r.updatedDate instanceof Date ? r.updatedDate.toISOString() : new Date(0).toISOString(),
       lastRunAt: null,
       lastRunStatus: null,
+      lastEditedByUserId: r.lastEditedByUserId ?? null,
+      lastEditedByEmail: r.lastEditedByEmail ?? null,
     }));
 
     const nextCursor = hasMore ? items[items.length - 1].updatedAt : null;
@@ -90,9 +97,7 @@ export class PlatformFlowsService {
     }
 
     const versionId = flow.publishedVersionId ?? flow.draftVersionId;
-    const version = versionId
-      ? await this.versions.findOne({ where: { flowVersionId: versionId } })
-      : null;
+    const version = versionId ? await this.versions.findOne({ where: { flowVersionId: versionId } }) : null;
 
     const updatedDate = flow.standardFields?.updatedDate;
 

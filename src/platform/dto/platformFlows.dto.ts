@@ -11,6 +11,8 @@ export class PlatformFlowRowDTO {
   @ApiProperty() updatedAt: string;
   @ApiProperty({ nullable: true }) lastRunAt: string | null;
   @ApiProperty({ nullable: true }) lastRunStatus: string | null;
+  @ApiProperty({ type: String, format: 'uuid', nullable: true, description: 'User who last edited the flow (standardFields.modifiedByUserId). Null if never edited or user deleted.' }) lastEditedByUserId: string | null;
+  @ApiProperty({ type: String, nullable: true, description: "Email of the last-editor user, joined for the platform UI's row-level Impersonate prefill." }) lastEditedByEmail: string | null;
 }
 
 export class PlatformFlowListDTO {

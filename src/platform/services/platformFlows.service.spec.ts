@@ -10,6 +10,7 @@ describe('PlatformFlowsService', () => {
   function makeListQb(rawRows: any[]) {
     return {
       innerJoin: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
@@ -23,10 +24,7 @@ describe('PlatformFlowsService', () => {
   beforeEach(() => {
     flows = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
     versions = { findOne: jest.fn() };
-    svc = new PlatformFlowsService(
-      flows as unknown as Repository<Flow>,
-      versions as unknown as Repository<FlowVersion>,
-    );
+    svc = new PlatformFlowsService(flows, versions);
   });
 
   describe('listFlows', () => {
@@ -40,9 +38,11 @@ describe('PlatformFlowsService', () => {
         isActive: true,
         // Raw query returns the embedded column alias 'updatedDate'
         updatedDate: new Date(2026, 4, 17, 10, 0, 0, i),
+        lastEditedByUserId: `u${i}`,
+        lastEditedByEmail: `editor${i}@acme.test`,
       }));
       const qb = makeListQb(rows);
-      flows.createQueryBuilder.mockReturnValue(qb as never);
+      flows.createQueryBuilder.mockReturnValue(qb);
 
       const result = await svc.listFlows({ limit: 20 });
 
@@ -54,11 +54,15 @@ describe('PlatformFlowsService', () => {
       const addSelectArgs = qb.addSelect.mock.calls.map((c: string[]) => c.join(' '));
       expect(addSelectArgs.some((s) => s.includes('externalOrgId'))).toBe(true);
       expect(addSelectArgs.some((s) => s.includes('organizationName') || s.includes('o.name'))).toBe(true);
+      expect(addSelectArgs.some((s) => s.includes('lastEditedByUserId'))).toBe(true);
+      expect(addSelectArgs.some((s) => s.includes('lastEditedByEmail'))).toBe(true);
+      expect(result.items[0].lastEditedByUserId).toBe('u0');
+      expect(result.items[0].lastEditedByEmail).toBe('editor0@acme.test');
     });
 
     it('applies organizationId filter when provided', async () => {
       const qb = makeListQb([]);
-      flows.createQueryBuilder.mockReturnValue(qb as never);
+      flows.createQueryBuilder.mockReturnValue(qb);
       await svc.listFlows({ limit: 20, organizationId: 'o42' });
       const calls = qb.andWhere.mock.calls.map((c: string[]) => c.join(' '));
       expect(calls.some((c) => c.includes('organizationId'))).toBe(true);
@@ -74,9 +78,11 @@ describe('PlatformFlowsService', () => {
           externalOrgId: null,
           isActive: true,
           updatedDate: new Date(),
+          lastEditedByUserId: null,
+          lastEditedByEmail: null,
         },
       ]);
-      flows.createQueryBuilder.mockReturnValue(qb as never);
+      flows.createQueryBuilder.mockReturnValue(qb);
       const result = await svc.listFlows({ limit: 20 });
       expect(result.nextCursor).toBeNull();
     });
@@ -92,8 +98,8 @@ describe('PlatformFlowsService', () => {
         draftVersionId: null,
         standardFields: { updatedDate: new Date('2026-05-17T10:00:00Z') },
         organization: { name: 'Acme', externalOrgId: 'ACME-001' },
-      } as never);
-      versions.findOne.mockResolvedValue({ flowVersionId: 'v1', data: { nodes: [], edges: [] } } as never);
+      });
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v1', data: { nodes: [], edges: [] } });
       const result = await svc.getFlowDetail('o1', 'f1');
       expect(result.flowId).toBe('f1');
       expect(result.data).toEqual({ nodes: [], edges: [] });
@@ -110,8 +116,8 @@ describe('PlatformFlowsService', () => {
         draftVersionId: 'v2',
         standardFields: { updatedDate: new Date() },
         organization: { name: 'X', externalOrgId: null },
-      } as never);
-      versions.findOne.mockResolvedValue({ flowVersionId: 'v2', data: { nodes: [{}], edges: [] } } as never);
+      });
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v2', data: { nodes: [{}], edges: [] } });
       const result = await svc.getFlowDetail('o1', 'f1');
       expect(result.data).toEqual({ nodes: [{}], edges: [] });
     });

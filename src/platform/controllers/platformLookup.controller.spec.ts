@@ -1,0 +1,91 @@
+import { Test } from '@nestjs/testing';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { PlatformLookupController } from './platformLookup.controller';
+import { PlatformLookupService } from '../services/platformLookup.service';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+
+describe('PlatformLookupController', () => {
+  let ctrl: PlatformLookupController;
+  let svc: {
+    lookupUsers: jest.Mock;
+    lookupOrganizations: jest.Mock;
+    lookupUserMemberships: jest.Mock;
+  };
+  let audit: { auditPlatformAction: jest.Mock };
+
+  beforeEach(async () => {
+    svc = {
+      lookupUsers: jest.fn().mockResolvedValue({ items: [] }),
+      lookupOrganizations: jest.fn().mockResolvedValue({ items: [] }),
+      lookupUserMemberships: jest.fn().mockResolvedValue({ items: [] }),
+    };
+    audit = { auditPlatformAction: jest.fn().mockResolvedValue(undefined) };
+    const mod = await Test.createTestingModule({
+      controllers: [PlatformLookupController],
+      providers: [
+        { provide: PlatformLookupService, useValue: svc },
+        { provide: PlatformAuditLogService, useValue: audit },
+      ],
+    })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+    ctrl = mod.get(PlatformLookupController);
+  });
+
+  function fakeReq(extra?: Record<string, unknown>) {
+    return { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN', ...extra } as any;
+  }
+
+  it('forwards lookupUsers params and audits the call', async () => {
+    svc.lookupUsers.mockResolvedValueOnce({
+      items: [{ userId: 'u', emailOrUserName: 'al@x.test', name: 'Al', primaryOrgId: null, primaryOrgName: null, orgMembershipCount: 0 }],
+    });
+
+    const out = await ctrl.lookupUsers('al', '5', fakeReq());
+
+    expect(svc.lookupUsers).toHaveBeenCalledWith('al', 5);
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'platform.impersonation.lookup.users',
+        actorUserId: 'admin-1',
+        actorRole: 'PLATFORM_ADMIN',
+        targetOrgId: null,
+        metadata: expect.objectContaining({ q: 'al', resultCount: 1 }),
+      }),
+    );
+    expect(out.items).toHaveLength(1);
+  });
+
+  it('forwards lookupOrganizations params and audits the call', async () => {
+    await ctrl.lookupOrgs('acme', undefined, fakeReq());
+
+    expect(svc.lookupOrganizations).toHaveBeenCalledWith('acme', undefined);
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'platform.impersonation.lookup.organizations' }),
+    );
+  });
+
+  it('forwards listUserMemberships and audits the call', async () => {
+    await ctrl.listUserMemberships('00000000-0000-0000-0000-000000000001', fakeReq());
+
+    expect(svc.lookupUserMemberships).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000001');
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'platform.impersonation.lookup.userMemberships',
+        metadata: expect.objectContaining({ userId: '00000000-0000-0000-0000-000000000001' }),
+      }),
+    );
+  });
+
+  it('still returns results when the audit write fails', async () => {
+    audit.auditPlatformAction.mockRejectedValueOnce(new Error('audit down'));
+    await expect(ctrl.lookupUsers('al', undefined, fakeReq())).resolves.toEqual({ items: [] });
+  });
+});

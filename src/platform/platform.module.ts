@@ -15,6 +15,7 @@ import { PlatformFlowsController } from './controllers/platformFlows.controller'
 import { PlatformImpersonationController } from './controllers/platformImpersonation.controller';
 import { PlatformRunsController } from './controllers/platformRuns.controller';
 import { InternalPlatformEventController } from './controllers/internalPlatformEvent.controller';
+import { PlatformLookupController } from './controllers/platformLookup.controller';
 import { PlatformSearchController } from './controllers/platformSearch.controller';
 import { ImpersonationContextMiddleware } from './middleware/impersonationContext.middleware';
 import { AuditPlatformAccessInterceptor } from './interceptors/auditPlatformAccess.interceptor';
@@ -28,19 +29,14 @@ import { PlatformEventLogPruneService } from './services/platformEventLogPrune.s
 import { PlatformFlowsService } from './services/platformFlows.service';
 import { PlatformImpersonationService } from './services/platformImpersonation.service';
 import { PlatformImpersonationSweeperService } from './services/platformImpersonationSweeper.service';
+import { PlatformLookupService } from './services/platformLookup.service';
 import { PlatformRunsService } from './services/platformRuns.service';
 import { PlatformSearchService } from './services/platformSearch.service';
 
 const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
 
 @Module({
-  imports: [
-    AuthModule,
-    ComponentDriftModule,
-    ScheduleModule.forRoot(),
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, ComponentDriftModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   providers: [
     PlatformAdminGuard,
     PlatformAuditLogService,
@@ -51,11 +47,12 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformEventLogStream,
     PlatformEventLogPruneService,
     PlatformFlowsService,
+    PlatformLookupService,
     PlatformRunsService,
     PlatformSearchService,
     PlatformImpersonationService,
     PlatformImpersonationSweeperService,
-    { provide: APP_GUARD,       useClass: PlatformImpersonationReadOnlyGuard },
+    { provide: APP_GUARD, useClass: PlatformImpersonationReadOnlyGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditPlatformAccessInterceptor },
   ],
   controllers: [
@@ -64,6 +61,7 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformDriftController,
     PlatformEventLogController,
     PlatformFlowsController,
+    PlatformLookupController,
     PlatformRunsController,
     InternalPlatformEventController,
     PlatformSearchController,
