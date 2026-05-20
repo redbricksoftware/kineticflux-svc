@@ -62,6 +62,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
     'Render an inline form in the chat to collect structured input from the user. Use for any deterministic value (IDs, file paths) AND for secrets (kind: "secret"). ' +
     'Secret-kind fields will be encrypted at rest; you will only ever receive a variable name back, never the raw value. ' +
     'NEVER ask for secret values in plain chat text. NEVER echo a secret value in your replies. ' +
+    'CANONICAL USE CASE: after add_node on a connector component (ADP, Slack, HubSpot, Stripe, …), if its SECRET-typed inputs (apiKey, botToken, clientCertificate, etc.) are unset, immediately call this tool ONCE with ALL of those inputs as kind: "secret" fields in a single form. Never end the turn by telling the user "you will need to configure the following secrets on the node" — collect them here. ' +
     "After the user submits, you will resume with the form values as this tool's result. Then call set_field_value with the appropriate variable names. " +
     "Use kind: 'connectorInstance' with `vendor: '<slug>'` (e.g. 's3', 'sftp', 'slack') when a node needs a connector binding — the form shows the user a picker over existing org-scoped connections of that vendor and returns the chosen connectorInstanceId for set_field_value. Prefer this over list_connector_instances + guessing.",
   inputSchema: Input,
