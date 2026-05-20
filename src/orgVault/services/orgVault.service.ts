@@ -729,7 +729,13 @@ export class OrgVaultService {
         batch.map(async (ref) => {
           // Step 4a — Claim this ref atomically: PHASE1 → MIGRATING.
           // If affected=0, another process already claimed it; skip silently.
-          const claim = await this.secretRefWrite.update({ secretRefId: ref.secretRefId, migrationState: SecretRefMigrationStateENUM.PHASE1 }, { migrationState: SecretRefMigrationStateENUM.MIGRATING });
+          // organizationId predicate is required for org-scoped writes — even
+          // though secretRefId is unique, missing-org-filter-guard rejects PK-only
+          // mutations on tenant-scoped tables (see CLAUDE.md → "Org-filter guard").
+          const claim = await this.secretRefWrite.update(
+            { secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
+            { migrationState: SecretRefMigrationStateENUM.MIGRATING },
+          );
           if (!claim.affected) return;
 
           let prevVersion: number | null = null;
@@ -753,7 +759,7 @@ export class OrgVaultService {
 
             // Step 4f — Persist PHASE2 + wrappedDek + kekVersion to DB.
             await this.secretRefWrite.update(
-              { secretRefId: ref.secretRefId, migrationState: SecretRefMigrationStateENUM.MIGRATING },
+              { secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.MIGRATING },
               {
                 migrationState: SecretRefMigrationStateENUM.PHASE2,
                 wrappedDek,
@@ -788,7 +794,7 @@ export class OrgVaultService {
               });
             }
             await this.secretRefWrite.update(
-              { secretRefId: ref.secretRefId },
+              { secretRefId: ref.secretRefId, organizationId: orgId },
               {
                 migrationState: SecretRefMigrationStateENUM.PHASE1,
                 wrappedDek: () => 'NULL',
@@ -1019,7 +1025,10 @@ export class OrgVaultService {
           // Transit-encrypt inner blob with the new Transit key version.
           const wrappedDekNew = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobNewB64, 'utf8'));
           // Update SecretRef row.
-          await this.secretRefWrite.update({ secretRefId: ref.secretRefId }, { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion });
+          await this.secretRefWrite.update(
+            { secretRefId: ref.secretRefId, organizationId: orgId },
+            { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion },
+          );
         }),
       );
     }
