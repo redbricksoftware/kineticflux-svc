@@ -5,15 +5,18 @@
  *
  * Steps:
  *  1. Initialize vault with 4 PHASE2 SecretRefs.
- *  2. Start /rotate with transitDecrypt stubbed to throw on call #2.
+ *  2. Start /rotate with transitDecrypt spy'd to throw on call #2.
  *     → rotation throws partway through rewrap loop (partial state: some refs
  *       at new kekVersion, some at old; pendingKekVersion set on vault row).
  *  3. Simulate svc restart by evicting KDerivedCacheService for this org.
  *  4. Call /resume-rotation with currentToken + newToken.
  *  5. Assert: all refs at new kekVersion; resolve-secrets succeeds.
  *
- * Test shape: NestJS TestingModule + real Postgres + stub VaultClient.
- * The stub's transitDecrypt implementation is swapped mid-test via Jest mock.
+ * Test shape: NestJS TestingModule + real Postgres + real Vault testcontainer
+ * (booted once by Jest globalSetup). Fault injection is performed by
+ * `jest.spyOn(vaultClient, 'transitDecrypt')` so the production code path
+ * still calls real Transit for every non-injected request. Skipped cleanly
+ * when `KF_E2E_VAULT=skip`.
  */
 
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -21,7 +24,6 @@ import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import * as crypto from 'crypto';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module';
@@ -29,21 +31,22 @@ import { VaultClient } from '../src/secretRefs/services/vault.client';
 import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
-
-// Stub factory and helpers are inlined in beforeAll to avoid module-level state
-// that would leak between suites running in the same Jest worker.
+import { isVaultE2EEnabled } from './helpers/vaultTestcontainer';
 
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
 
-describe('OrgVault resume-rotation drill (e2e)', () => {
+const describeVault = isVaultE2EEnabled() ? describe : describe.skip;
+
+describeVault('OrgVault resume-rotation drill (e2e)', () => {
   let app: INestApplication;
   let module: TestingModule;
   let ds: DataSource;
   let jwt: JwtService;
   let kDerivedCache: KDerivedCacheService;
-  let vaultClientMock: Record<string, jest.Mock>;
+  let vaultClient: VaultClient;
+  let originalTransitDecrypt: VaultClient['transitDecrypt'];
 
   let fixture: SeededFixture;
   let admin: BootstrappedUser;
@@ -53,73 +56,12 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   let capturedNewToken: string;
   const secretRefIds: string[] = [];
   let flowRunId: string;
-  // Saved original transitDecrypt impl for restoration after fault injection.
-  let originalTransitDecrypt: ((...args: unknown[]) => unknown) | undefined;
 
   beforeAll(async () => {
     internalToken = 'e2e-resume-rotation-internal-token-enough-length';
     process.env.SVC_INTERNAL_TOKEN = internalToken;
 
-    // Per-instance transit key and KV store — prevents leakage when suites
-    // run in the same Jest worker.
-    const masterKey = crypto.randomBytes(32);
-    const kv = new Map<string, { value: string; version: number }>();
-
-    function transitEncrypt(_k: string, plaintext: Buffer): Promise<string> {
-      const nonce = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', masterKey, nonce);
-      const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      return Promise.resolve('vault:v1:' + Buffer.concat([nonce, ct, tag]).toString('base64'));
-    }
-
-    function transitDecrypt(_k: string, ciphertext: string): Promise<Buffer> {
-      const raw = Buffer.from(ciphertext.replace(/^vault:v\d+:/, ''), 'base64');
-      const nonce = raw.subarray(0, 12);
-      const tag = raw.subarray(raw.length - 16);
-      const ct = raw.subarray(12, raw.length - 16);
-      const decipher = crypto.createDecipheriv('aes-256-gcm', masterKey, nonce);
-      decipher.setAuthTag(tag);
-      return Promise.resolve(Buffer.concat([decipher.update(ct), decipher.final()]));
-    }
-
-    // Build a mutable stub — we'll swap transitDecrypt's implementation mid-test.
-    const encryptMock = jest.fn().mockImplementation(transitEncrypt);
-    const decryptMock = jest.fn().mockImplementation((_k: string, ct: string, _o: unknown) => transitDecrypt(_k, ct));
-
-    vaultClientMock = {
-      transitCreateKey: jest.fn().mockResolvedValue(undefined),
-      transitEncrypt: encryptMock,
-      transitDecrypt: decryptMock,
-      transitRotateKey: jest.fn().mockResolvedValue(undefined),
-      transitConfigKey: jest.fn().mockResolvedValue(undefined),
-      kvWriteVersion: jest.fn().mockImplementation((path: string, value: string) => {
-        const existing = kv.get(path);
-        const version = existing ? existing.version + 1 : 1;
-        kv.set(path, { value, version });
-        return Promise.resolve({ version });
-      }),
-      kvReadVersion: jest.fn().mockImplementation((path: string) => {
-        const stored = kv.get(path);
-        if (!stored) throw new Error(`stub: KV path not found: ${path}`);
-        return Promise.resolve({ value: stored.value, version: stored.version });
-      }),
-      kvRollback: jest.fn().mockResolvedValue(undefined),
-      kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
-      identityCreateEntity: jest.fn().mockResolvedValue({ entityId: `stub-entity-resume-${Date.now()}-${Math.random()}` }),
-      tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'stub-child-token' }),
-      read: jest.fn().mockResolvedValue('value'),
-      write: jest.fn().mockResolvedValue(undefined),
-      delete: jest.fn().mockResolvedValue(undefined),
-    };
-
-    // Save the original transitDecrypt implementation for fault injection restore.
-    originalTransitDecrypt = vaultClientMock['transitDecrypt'].getMockImplementation();
-
-    module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
-      .useValue(vaultClientMock)
-      .compile();
+    module = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
@@ -128,6 +70,10 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
     kDerivedCache = module.get(KDerivedCacheService);
+    vaultClient = module.get(VaultClient);
+    // Bound reference so we can re-enter the production path from inside the
+    // fault-injection spy without recursing through the spy itself.
+    originalTransitDecrypt = vaultClient.transitDecrypt.bind(vaultClient);
 
     fixture = await seedOrgAndFlow(ds);
     admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
@@ -199,16 +145,18 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   // Step 2 — Start /rotate with fault injected on 2nd transitDecrypt call
   // ---------------------------------------------------------------------------
   it('step 2: /rotate fails mid-rewrap (transitDecrypt throws on 2nd call)', async () => {
-    // The rewrap loop calls transitDecrypt once per ref.
-    // After the 1st successful decrypt, the 2nd call will throw.
-    // This simulates a crash after partially rewrapping the first batch.
+    // The rewrap loop calls transitDecrypt once per ref. After the 1st
+    // successful decrypt, the 2nd call will throw — simulating a crash after
+    // partially rewrapping the first batch. We spy on the real VaultClient
+    // (talking to the testcontainer) and delegate non-2nd calls through to
+    // the bound `originalTransitDecrypt` we captured in beforeAll.
     let decryptCallCount = 0;
-    vaultClientMock['transitDecrypt'].mockImplementation((_k: string, ct: string, _o: unknown) => {
+    jest.spyOn(vaultClient, 'transitDecrypt').mockImplementation(async (keyName, ciphertext, opts) => {
       decryptCallCount++;
       if (decryptCallCount === 2) {
-        throw new Error('stub: simulated Vault Transit failure on 2nd call');
+        throw new Error('e2e: simulated Vault Transit failure on 2nd call');
       }
-      return originalTransitDecrypt!(_k, ct, _o);
+      return originalTransitDecrypt(keyName, ciphertext, opts);
     });
 
     // Also generate the newToken deterministically for resume-rotation later
@@ -252,8 +200,9 @@ describe('OrgVault resume-rotation drill (e2e)', () => {
   // Step 4 — Resume rotation with both tokens
   // ---------------------------------------------------------------------------
   it('step 4: POST /vault/resume-rotation → completes rotation', async () => {
-    // Restore transitDecrypt to the normal per-instance implementation
-    vaultClientMock['transitDecrypt'].mockImplementation(originalTransitDecrypt!);
+    // Restore transitDecrypt to the production path against the real Vault
+    // testcontainer; subsequent rewrap iterations should all succeed.
+    jest.restoreAllMocks();
 
     const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/resume-rotation`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken, newToken: capturedNewToken });
 

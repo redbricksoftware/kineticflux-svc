@@ -7,7 +7,8 @@
  *  3. Submit 3 shares to /recover → success; cache repopulated; secrets resolvable.
  *  4. Repeat: submit only 2 shares → 422 (threshold not met).
  *
- * Test shape: NestJS TestingModule + real Postgres + stub VaultClient.
+ * Test shape: NestJS TestingModule + real Postgres + real Vault testcontainer
+ * (booted once by Jest globalSetup). Skipped cleanly when `KF_E2E_VAULT=skip`.
  */
 
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -15,77 +16,21 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import * as crypto from 'crypto';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module';
-import { VaultClient } from '../src/secretRefs/services/vault.client';
 import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
-
-// ---------------------------------------------------------------------------
-// Stub VaultClient factory — per-instance state prevents cross-suite leakage
-// ---------------------------------------------------------------------------
-
-function buildStubVault(): Partial<VaultClient> {
-  const masterKey = crypto.randomBytes(32);
-  const kv = new Map<string, { value: string; version: number }>();
-
-  function transitEncrypt(_k: string, plaintext: Buffer): Promise<string> {
-    const nonce = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', masterKey, nonce);
-    const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    return Promise.resolve('vault:v1:' + Buffer.concat([nonce, ct, tag]).toString('base64'));
-  }
-
-  function transitDecrypt(_k: string, ciphertext: string): Promise<Buffer> {
-    const raw = Buffer.from(ciphertext.replace(/^vault:v\d+:/, ''), 'base64');
-    const nonce = raw.subarray(0, 12);
-    const tag = raw.subarray(raw.length - 16);
-    const ct = raw.subarray(12, raw.length - 16);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', masterKey, nonce);
-    decipher.setAuthTag(tag);
-    return Promise.resolve(Buffer.concat([decipher.update(ct), decipher.final()]));
-  }
-
-  function kvWrite(path: string, value: string): Promise<{ version: number }> {
-    const existing = kv.get(path);
-    const version = existing ? existing.version + 1 : 1;
-    kv.set(path, { value, version });
-    return Promise.resolve({ version });
-  }
-
-  function kvRead(path: string): Promise<{ value: string; version: number }> {
-    const stored = kv.get(path);
-    if (!stored) throw new Error(`stub: KV path not found: ${path}`);
-    return Promise.resolve({ value: stored.value, version: stored.version });
-  }
-
-  return {
-    transitCreateKey: jest.fn().mockResolvedValue(undefined),
-    transitEncrypt: jest.fn().mockImplementation(transitEncrypt),
-    transitDecrypt: jest.fn().mockImplementation((_k: string, ct: string, _o: unknown) => transitDecrypt(_k, ct)),
-    transitRotateKey: jest.fn().mockResolvedValue(undefined),
-    transitConfigKey: jest.fn().mockResolvedValue(undefined),
-    kvWriteVersion: jest.fn().mockImplementation((path: string, value: string) => kvWrite(path, value)),
-    kvReadVersion: jest.fn().mockImplementation((path: string) => kvRead(path)),
-    kvRollback: jest.fn().mockResolvedValue(undefined),
-    kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
-    identityCreateEntity: jest.fn().mockResolvedValue({ entityId: `stub-entity-recovery-${Date.now()}-${Math.random()}` }),
-    tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'stub-child-token' }),
-    read: jest.fn().mockResolvedValue('value'),
-    write: jest.fn().mockResolvedValue(undefined),
-    delete: jest.fn().mockResolvedValue(undefined),
-  };
-}
+import { isVaultE2EEnabled } from './helpers/vaultTestcontainer';
 
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
 
-describe('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
+const describeVault = isVaultE2EEnabled() ? describe : describe.skip;
+
+describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
@@ -103,10 +48,7 @@ describe('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
     internalToken = 'e2e-recovery-internal-token-with-enough-length';
     process.env.SVC_INTERNAL_TOKEN = internalToken;
 
-    const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
-      .useValue(buildStubVault())
-      .compile();
+    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
