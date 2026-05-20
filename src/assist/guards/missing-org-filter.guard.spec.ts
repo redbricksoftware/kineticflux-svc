@@ -139,11 +139,7 @@ describe('installMissingOrgFilterGuard', () => {
       const qr = ds.createQueryRunner();
       // No organizationId predicate — would normally throw MissingOrgFilterError.
       const sql = 'SELECT * FROM "flows" WHERE "flowId" = $1';
-      await expect(
-        withPlatformContext({ actorUserId: 'u-admin', actorRole: 'PLATFORM_ADMIN' }, () =>
-          qr.query(sql, ['f1']) as Promise<unknown>,
-        ),
-      ).resolves.toEqual([]);
+      await expect(withPlatformContext({ actorUserId: 'u-admin', actorRole: 'PLATFORM_ADMIN' }, () => qr.query(sql, ['f1']) as Promise<unknown>)).resolves.toEqual([]);
     });
 
     it('still throws outside the withPlatformContext boundary for the same SQL', async () => {

@@ -342,11 +342,7 @@ describe('OrganizationService', () => {
       expect(dataSource.transaction).toHaveBeenCalled();
 
       // mgr.update called with patch including externalOrgId
-      expect(mgr.update).toHaveBeenCalledWith(
-        Organization,
-        { organizationId: 'org-A' },
-        expect.objectContaining({ externalOrgId: 'ACME-001' }),
-      );
+      expect(mgr.update).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' }, expect.objectContaining({ externalOrgId: 'ACME-001' }));
 
       // audit log written with correct fields
       expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
@@ -378,11 +374,7 @@ describe('OrganizationService', () => {
 
       await sut.update(platformAdminActor, 'org-A', { externalOrgId: null });
 
-      expect(mgr.update).toHaveBeenCalledWith(
-        Organization,
-        { organizationId: 'org-A' },
-        expect.objectContaining({ externalOrgId: null }),
-      );
+      expect(mgr.update).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' }, expect.objectContaining({ externalOrgId: null }));
       expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'platform.externalOrgId.updated',
@@ -408,10 +400,7 @@ describe('OrganizationService', () => {
 
       await sut.update(superAdminActor, 'org-A', { externalOrgId: 'EXT-999' });
 
-      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
-        expect.objectContaining({ actorRole: 'SUPER_ADMIN' }),
-        expect.anything(),
-      );
+      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ actorRole: 'SUPER_ADMIN' }), expect.anything());
     });
 
     it('dto without externalOrgId: regular user can still rename org, no audit written', async () => {
@@ -420,11 +409,7 @@ describe('OrganizationService', () => {
 
       await sut.update(regularActor, 'org-A', { name: 'Renamed Org' });
 
-      expect(mgr.update).toHaveBeenCalledWith(
-        Organization,
-        { organizationId: 'org-A' },
-        expect.objectContaining({ name: 'Renamed Org' }),
-      );
+      expect(mgr.update).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' }, expect.objectContaining({ name: 'Renamed Org' }));
       expect(platformAuditLog.auditPlatformAction).not.toHaveBeenCalled();
     });
   });

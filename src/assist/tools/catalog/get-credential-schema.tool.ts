@@ -53,7 +53,7 @@ interface ConnectorRegistryServiceLike {
 export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA,
   description:
-    "Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance.",
+    'Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,

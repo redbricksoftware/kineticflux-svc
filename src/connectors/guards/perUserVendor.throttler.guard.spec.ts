@@ -34,7 +34,7 @@ describe('PerUserVendorThrottlerGuard', () => {
     expect(t1).not.toBe(t2);
   });
 
-  it('falls back to ip when req.user is absent (anonymous edge — shouldn\'t happen behind AccessTokenGuard but defends in depth)', async () => {
+  it("falls back to ip when req.user is absent (anonymous edge — shouldn't happen behind AccessTokenGuard but defends in depth)", async () => {
     const req = { body: {}, params: { vendor: 'adp' }, ip: '9.9.9.9' };
     const tracker = await (guard as any).getTracker(req);
     expect(tracker).toBe('cred-test:ip:9.9.9.9:adp');

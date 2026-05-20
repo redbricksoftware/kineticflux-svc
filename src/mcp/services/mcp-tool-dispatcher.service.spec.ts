@@ -32,7 +32,7 @@ const okTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefini
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
-  handler: async () => ({ ok: true }) as never,
+  handler: async () => ({ ok: true }),
   ...overrides,
 });
 
@@ -45,7 +45,7 @@ const flowTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefi
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   surface: 'flow',
-  handler: async () => ({ variables: [] }) as never,
+  handler: async () => ({ variables: [] }),
   ...overrides,
 });
 
@@ -216,7 +216,11 @@ describe('McpToolDispatcher', () => {
 
   it('handler exception → ServerError(internal) with errorId; message scrubbed', async () => {
     const audit = fakeAudit();
-    const throwingTool = okTool({ handler: async () => { throw new Error('boom — secret config: 42'); } });
+    const throwingTool = okTool({
+      handler: async () => {
+        throw new Error('boom — secret config: 42');
+      },
+    });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -261,7 +265,7 @@ describe('McpToolDispatcher', () => {
     type Cyc = Record<string, unknown> & { ok: boolean; self?: Cyc };
     const cyc: Cyc = { ok: true };
     cyc.self = cyc;
-    const cyclicTool = okTool({ handler: async () => cyc as never });
+    const cyclicTool = okTool({ handler: async () => cyc });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -284,7 +288,7 @@ describe('McpToolDispatcher', () => {
 
   it('output containing a "value" key triggers an assertion error (defensive)', async () => {
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: async () => ({ variables: [{ name: 'x', value: 'leak' }] }) as never });
+    const leakyTool = okTool({ handler: async () => ({ variables: [{ name: 'x', value: 'leak' }] }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -303,7 +307,7 @@ describe('McpToolDispatcher', () => {
 
   it('output containing a nested "password" key → internal_error (forbidden key extension)', async () => {
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', password: 'p@ssw0rd' } }) as never });
+    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', password: 'p@ssw0rd' } }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -323,7 +327,7 @@ describe('McpToolDispatcher', () => {
 
   it('output containing a nested "token" key → internal_error (forbidden key extension)', async () => {
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', token: 'tok_abc123' } }) as never });
+    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', token: 'tok_abc123' } }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,

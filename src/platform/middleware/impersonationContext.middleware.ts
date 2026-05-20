@@ -23,12 +23,7 @@ export interface RequestWithImpersonation extends Request {
 }
 
 // Routes that must always run as the original admin, never under impersonation.
-const IMPERSONATION_EXEMPT_ROUTES: ReadonlySet<string> = new Set([
-  'POST /platform/impersonate/end',
-  'GET /platform/impersonate/current',
-  'POST /auth/refresh_token',
-  'POST /auth/logout',
-]);
+const IMPERSONATION_EXEMPT_ROUTES: ReadonlySet<string> = new Set(['POST /platform/impersonate/end', 'GET /platform/impersonate/current', 'POST /auth/refresh_token', 'POST /auth/logout']);
 
 function extractAndVerifyJwtSub(req: Request, secret: string): string | null {
   const header = req.headers?.authorization;
@@ -51,7 +46,7 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
 
   constructor(
     @InjectRepository(ImpersonationSession, 'read') private readonly sessionsReader: Repository<ImpersonationSession>,
-    @InjectRepository(ImpersonationSession)         private readonly sessionsWriter: Repository<ImpersonationSession>,
+    @InjectRepository(ImpersonationSession) private readonly sessionsWriter: Repository<ImpersonationSession>,
     private readonly userService: UserService,
     @Inject(ACCESS_TOKEN_SECRET_INJECT) private readonly accessTokenSecret: string,
   ) {}
@@ -73,12 +68,7 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
       return next();
     }
 
-    const active = await this.sessionsReader
-      .createQueryBuilder('s')
-      .where('s.adminUserId = :adminUserId', { adminUserId: userId })
-      .andWhere('s.endedAt IS NULL')
-      .andWhere('s.expiresAt > NOW()')
-      .getOne();
+    const active = await this.sessionsReader.createQueryBuilder('s').where('s.adminUserId = :adminUserId', { adminUserId: userId }).andWhere('s.endedAt IS NULL').andWhere('s.expiresAt > NOW()').getOne();
 
     if (!active) {
       req.impersonation = null;
@@ -88,16 +78,11 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
     const effectiveUserPermissions = await this.userService.computeUserPermissions(active.targetUserId);
 
     const initialMs = Number(process.env['IMPERSONATION_INITIAL_DURATION_MIN'] ?? 60) * 60_000;
-    const hardCapMs = Number(process.env['IMPERSONATION_HARD_CAP_HOURS']      ?? 4) * 3_600_000;
-    const newExpiresAt = new Date(Math.min(
-      Date.now() + initialMs,
-      active.startedAt.getTime() + hardCapMs,
-    ));
+    const hardCapMs = Number(process.env['IMPERSONATION_HARD_CAP_HOURS'] ?? 4) * 3_600_000;
+    const newExpiresAt = new Date(Math.min(Date.now() + initialMs, active.startedAt.getTime() + hardCapMs));
 
     // Fire-and-forget activity bump — must not block or break the request.
-    this.sessionsWriter
-      .update(active.id, { lastActivityAt: new Date(), expiresAt: newExpiresAt })
-      .catch((err) => this.logger.error('impersonation activity-bump failed', err));
+    this.sessionsWriter.update(active.id, { lastActivityAt: new Date(), expiresAt: newExpiresAt }).catch((err) => this.logger.error('impersonation activity-bump failed', err));
 
     req.impersonation = {
       sessionId: active.id,
@@ -115,7 +100,9 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
         effectiveUserId: active.targetUserId,
         effectiveOrgId: active.targetOrgId,
       },
-      async () => { next(); },
+      async () => {
+        next();
+      },
     );
   }
 }

@@ -32,11 +32,7 @@ export class PerUserVendorThrottlerGuard extends ThrottlerGuard {
     const user = req.user as { sub?: string; id?: string } | undefined;
     // Namespace authed identity with `sub:` (or `uid:`) so a literal `ip:1.2.3.4`
     // sub claim can't collide with the IP-fallback branch's `ip:1.2.3.4` value.
-    const userPart = user?.sub
-      ? `sub:${user.sub}`
-      : user?.id
-        ? `uid:${user.id}`
-        : `ip:${(req.ip as string | undefined) ?? 'unknown'}`;
+    const userPart = user?.sub ? `sub:${user.sub}` : user?.id ? `uid:${user.id}` : `ip:${(req.ip as string | undefined) ?? 'unknown'}`;
 
     // Vendor comes from the route param (the canonical source for this
     // controller — :vendor in the path) and falls back to the body for

@@ -17,8 +17,7 @@ export class ComponentDriftController {
 
   @ApiOperation({
     summary: 'Per-vertex drift report for a flow',
-    description:
-      'Walks the published-or-draft FlowVersion graph and reports every component vertex whose stamped manifest version is older than the live registry version. Requires FLOW_READ.',
+    description: 'Walks the published-or-draft FlowVersion graph and reports every component vertex whose stamped manifest version is older than the live registry version. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid' })
@@ -28,10 +27,7 @@ export class ComponentDriftController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=0')
   @Version('1')
-  computeDrift(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-  ): Promise<FlowComponentDriftDTO> {
+  computeDrift(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<FlowComponentDriftDTO> {
     return this.service.computeDrift(orgId, flowId);
   }
 }

@@ -1,15 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import {
-  ProServiceQuote,
-  ProServiceQuoteSettings,
-  OrgProServiceConfig,
-  ComponentIntegrationMinutes,
-  Flow,
-  FlowVersion,
-  Organization,
-  User,
-} from '@kineticflux/shared-dto';
+import { ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
 import { AssistConfigModule } from '../assist-config/assist-config.module';
 import { ProServiceQuoteSettingsService } from './services/pro-service-quote-settings.service';
 import { EstimateService } from './services/estimate.service';
@@ -25,10 +16,7 @@ import { ProServiceQuoteAdminController } from './controllers/pro-service-quote-
 @Module({
   imports: [
     TypeOrmModule.forFeature([ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User]),
-    TypeOrmModule.forFeature(
-      [ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User],
-      'read',
-    ),
+    TypeOrmModule.forFeature([ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User], 'read'),
     AssistConfigModule,
   ],
   providers: [

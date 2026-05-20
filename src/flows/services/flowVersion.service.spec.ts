@@ -178,10 +178,7 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
 
     expect(em.insert).toHaveBeenCalledWith(
       ConnectorInstanceUsage,
-      expect.arrayContaining([
-        expect.objectContaining({ vertexId: 'node-1', connectorInstanceId: INSTANCE_A, vertexName: 'S3 Upload' }),
-        expect.objectContaining({ vertexId: 'node-2', connectorInstanceId: INSTANCE_B, vertexName: 'node-2' }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ vertexId: 'node-1', connectorInstanceId: INSTANCE_A, vertexName: 'S3 Upload' }), expect.objectContaining({ vertexId: 'node-2', connectorInstanceId: INSTANCE_B, vertexName: 'node-2' })]),
     );
     const inserted = (em.insert as jest.Mock).mock.calls[0][1] as unknown[];
     expect(inserted).toHaveLength(2);

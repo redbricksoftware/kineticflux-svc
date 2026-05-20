@@ -51,7 +51,8 @@ export class GoogleOauthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Start the Google OAuth handshake',
-    description: 'Returns { authorizeUrl } pointing at accounts.google.com/o/oauth2/v2/auth, carrying an HMAC-signed state token bound to (orgId, userId, 10-min window). Scope superset is computed from every shipped Google component\'s static requiredScopes.',
+    description:
+      "Returns { authorizeUrl } pointing at accounts.google.com/o/oauth2/v2/auth, carrying an HMAC-signed state token bound to (orgId, userId, 10-min window). Scope superset is computed from every shipped Google component's static requiredScopes.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
@@ -77,30 +78,37 @@ export class GoogleOauthController {
   @ApiQuery({ name: 'code', type: String, required: false })
   @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'error', type: String, required: false })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Query('error') errorParam: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Query('error') errorParam: string | undefined, @Res() res: Response): Promise<void> {
     try {
       // The user may click "Deny" at the consent screen — Google redirects
       // with ?error=access_denied (no code). Surface that cleanly so the
       // modal can show a "permission denied" message instead of a generic
       // OAuth failure.
       if (errorParam) {
-        res.status(HttpStatus.OK).type('text/html').send(buildCloseHtml({ ok: false, message: errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : errorParam }));
+        res
+          .status(HttpStatus.OK)
+          .type('text/html')
+          .send(buildCloseHtml({ ok: false, message: errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : errorParam }));
         return;
       }
       if (!code || !state) {
-        res.status(HttpStatus.BAD_REQUEST).type('text/html').send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
+        res
+          .status(HttpStatus.BAD_REQUEST)
+          .type('text/html')
+          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
         return;
       }
       const { connectorInstanceId, accountEmail } = await this.googleOauth.completeCallback(code, state);
-      res.status(HttpStatus.OK).type('text/html').send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, accountEmail }));
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, accountEmail }));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res.status(HttpStatus.OK).type('text/html').send(buildCloseHtml({ ok: false, message }));
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildCloseHtml({ ok: false, message }));
     }
   }
 }

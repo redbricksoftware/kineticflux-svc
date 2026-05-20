@@ -53,10 +53,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
 
       // Use non-streaming messages API for a one-shot JSON response.
       // Mirror AssistService: apply prompt caching on non-Ollama providers.
-      const systemContent =
-        resolved.provider === AssistProviderENUM.OLLAMA
-          ? ([{ type: 'text', text: SYSTEM_PROMPT }] as never)
-          : ([{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }] as never);
+      const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: SYSTEM_PROMPT }] as never) : ([{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }] as never);
 
       const response = await anthropic.messages.create({
         model: resolved.modelId,
@@ -80,7 +77,10 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
   private parseAndValidate(rawText: string): QuoteText {
     try {
       // Strip any accidental markdown fences before parsing.
-      const stripped = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim();
+      const stripped = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```\s*$/, '')
+        .trim();
       const parsed = JSON.parse(stripped) as unknown;
       if (typeof parsed !== 'object' || parsed === null) return CANNED_FALLBACK;
       const obj = parsed as Record<string, unknown>;

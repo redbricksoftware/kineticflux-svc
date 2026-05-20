@@ -1,12 +1,5 @@
 import { BadRequestException, Controller, Get, Query, Req, Res, UseGuards } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsOptional, IsString, IsInt, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import type { Response } from 'express';
@@ -71,11 +64,7 @@ export class PlatformEventLogController {
 
   @Get('stream')
   @ApiOperation({ summary: 'SSE tail of platform event log' })
-  async streamEvents(
-    @Query() q: PlatformEventLogQueryDTO,
-    @Req() req: PlatformRequest,
-    @Res() res: Response,
-  ): Promise<void> {
+  async streamEvents(@Query() q: PlatformEventLogQueryDTO, @Req() req: PlatformRequest, @Res() res: Response): Promise<void> {
     const userId = req.user?.sub ?? 'unknown';
     const connId = `${userId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
 

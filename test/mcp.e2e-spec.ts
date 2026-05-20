@@ -64,21 +64,9 @@ describe('MCP /mcp (e2e)', () => {
     fixtureA = await seedOrgAndFlow(ds);
     fixtureB = await seedOrgAndFlow(ds);
 
-    editorA = await bootstrapTestUser(
-      ds,
-      fixtureA.org.organizationId,
-      jwt,
-      [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-      RoleENUM.ADMIN,
-    );
+    editorA = await bootstrapTestUser(ds, fixtureA.org.organizationId, jwt, [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
 
-    editorB = await bootstrapTestUser(
-      ds,
-      fixtureB.org.organizationId,
-      jwt,
-      [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-      RoleENUM.ADMIN,
-    );
+    editorB = await bootstrapTestUser(ds, fixtureB.org.organizationId, jwt, [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
 
     // Subscribe to MCP audit events via the underlying EventEmitter2
     // (KFEventEmitterV2 proxies through it; .on() is available on EventEmitter2)
@@ -107,10 +95,7 @@ describe('MCP /mcp (e2e)', () => {
     const transport = new StreamableHTTPClientTransport(new URL(url), {
       requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
     });
-    const client = new Client(
-      { name: 'kf-e2e-client', version: '0.0.1' },
-      { capabilities: {} },
-    );
+    const client = new Client({ name: 'kf-e2e-client', version: '0.0.1' }, { capabilities: {} });
     await client.connect(transport);
     return client;
   }
@@ -130,14 +115,7 @@ describe('MCP /mcp (e2e)', () => {
         // surface grows as new read tools land (e.g. get_credential_schema,
         // list_connector_instances). Pinning to a hardcoded array drifts and
         // adds a no-op chore to every new tool PR.
-        expect(names).toEqual(expect.arrayContaining([
-          'get_component_schema',
-          'get_template_instructions',
-          'list_categories',
-          'list_compatible_outputs',
-          'list_user_variables',
-          'search_components',
-        ]));
+        expect(names).toEqual(expect.arrayContaining(['get_component_schema', 'get_template_instructions', 'list_categories', 'list_compatible_outputs', 'list_user_variables', 'search_components']));
 
         // Mutation tools must NOT appear
         expect(names).not.toContain('add_node');
@@ -176,9 +154,7 @@ describe('MCP /mcp (e2e)', () => {
       }
 
       // The audit event must have fired exactly once for this tool
-      const hits = captured.filter(
-        (e) => e.payload.toolName === 'list_categories' && e.payload.outcome === 'success',
-      );
+      const hits = captured.filter((e) => e.payload.toolName === 'list_categories' && e.payload.outcome === 'success');
       expect(hits).toHaveLength(1);
       expect(captured.filter((e) => e.name === MCP_EVENTS.TOOL_INVOKED)).toHaveLength(1);
     });

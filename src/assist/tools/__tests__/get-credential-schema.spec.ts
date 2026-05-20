@@ -63,15 +63,11 @@ describe('get_credential_schema', () => {
   });
 
   it('rejects unknown extra keys (strict mode)', async () => {
-    await expect(
-      getCredentialSchemaTool.inputSchema.parseAsync({ vendor: 'adp', surprise: true }),
-    ).rejects.toThrow();
+    await expect(getCredentialSchemaTool.inputSchema.parseAsync({ vendor: 'adp', surprise: true })).rejects.toThrow();
   });
 
   it('rejects when vendor is missing (Zod validation)', async () => {
-    await expect(
-      getCredentialSchemaTool.inputSchema.parseAsync({}),
-    ).rejects.toThrow();
+    await expect(getCredentialSchemaTool.inputSchema.parseAsync({})).rejects.toThrow();
   });
 
   it('re-throws non-NotFound errors', async () => {

@@ -21,17 +21,25 @@ describe('PlatformRunsService', () => {
 
   beforeEach(() => {
     runs = { createQueryBuilder: jest.fn() };
-    svc = new PlatformRunsService(runs as unknown as Repository<FlowRun>);
+    svc = new PlatformRunsService(runs);
   });
 
   it('returns failed runs across orgs, includes externalOrgId, default 24h', async () => {
-    const rows = [{
-      flowRunId: 'r1', organizationId: 'o1', organizationName: 'Acme', externalOrgId: 'ACME-001',
-      flowId: 'f1', flowName: 'Flow1', status: 'FAILED',
-      startedAt: new Date('2026-05-17T09:00:00Z'), finishedAt: new Date('2026-05-17T09:01:00Z'),
-    }];
+    const rows = [
+      {
+        flowRunId: 'r1',
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        externalOrgId: 'ACME-001',
+        flowId: 'f1',
+        flowName: 'Flow1',
+        status: 'FAILED',
+        startedAt: new Date('2026-05-17T09:00:00Z'),
+        finishedAt: new Date('2026-05-17T09:01:00Z'),
+      },
+    ];
     const qb = makeQb(rows);
-    runs.createQueryBuilder.mockReturnValue(qb as never);
+    runs.createQueryBuilder.mockReturnValue(qb);
 
     const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
 
@@ -45,7 +53,7 @@ describe('PlatformRunsService', () => {
 
   it('applies cursor', async () => {
     const qb = makeQb([]);
-    runs.createQueryBuilder.mockReturnValue(qb as never);
+    runs.createQueryBuilder.mockReturnValue(qb);
     await svc.listFailedRuns({ limit: 20, cursor: '2026-05-17T08:00:00Z', window: '7d' });
     const calls = qb.andWhere.mock.calls.map((c: any[]) => c.join(' '));
     expect(calls.some((c: string) => c.includes('startedAt'))).toBe(true);
@@ -53,21 +61,29 @@ describe('PlatformRunsService', () => {
 
   it('applies organizationId filter', async () => {
     const qb = makeQb([]);
-    runs.createQueryBuilder.mockReturnValue(qb as never);
+    runs.createQueryBuilder.mockReturnValue(qb);
     await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h', organizationId: 'o9' });
     const calls = qb.andWhere.mock.calls.map((c: any[]) => JSON.stringify(c));
     expect(calls.some((c: string) => c.includes('organizationId') && c.includes('o9'))).toBe(true);
   });
 
   it('surfaces error.message from FlowRun.error jsonb', async () => {
-    const rows = [{
-      flowRunId: 'r2', organizationId: 'o1', organizationName: 'Acme', externalOrgId: null,
-      flowId: 'f1', flowName: 'Flow1', status: 'FAILED',
-      startedAt: new Date('2026-05-17T10:00:00Z'), finishedAt: null,
-      error: { type: 'TimeoutError', message: 'boom' },
-    }];
+    const rows = [
+      {
+        flowRunId: 'r2',
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        externalOrgId: null,
+        flowId: 'f1',
+        flowName: 'Flow1',
+        status: 'FAILED',
+        startedAt: new Date('2026-05-17T10:00:00Z'),
+        finishedAt: null,
+        error: { type: 'TimeoutError', message: 'boom' },
+      },
+    ];
     const qb = makeQb(rows);
-    runs.createQueryBuilder.mockReturnValue(qb as never);
+    runs.createQueryBuilder.mockReturnValue(qb);
 
     const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
 
@@ -76,14 +92,22 @@ describe('PlatformRunsService', () => {
   });
 
   it('maps null error to null on row', async () => {
-    const rows = [{
-      flowRunId: 'r3', organizationId: 'o1', organizationName: 'Acme', externalOrgId: null,
-      flowId: 'f1', flowName: 'Flow1', status: 'FAILED',
-      startedAt: new Date('2026-05-17T10:00:00Z'), finishedAt: null,
-      error: null,
-    }];
+    const rows = [
+      {
+        flowRunId: 'r3',
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        externalOrgId: null,
+        flowId: 'f1',
+        flowName: 'Flow1',
+        status: 'FAILED',
+        startedAt: new Date('2026-05-17T10:00:00Z'),
+        finishedAt: null,
+        error: null,
+      },
+    ];
     const qb = makeQb(rows);
-    runs.createQueryBuilder.mockReturnValue(qb as never);
+    runs.createQueryBuilder.mockReturnValue(qb);
 
     const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
 
@@ -92,13 +116,18 @@ describe('PlatformRunsService', () => {
 
   it('hasMore + nextCursor set when result count exceeds limit', async () => {
     const rows = Array.from({ length: 21 }, (_, i) => ({
-      flowRunId: `r${i}`, organizationId: 'o', organizationName: 'N', externalOrgId: null,
-      flowId: 'f', flowName: 'F', status: 'FAILED',
+      flowRunId: `r${i}`,
+      organizationId: 'o',
+      organizationName: 'N',
+      externalOrgId: null,
+      flowId: 'f',
+      flowName: 'F',
+      status: 'FAILED',
       startedAt: new Date(2026, 4, 17, 10, 0, 0, i),
       finishedAt: null,
     }));
     const qb = makeQb(rows);
-    runs.createQueryBuilder.mockReturnValue(qb as never);
+    runs.createQueryBuilder.mockReturnValue(qb);
     const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
     expect(result.items).toHaveLength(20);
     expect(result.nextCursor).toBe(rows[19].startedAt.toISOString());

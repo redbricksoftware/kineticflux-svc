@@ -1,14 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  ComponentIntegrationMinutes,
-  OrgProServiceConfig,
-  ProServiceQuoteSettings,
-  UpdateOrgProServiceConfigDTO,
-  UpdateProServiceQuoteSettingsDTO,
-  UpsertComponentIntegrationMinutesDTO,
-} from '@kineticflux/shared-dto';
+import { ComponentIntegrationMinutes, OrgProServiceConfig, ProServiceQuoteSettings, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
 import { encryptSecret } from '../utils/encrypt-secret';
 
 const SINGLETON_ID: 'singleton' = 'singleton';
@@ -38,10 +31,7 @@ export class ProServiceQuoteSettingsService {
     return this.orgConfigRepo.findOne({ where: { organizationId } });
   }
 
-  resolveRateBand(
-    orgConfig: OrgProServiceConfig | null,
-    settings: ProServiceQuoteSettings,
-  ): { low: string | null; high: string | null } {
+  resolveRateBand(orgConfig: OrgProServiceConfig | null, settings: ProServiceQuoteSettings): { low: string | null; high: string | null } {
     return {
       low: orgConfig?.rateLowPerHour ?? settings.defaultRateLowPerHour,
       high: orgConfig?.rateHighPerHour ?? settings.defaultRateHighPerHour,
@@ -73,11 +63,7 @@ export class ProServiceQuoteSettingsService {
     return this.orgConfigRepo.save(row);
   }
 
-  async upsertComponentMinutes(
-    componentName: string,
-    actorUserId: string,
-    dto: UpsertComponentIntegrationMinutesDTO,
-  ): Promise<ComponentIntegrationMinutes> {
+  async upsertComponentMinutes(componentName: string, actorUserId: string, dto: UpsertComponentIntegrationMinutesDTO): Promise<ComponentIntegrationMinutes> {
     let row = await this.minutesRepo.findOne({ where: { componentName } });
     if (!row) row = this.minutesRepo.create({ componentName });
     row.minutesLow = dto.minutesLow;

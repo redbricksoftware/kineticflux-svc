@@ -525,7 +525,7 @@ describe('FlowService.listForOrg', () => {
         ],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
-      } as FlowGraph,
+      },
     });
 
     const { dataSource } = makeDataSource(flowA);
@@ -674,9 +674,7 @@ describe('FlowService.deleteFlow', () => {
       update: jest.fn().mockReturnThis(),
       set: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
-      execute: jest.fn()
-        .mockResolvedValueOnce({ affected: 1 })
-        .mockResolvedValueOnce({ affected: 0 }),
+      execute: jest.fn().mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 0 }),
     };
     const { dataSource, em } = makeDataSource(buildFlow());
     (dataSource.getRepository as jest.Mock).mockReturnValue({ createQueryBuilder: () => qb });

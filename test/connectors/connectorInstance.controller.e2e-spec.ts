@@ -92,7 +92,11 @@ describe('ConnectorInstance CRUD (e2e)', () => {
     let instanceId: string;
 
     it('creates a connector instance and returns 201', async () => {
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ connectorId: catalogConnectorId, name: 'E2E System Instance', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(201);
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/connectors`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ connectorId: catalogConnectorId, name: 'E2E System Instance', environment: ConnectorEnvironmentENUM.PRODUCTION })
+        .expect(201);
 
       expect(res.body.connectorInstanceId).toBeDefined();
       expect(res.body.name).toBe('E2E System Instance');
@@ -137,12 +141,20 @@ describe('ConnectorInstance CRUD (e2e)', () => {
     });
 
     it('POST create returns 403 for a user without CONNECTOR_MANAGE', async () => {
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ connectorId: catalogConnectorId, name: 'Should Fail', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(403);
+      await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/connectors`)
+        .set('Authorization', `Bearer ${memberA.accessToken}`)
+        .send({ connectorId: catalogConnectorId, name: 'Should Fail', environment: ConnectorEnvironmentENUM.PRODUCTION })
+        .expect(403);
     });
 
     it('PATCH returns 403 for a user without CONNECTOR_MANAGE', async () => {
       // We need an existing instance — create one as admin first
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ connectorId: catalogConnectorId, name: 'RBAC Target', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(201);
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/connectors`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ connectorId: catalogConnectorId, name: 'RBAC Target', environment: ConnectorEnvironmentENUM.PRODUCTION })
+        .expect(201);
 
       const id = createRes.body.connectorInstanceId as string;
 
@@ -153,7 +165,11 @@ describe('ConnectorInstance CRUD (e2e)', () => {
     });
 
     it('DELETE returns 403 for a user without CONNECTOR_MANAGE', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ connectorId: catalogConnectorId, name: 'DELETE RBAC Target', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(201);
+      const createRes = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/connectors`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ connectorId: catalogConnectorId, name: 'DELETE RBAC Target', environment: ConnectorEnvironmentENUM.PRODUCTION })
+        .expect(201);
 
       const id = createRes.body.connectorInstanceId as string;
 
@@ -169,7 +185,11 @@ describe('ConnectorInstance CRUD (e2e)', () => {
     let orgAInstanceId: string;
 
     beforeAll(async () => {
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ connectorId: catalogConnectorId, name: 'Org Isolation Target', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(201);
+      const res = await request(app.getHttpServer())
+        .post(`/organizations/${orgAId}/connectors`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ connectorId: catalogConnectorId, name: 'Org Isolation Target', environment: ConnectorEnvironmentENUM.PRODUCTION })
+        .expect(201);
       orgAInstanceId = res.body.connectorInstanceId;
     });
 

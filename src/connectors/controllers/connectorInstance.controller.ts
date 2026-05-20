@@ -1,6 +1,20 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, PermissionENUM, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
@@ -57,11 +71,13 @@ export class ConnectorInstanceController {
     description: 'Comma-separated connector instance UUIDs to filter. Omit for all-of-org.',
   })
   @ApiOkResponse({ type: [ConnectorInstanceUsageDTO], description: 'Usage data per connector instance.' })
-  async listUsage(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Query('ids') idsParam?: string,
-  ): Promise<ConnectorInstanceUsageDTO[]> {
-    const ids = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+  async listUsage(@Param('orgId', ParseUUIDPipe) organizationId: string, @Query('ids') idsParam?: string): Promise<ConnectorInstanceUsageDTO[]> {
+    const ids = idsParam
+      ? idsParam
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined;
     return this.instanceService.listUsage(organizationId, ids);
   }
 
@@ -99,10 +115,7 @@ export class ConnectorInstanceController {
   @ApiOkResponse({ type: PreviewConnectorTestResultDTO, description: 'Probe result.' })
   @ApiBadRequestResponse({ description: 'Credential shape validation failure (e.g. invalid bucket name).' })
   @ApiNotFoundResponse({ description: 'Referenced connectorId does not exist.' })
-  async previewTest(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Body() body: PreviewConnectorTestDTO,
-  ): Promise<PreviewConnectorTestResultDTO> {
+  async previewTest(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: PreviewConnectorTestDTO): Promise<PreviewConnectorTestResultDTO> {
     return this.instanceService.previewTest(organizationId, body);
   }
 
@@ -159,13 +172,7 @@ export class ConnectorInstanceController {
   @ApiBadRequestResponse({ description: 'Validation failure on the update payload.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
-  async patchByVendor(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('vendor') _vendor: string,
-    @Param('instanceId', ParseUUIDPipe) instanceId: string,
-    @Body() body: UpdateConnectorInstanceDTO,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async patchByVendor(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('vendor') _vendor: string, @Param('instanceId', ParseUUIDPipe) instanceId: string, @Body() body: UpdateConnectorInstanceDTO, @CurrentUser() user: RequestUser) {
     await this.instanceService.update(organizationId, instanceId, body, user.sub);
     const row = await this.instanceService.findById(organizationId, instanceId);
     return toRowDTO(row);

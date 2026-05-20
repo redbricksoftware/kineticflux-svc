@@ -494,7 +494,7 @@ describe('AssistService — sendUserMessage', () => {
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
-      flowsService as never,
+      flowsService,
       fakeTemplatesService(),
       {} as never,
       {} as never,
@@ -502,7 +502,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver,
     );
-    jest.spyOn(svc2, 'buildClient').mockReturnValue(anthropicMock as never);
+    jest.spyOn(svc2, 'buildClient').mockReturnValue(anthropicMock);
     const sink = fakeSink();
     await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to ADP' }, sink);
     // updateData MUST have been called before the form-prompt suspend so that

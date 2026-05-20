@@ -10,9 +10,7 @@ const MAX_REASON = 500;
 
 @Injectable()
 export class PlatformImpersonationReadOnlyGuard implements CanActivate {
-  constructor(
-    @InjectRepository(ImpersonationElevation) private readonly elevations: Repository<ImpersonationElevation>,
-  ) {}
+  constructor(@InjectRepository(ImpersonationElevation) private readonly elevations: Repository<ImpersonationElevation>) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<RequestWithImpersonation & { method: string; header: (n: string) => string | undefined; params?: Record<string, string>; route?: { path?: string }; path?: string }>();
@@ -40,7 +38,7 @@ export class PlatformImpersonationReadOnlyGuard implements CanActivate {
       requestedAt: new Date(),
       method: req.method,
       route: req.route?.path ?? req.path ?? '<unknown>',
-      routeParams: (req.params && Object.keys(req.params).length > 0) ? req.params : null,
+      routeParams: req.params && Object.keys(req.params).length > 0 ? req.params : null,
       reason,
       outcome: 'allowed',
     });

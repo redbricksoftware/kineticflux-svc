@@ -16,9 +16,12 @@ describe('PlatformRunsController', () => {
       controllers: [PlatformRunsController],
       providers: [{ provide: PlatformRunsService, useValue: svc }],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctrl = mod.get(PlatformRunsController);
   });
@@ -26,26 +29,30 @@ describe('PlatformRunsController', () => {
   it('GET /platform/runs/failed passes query through to service with defaults', async () => {
     svc.listFailedRuns.mockResolvedValue({ items: [], nextCursor: null });
     await ctrl.list({}, fakeReq);
-    expect(svc.listFailedRuns).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 50, cursor: null, window: '24h' }),
-    );
+    expect(svc.listFailedRuns).toHaveBeenCalledWith(expect.objectContaining({ limit: 50, cursor: null, window: '24h' }));
   });
 
   it('GET /platform/runs/failed applies explicit limit, cursor, window and organizationId', async () => {
     svc.listFailedRuns.mockResolvedValue({ items: [], nextCursor: null });
     await ctrl.list({ limit: 10, cursor: '2026-05-17T08:00:00Z', window: '7d', organizationId: 'o9' }, fakeReq);
-    expect(svc.listFailedRuns).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 10, cursor: '2026-05-17T08:00:00Z', window: '7d', organizationId: 'o9' }),
-    );
+    expect(svc.listFailedRuns).toHaveBeenCalledWith(expect.objectContaining({ limit: 10, cursor: '2026-05-17T08:00:00Z', window: '7d', organizationId: 'o9' }));
   });
 
   it('GET /platform/runs/failed returns service result', async () => {
     const mockResult = {
-      items: [{
-        flowRunId: 'r1', organizationId: 'o1', organizationName: 'Acme', externalOrgId: null,
-        flowId: 'f1', flowName: 'Flow1', status: 'FAILED' as const,
-        startedAt: '2026-05-17T09:00:00.000Z', finishedAt: null,
-      }],
+      items: [
+        {
+          flowRunId: 'r1',
+          organizationId: 'o1',
+          organizationName: 'Acme',
+          externalOrgId: null,
+          flowId: 'f1',
+          flowName: 'Flow1',
+          status: 'FAILED' as const,
+          startedAt: '2026-05-17T09:00:00.000Z',
+          finishedAt: null,
+        },
+      ],
       nextCursor: null,
     };
     svc.listFailedRuns.mockResolvedValue(mockResult);

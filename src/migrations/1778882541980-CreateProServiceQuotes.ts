@@ -19,9 +19,7 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
     // ------------------------------------------------------------------ //
     // 1. Extend permissions_permissionenum_enum                           //
     // ------------------------------------------------------------------ //
-    await queryRunner.query(
-      `ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`);
     await queryRunner.query(
       `CREATE TYPE "public"."permissions_permissionenum_enum" AS ENUM(
         'SUPER_ADMIN_SUPER_ADMIN', 'PLATFORM_ADMIN',
@@ -39,9 +37,7 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
         'PRO_SERVICE_QUOTE_ADMIN'
       )`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`,
-    );
+    await queryRunner.query(`ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`);
     await queryRunner.query(`DROP TYPE "public"."permissions_permissionenum_enum_old"`);
 
     // ------------------------------------------------------------------ //
@@ -61,9 +57,7 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
     // 3. quote_status_enum + quote_close_reason_enum                      //
     // ------------------------------------------------------------------ //
     await queryRunner.query(`CREATE TYPE "quote_status_enum" AS ENUM ('OPEN', 'IN_PROGRESS', 'CLOSED')`);
-    await queryRunner.query(
-      `CREATE TYPE "quote_close_reason_enum" AS ENUM ('RESOLVED', 'REJECTED_BY_REQUESTER', 'REJECTED_BY_ADMIN')`,
-    );
+    await queryRunner.query(`CREATE TYPE "quote_close_reason_enum" AS ENUM ('RESOLVED', 'REJECTED_BY_REQUESTER', 'REJECTED_BY_ADMIN')`);
 
     // ------------------------------------------------------------------ //
     // 4. pro_service_quotes                                               //
@@ -100,12 +94,8 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
         CONSTRAINT "fk_pro_service_quotes_closed"  FOREIGN KEY ("closedByUserId")      REFERENCES "users"("userId")                 ON DELETE SET NULL
       )
     `);
-    await queryRunner.query(
-      `CREATE INDEX "ix_pro_service_quotes_org_status_created" ON "pro_service_quotes" ("organizationId", "status", "createdAt")`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX "ix_pro_service_quotes_status_created" ON "pro_service_quotes" ("status", "createdAt")`,
-    );
+    await queryRunner.query(`CREATE INDEX "ix_pro_service_quotes_org_status_created" ON "pro_service_quotes" ("organizationId", "status", "createdAt")`);
+    await queryRunner.query(`CREATE INDEX "ix_pro_service_quotes_status_created" ON "pro_service_quotes" ("status", "createdAt")`);
     await queryRunner.query(`CREATE INDEX "ix_pro_service_quotes_flow_id" ON "pro_service_quotes" ("flowId")`);
 
     // ------------------------------------------------------------------ //
@@ -125,9 +115,7 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
         CONSTRAINT "fk_pro_service_quote_settings_user"      FOREIGN KEY ("updatedByUserId") REFERENCES "users"("userId") ON DELETE SET NULL
       )
     `);
-    await queryRunner.query(
-      `INSERT INTO "pro_service_quote_settings" ("id") VALUES ('singleton') ON CONFLICT DO NOTHING`,
-    );
+    await queryRunner.query(`INSERT INTO "pro_service_quote_settings" ("id") VALUES ('singleton') ON CONFLICT DO NOTHING`);
 
     // ------------------------------------------------------------------ //
     // 6. org_pro_service_configs                                          //
@@ -161,9 +149,7 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
     // ------------------------------------------------------------------ //
     // 8. flows.proServiceQuoteActive column                               //
     // ------------------------------------------------------------------ //
-    await queryRunner.query(
-      `ALTER TABLE "flows" ADD COLUMN "proServiceQuoteActive" boolean NOT NULL DEFAULT false`,
-    );
+    await queryRunner.query(`ALTER TABLE "flows" ADD COLUMN "proServiceQuoteActive" boolean NOT NULL DEFAULT false`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
@@ -185,14 +171,10 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
     );
 
     // Remove seeded permissions (RbacSeedService grants flow from them)
-    await queryRunner.query(
-      `DELETE FROM "permissions" WHERE "permissionENUM" IN ('PRO_SERVICE_QUOTE_SUBMIT', 'PRO_SERVICE_QUOTE_VIEW', 'PRO_SERVICE_QUOTE_ADMIN')`,
-    );
+    await queryRunner.query(`DELETE FROM "permissions" WHERE "permissionENUM" IN ('PRO_SERVICE_QUOTE_SUBMIT', 'PRO_SERVICE_QUOTE_VIEW', 'PRO_SERVICE_QUOTE_ADMIN')`);
 
     // Shrink permissions enum back
-    await queryRunner.query(
-      `ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."permissions_permissionenum_enum" RENAME TO "permissions_permissionenum_enum_old"`);
     await queryRunner.query(
       `CREATE TYPE "public"."permissions_permissionenum_enum" AS ENUM(
         'SUPER_ADMIN_SUPER_ADMIN', 'PLATFORM_ADMIN',
@@ -207,9 +189,7 @@ export class CreateProServiceQuotes1778882541980 implements MigrationInterface {
         'DASHBOARD_VIEW'
       )`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`,
-    );
+    await queryRunner.query(`ALTER TABLE "permissions" ALTER COLUMN "permissionENUM" TYPE "public"."permissions_permissionenum_enum" USING "permissionENUM"::"text"::"public"."permissions_permissionenum_enum"`);
     await queryRunner.query(`DROP TYPE "public"."permissions_permissionenum_enum_old"`);
   }
 }

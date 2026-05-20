@@ -34,8 +34,7 @@ interface ConnectorInstancesServiceLike {
 
 export const listConnectorInstancesTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.LIST_CONNECTOR_INSTANCES,
-  description:
-    "List connector instances available in the current organization, optionally filtered by vendor (e.g. 's3', 'slack', 'sftp'). Use this BEFORE create_connector_instance to check for an existing connection the user may want to reuse.",
+  description: "List connector instances available in the current organization, optionally filtered by vendor (e.g. 's3', 'slack', 'sftp'). Use this BEFORE create_connector_instance to check for an existing connection the user may want to reuse.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,

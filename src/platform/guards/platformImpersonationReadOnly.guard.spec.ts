@@ -15,10 +15,7 @@ function ctxFor(req: any): ExecutionContext {
 async function build() {
   const elevations = { insert: jest.fn().mockResolvedValue({}) };
   const mod = await Test.createTestingModule({
-    providers: [
-      PlatformImpersonationReadOnlyGuard,
-      { provide: getRepositoryToken(ImpersonationElevation), useValue: elevations },
-    ],
+    providers: [PlatformImpersonationReadOnlyGuard, { provide: getRepositoryToken(ImpersonationElevation), useValue: elevations }],
   }).compile();
   return { guard: mod.get(PlatformImpersonationReadOnlyGuard), elevations };
 }
@@ -48,7 +45,7 @@ describe('PlatformImpersonationReadOnlyGuard', () => {
     const req = {
       impersonation: { sessionId: 's' },
       method: 'POST',
-      header: (k: string) => k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? 'short' : undefined,
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? 'short' : undefined),
     };
     await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -61,18 +58,18 @@ describe('PlatformImpersonationReadOnlyGuard', () => {
       path: '/organizations/org-1/flows',
       route: { path: '/organizations/:orgId/flows' },
       params: { orgId: 'org-1' },
-      header: (k: string) =>
-        k === 'x-impersonation-elevate' ? '1' :
-        k === 'x-impersonation-reason'  ? 'creating connector for ticket SUP-1234' : undefined,
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? 'creating connector for ticket SUP-1234' : undefined),
     };
     await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
-    expect(elevations.insert).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'sess-w',
-      method: 'POST',
-      route: '/organizations/:orgId/flows',
-      routeParams: { orgId: 'org-1' },
-      reason: 'creating connector for ticket SUP-1234',
-      outcome: 'allowed',
-    }));
+    expect(elevations.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'sess-w',
+        method: 'POST',
+        route: '/organizations/:orgId/flows',
+        routeParams: { orgId: 'org-1' },
+        reason: 'creating connector for ticket SUP-1234',
+        outcome: 'allowed',
+      }),
+    );
   });
 });

@@ -35,19 +35,11 @@ describe('Platform impersonation — sweeper (e2e)', () => {
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
 
     adminIdle = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    membershipsToClean.push(
-      (await ds.getRepository(RoleMembership).save(
-        ds.getRepository(RoleMembership).create({ userId: adminIdle.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
-      )).roleMembershipId,
-    );
+    membershipsToClean.push((await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminIdle.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }))).roleMembershipId);
     usersToClean.push(adminIdle.user.userId);
 
     adminCap = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    membershipsToClean.push(
-      (await ds.getRepository(RoleMembership).save(
-        ds.getRepository(RoleMembership).create({ userId: adminCap.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
-      )).roleMembershipId,
-    );
+    membershipsToClean.push((await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminCap.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }))).roleMembershipId);
     usersToClean.push(adminCap.user.userId);
 
     targetIdle = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
@@ -60,10 +52,7 @@ describe('Platform impersonation — sweeper (e2e)', () => {
   });
 
   afterAll(async () => {
-    await ds.query(
-      `DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = ANY($1::uuid[]))`,
-      [[adminIdle.user.userId, adminCap.user.userId]],
-    );
+    await ds.query(`DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = ANY($1::uuid[]))`, [[adminIdle.user.userId, adminCap.user.userId]]);
     await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = ANY($1::uuid[])`, [[adminIdle.user.userId, adminCap.user.userId]]);
     await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = ANY($1::uuid[])`, [[adminIdle.user.userId, adminCap.user.userId]]);
     await ds.query(`DELETE FROM platform_event_logs WHERE "actorUserId" = ANY($1::uuid[])`, [[adminIdle.user.userId, adminCap.user.userId]]);

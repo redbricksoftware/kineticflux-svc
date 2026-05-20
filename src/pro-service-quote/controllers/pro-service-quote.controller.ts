@@ -1,29 +1,6 @@
-import {
-  BadRequestException,
-  Body,
-  ConflictException,
-  Controller,
-  ForbiddenException,
-  Get,
-  HttpCode,
-  HttpStatus,
-  NotFoundException,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import {
-  CreateProServiceQuoteDTO,
-  PermissionENUM,
-  PreviewProServiceQuoteDTO,
-  ProServiceQuoteRead,
-  QuoteStatusENUM,
-  UpdateProServiceQuoteDTO,
-} from '@kineticflux/shared-dto';
+import { CreateProServiceQuoteDTO, PermissionENUM, PreviewProServiceQuoteDTO, ProServiceQuoteRead, QuoteStatusENUM, UpdateProServiceQuoteDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -44,10 +21,7 @@ export class ProServiceQuoteController {
   @ApiResponse({ status: 404, description: 'Flow not found.' })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT)
   @Post('flows/:flowId/pro-service-quotes/preview')
-  async preview(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-  ): Promise<PreviewProServiceQuoteDTO> {
+  async preview(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<PreviewProServiceQuoteDTO> {
     try {
       return await this.svc.preview({ organizationId: orgId, flowId });
     } catch (err) {
@@ -63,12 +37,7 @@ export class ProServiceQuoteController {
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT)
   @HttpCode(HttpStatus.CREATED)
   @Post('flows/:flowId/pro-service-quotes')
-  async submit(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: CreateProServiceQuoteDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<ProServiceQuoteRead> {
+  async submit(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreateProServiceQuoteDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteRead> {
     try {
       const saved = await this.svc.submit({ organizationId: orgId, flowId, requesterUserId: user.sub, body });
       return this.svc.toRead(saved, null, null, null);
@@ -82,12 +51,7 @@ export class ProServiceQuoteController {
   @ApiResponse({ status: 200, description: 'Paginated list of quotes.' })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
   @Get('pro-service-quotes')
-  async list(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('status') status: QuoteStatusENUM | undefined,
-    @Query('limit') limit = '50',
-    @Query('cursor') cursor?: string,
-  ): Promise<{ items: ProServiceQuoteRead[]; nextCursor: string | null }> {
+  async list(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('status') status: QuoteStatusENUM | undefined, @Query('limit') limit = '50', @Query('cursor') cursor?: string): Promise<{ items: ProServiceQuoteRead[]; nextCursor: string | null }> {
     const result = await this.svc.list({ organizationId: orgId, status, limit: Number(limit), cursor });
     return {
       items: result.items.map((q) => this.svc.toRead(q, null, null, null)),
@@ -100,10 +64,7 @@ export class ProServiceQuoteController {
   @ApiResponse({ status: 404, description: 'Quote not found.' })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
   @Get('pro-service-quotes/:id')
-  async get(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('id', ParseUUIDPipe) id: string,
-  ): Promise<ProServiceQuoteRead> {
+  async get(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('id', ParseUUIDPipe) id: string): Promise<ProServiceQuoteRead> {
     try {
       const row = await this.svc.getOwn({ organizationId: orgId, quoteId: id });
       return this.svc.toRead(row, null, null, null);
@@ -120,12 +81,7 @@ export class ProServiceQuoteController {
   @ApiResponse({ status: 409, description: 'Illegal state transition.' })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
   @Patch('pro-service-quotes/:id')
-  async patch(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: UpdateProServiceQuoteDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<ProServiceQuoteRead> {
+  async patch(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateProServiceQuoteDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteRead> {
     // org-surface PATCH only accepts orgNotes + status=CLOSED
     // Check only keys that are present and non-undefined (ValidationPipe may
     // leave undefined properties on the DTO instance for declared-but-absent fields)

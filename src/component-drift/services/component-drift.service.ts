@@ -1,11 +1,7 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
-import {
-  type ComponentManifestDTO,
-  type FlowComponentDriftDTO,
-  type FlowComponentDriftRow,
-} from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftRow } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData } from '@kineticflux/shared-dto/dist/components/component-node.dto';
 import { Flow } from '@kineticflux/shared-dto/dist/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/dist/runs/flowVersion.entity';
@@ -56,9 +52,7 @@ export class ComponentDriftService {
       const stamped = data.componentVersion ?? 1;
       if (stamped >= live.version) continue;
 
-      const entries = live.changelog
-        .filter((e) => e.version > stamped && e.version <= live.version)
-        .sort((a, b) => a.version - b.version);
+      const entries = live.changelog.filter((e) => e.version > stamped && e.version <= live.version).sort((a, b) => a.version - b.version);
       const hasBreaking = entries.some((e) => e.breaking);
 
       drift.push({

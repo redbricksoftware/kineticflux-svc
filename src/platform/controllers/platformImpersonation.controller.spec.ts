@@ -8,7 +8,11 @@ import { PlatformImpersonationService } from '../services/platformImpersonation.
 describe('PlatformImpersonationController', () => {
   let ctrl: PlatformImpersonationController;
   let svc: {
-    start: jest.Mock; end: jest.Mock; getCurrent: jest.Mock; listHistory: jest.Mock; getSessionDetail: jest.Mock;
+    start: jest.Mock;
+    end: jest.Mock;
+    getCurrent: jest.Mock;
+    listHistory: jest.Mock;
+    getSessionDetail: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -23,9 +27,12 @@ describe('PlatformImpersonationController', () => {
       controllers: [PlatformImpersonationController],
       providers: [{ provide: PlatformImpersonationService, useValue: svc }],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctrl = mod.get(PlatformImpersonationController);
   });
@@ -35,7 +42,9 @@ describe('PlatformImpersonationController', () => {
     const body = { targetUserId: '00000000-0000-0000-0000-000000000001', targetOrgId: '00000000-0000-0000-0000-000000000002', reason: 'investigating SUP-1234' };
     await ctrl.start(body, req);
     expect(svc.start).toHaveBeenCalledWith({
-      adminUserId: 'admin-1', adminRole: 'PLATFORM_ADMIN', ...body,
+      adminUserId: 'admin-1',
+      adminRole: 'PLATFORM_ADMIN',
+      ...body,
     });
   });
 
@@ -54,7 +63,12 @@ describe('PlatformImpersonationController', () => {
   it('history forwards query params', async () => {
     await ctrl.history({ cursor: 'c', limit: 25, adminUserId: 'a', targetOrgId: 'o', since: '2026-05-01T00:00:00Z' });
     expect(svc.listHistory).toHaveBeenCalledWith({
-      cursor: 'c', limit: 25, adminUserId: 'a', targetOrgId: 'o', since: '2026-05-01T00:00:00Z', until: undefined,
+      cursor: 'c',
+      limit: 25,
+      adminUserId: 'a',
+      targetOrgId: 'o',
+      since: '2026-05-01T00:00:00Z',
+      until: undefined,
     });
   });
 

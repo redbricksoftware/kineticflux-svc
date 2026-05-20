@@ -88,12 +88,7 @@ export class GoogleOauthService {
    * (vs. the BYO JSON-paste form fallback).
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('GOOGLE_CLIENT_ID') &&
-        this.envOr('GOOGLE_CLIENT_SECRET') &&
-        this.envOr('GOOGLE_OAUTH_STATE_SECRET') &&
-        this.envOr('GOOGLE_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('GOOGLE_CLIENT_ID') && this.envOr('GOOGLE_CLIENT_SECRET') && this.envOr('GOOGLE_OAUTH_STATE_SECRET') && this.envOr('GOOGLE_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -172,11 +167,7 @@ export class GoogleOauthService {
       refreshToken: tokens.refresh_token,
     };
     const secretName = `Google OAuth — ${accountEmail}`;
-    const secret = await this.secretRefService.create(
-      payload.organizationId,
-      { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(credsJson) },
-      payload.userId,
-    );
+    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(credsJson) }, payload.userId);
 
     const instance = this.instanceWrite.create({
       organizationId: payload.organizationId,
@@ -210,11 +201,7 @@ export class GoogleOauthService {
    * Called by `ConnectorInstanceService.materialiseGoogleOAuth2` during the
    * create-path that flows through `POST /organizations/:orgId/connectors`.
    */
-  async exchangeUserSuppliedRefresh(input: {
-    clientId: string;
-    clientSecret: string;
-    refreshToken: string;
-  }): Promise<{
+  async exchangeUserSuppliedRefresh(input: { clientId: string; clientSecret: string; refreshToken: string }): Promise<{
     refreshToken: string;
     clientId: string;
     clientSecret: string;

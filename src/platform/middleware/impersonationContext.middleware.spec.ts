@@ -27,9 +27,9 @@ async function build(deps: ReturnType<typeof makeRepos>): Promise<ImpersonationC
     providers: [
       ImpersonationContextMiddleware,
       { provide: getRepositoryToken(ImpersonationSession, 'read'), useValue: deps.sessionsReader },
-      { provide: getRepositoryToken(ImpersonationSession),         useValue: deps.sessionsWriter },
-      { provide: UserService,                                       useValue: deps.users },
-      { provide: ACCESS_TOKEN_SECRET_INJECT,                        useValue: SECRET },
+      { provide: getRepositoryToken(ImpersonationSession), useValue: deps.sessionsWriter },
+      { provide: UserService, useValue: deps.users },
+      { provide: ACCESS_TOKEN_SECRET_INJECT, useValue: SECRET },
     ],
   }).compile();
   return mod.get(ImpersonationContextMiddleware);
@@ -66,7 +66,10 @@ describe('ImpersonationContextMiddleware', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue({
-        id: 'sess-1', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1',
+        id: 'sess-1',
+        adminUserId: 'admin',
+        targetUserId: 'tgt',
+        targetOrgId: 'org-1',
         startedAt: new Date(Date.now() - 60_000),
         expiresAt: new Date(Date.now() + 60 * 60_000),
         lastActivityAt: new Date(Date.now() - 60_000),
@@ -75,10 +78,15 @@ describe('ImpersonationContextMiddleware', () => {
     const mw = await build(deps);
     let seenCtx: ReturnType<typeof getImpersonationContext>;
     const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } };
-    await mw.use(req, {} as any, () => { seenCtx = getImpersonationContext(); });
+    await mw.use(req, {} as any, () => {
+      seenCtx = getImpersonationContext();
+    });
 
     expect(req.impersonation).toMatchObject({
-      sessionId: 'sess-1', effectiveUserId: 'tgt', effectiveOrgId: 'org-1', adminUserId: 'admin',
+      sessionId: 'sess-1',
+      effectiveUserId: 'tgt',
+      effectiveOrgId: 'org-1',
+      adminUserId: 'admin',
     });
     expect(req.impersonation.effectiveUserPermissions).toEqual([{ organizationId: 'org-1', permissions: ['FLOW_READ'] }]);
     expect(seenCtx?.sessionId).toBe('sess-1');
@@ -86,19 +94,24 @@ describe('ImpersonationContextMiddleware', () => {
 
   it('caps activity-bump expiresAt at startedAt + IMPERSONATION_HARD_CAP_HOURS', async () => {
     const deps = makeRepos();
-    const startedAt = new Date(Date.now() - 3.9 * 3_600_000);          // 3h54m ago
+    const startedAt = new Date(Date.now() - 3.9 * 3_600_000); // 3h54m ago
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue({
-        id: 'sess-cap', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1',
-        startedAt, expiresAt: new Date(Date.now() + 60_000), lastActivityAt: new Date(),
+        id: 'sess-cap',
+        adminUserId: 'admin',
+        targetUserId: 'tgt',
+        targetOrgId: 'org-1',
+        startedAt,
+        expiresAt: new Date(Date.now() + 60_000),
+        lastActivityAt: new Date(),
       }),
     });
     const mw = await build(deps);
     const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } };
     await mw.use(req, {} as any, () => {});
-    await new Promise((r) => setImmediate(r));   // let fire-and-forget land
+    await new Promise((r) => setImmediate(r)); // let fire-and-forget land
     const updateCall = deps.sessionsWriter.update.mock.calls[0];
     expect(updateCall[0]).toBe('sess-cap');
     const newExpiresAt = updateCall[1].expiresAt as Date;
@@ -112,8 +125,13 @@ describe('ImpersonationContextMiddleware', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue({
-        id: 'sess-2', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1',
-        startedAt: new Date(), expiresAt: new Date(), lastActivityAt: new Date(),
+        id: 'sess-2',
+        adminUserId: 'admin',
+        targetUserId: 'tgt',
+        targetOrgId: 'org-1',
+        startedAt: new Date(),
+        expiresAt: new Date(),
+        lastActivityAt: new Date(),
       }),
     });
     deps.sessionsWriter.update.mockRejectedValueOnce(new Error('boom'));

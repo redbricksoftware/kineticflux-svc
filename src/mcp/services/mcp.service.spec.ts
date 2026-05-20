@@ -22,8 +22,14 @@ describe('McpService', () => {
     const svc = m.get(McpService);
     const fakeReq = { user: { sub: 'u1', userPermissions: [] } } as unknown as Request;
     const server = svc.buildServer(fakeReq);
-    const expected = (ASSIST_TOOLS as ReadonlyArray<AssistToolDefinition>).filter((t) => t.mcpReadOnly === true).map((t) => t.name).sort();
-    const listed = m.get(McpToolDispatcher).listForMcp().map((t) => t.name).sort();
+    const expected = ASSIST_TOOLS.filter((t) => t.mcpReadOnly === true)
+      .map((t) => t.name)
+      .sort();
+    const listed = m
+      .get(McpToolDispatcher)
+      .listForMcp()
+      .map((t) => t.name)
+      .sort();
     expect(listed).toEqual(expected);
     expect(server).toBeDefined();
   });
@@ -48,19 +54,24 @@ describe('McpService', () => {
       emit: () => undefined,
       services: fakeServices,
     } as const;
-    const readonly = (ASSIST_TOOLS as ReadonlyArray<AssistToolDefinition>).filter((t) => t.mcpReadOnly === true);
+    const readonly = ASSIST_TOOLS.filter((t) => t.mcpReadOnly === true);
     for (const t of readonly) {
       const inputForTool = (() => {
         switch (t.name) {
-          case 'get_component_schema': return { componentId: 'noop' };
-          case 'search_components': return { query: '' };
-          case 'list_compatible_outputs': return { componentId: 'noop' };
-          case 'get_template_instructions': return { templateId: 'noop' };
-          default: return {};
+          case 'get_component_schema':
+            return { componentId: 'noop' };
+          case 'search_components':
+            return { query: '' };
+          case 'list_compatible_outputs':
+            return { componentId: 'noop' };
+          case 'get_template_instructions':
+            return { templateId: 'noop' };
+          default:
+            return {};
         }
       })();
       try {
-        await t.handler(inputForTool as never, { ...ctx, flowId: t.name === 'list_user_variables' ? '00000000-0000-4000-8000-000000000002' : '' } as never);
+        await t.handler(inputForTool, { ...ctx, flowId: t.name === 'list_user_variables' ? '00000000-0000-4000-8000-000000000002' : '' } as never);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         expect(msg).not.toMatch(/conversationId|messageId|workingFlowData/);

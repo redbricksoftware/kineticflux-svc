@@ -225,16 +225,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     // simple scalar type we can populate from a test (STRING / MULTILINE_STRING /
     // BOOLEAN / INTEGER / MULTISELECT / DATA / DROPDOWN / TAB). This avoids
     // TABLE / DATA_MAPPER_CONFIG / SECRET* which have richer shapes.
-    const PUBLISHABLE_TYPES = new Set<InputTypeENUM>([
-      InputTypeENUM.STRING,
-      InputTypeENUM.MULTILINE_STRING,
-      InputTypeENUM.BOOLEAN,
-      InputTypeENUM.INTEGER,
-      InputTypeENUM.MULTISELECT,
-      InputTypeENUM.DATA,
-      InputTypeENUM.DROPDOWN,
-      InputTypeENUM.TAB,
-    ]);
+    const PUBLISHABLE_TYPES = new Set<InputTypeENUM>([InputTypeENUM.STRING, InputTypeENUM.MULTILINE_STRING, InputTypeENUM.BOOLEAN, InputTypeENUM.INTEGER, InputTypeENUM.MULTISELECT, InputTypeENUM.DATA, InputTypeENUM.DROPDOWN, InputTypeENUM.TAB]);
 
     // Produce a valid value for a non-handle, non-secret required input. For
     // DROPDOWN/TAB this picks the first allowed option so the value-validity
@@ -274,10 +265,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
 
     it('PATCH accepts a draft with MISSING_REQUIRED_INPUT (200)', async () => {
       if (!candidateManifest) {
-        throw new Error(
-          'ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' +
-            'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.',
-        );
+        throw new Error('ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' + 'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.');
       }
 
       const data = {
@@ -291,17 +279,11 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
 
     it('POST /publish rejects an incomplete draft (422 + MISSING_REQUIRED_INPUT)', async () => {
       if (!candidateManifest) {
-        throw new Error(
-          'ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' +
-            'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.',
-        );
+        throw new Error('ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' + 'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.');
       }
       const firstRequired = candidateManifest.inputs.find(pickRequired) as { name: string } | undefined;
       if (!firstRequired) {
-        throw new Error(
-          'candidateManifest passed the populatable-required filter but pickRequired() found no input — ' +
-            'logic mismatch between candidateManifest filter and pickRequired predicate. Check the runner registry.',
-        );
+        throw new Error('candidateManifest passed the populatable-required filter but pickRequired() found no input — ' + 'logic mismatch between candidateManifest filter and pickRequired predicate. Check the runner registry.');
       }
 
       // Save the incomplete draft.
@@ -317,19 +299,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
       expect(publishRes.status).toBe(422);
       const errs = publishRes.body.errors ?? publishRes.body;
-      expect(errs).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n1', inputName: firstRequired.name }),
-        ]),
-      );
+      expect(errs).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n1', inputName: firstRequired.name })]));
     });
 
     it('POST /publish accepts a complete draft (200)', async () => {
       if (!candidateManifest) {
-        throw new Error(
-          'ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' +
-            'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.',
-        );
+        throw new Error('ALL_MANIFESTS has no manifest with required, populatable non-HANDLE/non-SECRET inputs — ' + 'cannot exercise the draft-saves / publish-completeness gate. Check the runner registry.');
       }
 
       // Fill every required non-handle, non-secret input so completeness
@@ -341,7 +316,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         if (!('required' in inp) || inp.required !== true) continue;
         if (inp.type === InputTypeENUM.HANDLE) continue;
         if (inp.type === InputTypeENUM.SECRET || inp.type === InputTypeENUM.SECRET_FILE) continue;
-        nodeData[inp.name] = valueForInput(inp as { type: InputTypeENUM; options?: readonly string[] });
+        nodeData[inp.name] = valueForInput(inp);
       }
 
       const draftData = {

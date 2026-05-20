@@ -1,4 +1,7 @@
-export interface CursorPayload { occurredAt: Date; id: string; }
+export interface CursorPayload {
+  occurredAt: Date;
+  id: string;
+}
 
 export function encodeCursor(occurredAt: Date, id: string): string {
   return Buffer.from(JSON.stringify({ o: occurredAt.toISOString(), i: id })).toString('base64url');
@@ -24,7 +27,7 @@ export interface ListInput {
   actorUserId?: string;
   since?: string;
   until?: string;
-  redactionStatus?: string;          // CSV
+  redactionStatus?: string; // CSV
 }
 
 export function validateListInput(input: ListInput, now: Date): void {

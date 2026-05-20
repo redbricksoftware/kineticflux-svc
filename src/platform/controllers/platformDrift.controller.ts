@@ -32,16 +32,14 @@ export class PlatformDriftController {
   @ApiOperation({ summary: 'Cross-org component drift heatmap (display-only).' })
   @ApiOkResponse({ type: PlatformDriftListDTO })
   list(@Query() q: PlatformDriftQueryDTO, @Req() req: PlatformRequest): Promise<PlatformDriftListDTO> {
-    return withPlatformContext(
-      { actorUserId: req.user.sub, actorRole: req.platformRole },
-      () =>
-        this.svc.listDrift({
-          limit: q.limit ?? 50,
-          cursor: q.cursor ?? null,
-          organizationId: q.organizationId,
-          componentName: q.componentName,
-          minVersionsBehind: q.minVersionsBehind ?? 1,
-        }),
+    return withPlatformContext({ actorUserId: req.user.sub, actorRole: req.platformRole }, () =>
+      this.svc.listDrift({
+        limit: q.limit ?? 50,
+        cursor: q.cursor ?? null,
+        organizationId: q.organizationId,
+        componentName: q.componentName,
+        minVersionsBehind: q.minVersionsBehind ?? 1,
+      }),
     );
   }
 }

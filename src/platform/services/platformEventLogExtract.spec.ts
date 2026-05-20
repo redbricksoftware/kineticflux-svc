@@ -5,10 +5,10 @@ describe('extractOrgId', () => {
 
   it.each([
     ['organizationId', { organizationId: uuid }],
-    ['orgId',          { orgId: uuid }],
-    ['organization.id',{ organization: { id: uuid } }],
+    ['orgId', { orgId: uuid }],
+    ['organization.id', { organization: { id: uuid } }],
     ['flow.organizationId', { flow: { organizationId: uuid } }],
-    ['run.organizationId',  { run: { organizationId: uuid } }],
+    ['run.organizationId', { run: { organizationId: uuid } }],
     ['flowRun.organizationId', { flowRun: { organizationId: uuid } }],
   ])('finds via %s', (_label, payload) => {
     expect(extractOrgId(payload)).toBe(uuid);
@@ -29,10 +29,10 @@ describe('extractActorUserId', () => {
   const uuid = '11111111-1111-1111-1111-111111111111';
 
   it.each([
-    ['userId',        { userId: uuid }],
-    ['actorUserId',   { actorUserId: uuid }],
-    ['user.id',       { user: { id: uuid } }],
-    ['actor.id',      { actor: { id: uuid } }],
+    ['userId', { userId: uuid }],
+    ['actorUserId', { actorUserId: uuid }],
+    ['user.id', { user: { id: uuid } }],
+    ['actor.id', { actor: { id: uuid } }],
   ])('finds via %s', (_label, payload) => {
     expect(extractActorUserId(payload)).toBe(uuid);
   });

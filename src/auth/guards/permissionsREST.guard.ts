@@ -45,9 +45,7 @@ export class PermissionsRESTGuard implements CanActivate {
 
     // When impersonation is active, evaluate against the effective user's permissions,
     // not the admin's JWT claims. Wiring lives in ImpersonationContextMiddleware (Task 20).
-    const evalUser: RequestUser = request.impersonation
-      ? { sub: request.impersonation.effectiveUserId, userPermissions: request.impersonation.effectiveUserPermissions }
-      : user;
+    const evalUser: RequestUser = request.impersonation ? { sub: request.impersonation.effectiveUserId, userPermissions: request.impersonation.effectiveUserPermissions } : user;
 
     const allowed = evaluateUserPermissions(evalUser, orgIdFromPath, { requireAny, requireAll });
 

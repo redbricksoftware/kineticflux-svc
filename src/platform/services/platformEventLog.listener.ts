@@ -29,7 +29,7 @@ export class PlatformEventLogListener implements OnApplicationBootstrap, OnAppli
     const listener_self = this;
     this._rawListener = function (this: Ee2ListenerThis, payload: unknown) {
       const raw = this.event;
-      const eventName = Array.isArray(raw) ? raw.join('.') : raw ?? 'unknown';
+      const eventName = Array.isArray(raw) ? raw.join('.') : (raw ?? 'unknown');
       listener_self.handlePayload(payload, eventName).catch((err) => {
         listener_self.logger.error('platform_event_log listener threw unexpectedly', err);
       });
@@ -60,7 +60,7 @@ export class PlatformEventLogListener implements OnApplicationBootstrap, OnAppli
         eventName,
         organizationId: extractOrgId(payload),
         actorUserId: extractActorUserId(payload),
-        payload: (typeof payload === 'object' && payload !== null) ? (payload as Record<string, unknown>) : { _wrapped: payload },
+        payload: typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : { _wrapped: payload },
         occurredAt: new Date(),
       });
     } catch (err) {

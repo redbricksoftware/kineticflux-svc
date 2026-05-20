@@ -2,12 +2,14 @@ import { listConnectorInstancesTool } from '../catalog/list-connector-instances.
 import { AssistToolContext } from '../types';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
-function makeInstance(overrides: Partial<{
-  connectorInstanceId: string;
-  name: string;
-  lastUsedAt: Date | null;
-  connector: { vendor: string; displayName: string };
-}> = {}): {
+function makeInstance(
+  overrides: Partial<{
+    connectorInstanceId: string;
+    name: string;
+    lastUsedAt: Date | null;
+    connector: { vendor: string; displayName: string };
+  }> = {},
+): {
   connectorInstanceId: string;
   name: string;
   lastUsedAt: Date | null;

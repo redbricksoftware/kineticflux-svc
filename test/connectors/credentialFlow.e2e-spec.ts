@@ -23,16 +23,8 @@ import {
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module';
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from '../helpers/authBootstrap';
-import {
-  seedOrgAndFlow,
-  deleteSeededOrg,
-  type SeededFixture,
-} from '../helpers/seedFixtures';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker';
 
 const INTERNAL_TOKEN = 'e2e-credential-flow-internal-token';
@@ -123,18 +115,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     jwt = app.get(JwtService);
 
     fixture = await seedOrgAndFlow(ds);
-    admin = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_EXECUTE,
-        PermissionENUM.CONNECTOR_MANAGE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.CONNECTOR_MANAGE], RoleENUM.ADMIN);
 
     const adp = await ds.getRepository(Connector).findOneOrFail({ where: { vendor: 'adp' } });
     adpConnectorId = adp.connectorId;
@@ -168,11 +149,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   });
 
   it('step 2 — POST /credential-test returns VERIFIED', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/connectors/adp/credential-test`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ fields: ADP_CREDS_A })
-      .expect(200);
+    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/connectors/adp/credential-test`).set('Authorization', `Bearer ${admin.accessToken}`).send({ fields: ADP_CREDS_A }).expect(200);
 
     expect(res.body.status).toBe(CredentialTestStatusENUM.VERIFIED);
     expect(typeof res.body.durationMs).toBe('number');
@@ -202,14 +179,9 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   });
 
   it('step 4 — GET /connectors lists the saved instance with env + lastTestStatus', async () => {
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${fixture.org.organizationId}/connectors`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/organizations/${fixture.org.organizationId}/connectors`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
-    const row = (res.body as Array<Record<string, unknown>>).find(
-      (i) => i.connectorInstanceId === instanceId,
-    );
+    const row = (res.body as Array<Record<string, unknown>>).find((i) => i.connectorInstanceId === instanceId);
     expect(row).toBeDefined();
     expect(row?.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
     expect(row?.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
@@ -237,15 +209,9 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    await ds
-      .getRepository(FlowVersion)
-      .update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: adpGraph });
+    await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: adpGraph });
 
-    const enqueue = await request(app.getHttpServer())
-      .post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/runs`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ inputs: {} })
-      .expect(201);
+    const enqueue = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/runs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ inputs: {} }).expect(201);
 
     const flowRunId = enqueue.body.flowRunId as string;
     expect(flowRunId).toMatch(/^[0-9a-f-]{36}$/);
@@ -267,11 +233,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   }, 90_000);
 
   it('step 7a — PATCH name renames the instance without rotating the secret', async () => {
-    const res = await request(app.getHttpServer())
-      .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ name: 'E2E ADP Production (renamed)' })
-      .expect(200);
+    const res = await request(app.getHttpServer()).patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'E2E ADP Production (renamed)' }).expect(200);
 
     expect(res.body.name).toBe('E2E ADP Production (renamed)');
     expect(res.body.secretRefId).toBe(initialSecretRefId);
@@ -289,9 +251,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
 
     expect(res.body.secretRefId).toBe(initialSecretRefId);
 
-    const stillActive = await ds
-      .getRepository(SecretRef)
-      .findOneOrFail({ where: { secretRefId: initialSecretRefId } });
+    const stillActive = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: initialSecretRefId } });
     expect(stillActive.isActive).toBe(true);
   });
 

@@ -15,7 +15,7 @@ export function estimateTokensFromSchema(schema: unknown): number {
   if (schema == null || typeof schema !== 'object') {
     return FALLBACK_HEURISTIC;
   }
-  return Math.max(1, walk(schema as AnySchema));
+  return Math.max(1, walk(schema));
 }
 
 function walk(node: AnySchema): number {

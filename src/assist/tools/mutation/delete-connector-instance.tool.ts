@@ -27,7 +27,7 @@ interface ConnectorInstancesServiceLike {
 function extractConflictBody(err: ConflictException): { code?: string; message?: string } {
   const body = err.getResponse();
   if (typeof body === 'object' && body !== null) {
-    return body as { code?: string; message?: string };
+    return body;
   }
   return {};
 }
@@ -35,7 +35,7 @@ function extractConflictBody(err: ConflictException): { code?: string; message?:
 export const deleteConnectorInstanceTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.DELETE_CONNECTOR_INSTANCE,
   description:
-    "DESTRUCTIVE: permanently remove a connector instance and its associated SecretRef. Confirm with the user via request_user_input before invoking. Deletion is rejected with an IN_USE error if any flow currently references the instance — disable the instance or remove the references first.",
+    'DESTRUCTIVE: permanently remove a connector instance and its associated SecretRef. Confirm with the user via request_user_input before invoking. Deletion is rejected with an IN_USE error if any flow currently references the instance — disable the instance or remove the references first.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

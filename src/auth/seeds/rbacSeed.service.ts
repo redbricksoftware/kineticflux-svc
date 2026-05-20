@@ -209,7 +209,17 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // from MEMBER/ADMIN/OWNER in v1. The permissions exist in the enum (and
   // TEMPLATE_CREATE_ORG is seeded for PLATFORM_ADMIN) as forward-compat for a v2
   // model that opens template authorship to org users. See §7 of the template spec.
-  [RoleENUM.MEMBER]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_DELETE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
+  [RoleENUM.MEMBER]: [
+    PermissionENUM.ORGANIZATION_READ,
+    PermissionENUM.FLOW_READ,
+    PermissionENUM.FLOW_EDIT,
+    PermissionENUM.FLOW_PUBLISH,
+    PermissionENUM.FLOW_DELETE,
+    PermissionENUM.DASHBOARD_VIEW,
+    PermissionENUM.VIEW_ORG_VAULT_STATUS,
+    PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
+    PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
+  ],
   [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,

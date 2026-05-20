@@ -31,9 +31,8 @@ export class PlatformAuditLogController {
   @ApiOperation({ summary: 'Paginated audit-log entries (writes-only in v1).' })
   @ApiOkResponse({ type: PlatformAuditLogListDTO })
   list(@Query() q: PlatformAuditLogQueryDTO, @Req() req: PlatformRequest): Promise<PlatformAuditLogListDTO> {
-    return withPlatformContext(
-      { actorUserId: req.user.sub, actorRole: req.platformRole },
-      () => this.svc.listAuditLog({
+    return withPlatformContext({ actorUserId: req.user.sub, actorRole: req.platformRole }, () =>
+      this.svc.listAuditLog({
         limit: q.limit ?? 50,
         cursor: q.cursor ?? null,
         actorUserId: q.actorUserId,

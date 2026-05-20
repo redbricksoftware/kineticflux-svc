@@ -26,15 +26,13 @@ describe('PlatformDashboardService', () => {
   beforeEach(() => {
     runs = { createQueryBuilder: jest.fn() };
     orgs = { count: jest.fn().mockResolvedValue(42), createQueryBuilder: jest.fn() };
-    svc = new PlatformDashboardService(runs as unknown as Repository<FlowRun>, orgs as unknown as Repository<Organization>);
+    svc = new PlatformDashboardService(runs, orgs);
   });
 
   it('returns aggregate KPIs + top-org breakdown for the 24h window', async () => {
     const kpiQb = makeQbReturning({ runsTotal: 100, runsFailed: 5, activeOrgs: 3, runP95Ms: 250 });
     const bucketQb = makeQbReturning(null, [{ at: new Date('2026-05-17T00:00:00Z'), success: 50, failure: 2 }]);
-    const topOrgsQb = makeQbReturning(null, [
-      { organizationId: 'o1', name: 'Acme', externalOrgId: 'ACME-001', runsTotal: 60, runsFailed: 3, runP95Ms: 200 },
-    ]);
+    const topOrgsQb = makeQbReturning(null, [{ organizationId: 'o1', name: 'Acme', externalOrgId: 'ACME-001', runsTotal: 60, runsFailed: 3, runP95Ms: 200 }]);
     runs.createQueryBuilder.mockReturnValueOnce(kpiQb).mockReturnValueOnce(bucketQb).mockReturnValueOnce(topOrgsQb);
 
     const result = await svc.getDashboard({ window: '24h' });

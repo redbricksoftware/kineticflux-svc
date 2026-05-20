@@ -90,11 +90,7 @@ export class FlowController {
   @ApiNoContentResponse({ description: 'Flow soft-deleted.' })
   @ApiNotFoundResponse({ description: 'Flow not found or already deleted.' })
   @RequirePermissions(PermissionENUM.FLOW_DELETE)
-  async delete(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @CurrentUser() user: RequestUser,
-  ): Promise<void> {
+  async delete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.flowService.deleteFlow(organizationId, flowId, user.sub);
   }
 

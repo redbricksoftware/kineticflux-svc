@@ -72,11 +72,7 @@ describe('SchedulePollerService', () => {
   it('inner-joins the Flow entity (not outer join) so orphan triggers are excluded', async () => {
     await service.pickDueScheduleTriggers();
 
-    expect(mockQb.innerJoin).toHaveBeenCalledWith(
-      Flow,
-      'flow',
-      expect.stringContaining('deletedAt IS NULL'),
-    );
+    expect(mockQb.innerJoin).toHaveBeenCalledWith(Flow, 'flow', expect.stringContaining('deletedAt IS NULL'));
   });
 
   it('filters by TriggerKindENUM.SCHEDULE', async () => {
@@ -102,9 +98,7 @@ describe('SchedulePollerService', () => {
 
     const result = await service.pickDueScheduleTriggers();
 
-    expect(result).toEqual([
-      { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_A },
-    ]);
+    expect(result).toEqual([{ triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_A }]);
   });
 
   it('returns empty array when no due triggers exist', async () => {

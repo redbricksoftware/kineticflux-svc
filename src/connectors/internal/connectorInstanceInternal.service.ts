@@ -28,19 +28,12 @@ function isVaultField(field: { type: string } | undefined): boolean {
  * the location falls back to the generic 'credsJson' so the error is still
  * actionable.
  */
-function requireFieldFromMerged(
-  connectorInstanceId: string,
-  schema: CredentialSchemaDTO,
-  merged: Record<string, unknown>,
-  key: string,
-): string {
+function requireFieldFromMerged(connectorInstanceId: string, schema: CredentialSchemaDTO, merged: Record<string, unknown>, key: string): string {
   const value = merged[key];
   if (typeof value !== 'string' || value.trim() === '') {
     const field = schema.fields.find((f) => f.key === key);
     const location = field ? (isVaultField(field) ? 'vault secret' : 'metadata') : 'credsJson';
-    throw new BadRequestException(
-      `ConnectorInstance ${connectorInstanceId}: missing or invalid \`${key}\` on ${location}`,
-    );
+    throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: missing or invalid \`${key}\` on ${location}`);
   }
   return value;
 }
@@ -315,8 +308,7 @@ export class ConnectorInstanceInternalService {
     // Phase 4: read instance.authType first (multi-auth path), fall back to
     // connector.authType (single-auth back-compat). Both single-auth instances
     // ship with instance.authType === null so behavior is unchanged.
-    const authType: string | undefined =
-      (instance.authType as string | null | undefined) ?? (instance.connector?.authType as string | undefined);
+    const authType: string | undefined = (instance.authType as string | null | undefined) ?? instance.connector?.authType;
     const vendor = instance.connector?.vendor;
 
     if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
@@ -329,7 +321,7 @@ export class ConnectorInstanceInternalService {
     // an empty creds envelope without round-tripping Vault. This is the only
     // arm where secretRefId is permitted to be null.
     if (vendor === 'generic_http' && authType === ConnectorAuthTypeENUM.NONE) {
-      return { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE, creds: {} as Record<string, never> };
+      return { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE, creds: {} };
     }
 
     if (!instance.secretRefId) {
@@ -469,7 +461,7 @@ export class ConnectorInstanceInternalService {
     // each field be read from wherever the classifier placed it. Vault wins on
     // any (defensive) overlap so a regression that double-stores a secret can
     // never leak the metadata copy.
-    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...(parsed as Record<string, unknown>) };
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...(parsed as Record<string, unknown>) };
 
     if (typeof merged.accessKeyId !== 'string' || !merged.accessKeyId) {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessKeyId`);
@@ -514,11 +506,7 @@ export class ConnectorInstanceInternalService {
     return { apiKey };
   }
 
-  private materialiseAzureBlob(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedAzureBlobCredentials {
+  private materialiseAzureBlob(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAzureBlobCredentials {
     const accountKey = parsed.accountKey;
     if (typeof accountKey !== 'string' || !accountKey) {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accountKey`);
@@ -530,11 +518,7 @@ export class ConnectorInstanceInternalService {
     return { accountName: meta.accountName, accountKey };
   }
 
-  private materialiseSalesforce(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedSalesforceCredentials {
+  private materialiseSalesforce(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSalesforceCredentials {
     const requireString = (field: 'username' | 'password' | 'securityToken'): string => {
       const v = parsed[field];
       if (typeof v !== 'string' || !v) {
@@ -554,17 +538,13 @@ export class ConnectorInstanceInternalService {
     };
   }
 
-  private materialiseAdp(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedAdpCredentials {
+  private materialiseAdp(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAdpCredentials {
     // Post-Task-3: schema-driven `splitCredsByClassification` places clientId
     // (type='text') in metadata and the three secret-typed fields
     // (clientSecret/certificatePem/privateKeyPem) in vault. Merge to read
     // every field from a single view; vault wins on overlap as a defensive
     // measure against any future regression that double-stores secrets.
-    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     // Location ('metadata' vs 'vault secret') is derived from the schema's
     // field `type` inside `requireFieldFromMerged` — no per-vendor location
@@ -585,11 +565,7 @@ export class ConnectorInstanceInternalService {
     return result;
   }
 
-  private materialiseGoogleOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedGoogleOAuth2Credentials {
+  private materialiseGoogleOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedGoogleOAuth2Credentials {
     // Schema-driven `splitCredsByClassification` places `refreshToken` and
     // (BYO) `clientSecret` in vault and routes `clientId` (type='text') to
     // metadata. `grantedScopes` + `googleAccountEmail` aren't declared in
@@ -598,7 +574,7 @@ export class ConnectorInstanceInternalService {
     // wins on overlap as a defensive measure against any future regression
     // that double-stores a secret in metadata. Mirrors `materialiseSftp` /
     // `materialiseAdp`.
-    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     const refreshToken = merged.refreshToken;
     if (typeof refreshToken !== 'string' || !refreshToken) {
@@ -650,7 +626,7 @@ export class ConnectorInstanceInternalService {
     // read every field from a single view; vault wins on overlap as a
     // defensive measure against any future regression that double-stores a
     // secret in metadata.
-    const merged: Record<string, unknown> = { ...((instance.metadata ?? {}) as Record<string, unknown>), ...parsed };
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     // Location ('metadata' vs 'vault secret') is derived from the schema's
     // field `type` inside `requireFieldFromMerged` — no per-vendor location
@@ -693,10 +669,7 @@ export class ConnectorInstanceInternalService {
 
   // ─── Phase 4: generic_http materialisers ─────────────────────────────────
 
-  private materialiseGenericHttpBearer(
-    connectorInstanceId: string,
-    parsed: Record<string, unknown>,
-  ): ResolvedGenericHttpBearerCredentials {
+  private materialiseGenericHttpBearer(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedGenericHttpBearerCredentials {
     const token = parsed.token;
     if (typeof token !== 'string' || !token) {
       throw new BadRequestException(`generic_http BEARER vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
@@ -704,10 +677,7 @@ export class ConnectorInstanceInternalService {
     return { token };
   }
 
-  private materialiseGenericHttpBasic(
-    connectorInstanceId: string,
-    parsed: Record<string, unknown>,
-  ): ResolvedGenericHttpBasicCredentials {
+  private materialiseGenericHttpBasic(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedGenericHttpBasicCredentials {
     const username = parsed.username;
     const password = parsed.password;
     if (typeof username !== 'string' || !username) {
@@ -719,11 +689,7 @@ export class ConnectorInstanceInternalService {
     return { username, password };
   }
 
-  private materialiseGenericHttpApiKey(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedGenericHttpApiKeyCredentials {
+  private materialiseGenericHttpApiKey(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedGenericHttpApiKeyCredentials {
     const value = parsed.value;
     if (typeof value !== 'string' || !value) {
       throw new BadRequestException(`generic_http API_KEY vault secret for ConnectorInstance ${connectorInstanceId} is missing value`);
@@ -735,11 +701,7 @@ export class ConnectorInstanceInternalService {
     return { headerName: meta.headerName, value };
   }
 
-  private materialiseGenericHttpOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedGenericHttpOAuth2ClientCredentialsCredentials {
+  private materialiseGenericHttpOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedGenericHttpOAuth2ClientCredentialsCredentials {
     const clientId = parsed.clientId;
     const clientSecret = parsed.clientSecret;
     if (typeof clientId !== 'string' || !clientId) {

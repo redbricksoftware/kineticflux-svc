@@ -27,11 +27,11 @@ function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
     services: {
-      components: {} as never,
-      flows: {} as never,
-      templates: {} as never,
-      secretRefs: {} as never,
-      componentAiMetadata: {} as never,
+      components: {},
+      flows: {},
+      templates: {},
+      secretRefs: {},
+      componentAiMetadata: {},
     },
     ...overrides,
   };

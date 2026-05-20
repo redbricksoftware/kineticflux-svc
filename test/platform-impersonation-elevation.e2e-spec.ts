@@ -54,13 +54,7 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     // Target needs FLOW_EDIT in orgs[0] so the impersonated write isn't 403'd
     // by PermissionsRESTGuard — the elevation header pattern doesn't grant
     // permissions, only bypasses the RO-during-impersonation restriction.
-    target = await bootstrapTestUser(
-      ds,
-      seeded.orgs[0].organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-      RoleENUM.ADMIN,
-    );
+    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
     membershipsToClean.push(target.roleMembershipId);
     usersToClean.push(target.user.userId);
   });
@@ -71,14 +65,8 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await ds.query(`DELETE FROM platform_event_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     // Clean up flows created during impersonation (flow_versions has FK to users).
-    await ds.query(
-      `DELETE FROM flow_versions WHERE "createdByUserId" = $1`,
-      [target.user.userId],
-    );
-    await ds.query(
-      `DELETE FROM flows WHERE "organizationId" = $1 AND name IN ('no-elevation flow', 'short-reason flow', 'elevated-write flow')`,
-      [seeded.orgs[0].organizationId],
-    );
+    await ds.query(`DELETE FROM flow_versions WHERE "createdByUserId" = $1`, [target.user.userId]);
+    await ds.query(`DELETE FROM flows WHERE "organizationId" = $1 AND name IN ('no-elevation flow', 'short-reason flow', 'elevated-write flow')`, [seeded.orgs[0].organizationId]);
     await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
     await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
     await seeded.cleanup();
@@ -99,19 +87,12 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
   }
 
   async function endSession(): Promise<void> {
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   }
 
   it('write without elevation headers → 403 IMPERSONATION_READ_ONLY', async () => {
     await startSessionAndGetId();
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ name: 'no-elevation flow' })
-      .expect(403);
+    const res = await request(app.getHttpServer()).post(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'no-elevation flow' }).expect(403);
     expect(res.body?.code ?? res.body?.message?.code).toBe('IMPERSONATION_READ_ONLY');
     await endSession();
   });
@@ -150,10 +131,7 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     // 2. The event-log row for the flow.created event was tagged via ALS.
     //    Let the wildcard async listener land before querying.
     await new Promise((r) => setTimeout(r, 200));
-    const eventRows = await ds.query(
-      `SELECT * FROM platform_event_logs WHERE "eventName" = 'flow.created' AND "impersonationSessionId" = $1`,
-      [sessionId],
-    );
+    const eventRows = await ds.query(`SELECT * FROM platform_event_logs WHERE "eventName" = 'flow.created' AND "impersonationSessionId" = $1`, [sessionId]);
     expect(eventRows.length).toBeGreaterThan(0);
 
     await endSession();

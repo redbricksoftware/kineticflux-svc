@@ -31,9 +31,7 @@ describe('Platform impersonation — history + detail (e2e)', () => {
 
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    const m1 = await ds.getRepository(RoleMembership).save(
-      ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
-    );
+    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m1.roleMembershipId);
     usersToClean.push(admin.user.userId);
 
@@ -78,26 +76,17 @@ describe('Platform impersonation — history + detail (e2e)', () => {
       .send({ name: 'history-flow' })
       .expect(201);
 
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
     // 1. History page returns the session, ordered DESC by startedAt.
-    const hist = await request(app.getHttpServer())
-      .get('/platform/impersonate/history')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const hist = await request(app.getHttpServer()).get('/platform/impersonate/history').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
     expect(hist.body.items.length).toBeGreaterThan(0);
     const ourItem = hist.body.items.find((i: any) => i.session?.id === sessionId);
     expect(ourItem).toBeDefined();
     expect(ourItem.elevationCount).toBe(1);
 
     // 2. Detail returns the elevation timeline.
-    const detail = await request(app.getHttpServer())
-      .get(`/platform/impersonate/sessions/${sessionId}`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const detail = await request(app.getHttpServer()).get(`/platform/impersonate/sessions/${sessionId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
     expect(detail.body.elevations).toHaveLength(1);
     expect(detail.body.elevations[0].reason).toContain('SUP-9005');
   });

@@ -31,7 +31,7 @@ export class McpAuthBridgeGuard implements CanActivate {
     const rawHeader = req.header?.('authorization') ?? (req.headers?.['authorization'] as string | undefined) ?? '';
     const token = rawHeader.replace(/^Bearer\s+/i, '');
 
-    const scopes: string[] = (req.user.userPermissions ?? []).flatMap((entry) => entry.permissions ?? []) as string[];
+    const scopes: string[] = (req.user.userPermissions ?? []).flatMap((entry) => entry.permissions ?? []);
 
     req.auth = {
       token,

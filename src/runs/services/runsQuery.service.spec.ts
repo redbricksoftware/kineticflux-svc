@@ -158,10 +158,7 @@ describe('RunsQueryService', () => {
 
       await service.listFlowFilterOptions('org-abc');
 
-      expect(qb.where).toHaveBeenCalledWith(
-        'run.organizationId = :orgId',
-        { orgId: 'org-abc' },
-      );
+      expect(qb.where).toHaveBeenCalledWith('run.organizationId = :orgId', { orgId: 'org-abc' });
     });
 
     it('joins against the Flow entity', async () => {

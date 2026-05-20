@@ -2,19 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository, FindOptionsWhere, LessThan } from 'typeorm';
-import {
-  CreateProServiceQuoteDTO,
-  Flow,
-  FlowVersion,
-  Organization,
-  ProServiceQuote,
-  ProServiceQuoteRead,
-  PreviewProServiceQuoteDTO,
-  QuoteCloseReasonENUM,
-  QuoteStatusENUM,
-  UpdateProServiceQuoteDTO,
-  User,
-} from '@kineticflux/shared-dto';
+import { CreateProServiceQuoteDTO, Flow, FlowVersion, Organization, ProServiceQuote, ProServiceQuoteRead, PreviewProServiceQuoteDTO, QuoteCloseReasonENUM, QuoteStatusENUM, UpdateProServiceQuoteDTO, User } from '@kineticflux/shared-dto';
 import { ActiveRequestError } from '../errors';
 import { assertValidTransition } from './state-machine';
 import { EstimateService } from './estimate.service';
@@ -58,7 +46,7 @@ export class ProServiceQuoteService {
 
   async preview(args: { organizationId: string; flowId: string }): Promise<PreviewProServiceQuoteDTO> {
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: args.flowId, organizationId: args.organizationId } as FindOptionsWhere<Flow>,
+      where: { flowId: args.flowId, organizationId: args.organizationId },
     });
     if (!flow) throw new Error('flow_not_found');
     if (flow.proServiceQuoteActive) throw new ActiveRequestError();
@@ -90,7 +78,7 @@ export class ProServiceQuoteService {
 
   async submit(args: SubmitArgs): Promise<ProServiceQuote> {
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: args.flowId, organizationId: args.organizationId } as FindOptionsWhere<Flow>,
+      where: { flowId: args.flowId, organizationId: args.organizationId },
     });
     if (!flow) throw new Error('flow_not_found');
     if (flow.proServiceQuoteActive) throw new ActiveRequestError();
@@ -134,10 +122,7 @@ export class ProServiceQuoteService {
       const settingsRow = await this.settings.readSingleton();
       if (settingsRow.webhookUrl && settingsRow.webhookSecretEncrypted) {
         const secret = decryptSecret(settingsRow.webhookSecretEncrypted, process.env.PRO_SERVICE_WEBHOOK_KEY!);
-        const [org, user] = await Promise.all([
-          this.orgReadRepo.findOne({ where: { organizationId: args.organizationId } }),
-          this.userReadRepo.findOne({ where: { userId: args.requesterUserId } }),
-        ]);
+        const [org, user] = await Promise.all([this.orgReadRepo.findOne({ where: { organizationId: args.organizationId } }), this.userReadRepo.findOne({ where: { userId: args.requesterUserId } })]);
         await this.webhook.deliver({
           quote: saved,
           orgName: org?.name ?? '',
@@ -172,7 +157,7 @@ export class ProServiceQuoteService {
 
   async getOwn(args: { organizationId: string; quoteId: string }): Promise<ProServiceQuote> {
     const row = await this.readRepo.findOne({
-      where: { id: args.quoteId, organizationId: args.organizationId } as FindOptionsWhere<ProServiceQuote>,
+      where: { id: args.quoteId, organizationId: args.organizationId },
     });
     if (!row) throw new Error('quote_not_found');
     return row;
@@ -180,7 +165,7 @@ export class ProServiceQuoteService {
 
   async patchOrg(args: PatchArgs): Promise<ProServiceQuote> {
     const quote = await this.writeRepo.findOne({
-      where: { id: args.quoteId, organizationId: args.organizationId } as FindOptionsWhere<ProServiceQuote>,
+      where: { id: args.quoteId, organizationId: args.organizationId },
     });
     if (!quote) throw new Error('quote_not_found');
 
@@ -254,11 +239,11 @@ export class ProServiceQuoteService {
   }
 
   async getAny(quoteId: string): Promise<ProServiceQuote | null> {
-    return this.readRepo.findOne({ where: { id: quoteId } as FindOptionsWhere<ProServiceQuote> });
+    return this.readRepo.findOne({ where: { id: quoteId } });
   }
 
   async patchAdmin(args: { quoteId: string; actorUserId: string; body: UpdateProServiceQuoteDTO }): Promise<ProServiceQuote> {
-    const quote = await this.writeRepo.findOne({ where: { id: args.quoteId } as FindOptionsWhere<ProServiceQuote> });
+    const quote = await this.writeRepo.findOne({ where: { id: args.quoteId } });
     if (!quote) throw new Error('quote_not_found');
 
     let changedAdminNotes = false;
@@ -333,12 +318,7 @@ export class ProServiceQuoteService {
     return saved;
   }
 
-  toRead(
-    quote: ProServiceQuote,
-    organizationName: string | null,
-    flowName: string | null,
-    requesterEmail: string | null,
-  ): ProServiceQuoteRead {
+  toRead(quote: ProServiceQuote, organizationName: string | null, flowName: string | null, requesterEmail: string | null): ProServiceQuoteRead {
     return {
       id: quote.id,
       organizationId: quote.organizationId,
@@ -378,7 +358,7 @@ export class ProServiceQuoteService {
     const versionId = flow.publishedVersionId ?? flow.draftVersionId;
     if (!versionId) return [];
     const version = await this.versionReadRepo.findOne({
-      where: { flowVersionId: versionId } as FindOptionsWhere<FlowVersion>,
+      where: { flowVersionId: versionId },
     });
     if (!version) return [];
     const data = version.data as any;

@@ -325,9 +325,7 @@ describe('RunsEnqueueService', () => {
     // Simulate the repo returning null because deletedAt IS NULL predicate excludes the deleted flow.
     flowReadRepo.findOne.mockResolvedValueOnce(null);
 
-    await expect(
-      service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI }),
-    ).rejects.toThrow(NotFoundException);
+    await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI })).rejects.toThrow(NotFoundException);
 
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
@@ -386,9 +384,7 @@ describe('RunsEnqueueService', () => {
       // Repo returns null because deletedAt IS NULL predicate excludes the deleted flow.
       flowReadRepo.findOne.mockResolvedValueOnce(null);
 
-      await expect(
-        service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' }),
-      ).rejects.toThrow(NotFoundException);
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' })).rejects.toThrow(NotFoundException);
 
       expect(runsRepo.save).not.toHaveBeenCalled();
     });

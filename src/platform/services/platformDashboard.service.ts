@@ -2,11 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, Organization } from '@kineticflux/shared-dto';
-import {
-  PlatformDashboardDTO,
-  PlatformDashboardThroughputBucketDTO,
-  PlatformDashboardTopOrgRowDTO,
-} from '../dto/platformDashboard.dto';
+import { PlatformDashboardDTO, PlatformDashboardThroughputBucketDTO, PlatformDashboardTopOrgRowDTO } from '../dto/platformDashboard.dto';
 
 type Window = '24h' | '7d' | '30d';
 
@@ -29,10 +25,7 @@ export class PlatformDashboardService {
       .select('COUNT(*)::int', 'runsTotal')
       .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
       .addSelect(`COUNT(DISTINCT r.organizationId)::int`, 'activeOrgs')
-      .addSelect(
-        `COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`,
-        'runP95Ms',
-      )
+      .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
       .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
       .getRawOne<{ runsTotal: number; runsFailed: number; activeOrgs: number; runP95Ms: number }>();
 
@@ -57,10 +50,7 @@ export class PlatformDashboardService {
       .addSelect('o.externalOrgId', 'externalOrgId')
       .addSelect('COUNT(*)::int', 'runsTotal')
       .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
-      .addSelect(
-        `COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`,
-        'runP95Ms',
-      )
+      .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
       .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
       .groupBy('o.organizationId')
       .addGroupBy('o.name')

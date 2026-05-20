@@ -16,18 +16,12 @@ describe('cursor', () => {
 describe('validateListInput', () => {
   it('rejects > 24h window with no filters as too-broad', () => {
     const now = new Date('2026-05-18T10:00:00Z');
-    expect(() => validateListInput(
-      { since: '2026-05-15T10:00:00Z', until: now.toISOString() },
-      now,
-    )).toThrow('REFINE_QUERY_TOO_BROAD');
+    expect(() => validateListInput({ since: '2026-05-15T10:00:00Z', until: now.toISOString() }, now)).toThrow('REFINE_QUERY_TOO_BROAD');
   });
 
   it('accepts > 24h window when filter present', () => {
     const now = new Date('2026-05-18T10:00:00Z');
-    expect(() => validateListInput(
-      { since: '2026-05-15T10:00:00Z', until: now.toISOString(), organizationId: '00000000-0000-0000-0000-000000000001' },
-      now,
-    )).not.toThrow();
+    expect(() => validateListInput({ since: '2026-05-15T10:00:00Z', until: now.toISOString(), organizationId: '00000000-0000-0000-0000-000000000001' }, now)).not.toThrow();
   });
 
   it('rejects mid-path wildcards in eventName', () => {

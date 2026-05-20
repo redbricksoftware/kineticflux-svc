@@ -35,10 +35,7 @@ describe('delete_connector_instance', () => {
   it('happy path: forwards to service and returns deleted=true', async () => {
     const del = jest.fn().mockResolvedValue(undefined);
     const ctx = buildCtx(del, 'org-xyz', 'user-7');
-    const result = (await deleteConnectorInstanceTool.handler(
-      { connectorInstanceId: INSTANCE_ID },
-      ctx,
-    )) as { deleted: boolean };
+    const result = (await deleteConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)) as { deleted: boolean };
     expect(result.deleted).toBe(true);
     expect(del).toHaveBeenCalledWith('org-xyz', INSTANCE_ID, 'user-7');
   });
@@ -52,10 +49,7 @@ describe('delete_connector_instance', () => {
       }),
     );
     const ctx = buildCtx(del);
-    const result = (await deleteConnectorInstanceTool.handler(
-      { connectorInstanceId: INSTANCE_ID },
-      ctx,
-    )) as { error: boolean; code: string; message: string };
+    const result = (await deleteConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)) as { error: boolean; code: string; message: string };
     expect(result.error).toBe(true);
     expect(result.code).toBe('IN_USE');
     expect(result.message).toContain('2 flow');
@@ -64,10 +58,7 @@ describe('delete_connector_instance', () => {
   it('translates NotFoundException into NOT_FOUND error', async () => {
     const del = jest.fn().mockRejectedValue(new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`));
     const ctx = buildCtx(del);
-    const result = (await deleteConnectorInstanceTool.handler(
-      { connectorInstanceId: INSTANCE_ID },
-      ctx,
-    )) as { error: boolean; code: string };
+    const result = (await deleteConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)) as { error: boolean; code: string };
     expect(result.error).toBe(true);
     expect(result.code).toBe('NOT_FOUND');
   });
@@ -82,9 +73,7 @@ describe('delete_connector_instance', () => {
   });
 
   it('rejects when connectorInstanceId is not a UUID', async () => {
-    await expect(
-      deleteConnectorInstanceTool.inputSchema.parseAsync({ connectorInstanceId: 'nope' }),
-    ).rejects.toThrow();
+    await expect(deleteConnectorInstanceTool.inputSchema.parseAsync({ connectorInstanceId: 'nope' })).rejects.toThrow();
   });
 
   it('uses organizationId and actorUserId from ctx', async () => {
@@ -98,8 +87,6 @@ describe('delete_connector_instance', () => {
   it('non-conflict, non-notfound errors are re-thrown', async () => {
     const del = jest.fn().mockRejectedValue(new Error('database unavailable'));
     const ctx = buildCtx(del);
-    await expect(
-      deleteConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx),
-    ).rejects.toThrow('database unavailable');
+    await expect(deleteConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)).rejects.toThrow('database unavailable');
   });
 });

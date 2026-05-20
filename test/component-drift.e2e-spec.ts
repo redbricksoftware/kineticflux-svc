@@ -76,10 +76,7 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
     const flowId = orgA.flow.flowId;
     const orgId = orgA.org.organizationId;
 
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgId}/flows/${flowId}/component-drift`)
-      .set('Authorization', `Bearer ${readerA.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${readerA.accessToken}`).expect(200);
 
     expect(res.body.drift).toEqual([]);
     expect(res.body.flowVersionId).toBeDefined();
@@ -90,10 +87,7 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
     const flowId = orgA.flow.flowId;
     const orgId = orgA.org.organizationId;
 
-    await request(app.getHttpServer())
-      .get(`/organizations/${orgId}/flows/${flowId}/component-drift`)
-      .set('Authorization', `Bearer ${nopermsA.accessToken}`)
-      .expect(403);
+    await request(app.getHttpServer()).get(`/organizations/${orgId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${nopermsA.accessToken}`).expect(403);
   });
 
   it('404 — flow belongs to org A but caller presents org B', async () => {
@@ -102,9 +96,6 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
 
     // readerB has FLOW_READ on org B but the flow is in org A.
     // The service scopes by organizationId — it will not find the flow.
-    await request(app.getHttpServer())
-      .get(`/organizations/${orgBId}/flows/${flowId}/component-drift`)
-      .set('Authorization', `Bearer ${readerB.accessToken}`)
-      .expect(404);
+    await request(app.getHttpServer()).get(`/organizations/${orgBId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${readerB.accessToken}`).expect(404);
   });
 });

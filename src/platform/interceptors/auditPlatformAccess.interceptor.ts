@@ -22,21 +22,25 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
     // interesting). The maybeAudit call is fire-and-forget; we never block the
     // response on the audit write.
     return next.handle().pipe(
-      finalize(() => { void this.maybeAudit(ctx); }),
+      finalize(() => {
+        void this.maybeAudit(ctx);
+      }),
     );
   }
 
   private async maybeAudit(ctx: ExecutionContext): Promise<void> {
     try {
-      const req = ctx.switchToHttp().getRequest<RequestWithImpersonation & {
-        user?: { sub: string };
-        params?: Record<string, string>;
-        query?: Record<string, unknown>;
-        method?: string;
-        path?: string;
-        route?: { path?: string };
-        platformRole?: 'PLATFORM_ADMIN' | 'SUPER_ADMIN';
-      }>();
+      const req = ctx.switchToHttp().getRequest<
+        RequestWithImpersonation & {
+          user?: { sub: string };
+          params?: Record<string, string>;
+          query?: Record<string, unknown>;
+          method?: string;
+          path?: string;
+          route?: { path?: string };
+          platformRole?: 'PLATFORM_ADMIN' | 'SUPER_ADMIN';
+        }
+      >();
 
       // If the request was rejected by AccessTokenGuard (401), req.user is unset.
       // Skip the audit write — actorUserId is type uuid and '<unknown>' would
@@ -48,13 +52,11 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
 
       const inImpersonation = !!req.impersonation;
       const hasDecorator = !!opts;
-      if (!inImpersonation && !hasDecorator) return;             // bucket 2 — skip
+      if (!inImpersonation && !hasDecorator) return; // bucket 2 — skip
 
-      const action = hasDecorator ? opts!.action : 'platform.impersonation.viewed';
-      const targetResourceType = hasDecorator ? (opts!.targetResourceType ?? null) : null;
-      const targetResourceId = hasDecorator && opts!.targetResourceIdParam
-        ? (req.params?.[opts!.targetResourceIdParam] ?? null)
-        : null;
+      const action = hasDecorator ? opts.action : 'platform.impersonation.viewed';
+      const targetResourceType = hasDecorator ? (opts.targetResourceType ?? null) : null;
+      const targetResourceId = hasDecorator && opts.targetResourceIdParam ? (req.params?.[opts.targetResourceIdParam] ?? null) : null;
       const targetOrgId = req.impersonation?.effectiveOrgId ?? req.params?.orgId ?? null;
 
       await this.audit.auditPlatformAction({

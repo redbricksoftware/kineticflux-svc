@@ -17,9 +17,9 @@ describe('Platform impersonation — start invariants (e2e)', () => {
   let seeded: SeededMultiOrg;
   let impersonationSvc: PlatformImpersonationService;
   let admin: BootstrappedUser;
-  let peerAdmin: BootstrappedUser;       // ALSO a platform admin → cannot be impersonated
-  let memberA: BootstrappedUser;          // member of orgs[0]
-  let memberB: BootstrappedUser;          // member of orgs[1]
+  let peerAdmin: BootstrappedUser; // ALSO a platform admin → cannot be impersonated
+  let memberA: BootstrappedUser; // member of orgs[0]
+  let memberB: BootstrappedUser; // member of orgs[1]
   const membershipsToClean: string[] = [];
   const usersToClean: string[] = [];
 
@@ -37,17 +37,13 @@ describe('Platform impersonation — start invariants (e2e)', () => {
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
 
     admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    const m1 = await ds.getRepository(RoleMembership).save(
-      ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
-    );
+    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m1.roleMembershipId);
     usersToClean.push(admin.user.userId);
 
     // peerAdmin is also a platform admin — must NOT be impersonatable.
     peerAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
-    const m2 = await ds.getRepository(RoleMembership).save(
-      ds.getRepository(RoleMembership).create({ userId: peerAdmin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
-    );
+    const m2 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: peerAdmin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m2.roleMembershipId);
     usersToClean.push(peerAdmin.user.userId);
 
@@ -89,8 +85,8 @@ describe('Platform impersonation — start invariants (e2e)', () => {
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
-        targetUserId: memberA.user.userId,                       // member of orgs[0]
-        targetOrgId: seeded.orgs[1].organizationId,              // wrong org
+        targetUserId: memberA.user.userId, // member of orgs[0]
+        targetOrgId: seeded.orgs[1].organizationId, // wrong org
         reason: 'should fail org membership check',
       })
       .expect(400);
@@ -126,9 +122,6 @@ describe('Platform impersonation — start invariants (e2e)', () => {
     expect(rowA[0].endReason).toBe('revoked');
 
     // End the active second session via HTTP for cleanliness.
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 });

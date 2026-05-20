@@ -33,11 +33,11 @@ const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, 
 @Injectable()
 export class PlatformImpersonationService {
   constructor(
-    @InjectRepository(ImpersonationSession)         private readonly sessionsWriter: Repository<ImpersonationSession>,
+    @InjectRepository(ImpersonationSession) private readonly sessionsWriter: Repository<ImpersonationSession>,
     @InjectRepository(ImpersonationSession, 'read') private readonly sessionsReader: Repository<ImpersonationSession>,
-    @InjectRepository(User, 'read')                 private readonly users: Repository<User>,
-    @InjectRepository(RoleMembership, 'read')       private readonly memberships: Repository<RoleMembership>,
-    @InjectRepository(Organization, 'read')         private readonly orgs: Repository<Organization>,
+    @InjectRepository(User, 'read') private readonly users: Repository<User>,
+    @InjectRepository(RoleMembership, 'read') private readonly memberships: Repository<RoleMembership>,
+    @InjectRepository(Organization, 'read') private readonly orgs: Repository<Organization>,
     @InjectRepository(ImpersonationElevation, 'read') private readonly elevations: Repository<ImpersonationElevation>,
     private readonly audit: PlatformAuditLogService,
   ) {}
@@ -51,8 +51,7 @@ export class PlatformImpersonationService {
       where: { userId: input.targetUserId, organizationId: IsNull() },
       relations: ['role'],
     });
-    if (platformMembership && platformMembership.role && platformMembership.role.roleENUM !== null
-        && PLATFORM_ROLES.has(platformMembership.role.roleENUM)) {
+    if (platformMembership && platformMembership.role && platformMembership.role.roleENUM !== null && PLATFORM_ROLES.has(platformMembership.role.roleENUM)) {
       throw new ForbiddenException({ code: 'TARGET_IS_PLATFORM_ADMIN' });
     }
 
@@ -66,10 +65,7 @@ export class PlatformImpersonationService {
 
     // End any prior active session for this admin (one-at-a-time invariant).
     // The partial unique index also protects this at the DB level.
-    await this.sessionsWriter.update(
-      { adminUserId: input.adminUserId, endedAt: IsNull() },
-      { endedAt: new Date(), endReason: 'revoked' },
-    );
+    await this.sessionsWriter.update({ adminUserId: input.adminUserId, endedAt: IsNull() }, { endedAt: new Date(), endReason: 'revoked' });
 
     const now = new Date();
     const initialMs = Number(process.env['IMPERSONATION_INITIAL_DURATION_MIN'] ?? 60) * 60_000;
@@ -101,12 +97,8 @@ export class PlatformImpersonationService {
   }
 
   async end(input: EndImpersonationInput): Promise<void> {
-    const active = await this.sessionsReader
-      .createQueryBuilder('s')
-      .where('s.adminUserId = :adminUserId', { adminUserId: input.adminUserId })
-      .andWhere('s.endedAt IS NULL')
-      .getOne();
-    if (!active) return;                                    // idempotent
+    const active = await this.sessionsReader.createQueryBuilder('s').where('s.adminUserId = :adminUserId', { adminUserId: input.adminUserId }).andWhere('s.endedAt IS NULL').getOne();
+    if (!active) return; // idempotent
 
     await this.sessionsWriter.update(active.id, {
       endedAt: new Date(),
@@ -126,17 +118,10 @@ export class PlatformImpersonationService {
   }
 
   async getCurrent(adminUserId: string): Promise<ImpersonationCurrentDTO | null> {
-    const active = await this.sessionsReader
-      .createQueryBuilder('s')
-      .where('s.adminUserId = :adminUserId', { adminUserId })
-      .andWhere('s.endedAt IS NULL')
-      .getOne();
+    const active = await this.sessionsReader.createQueryBuilder('s').where('s.adminUserId = :adminUserId', { adminUserId }).andWhere('s.endedAt IS NULL').getOne();
     if (!active) return null;
 
-    const [target, org] = await Promise.all([
-      this.users.findOne({ where: { userId: active.targetUserId } }),
-      this.orgs.findOne({ where: { organizationId: active.targetOrgId } }),
-    ]);
+    const [target, org] = await Promise.all([this.users.findOne({ where: { userId: active.targetUserId } }), this.orgs.findOne({ where: { organizationId: active.targetOrgId } })]);
     if (!target || !org) return null;
 
     return {
@@ -151,13 +136,15 @@ export class PlatformImpersonationService {
     const qb = this.sessionsReader.createQueryBuilder('s');
     if (input.adminUserId) qb.andWhere('s.adminUserId = :a', { a: input.adminUserId });
     if (input.targetOrgId) qb.andWhere('s.targetOrgId = :o', { o: input.targetOrgId });
-    if (input.since)       qb.andWhere('s.startedAt >= :since', { since: new Date(input.since) });
-    if (input.until)       qb.andWhere('s.startedAt <= :until', { until: new Date(input.until) });
+    if (input.since) qb.andWhere('s.startedAt >= :since', { since: new Date(input.since) });
+    if (input.until) qb.andWhere('s.startedAt <= :until', { until: new Date(input.until) });
     if (input.cursor) {
       const c = decodeStartedAtCursor(input.cursor);
       if (c) qb.andWhere('(s.startedAt, s.id) < (:cAt, :cId)', { cAt: c.startedAt, cId: c.id });
     }
-    qb.orderBy('s.startedAt', 'DESC').addOrderBy('s.id', 'DESC').limit(limit + 1);
+    qb.orderBy('s.startedAt', 'DESC')
+      .addOrderBy('s.id', 'DESC')
+      .limit(limit + 1);
 
     const rows = await qb.getMany();
     const hasMore = rows.length > limit;
@@ -165,22 +152,17 @@ export class PlatformImpersonationService {
     if (page.length === 0) return { items: [], nextCursor: null };
 
     const userIds = [...new Set(page.flatMap((r) => [r.adminUserId, r.targetUserId]))];
-    const orgIds  = [...new Set(page.map((r) => r.targetOrgId))];
+    const orgIds = [...new Set(page.map((r) => r.targetOrgId))];
     const sessionIds = page.map((r) => r.id);
 
     const [users, orgs, elevCounts] = await Promise.all([
       this.users.find({ where: { userId: In(userIds) } }),
       this.orgs.find({ where: { organizationId: In(orgIds) } }),
-      this.elevations.createQueryBuilder('e')
-        .select('e.sessionId', 'sessionId')
-        .addSelect('COUNT(*)', 'count')
-        .where('e.sessionId IN (:...sessionIds)', { sessionIds })
-        .groupBy('e.sessionId')
-        .getRawMany<{ sessionId: string; count: string }>(),
+      this.elevations.createQueryBuilder('e').select('e.sessionId', 'sessionId').addSelect('COUNT(*)', 'count').where('e.sessionId IN (:...sessionIds)', { sessionIds }).groupBy('e.sessionId').getRawMany<{ sessionId: string; count: string }>(),
     ]);
 
     const userMap = new Map(users.map((u) => [u.userId, { emailOrUserName: u.emailOrUserName, name: u.name }]));
-    const orgMap  = new Map(orgs.map((o) => [o.organizationId, { name: o.name, externalOrgId: o.externalOrgId }]));
+    const orgMap = new Map(orgs.map((o) => [o.organizationId, { name: o.name, externalOrgId: o.externalOrgId }]));
     const countMap = new Map(elevCounts.map((c) => [c.sessionId, Number(c.count)]));
 
     const items = page.map((s) => ({
@@ -197,10 +179,7 @@ export class PlatformImpersonationService {
   }
 
   async getSessionDetail(sessionId: string): Promise<ImpersonationSessionDetailDTO> {
-    const session = await this.sessionsReader
-      .createQueryBuilder('s')
-      .where('s.id = :id', { id: sessionId })
-      .getOne();
+    const session = await this.sessionsReader.createQueryBuilder('s').where('s.id = :id', { id: sessionId }).getOne();
     if (!session) throw new NotFoundException({ code: 'IMPERSONATION_SESSION_NOT_FOUND' });
 
     const elevations = await this.elevations.find({
@@ -209,17 +188,19 @@ export class PlatformImpersonationService {
     });
 
     return {
-      session: this.toSessionDTO(session) as unknown,
-      elevations: elevations.map((e): ImpersonationElevationDTO => ({
-        id: e.id,
-        sessionId: e.sessionId,
-        requestedAt: e.requestedAt.toISOString(),
-        method: e.method,
-        route: e.route,
-        routeParams: e.routeParams,
-        reason: e.reason,
-        outcome: e.outcome,
-      })),
+      session: this.toSessionDTO(session),
+      elevations: elevations.map(
+        (e): ImpersonationElevationDTO => ({
+          id: e.id,
+          sessionId: e.sessionId,
+          requestedAt: e.requestedAt.toISOString(),
+          method: e.method,
+          route: e.route,
+          routeParams: e.routeParams,
+          reason: e.reason,
+          outcome: e.outcome,
+        }),
+      ),
     };
   }
 

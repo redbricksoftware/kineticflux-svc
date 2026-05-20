@@ -2432,7 +2432,7 @@ describe('ConnectorInstanceService', () => {
       // flow to metadata (display + runtime scope-subset check, both
       // readable without a Vault round-trip).
       const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
-      const metadata = (saveArg.metadata ?? {}) as Record<string, unknown>;
+      const metadata = saveArg.metadata ?? {};
       expect(metadata.clientId).toBe('12345-abc.apps.googleusercontent.com');
       expect(metadata.googleAccountEmail).toBe('user@example.com');
       expect(metadata.grantedScopes).toEqual(expect.arrayContaining(['openid', 'email']));

@@ -580,9 +580,7 @@ describe('SecretRefService', () => {
     it('NotFoundException — throws when secretRef lookup returns null', async () => {
       h.repos.secretRefRead.findOne.mockResolvedValue(null as any);
 
-      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(
-        expect.objectContaining({ message: expect.stringContaining(SECRET_REF_ID) }),
-      );
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(expect.objectContaining({ message: expect.stringContaining(SECRET_REF_ID) }));
       expect(h.vault.read).not.toHaveBeenCalled();
     });
 
@@ -682,16 +680,10 @@ describe('SecretRefService', () => {
       expect(result).toBe(plaintext);
 
       // Verify tokenCreate used the correct policy (must match OrgVaultService).
-      expect(h.vault.tokenCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ policies: ['svc-org-vault-decrypt'] }),
-      );
+      expect(h.vault.tokenCreate).toHaveBeenCalledWith(expect.objectContaining({ policies: ['svc-org-vault-decrypt'] }));
 
       // Verify transitDecrypt received the child token, not the service token.
-      expect(h.vault.transitDecrypt).toHaveBeenCalledWith(
-        TRANSIT_KEY,
-        'vault:v1:wrapped-dek-stub',
-        { childToken: 'child-tok-resolve' },
-      );
+      expect(h.vault.transitDecrypt).toHaveBeenCalledWith(TRANSIT_KEY, 'vault:v1:wrapped-dek-stub', { childToken: 'child-tok-resolve' });
 
       // Phase 2 must NOT call the plaintext KV read.
       expect(h.vault.read).not.toHaveBeenCalled();

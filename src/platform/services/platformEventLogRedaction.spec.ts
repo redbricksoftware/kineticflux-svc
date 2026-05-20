@@ -18,8 +18,12 @@ describe('defaultRedact', () => {
   });
 
   it('caps depth to prevent runaway cycles', () => {
-    const deep: any = {}; let cur = deep;
-    for (let i = 0; i < 12; i++) { cur.next = {}; cur = cur.next; }
+    const deep: any = {};
+    let cur = deep;
+    for (let i = 0; i < 12; i++) {
+      cur.next = {};
+      cur = cur.next;
+    }
     cur.value = 'leaf';
     const out = defaultRedact(deep);
     // At depth 8 we replace with marker; below depth 8 normal recursion.

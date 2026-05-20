@@ -61,9 +61,7 @@ export class WebhookService {
       const res = await axios.post(args.webhookUrl, body, { headers, timeout: 10000 });
       return { ok: true, statusCode: res.status };
     } catch (err: any) {
-      this.logger.warn(
-        `pro_service_quote_webhook_delivery_failed quoteId=${args.quote.id} err=${err?.message ?? err}`,
-      );
+      this.logger.warn(`pro_service_quote_webhook_delivery_failed quoteId=${args.quote.id} err=${err?.message ?? err}`);
       return { ok: false, statusCode: err?.response?.status, detail: String(err?.message ?? err) };
     }
   }

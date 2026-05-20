@@ -25,13 +25,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  User,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { PlatformEventLogService } from '../src/platform/services/platformEventLog.service';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap';
@@ -69,9 +63,7 @@ describe('Platform event-log (e2e)', () => {
 
     // PlatformAdminGuard does a DB lookup for a platform-level RoleMembership
     // (organizationId IS NULL). Create the row so the guard passes.
-    const platformRole = await ds
-      .getRepository(Role)
-      .findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformAdmin.user.userId,
@@ -85,18 +77,14 @@ describe('Platform event-log (e2e)', () => {
   afterAll(async () => {
     // Clean up our fresh platform admin's membership + user.
     if (platformMembership?.roleMembershipId) {
-      await ds
-        .getRepository(RoleMembership)
-        .delete({ roleMembershipId: platformMembership.roleMembershipId });
+      await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
     }
     if (platformAdmin?.user?.userId) {
       await ds.getRepository(User).delete({ userId: platformAdmin.user.userId });
     }
 
     // Clean up any event log rows inserted by this suite.
-    await ds.query(
-      `DELETE FROM platform_event_logs WHERE "eventName" IN ('e2e.crossorg', 'e2e.redaction')`,
-    );
+    await ds.query(`DELETE FROM platform_event_logs WHERE "eventName" IN ('e2e.crossorg', 'e2e.redaction')`);
 
     await seeded.cleanup();
     await app.close();
@@ -127,11 +115,7 @@ describe('Platform event-log (e2e)', () => {
         occurredAt: new Date(),
       });
 
-      const res = await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .query({ eventName: 'e2e.crossorg' })
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'e2e.crossorg' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(Array.isArray(res.body.items)).toBe(true);
       expect(res.body).toHaveProperty('nextCursor');
@@ -148,16 +132,11 @@ describe('Platform event-log (e2e)', () => {
 
   describe('GET /platform/event-log — RBAC', () => {
     it('403s for an org-scoped admin', async () => {
-      await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`)
-        .expect(403);
+      await request(app.getHttpServer()).get('/platform/event-log').set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
     });
 
     it('401s with no auth header', async () => {
-      await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .expect(401);
+      await request(app.getHttpServer()).get('/platform/event-log').expect(401);
     });
   });
 
@@ -213,11 +192,7 @@ describe('Platform event-log (e2e)', () => {
         occurredAt: new Date(),
       });
 
-      const res = await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .query({ eventName: 'e2e.redaction' })
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'e2e.redaction' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(Array.isArray(res.body.items)).toBe(true);
       expect(res.body.items.length).toBeGreaterThan(0);

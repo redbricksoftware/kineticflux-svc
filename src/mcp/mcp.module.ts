@@ -20,15 +20,7 @@ import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './s
 import { McpAuditService } from './services/mcp-audit.service';
 
 @Module({
-  imports: [
-    AuthModule,
-    ComponentsModule,
-    ComponentAIMetadataModule,
-    FlowsModule,
-    TemplatesModule,
-    SecretRefsModule,
-    OrganizationModule,
-  ],
+  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, TemplatesModule, SecretRefsModule, OrganizationModule],
   controllers: [McpController],
   providers: [
     KFEventEmitterV2,
@@ -39,13 +31,7 @@ import { McpAuditService } from './services/mcp-audit.service';
     {
       provide: MCP_TOOL_SERVICES_TOKEN,
       inject: [ComponentService, FlowService, TemplateService, SecretRefService, ComponentAIMetadataService],
-      useFactory: (
-        components: ComponentService,
-        flows: FlowService,
-        templates: TemplateService,
-        secretRefs: SecretRefService,
-        componentAiMetadata: ComponentAIMetadataService,
-      ) => ({
+      useFactory: (components: ComponentService, flows: FlowService, templates: TemplateService, secretRefs: SecretRefService, componentAiMetadata: ComponentAIMetadataService) => ({
         components,
         flows,
         templates,

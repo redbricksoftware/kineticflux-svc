@@ -24,11 +24,7 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
     reflector = new Reflector();
     jest.spyOn(reflector, 'get').mockImplementation((key, handler: any) => handler?.__decoratorOpts ?? undefined);
     const mod = await Test.createTestingModule({
-      providers: [
-        AuditPlatformAccessInterceptor,
-        { provide: Reflector,                useValue: reflector },
-        { provide: PlatformAuditLogService,  useValue: audit },
-      ],
+      providers: [AuditPlatformAccessInterceptor, { provide: Reflector, useValue: reflector }, { provide: PlatformAuditLogService, useValue: audit }],
     }).compile();
     interceptor = mod.get(AuditPlatformAccessInterceptor);
   });
@@ -47,58 +43,82 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
   });
 
   it('bucket 1 — impersonation, no decorator → writes platform.impersonation.viewed', async () => {
-    const ctx = makeCtx({
-      impersonation: { sessionId: 's1', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'o1' },
-      user: { sub: 'admin' },
-      query: { cursor: 'abc' }, params: {},
-      method: 'GET', path: '/x', route: { path: '/x' },
-      platformRole: 'PLATFORM_ADMIN',
-    }, null);
+    const ctx = makeCtx(
+      {
+        impersonation: { sessionId: 's1', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'o1' },
+        user: { sub: 'admin' },
+        query: { cursor: 'abc' },
+        params: {},
+        method: 'GET',
+        path: '/x',
+        route: { path: '/x' },
+        platformRole: 'PLATFORM_ADMIN',
+      },
+      null,
+    );
     await runWith(ctx);
     await new Promise((r) => setImmediate(r));
-    expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({
-      actorUserId: 'admin',
-      action: 'platform.impersonation.viewed',
-      impersonationSessionId: 's1',
-      targetOrgId: 'o1',
-      metadata: expect.objectContaining({ cursored: true }),
-    }));
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: 'admin',
+        action: 'platform.impersonation.viewed',
+        impersonationSessionId: 's1',
+        targetOrgId: 'o1',
+        metadata: expect.objectContaining({ cursored: true }),
+      }),
+    );
   });
 
   it('bucket 1 — impersonation + decorator → uses decorator action and resource', async () => {
-    const ctx = makeCtx({
-      impersonation: { sessionId: 's2', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'o2' },
-      user: { sub: 'admin' },
-      params: { flowId: 'f1', orgId: 'o2' }, query: {},
-      method: 'GET', path: '/platform/flows/o2/f1', route: { path: '/platform/flows/:orgId/:flowId' },
-      platformRole: 'PLATFORM_ADMIN',
-    }, { action: 'flow.viewed', targetResourceType: 'flow', targetResourceIdParam: 'flowId' });
+    const ctx = makeCtx(
+      {
+        impersonation: { sessionId: 's2', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'o2' },
+        user: { sub: 'admin' },
+        params: { flowId: 'f1', orgId: 'o2' },
+        query: {},
+        method: 'GET',
+        path: '/platform/flows/o2/f1',
+        route: { path: '/platform/flows/:orgId/:flowId' },
+        platformRole: 'PLATFORM_ADMIN',
+      },
+      { action: 'flow.viewed', targetResourceType: 'flow', targetResourceIdParam: 'flowId' },
+    );
     await runWith(ctx);
     await new Promise((r) => setImmediate(r));
-    expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'flow.viewed',
-      targetResourceType: 'flow',
-      targetResourceId: 'f1',
-      impersonationSessionId: 's2',
-    }));
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'flow.viewed',
+        targetResourceType: 'flow',
+        targetResourceId: 'f1',
+        impersonationSessionId: 's2',
+      }),
+    );
   });
 
   it('bucket 3 — no impersonation + decorator → writes the decorator action', async () => {
-    const ctx = makeCtx({
-      impersonation: null,
-      user: { sub: 'admin' },
-      params: { flowId: 'f1', orgId: 'o3' }, query: {},
-      method: 'GET', path: '/platform/flows/o3/f1', route: { path: '/platform/flows/:orgId/:flowId' },
-      platformRole: 'PLATFORM_ADMIN',
-    }, { action: 'flow.viewed', targetResourceType: 'flow', targetResourceIdParam: 'flowId' });
+    const ctx = makeCtx(
+      {
+        impersonation: null,
+        user: { sub: 'admin' },
+        params: { flowId: 'f1', orgId: 'o3' },
+        query: {},
+        method: 'GET',
+        path: '/platform/flows/o3/f1',
+        route: { path: '/platform/flows/:orgId/:flowId' },
+        platformRole: 'PLATFORM_ADMIN',
+      },
+      { action: 'flow.viewed', targetResourceType: 'flow', targetResourceIdParam: 'flowId' },
+    );
     await runWith(ctx);
     await new Promise((r) => setImmediate(r));
-    expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'flow.viewed',
-      targetResourceType: 'flow',
-      targetResourceId: 'f1',
-      targetOrgId: 'o3',
-      impersonationSessionId: null,
-    }));
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'flow.viewed',
+        targetResourceType: 'flow',
+        targetResourceId: 'f1',
+        targetOrgId: 'o3',
+        impersonationSessionId: null,
+      }),
+    );
   });
 });

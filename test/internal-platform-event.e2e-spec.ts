@@ -61,7 +61,9 @@ describe('POST /internal/platform-event (e2e)', () => {
 
   afterAll(async () => {
     // Clean up any platform_event_logs rows written by this suite.
-    await ds.query(`DELETE FROM platform_event_logs WHERE "eventName" = 'token.budget.exceeded'`).catch(() => {/* best-effort */});
+    await ds.query(`DELETE FROM platform_event_logs WHERE "eventName" = 'token.budget.exceeded'`).catch(() => {
+      /* best-effort */
+    });
     await seeded.cleanup();
     await app.close();
   });
@@ -325,11 +327,7 @@ describe('POST /internal/platform-event (e2e)', () => {
       await new Promise((r) => setTimeout(r, 200));
 
       // Read back via the platform admin endpoint.
-      const res = await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .query({ eventName: 'token.budget.exceeded' })
-        .set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
       expect(Array.isArray(res.body.items)).toBe(true);
       expect(res.body.items.length).toBeGreaterThan(0);
@@ -342,18 +340,11 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('GET /platform/event-log — 401 without auth token', async () => {
-      await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .query({ eventName: 'token.budget.exceeded' })
-        .expect(401);
+      await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).expect(401);
     });
 
     it('GET /platform/event-log — 403 for org-scoped admin (lacks platform membership)', async () => {
-      await request(app.getHttpServer())
-        .get('/platform/event-log')
-        .query({ eventName: 'token.budget.exceeded' })
-        .set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`)
-        .expect(403);
+      await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
     });
   });
 });

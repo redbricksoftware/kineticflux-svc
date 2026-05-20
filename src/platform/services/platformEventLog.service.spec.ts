@@ -22,12 +22,7 @@ describe('PlatformEventLogService', () => {
     stream = { push: jest.fn() };
 
     const mod = await Test.createTestingModule({
-      providers: [
-        PlatformEventLogService,
-        { provide: getRepositoryToken(PlatformEventLog),          useValue: writerRepo },
-        { provide: getRepositoryToken(PlatformEventLog, 'read'),  useValue: readerRepo },
-        { provide: PlatformEventLogStream,                        useValue: stream },
-      ],
+      providers: [PlatformEventLogService, { provide: getRepositoryToken(PlatformEventLog), useValue: writerRepo }, { provide: getRepositoryToken(PlatformEventLog, 'read'), useValue: readerRepo }, { provide: PlatformEventLogStream, useValue: stream }],
     }).compile();
 
     service = mod.get(PlatformEventLogService);
@@ -40,12 +35,12 @@ describe('PlatformEventLogService', () => {
         { id: 'b', eventName: 'e.2', occurredAt: new Date('2026-05-18T11:00:00Z'), organizationId: null, actorUserId: null, payload: {}, redactionStatus: 'redacted' },
       ];
       const qb = {
-        where:        jest.fn().mockReturnThis(),
-        andWhere:     jest.fn().mockReturnThis(),
-        orderBy:      jest.fn().mockReturnThis(),
-        addOrderBy:   jest.fn().mockReturnThis(),
-        limit:        jest.fn().mockReturnThis(),
-        getMany:      jest.fn().mockResolvedValue(rows),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(rows),
       };
       readerRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
 
@@ -91,18 +86,15 @@ describe('PlatformEventLogService', () => {
     const { withImpersonationContext } = require('../helpers/impersonationContext.als');
 
     it('stamps impersonationSessionId when invoked inside an impersonation context', async () => {
-      await withImpersonationContext(
-        { sessionId: 'sess-1', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' },
-        async () => {
-          await service.record({
-            eventName: 'flow.created',
-            organizationId: 'o1',
-            actorUserId: 'a1',
-            payload: {},
-            occurredAt: new Date(),
-          });
-        },
-      );
+      await withImpersonationContext({ sessionId: 'sess-1', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => {
+        await service.record({
+          eventName: 'flow.created',
+          organizationId: 'o1',
+          actorUserId: 'a1',
+          payload: {},
+          occurredAt: new Date(),
+        });
+      });
       const saved = writerRepo.save.mock.calls.pop()[0];
       expect(saved.impersonationSessionId).toBe('sess-1');
     });

@@ -132,9 +132,7 @@ describe('ConnectorInstanceController', () => {
 
     it('propagates ConflictException from instanceService.delete (task 1.4 usage safety)', async () => {
       const { ctrl, instanceService, mockUser } = build();
-      (instanceService.delete as jest.Mock).mockRejectedValue(
-        new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }),
-      );
+      (instanceService.delete as jest.Mock).mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }));
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, mockUser)).rejects.toBeInstanceOf(ConflictException);
     });
   });
@@ -145,13 +143,7 @@ describe('ConnectorInstanceController', () => {
       const updated = { ...buildInstance(), name: 'New' };
       (instanceService.update as jest.Mock).mockResolvedValue(updated);
       (instanceService.findById as jest.Mock).mockResolvedValue(updated);
-      const result = await ctrl.patchByVendor(
-        ORG_A,
-        'adp',
-        INSTANCE_ID,
-        { name: 'New' } as UpdateConnectorInstanceDTO,
-        mockUser,
-      );
+      const result = await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, { name: 'New' }, mockUser);
       expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID);
       expect(result.name).toBe('New');
     });

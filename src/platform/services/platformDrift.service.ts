@@ -95,10 +95,7 @@ export class PlatformDriftService {
       }
     }
 
-    const nextCursor =
-      hasMore && items.length > 0
-        ? `${items[items.length - 1].organizationId}|${items[items.length - 1].flowId}|${items[items.length - 1].vertexId}`
-        : null;
+    const nextCursor = hasMore && items.length > 0 ? `${items[items.length - 1].organizationId}|${items[items.length - 1].flowId}|${items[items.length - 1].vertexId}` : null;
 
     return { items, nextCursor };
   }

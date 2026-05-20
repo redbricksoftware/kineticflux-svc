@@ -1,10 +1,6 @@
 import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool';
 import { AssistToolContext } from '../types';
-import {
-  AssistToolNameENUM,
-  ConnectorEnvironmentENUM,
-  CredentialTestStatusENUM,
-} from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 
 function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
@@ -55,11 +51,7 @@ describe('create_connector_instance', () => {
     expect(result.connectorInstanceId).toBe('ci-new-1');
     expect(result.name).toBe('Prod S3');
     expect(result.vendor).toBe('s3');
-    expect(createMock).toHaveBeenCalledWith(
-      'org-xyz',
-      expect.objectContaining({ connectorId: CONNECTOR_ID, name: 'Prod S3' }),
-      'user-7',
-    );
+    expect(createMock).toHaveBeenCalledWith('org-xyz', expect.objectContaining({ connectorId: CONNECTOR_ID, name: 'Prod S3' }), 'user-7');
   });
 
   it('uses organizationId and actorUserId from ctx, not from args', async () => {
@@ -69,23 +61,15 @@ describe('create_connector_instance', () => {
       connector: { vendor: 'sftp' },
     });
     const ctx = buildCtx(createMock, 'org-scoped', 'actor-99');
-    await createConnectorInstanceTool.handler(
-      { connectorId: CONNECTOR_ID, name: 'My Conn' },
-      ctx,
-    );
+    await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'My Conn' }, ctx);
     expect(createMock.mock.calls[0][0]).toBe('org-scoped');
     expect(createMock.mock.calls[0][2]).toBe('actor-99');
   });
 
   it('name-collision returns structured error with code CONNECTOR_INSTANCE_NAME_CONFLICT', async () => {
-    const createMock = jest.fn().mockRejectedValue(
-      new ConflictException({ code: 'CONNECTOR_INSTANCE_NAME_CONFLICT', message: 'Name already exists' }),
-    );
+    const createMock = jest.fn().mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_NAME_CONFLICT', message: 'Name already exists' }));
     const ctx = buildCtx(createMock);
-    const result = (await createConnectorInstanceTool.handler(
-      { connectorId: CONNECTOR_ID, name: 'Existing' },
-      ctx,
-    )) as { error: boolean; code: string; message: string };
+    const result = (await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Existing' }, ctx)) as { error: boolean; code: string; message: string };
     expect(result.error).toBe(true);
     expect(result.code).toBe('CONNECTOR_INSTANCE_NAME_CONFLICT');
   });
@@ -118,12 +102,7 @@ describe('create_connector_instance', () => {
   it('non-conflict errors are re-thrown', async () => {
     const createMock = jest.fn().mockRejectedValue(new Error('Database down'));
     const ctx = buildCtx(createMock);
-    await expect(
-      createConnectorInstanceTool.handler(
-        { connectorId: CONNECTOR_ID, name: 'Test' },
-        ctx,
-      ),
-    ).rejects.toThrow('Database down');
+    await expect(createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Test' }, ctx)).rejects.toThrow('Database down');
   });
 
   it('forwards environment when provided', async () => {
@@ -188,10 +167,7 @@ describe('create_connector_instance', () => {
       connector: { vendor: 's3' },
     });
     const ctx = buildCtx(createMock);
-    await createConnectorInstanceTool.handler(
-      { connectorId: CONNECTOR_ID, name: 'Plain S3' },
-      ctx,
-    );
+    await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Plain S3' }, ctx);
     const forwarded = createMock.mock.calls[0][1];
     expect(forwarded).not.toHaveProperty('environment');
     expect(forwarded).not.toHaveProperty('lastTestStatus');

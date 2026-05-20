@@ -1,7 +1,10 @@
 // svc/src/platform/services/platformEventLogRedaction.ts
 
 export type RedactionStatus = 'redacted' | 'unredacted_safe' | 'dropped';
-export interface RedactResult { payload: Record<string, unknown>; status: RedactionStatus; }
+export interface RedactResult {
+  payload: Record<string, unknown>;
+  status: RedactionStatus;
+}
 export type EventRedactor = (payload: unknown) => RedactResult;
 
 export const SENSITIVE_KEY = /password|secret|token|api[_-]?key|hashed|signing[_-]?key|bearer|authorization/i;

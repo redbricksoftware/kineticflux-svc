@@ -15,15 +15,11 @@ export class SecretRefsPartialUnique1780400060000 implements MigrationInterface 
 
   async up(qr: QueryRunner): Promise<void> {
     await qr.query(`ALTER TABLE "secret_refs" DROP CONSTRAINT "UQ_secret_refs_org_name"`);
-    await qr.query(
-      `CREATE UNIQUE INDEX "UQ_secret_refs_org_name" ON "secret_refs" ("organizationId", "name") WHERE "isActive" = true`,
-    );
+    await qr.query(`CREATE UNIQUE INDEX "UQ_secret_refs_org_name" ON "secret_refs" ("organizationId", "name") WHERE "isActive" = true`);
   }
 
   async down(qr: QueryRunner): Promise<void> {
     await qr.query(`DROP INDEX "UQ_secret_refs_org_name"`);
-    await qr.query(
-      `ALTER TABLE "secret_refs" ADD CONSTRAINT "UQ_secret_refs_org_name" UNIQUE ("organizationId", "name")`,
-    );
+    await qr.query(`ALTER TABLE "secret_refs" ADD CONSTRAINT "UQ_secret_refs_org_name" UNIQUE ("organizationId", "name")`);
   }
 }

@@ -24,9 +24,7 @@ export class PlatformAdminGuard implements CanActivate {
     if (!membership || !membership.role || membership.role.roleENUM === null || !PLATFORM_ROLES.has(membership.role.roleENUM)) {
       throw new ForbiddenException('Platform-admin role required.');
     }
-    (req as unknown as { platformRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN' }).platformRole = membership.role.roleENUM as
-      | 'PLATFORM_ADMIN'
-      | 'SUPER_ADMIN';
+    (req as unknown as { platformRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN' }).platformRole = membership.role.roleENUM as 'PLATFORM_ADMIN' | 'SUPER_ADMIN';
     return true;
   }
 }

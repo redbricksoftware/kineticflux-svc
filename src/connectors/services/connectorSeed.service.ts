@@ -178,13 +178,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     // radio state. The resolver reads instance.authType for actual dispatch;
     // connector.authType is unused for multi-auth vendors.
     authType: ConnectorAuthTypeENUM.NONE,
-    allowedAuthTypes: [
-      ConnectorAuthTypeENUM.NONE,
-      ConnectorAuthTypeENUM.BEARER,
-      ConnectorAuthTypeENUM.BASIC,
-      ConnectorAuthTypeENUM.API_KEY,
-      ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-    ],
+    allowedAuthTypes: [ConnectorAuthTypeENUM.NONE, ConnectorAuthTypeENUM.BEARER, ConnectorAuthTypeENUM.BASIC, ConnectorAuthTypeENUM.API_KEY, ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/HTTP',
     deprecationNote: null,

@@ -37,7 +37,7 @@ describe('estimateTokensFromSchema', () => {
   });
 
   it('returns a positive number for null/undefined input', () => {
-    expect(estimateTokensFromSchema(null as any)).toBeGreaterThan(0);
-    expect(estimateTokensFromSchema(undefined as any)).toBeGreaterThan(0);
+    expect(estimateTokensFromSchema(null)).toBeGreaterThan(0);
+    expect(estimateTokensFromSchema(undefined)).toBeGreaterThan(0);
   });
 });

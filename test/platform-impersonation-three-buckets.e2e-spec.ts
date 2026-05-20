@@ -30,9 +30,7 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
 
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE, PermissionENUM.FLOW_READ]);
-    const m1 = await ds.getRepository(RoleMembership).save(
-      ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }),
-    );
+    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m1.roleMembershipId);
     usersToClean.push(admin.user.userId);
 
@@ -64,50 +62,29 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
       .expect(201);
     const sessionId = start.body.id;
 
-    await request(app.getHttpServer())
-      .get(`/organizations/${seeded.orgs[0].organizationId}/flows`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).get(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     // The interceptor's audit write fires via finalize after the handler. Wait for it.
     await new Promise((r) => setTimeout(r, 200));
 
-    const rows = await ds.query(
-      `SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.viewed'`,
-      [sessionId],
-    );
+    const rows = await ds.query(`SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.viewed'`, [sessionId]);
     expect(rows.length).toBeGreaterThan(0);
 
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 
   it('bucket 2: non-impersonated GET /platform/flows writes NO audit row', async () => {
-    const before = await ds.query(
-      `SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`,
-      [admin.user.userId],
-    );
-    await request(app.getHttpServer())
-      .get('/platform/flows')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const before = await ds.query(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
+    await request(app.getHttpServer()).get('/platform/flows').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
     await new Promise((r) => setTimeout(r, 200));
-    const after = await ds.query(
-      `SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`,
-      [admin.user.userId],
-    );
+    const after = await ds.query(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     expect(after[0].c).toBe(before[0].c);
   });
 
   it('bucket 3: non-impersonated detail GET writes the decorator action', async () => {
     const flowId = seeded.flowsByOrg[seeded.orgs[0].organizationId][0];
 
-    await request(app.getHttpServer())
-      .get(`/platform/flows/${seeded.orgs[0].organizationId}/${flowId}`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).get(`/platform/flows/${seeded.orgs[0].organizationId}/${flowId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
     await new Promise((r) => setTimeout(r, 200));
 
     const rows = await ds.query(

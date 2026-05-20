@@ -44,20 +44,12 @@ export interface McpCallResult {
  * If future tools are added that carry these fields with sensitive meaning,
  * revisit then with a focused audit of all mcpReadOnly handler outputs.
  */
-const FORBIDDEN_OUTPUT_KEYS = new Set([
-  'value',
-  'secret',
-  'plaintext',
-  'password',
-  'token',
-  'apiKey',
-  'credential',
-]);
+const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password', 'token', 'apiKey', 'credential']);
 
 function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
   if (value === null || typeof value !== 'object') return null;
-  if (seen.has(value as object)) return null;
-  seen.add(value as object);
+  if (seen.has(value)) return null;
+  seen.add(value);
   if (Array.isArray(value)) {
     for (const v of value) {
       const hit = deepScanForbiddenKeys(v, seen);
@@ -65,7 +57,7 @@ function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakS
     }
     return null;
   }
-  for (const k of Object.keys(value as Record<string, unknown>)) {
+  for (const k of Object.keys(value)) {
     if (FORBIDDEN_OUTPUT_KEYS.has(k)) return k;
     const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k], seen);
     if (hit) return hit;
@@ -118,8 +110,8 @@ export class McpToolDispatcher {
   }
 
   private wrap(t: AssistToolDefinition): ZodType<unknown> {
-    if (!t.mcpExtraInputSchema) return t.inputSchema as ZodType<unknown>;
-    return (t.inputSchema as ZodType<unknown>).and(t.mcpExtraInputSchema);
+    if (!t.mcpExtraInputSchema) return t.inputSchema;
+    return t.inputSchema.and(t.mcpExtraInputSchema);
   }
 
   async dispatch(req: Pick<Request, 'user'>, params: { name: string; arguments?: Record<string, unknown> }): Promise<McpCallResult> {
@@ -169,7 +161,7 @@ export class McpToolDispatcher {
     };
 
     try {
-      const result = await tool.handler(parsed.data as never, ctx);
+      const result = await tool.handler(parsed.data, ctx);
       const leaked = deepScanForbiddenKeys(result);
       if (leaked) {
         const errorId = randomUUID();

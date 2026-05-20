@@ -10,10 +10,7 @@ describe('PlatformSearchService', () => {
     queryFn = jest.fn().mockResolvedValue([]);
     const ds = { query: queryFn };
     const mod = await Test.createTestingModule({
-      providers: [
-        PlatformSearchService,
-        { provide: getDataSourceToken('read'), useValue: ds },
-      ],
+      providers: [PlatformSearchService, { provide: getDataSourceToken('read'), useValue: ds }],
     }).compile();
     svc = mod.get(PlatformSearchService);
   });
@@ -42,9 +39,7 @@ describe('PlatformSearchService', () => {
   });
 
   it('free-text fallback runs trigram-style query', async () => {
-    queryFn.mockResolvedValueOnce([
-      { type: 'org', id: 'o1', label: 'Acme Corp', score: 0.6, externalOrgId: null },
-    ]);
+    queryFn.mockResolvedValueOnce([{ type: 'org', id: 'o1', label: 'Acme Corp', score: 0.6, externalOrgId: null }]);
     const out = await svc.search('acme');
     expect(queryFn).toHaveBeenCalled();
     expect(out.results).toHaveLength(1);

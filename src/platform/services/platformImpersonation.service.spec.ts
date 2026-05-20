@@ -28,13 +28,13 @@ async function build(deps: ReturnType<typeof makeRepos>): Promise<PlatformImpers
   const mod = await Test.createTestingModule({
     providers: [
       PlatformImpersonationService,
-      { provide: getRepositoryToken(ImpersonationSession),         useValue: deps.sessionsWriter },
+      { provide: getRepositoryToken(ImpersonationSession), useValue: deps.sessionsWriter },
       { provide: getRepositoryToken(ImpersonationSession, 'read'), useValue: deps.sessionsReader },
-      { provide: getRepositoryToken(User, 'read'),                 useValue: deps.users },
-      { provide: getRepositoryToken(RoleMembership, 'read'),       useValue: deps.memberships },
-      { provide: getRepositoryToken(Organization, 'read'),         useValue: deps.orgs },
+      { provide: getRepositoryToken(User, 'read'), useValue: deps.users },
+      { provide: getRepositoryToken(RoleMembership, 'read'), useValue: deps.memberships },
+      { provide: getRepositoryToken(Organization, 'read'), useValue: deps.orgs },
       { provide: getRepositoryToken(ImpersonationElevation, 'read'), useValue: deps.elevations },
-      { provide: PlatformAuditLogService,                          useValue: deps.audit },
+      { provide: PlatformAuditLogService, useValue: deps.audit },
     ],
   }).compile();
   return mod.get(PlatformImpersonationService);
@@ -45,22 +45,20 @@ describe('PlatformImpersonationService.start', () => {
     const deps = makeRepos();
     deps.users.findOne.mockResolvedValueOnce(null);
     const svc = await build(deps);
-    await expect(svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' }))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' })).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('403s when target user is a platform admin', async () => {
     const deps = makeRepos();
     deps.users.findOne.mockResolvedValueOnce({ userId: TARGET, emailOrUserName: 't@t', name: 'T' });
-    deps.memberships.findOne
-      .mockResolvedValueOnce({ // platform-admin check (org=NULL)
-        userId: TARGET,
-        organizationId: null,
-        role: { roleENUM: 'PLATFORM_ADMIN' },
-      });
+    deps.memberships.findOne.mockResolvedValueOnce({
+      // platform-admin check (org=NULL)
+      userId: TARGET,
+      organizationId: null,
+      role: { roleENUM: 'PLATFORM_ADMIN' },
+    });
     const svc = await build(deps);
-    await expect(svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' }))
-      .rejects.toBeInstanceOf(ForbiddenException);
+    await expect(svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' })).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('400s when target user has no active membership in target org', async () => {
@@ -70,25 +68,19 @@ describe('PlatformImpersonationService.start', () => {
       .mockResolvedValueOnce(null) // platform-admin check returns no row
       .mockResolvedValueOnce(null); // org-membership check returns no row
     const svc = await build(deps);
-    await expect(svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' }))
-      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('revokes any prior active session for this admin and creates a new one', async () => {
     const deps = makeRepos();
     deps.users.findOne.mockResolvedValueOnce({ userId: TARGET, emailOrUserName: 't@t', name: 'T' });
-    deps.memberships.findOne
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ userId: TARGET, organizationId: ORG, isActive: true });
+    deps.memberships.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ userId: TARGET, organizationId: ORG, isActive: true });
     deps.orgs.findOne.mockResolvedValueOnce({ organizationId: ORG, name: 'Acme', externalOrgId: 'ACME' });
     const svc = await build(deps);
 
     const out = await svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' });
 
-    expect(deps.sessionsWriter.update).toHaveBeenCalledWith(
-      expect.objectContaining({ adminUserId: ADMIN }),
-      expect.objectContaining({ endReason: 'revoked' }),
-    );
+    expect(deps.sessionsWriter.update).toHaveBeenCalledWith(expect.objectContaining({ adminUserId: ADMIN }), expect.objectContaining({ endReason: 'revoked' }));
     expect(deps.sessionsWriter.save).toHaveBeenCalled();
     expect(out.adminUserId).toBe(ADMIN);
     expect(out.targetUserId).toBe(TARGET);
@@ -112,7 +104,7 @@ describe('PlatformImpersonationService.end', () => {
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
-      getOne: jest.fn().mockResolvedValue(null),  // no active row
+      getOne: jest.fn().mockResolvedValue(null), // no active row
     });
     const svc = await build(deps);
     await expect(svc.end({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', endReason: 'user' })).resolves.toBeUndefined();
@@ -131,10 +123,7 @@ describe('PlatformImpersonationService.end', () => {
 
     await svc.end({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', endReason: 'user' });
 
-    expect(deps.sessionsWriter.update).toHaveBeenCalledWith(
-      'sess-x',
-      expect.objectContaining({ endReason: 'user' }),
-    );
+    expect(deps.sessionsWriter.update).toHaveBeenCalledWith('sess-x', expect.objectContaining({ endReason: 'user' }));
     expect(deps.audit.auditPlatformAction).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'platform.impersonation.ended',
@@ -163,9 +152,16 @@ describe('getCurrent', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue({
-        id: 'sess-y', adminUserId: ADMIN, targetUserId: TARGET, targetOrgId: ORG,
-        reason: 'why', startedAt: new Date(), expiresAt: new Date(), lastActivityAt: new Date(),
-        endedAt: null, endReason: null,
+        id: 'sess-y',
+        adminUserId: ADMIN,
+        targetUserId: TARGET,
+        targetOrgId: ORG,
+        reason: 'why',
+        startedAt: new Date(),
+        expiresAt: new Date(),
+        lastActivityAt: new Date(),
+        endedAt: null,
+        endReason: null,
       }),
     });
     deps.users.findOne.mockResolvedValueOnce({ userId: TARGET, emailOrUserName: 't@t', name: 'T' });
@@ -187,15 +183,18 @@ describe('listHistory', () => {
       { id: 'b', adminUserId: ADMIN, targetUserId: TARGET, targetOrgId: ORG, reason: 'r', startedAt: new Date('2026-05-18T11:00:00Z'), expiresAt: new Date(), lastActivityAt: new Date(), endedAt: new Date(), endReason: 'idle' },
     ];
     const qb = {
-      where:      jest.fn().mockReturnThis(),
-      andWhere:   jest.fn().mockReturnThis(),
-      orderBy:    jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
       addOrderBy: jest.fn().mockReturnThis(),
-      limit:      jest.fn().mockReturnThis(),
-      getMany:    jest.fn().mockResolvedValue(rows),
+      limit: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue(rows),
     };
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue(qb);
-    deps.users.find = jest.fn().mockResolvedValue([{ userId: ADMIN, emailOrUserName: 'a@a', name: 'Admin' }, { userId: TARGET, emailOrUserName: 't@t', name: 'T' }]);
+    deps.users.find = jest.fn().mockResolvedValue([
+      { userId: ADMIN, emailOrUserName: 'a@a', name: 'Admin' },
+      { userId: TARGET, emailOrUserName: 't@t', name: 'T' },
+    ]);
     deps.orgs.find = jest.fn().mockResolvedValue([{ organizationId: ORG, name: 'Acme', externalOrgId: 'ACME' }]);
     deps.elevations.createQueryBuilder = jest.fn().mockReturnValue({
       select: jest.fn().mockReturnThis(),
@@ -229,14 +228,19 @@ describe('getSessionDetail', () => {
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
       where: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue({
-        id: 'sess-z', adminUserId: ADMIN, targetUserId: TARGET, targetOrgId: ORG, reason: 'r',
-        startedAt: new Date(), expiresAt: new Date(), lastActivityAt: new Date(),
-        endedAt: null, endReason: null,
+        id: 'sess-z',
+        adminUserId: ADMIN,
+        targetUserId: TARGET,
+        targetOrgId: ORG,
+        reason: 'r',
+        startedAt: new Date(),
+        expiresAt: new Date(),
+        lastActivityAt: new Date(),
+        endedAt: null,
+        endReason: null,
       }),
     });
-    deps.elevations.find = jest.fn().mockResolvedValue([
-      { id: 'e1', sessionId: 'sess-z', requestedAt: new Date('2026-05-18T10:00Z'), method: 'POST', route: '/x', routeParams: null, reason: 'why', outcome: 'allowed' },
-    ]);
+    deps.elevations.find = jest.fn().mockResolvedValue([{ id: 'e1', sessionId: 'sess-z', requestedAt: new Date('2026-05-18T10:00Z'), method: 'POST', route: '/x', routeParams: null, reason: 'why', outcome: 'allowed' }]);
     const svc = await build(deps);
     const out = await svc.getSessionDetail('sess-z');
     expect((out.session as any).id).toBe('sess-z');

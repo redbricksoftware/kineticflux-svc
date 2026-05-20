@@ -196,9 +196,7 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, secretRefRead } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID } }),
-      );
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID } }));
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {
@@ -612,10 +610,7 @@ describe('ConnectorInstanceInternalService', () => {
   });
 
   describe('resolveCredentialsEnvelope (generic_http — Phase 4)', () => {
-    function buildHttpInstance(
-      authType: ConnectorAuthTypeENUM,
-      overrides: Partial<ConnectorInstance> = {},
-    ): ConnectorInstance {
+    function buildHttpInstance(authType: ConnectorAuthTypeENUM, overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
       return {
         connectorInstanceId: INSTANCE_ID,
         organizationId: ORG_ID,

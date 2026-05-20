@@ -59,7 +59,7 @@ function extractConflictCode(err: unknown): string | undefined {
 export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.UPDATE_CONNECTOR_INSTANCE,
   description:
-    "Update an existing connector instance (rename, change environment, rotate credentials, or stamp lastTestStatus/lastTestedAt). Omitting credsJson leaves the existing credentials in Vault untouched; passing credsJson rotates them (the old SecretRef is soft-deleted and a new one is written). Pair credsJson rotations with a fresh test_credentials call and forward the result as lastTestStatus+lastTestedAt.",
+    'Update an existing connector instance (rename, change environment, rotate credentials, or stamp lastTestStatus/lastTestedAt). Omitting credsJson leaves the existing credentials in Vault untouched; passing credsJson rotates them (the old SecretRef is soft-deleted and a new one is written). Pair credsJson rotations with a fresh test_credentials call and forward the result as lastTestStatus+lastTestedAt.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

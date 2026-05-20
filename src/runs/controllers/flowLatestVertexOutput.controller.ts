@@ -1,13 +1,5 @@
 import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards, Version } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { LatestVertexOutputDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -35,12 +27,12 @@ export class FlowLatestVertexOutputController {
 
   @Get('vertices/:vertexId/latest-output')
   @ApiOperation({
-    summary: "Get the most recent FlowRun output for a vertex within a flow",
+    summary: 'Get the most recent FlowRun output for a vertex within a flow',
     description:
-      "Looks up the latest FlowRun (newest first by createdAt) whose result.outputs " +
+      'Looks up the latest FlowRun (newest first by createdAt) whose result.outputs ' +
       "contains the requested vertexId, and returns that vertex's output object along " +
-      "with the flowRunId and finishedAt. Returns a null envelope when no run has yet " +
-      "produced output for this vertex. Requires FLOW_READ.",
+      'with the flowRunId and finishedAt. Returns a null envelope when no run has yet ' +
+      'produced output for this vertex. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid' })
@@ -49,11 +41,7 @@ export class FlowLatestVertexOutputController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=10')
   @Version('1')
-  getLatestVertexOutput(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('vertexId') vertexId: string,
-  ): Promise<LatestVertexOutputDTO> {
+  getLatestVertexOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('vertexId') vertexId: string): Promise<LatestVertexOutputDTO> {
     return this.inspector.getLatestVertexOutput(orgId, flowId, vertexId);
   }
 }

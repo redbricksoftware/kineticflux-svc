@@ -36,7 +36,8 @@ export class RunInspectorController {
   @Get('vertices/:vertexId/input')
   @ApiOperation({
     summary: 'Get the input a vertex received within a finished run',
-    description: 'Reassembles the input the vertex received from FlowRuns.flowSnapshot (static node.data) merged with FlowRuns.result.outputs[upstreamVertexId] indexed by edge.sourceHandle. Returns { input: null } when the vertex is not in the snapshot. Requires FLOW_READ.',
+    description:
+      'Reassembles the input the vertex received from FlowRuns.flowSnapshot (static node.data) merged with FlowRuns.result.outputs[upstreamVertexId] indexed by edge.sourceHandle. Returns { input: null } when the vertex is not in the snapshot. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id' })

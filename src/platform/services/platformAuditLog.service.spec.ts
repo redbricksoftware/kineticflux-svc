@@ -11,7 +11,7 @@ describe('PlatformAuditLogService', () => {
   beforeEach(() => {
     writeRepo = { save: jest.fn().mockImplementation(async (x) => ({ ...x, id: 'gen' })) };
     readRepo = { createQueryBuilder: jest.fn() };
-    svc = new PlatformAuditLogService(writeRepo as unknown as Repository<PlatformAuditLog>, readRepo as unknown as Repository<PlatformAuditLog>);
+    svc = new PlatformAuditLogService(writeRepo, readRepo);
   });
 
   describe('auditPlatformAction', () => {
@@ -41,19 +41,14 @@ describe('PlatformAuditLogService', () => {
     it('uses the provided EntityManager when given', async () => {
       const mgrSave = jest.fn().mockResolvedValue({ id: 'gen' });
       const mgr = { save: mgrSave } as unknown as EntityManager;
-      await svc.auditPlatformAction(
-        { actorUserId: 'u1', actorRole: 'SUPER_ADMIN', action: 'platform.test' },
-        mgr,
-      );
+      await svc.auditPlatformAction({ actorUserId: 'u1', actorRole: 'SUPER_ADMIN', action: 'platform.test' }, mgr);
       expect(mgrSave).toHaveBeenCalled();
       expect(writeRepo.save).not.toHaveBeenCalled();
     });
 
     it('defaults nullable fields to null', async () => {
       await svc.auditPlatformAction({ actorUserId: 'u1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' });
-      expect(writeRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ targetOrgId: null, targetResourceType: null, targetResourceId: null, metadata: null }),
-      );
+      expect(writeRepo.save).toHaveBeenCalledWith(expect.objectContaining({ targetOrgId: null, targetResourceType: null, targetResourceId: null, metadata: null }));
     });
   });
 
@@ -66,7 +61,7 @@ describe('PlatformAuditLogService', () => {
         limit: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([]),
       };
-      readRepo.createQueryBuilder.mockReturnValue(qb as never);
+      readRepo.createQueryBuilder.mockReturnValue(qb);
       const result = await svc.listAuditLog({ limit: 20 });
       expect(qb.orderBy).toHaveBeenCalledWith(expect.stringContaining('createdAt'), 'DESC');
       expect(qb.limit).toHaveBeenCalledWith(21);
@@ -86,10 +81,7 @@ describe('PlatformAuditLogService', () => {
     });
 
     it('falls back to ALS when not provided', async () => {
-      await withImpersonationContext(
-        { sessionId: 'sess-als', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' },
-        async () => svc.auditPlatformAction({ actorUserId: 'a1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' }),
-      );
+      await withImpersonationContext({ sessionId: 'sess-als', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => svc.auditPlatformAction({ actorUserId: 'a1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' }));
       expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBe('sess-als');
     });
 

@@ -17,9 +17,12 @@ describe('PlatformFlowsController', () => {
       controllers: [PlatformFlowsController],
       providers: [{ provide: PlatformFlowsService, useValue: svc }],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctrl = mod.get(PlatformFlowsController);
   });
@@ -33,9 +36,7 @@ describe('PlatformFlowsController', () => {
   it('GET /platform/flows applies filters', async () => {
     svc.listFlows.mockResolvedValue({ items: [], nextCursor: null });
     await ctrl.list({ limit: 10, organizationId: 'o1', isActive: 'true' }, fakeReq);
-    expect(svc.listFlows).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 10, organizationId: 'o1', isActive: true }),
-    );
+    expect(svc.listFlows).toHaveBeenCalledWith(expect.objectContaining({ limit: 10, organizationId: 'o1', isActive: true }));
   });
 
   it('GET /platform/flows/:orgId/:flowId returns detail', async () => {

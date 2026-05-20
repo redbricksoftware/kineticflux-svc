@@ -15,9 +15,12 @@ describe('PlatformDriftController', () => {
       controllers: [PlatformDriftController],
       providers: [{ provide: PlatformDriftService, useValue: svc }],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctrl = mod.get(PlatformDriftController);
   });
@@ -38,10 +41,7 @@ describe('PlatformDriftController', () => {
 
   it('passes through all query params when supplied', async () => {
     svc.listDrift.mockResolvedValue({ items: [], nextCursor: null });
-    await ctrl.list(
-      { limit: 10, cursor: 'o1|f1|v1', organizationId: 'o1', componentName: 'slack', minVersionsBehind: 3 },
-      fakeReq,
-    );
+    await ctrl.list({ limit: 10, cursor: 'o1|f1|v1', organizationId: 'o1', componentName: 'slack', minVersionsBehind: 3 }, fakeReq);
     expect(svc.listDrift).toHaveBeenCalledWith({
       limit: 10,
       cursor: 'o1|f1|v1',

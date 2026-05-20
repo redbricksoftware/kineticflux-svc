@@ -16,9 +16,12 @@ describe('PlatformAuditLogController', () => {
       controllers: [PlatformAuditLogController],
       providers: [{ provide: PlatformAuditLogService, useValue: svc }],
     })
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PlatformAdminGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PlatformAdminGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctrl = mod.get(PlatformAuditLogController);
   });

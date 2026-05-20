@@ -100,18 +100,14 @@ describe('mutation tools', () => {
       });
       // Pre-fix: model retried "manual.trigger" 3 times and burned its loop
       // budget. Post-fix: first failed call surfaces a "Did you mean" list.
-      await expect(addNodeTool.handler({ componentId: 'manual.trigger', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(
-        /unknown componentId: manual\.trigger.*Did you mean.*generic\.webhook_trigger.*slack\.slack_events_trigger/,
-      );
+      await expect(addNodeTool.handler({ componentId: 'manual.trigger', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(/unknown componentId: manual\.trigger.*Did you mean.*generic\.webhook_trigger.*slack\.slack_events_trigger/);
     });
 
     it('unknown componentId with no fuzzy matches surfaces the "tell the user" instruction', async () => {
       const ctx = buildCtx({
         services: {
           components: {
-            listManifests: () => [
-              { componentId: 'core.logger', displayName: 'Logger', inputs: [], outputs: [] },
-            ],
+            listManifests: () => [{ componentId: 'core.logger', displayName: 'Logger', inputs: [], outputs: [] }],
           },
           flows: {},
           templates: { applyTo: jest.fn() },
@@ -119,9 +115,7 @@ describe('mutation tools', () => {
           componentAiMetadata: {},
         } as unknown as AssistToolContext['services'],
       });
-      await expect(addNodeTool.handler({ componentId: 'salesforce.opportunity_create', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(
-        /No similar components found.*tell the user/,
-      );
+      await expect(addNodeTool.handler({ componentId: 'salesforce.opportunity_create', position: { x: 0, y: 0 } }, ctx)).rejects.toThrow(/No similar components found.*tell the user/);
     });
   });
 
@@ -168,18 +162,14 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
       pushNode(ctx, 'v-2', 'http.request');
-      await expect(
-        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'output', targetVertexId: 'v-2', targetInput: 'url' }, ctx),
-      ).rejects.toThrow(/unknown output handle "output".*Valid output handles: \[body\]/);
+      await expect(addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'output', targetVertexId: 'v-2', targetInput: 'url' }, ctx)).rejects.toThrow(/unknown output handle "output".*Valid output handles: \[body\]/);
     });
 
     it('rejects unknown targetInput with a structured "Valid input handles" hint', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
       pushNode(ctx, 'v-2', 'http.request');
-      await expect(
-        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'input' }, ctx),
-      ).rejects.toThrow(/unknown input handle "input".*Valid input handles:/);
+      await expect(addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'input' }, ctx)).rejects.toThrow(/unknown input handle "input".*Valid input handles:/);
     });
 
     it('still allows valid handles after the new validation', async () => {
@@ -243,9 +233,9 @@ describe('mutation tools', () => {
       });
       pushNode(ctx, 'v-trigger', 'generic.webhook_trigger');
       pushNode(ctx, 'v-upload', 's3.s3_upload');
-      await expect(
-        addEdgeTool.handler({ sourceVertexId: 'v-trigger', sourceOutput: 'body', targetVertexId: 'v-upload', targetInput: 'file' }, ctx),
-      ).rejects.toThrow(/handle-type mismatch.*emits "json".*accepts \[file\].*Insert a "kineticflux\.create_file" vertex/);
+      await expect(addEdgeTool.handler({ sourceVertexId: 'v-trigger', sourceOutput: 'body', targetVertexId: 'v-upload', targetInput: 'file' }, ctx)).rejects.toThrow(
+        /handle-type mismatch.*emits "json".*accepts \[file\].*Insert a "kineticflux\.create_file" vertex/,
+      );
     });
 
     it('rejects other handle-type mismatches with a generic structured error', async () => {
@@ -265,9 +255,7 @@ describe('mutation tools', () => {
       });
       pushNode(ctx, 'v-1', 'a.src');
       pushNode(ctx, 'v-2', 'b.dest');
-      await expect(
-        addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'tools', targetVertexId: 'v-2', targetInput: 'data' }, ctx),
-      ).rejects.toThrow(/handle-type mismatch.*emits "Tool\[\]".*accepts \[json\]/);
+      await expect(addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'tools', targetVertexId: 'v-2', targetInput: 'data' }, ctx)).rejects.toThrow(/handle-type mismatch.*emits "Tool\[\]".*accepts \[json\]/);
     });
 
     it('DATA output → handle:json input passes (DATA defaults to json)', async () => {
@@ -350,9 +338,7 @@ describe('mutation tools', () => {
       // casting to UUID. Now we reject inline with a hint.
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
-      await expect(
-        setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'KF_VAR_apiKey_abc' }, ctx),
-      ).rejects.toThrow(/bare variable-name string.*wrap it as \{ "variableName": "KF_VAR_apiKey_abc" \}/);
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'KF_VAR_apiKey_abc' }, ctx)).rejects.toThrow(/bare variable-name string.*wrap it as \{ "variableName": "KF_VAR_apiKey_abc" \}/);
     });
 
     it('rejects a fieldName that is not in the manifest', async () => {

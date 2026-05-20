@@ -19,14 +19,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  Organization,
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  RunPriorityTierENUM,
-} from '@kineticflux/shared-dto';
+import { Organization, PermissionENUM, Role, RoleENUM, RoleMembership, RunPriorityTierENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap';
 
@@ -111,25 +104,13 @@ describe('/platform/search (e2e)', () => {
 
   describe('UUID exact match', () => {
     it('returns interpretedAs=uuid-exact and includes the org in results', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/search')
-        .query({ q: acmeOrg.organizationId })
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/search').query({ q: acmeOrg.organizationId }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(res.body.interpretedAs).toBe('uuid-exact');
-      expect(
-        res.body.results.some(
-          (r: { type: string; id: string }) => r.type === 'org' && r.id === acmeOrg.organizationId,
-        ),
-      ).toBe(true);
+      expect(res.body.results.some((r: { type: string; id: string }) => r.type === 'org' && r.id === acmeOrg.organizationId)).toBe(true);
     });
 
-    it('401 when no auth header is sent', () =>
-      request(app.getHttpServer())
-        .get('/platform/search')
-        .query({ q: acmeOrg.organizationId })
-        .expect(401));
+    it('401 when no auth header is sent', () => request(app.getHttpServer()).get('/platform/search').query({ q: acmeOrg.organizationId }).expect(401));
   });
 
   // --------------------------------------------------------------------------
@@ -143,16 +124,10 @@ describe('/platform/search (e2e)', () => {
       const adminEmail = platformAdmin.user.emailOrUserName;
       expect(adminEmail).toBeTruthy();
 
-      const res = await request(app.getHttpServer())
-        .get('/platform/search')
-        .query({ q: adminEmail })
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/search').query({ q: adminEmail }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(res.body.interpretedAs).toBe('email');
-      expect(
-        res.body.results.some((r: { type: string; id: string }) => r.type === 'user' && r.id === platformAdmin.user.userId),
-      ).toBe(true);
+      expect(res.body.results.some((r: { type: string; id: string }) => r.type === 'user' && r.id === platformAdmin.user.userId)).toBe(true);
     });
   });
 
@@ -165,27 +140,17 @@ describe('/platform/search (e2e)', () => {
       // Search for 'Zxqfrob' — a distinctive token that only our seeded org carries.
       // The short query string ensures trigram similarity stays well above the 0.3
       // pg_trgm threshold against the short org name 'Zxqfrob Corp'.
-      const res = await request(app.getHttpServer())
-        .get('/platform/search')
-        .query({ q: 'Zxqfrob' })
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/search').query({ q: 'Zxqfrob' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(res.body.interpretedAs).toBe('free-text');
 
-      const found = res.body.results.some(
-        (r: { type: string; label: string; id: string }) =>
-          r.type === 'org' && /zxqfrob/i.test(r.label) && r.id === acmeOrg.organizationId,
-      );
+      const found = res.body.results.some((r: { type: string; label: string; id: string }) => r.type === 'org' && /zxqfrob/i.test(r.label) && r.id === acmeOrg.organizationId);
 
       // If the trigram threshold is too strict (no results), surface as a
       // diagnostic failure so the threshold can be tuned (Open Q #3 in spec).
       if (!found) {
         // Log the actual response to aid threshold tuning.
-        console.warn(
-          '[platform-search e2e] trigram free-text returned no Zxqfrob match. Full response:',
-          JSON.stringify(res.body, null, 2),
-        );
+        console.warn('[platform-search e2e] trigram free-text returned no Zxqfrob match. Full response:', JSON.stringify(res.body, null, 2));
       }
 
       expect(found).toBe(true);

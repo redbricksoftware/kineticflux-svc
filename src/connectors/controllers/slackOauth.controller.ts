@@ -71,24 +71,32 @@ export class SlackOauthController {
    * On failure: postMessages { type: 'slack-oauth', ok: false, message }.
    */
   @Get('connectors/slack/oauth/callback')
-  @ApiOperation({ summary: 'Slack OAuth redirect target — completes the handshake', description: 'NOT directly called by clients. Slack redirects the user here after they approve. Verifies the state HMAC, exchanges the code, creates the SecretRef + ConnectorInstance.' })
+  @ApiOperation({
+    summary: 'Slack OAuth redirect target — completes the handshake',
+    description: 'NOT directly called by clients. Slack redirects the user here after they approve. Verifies the state HMAC, exchanges the code, creates the SecretRef + ConnectorInstance.',
+  })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
-        res.status(HttpStatus.BAD_REQUEST).type('text/html').send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
+        res
+          .status(HttpStatus.BAD_REQUEST)
+          .type('text/html')
+          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
         return;
       }
       const { connectorInstanceId, workspaceName } = await this.slackOauth.completeCallback(code, state);
-      res.status(HttpStatus.OK).type('text/html').send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, workspaceName }));
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, workspaceName }));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res.status(HttpStatus.OK).type('text/html').send(buildCloseHtml({ ok: false, message }));
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildCloseHtml({ ok: false, message }));
     }
   }
 }

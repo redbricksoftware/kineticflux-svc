@@ -35,10 +35,7 @@ const llmManifest = manifest(
   'kineticflux.llm',
   { kind: 'llmHandle', modelFrom: 'model' },
   {
-    inputs: [
-      { kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-4o-mini' } as any,
-      { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 } as any,
-    ],
+    inputs: [{ kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-4o-mini' } as any, { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 } as any],
     outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' } as any],
   },
 );

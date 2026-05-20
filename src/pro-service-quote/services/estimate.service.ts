@@ -11,10 +11,7 @@ export interface MinutesAggregate {
 
 @Injectable()
 export class EstimateService {
-  aggregateMinutes(
-    nodes: unknown[],
-    overrides: Map<string, { low: number; high: number }>,
-  ): MinutesAggregate {
+  aggregateMinutes(nodes: unknown[], overrides: Map<string, { low: number; high: number }>): MinutesAggregate {
     const perType = new Map<string, { low: number; high: number }>();
     for (const node of nodes ?? []) {
       if (!node || typeof node !== 'object') continue;

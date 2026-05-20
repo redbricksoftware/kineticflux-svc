@@ -98,37 +98,19 @@ describe('Pro-Service Quotes (e2e)', () => {
     flowBId = fixtureB.flow.flowId;
 
     // Bootstrap submitterA with SUBMIT + VIEW (ADMIN role grants these)
-    submitterA = await bootstrapTestUser(
-      ds,
-      orgAId,
-      jwt,
-      [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
-      RoleENUM.ADMIN,
-    );
+    submitterA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW], RoleENUM.ADMIN);
 
     // Bootstrap noPermUserA with no permissions (empty array)
     noPermUserA = await bootstrapTestUser(ds, orgAId, jwt, [], RoleENUM.VIEWER);
 
-    submitterB = await bootstrapTestUser(
-      ds,
-      orgBId,
-      jwt,
-      [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
-      RoleENUM.ADMIN,
-    );
+    submitterB = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW], RoleENUM.ADMIN);
 
     platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_ADMIN]);
 
     const fixtureC = await seedOrgAndFlow(ds);
     orgCId = fixtureC.org.organizationId;
     flowCId = fixtureC.flow.flowId;
-    submitterC = await bootstrapTestUser(
-      ds,
-      orgCId,
-      jwt,
-      [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
-      RoleENUM.ADMIN,
-    );
+    submitterC = await bootstrapTestUser(ds, orgCId, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {
@@ -183,18 +165,14 @@ describe('Pro-Service Quotes (e2e)', () => {
     expect(submitRes.body.status).toBe('OPEN');
 
     // ---- list contains the quote ----
-    const listRes = await request(app.getHttpServer())
-      .get(`/organizations/${orgAId}/pro-service-quotes`)
-      .set('Authorization', `Bearer ${submitterA.accessToken}`);
+    const listRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/pro-service-quotes`).set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(listRes.status).toBe(200);
     expect(Array.isArray(listRes.body.items)).toBe(true);
     expect((listRes.body.items as Array<{ id: string }>).map((q) => q.id)).toContain(quoteId);
 
     // ---- get by id ----
-    const getRes = await request(app.getHttpServer())
-      .get(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`)
-      .set('Authorization', `Bearer ${submitterA.accessToken}`);
+    const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(getRes.status).toBe(200);
     expect(getRes.body.id).toBe(quoteId);
@@ -209,10 +187,7 @@ describe('Pro-Service Quotes (e2e)', () => {
     expect(secondRes.body).toMatchObject({ code: 'ps_request_active' });
 
     // ---- close (PATCH status=CLOSED) → requester close → REJECTED_BY_REQUESTER ----
-    const closeRes = await request(app.getHttpServer())
-      .patch(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`)
-      .set('Authorization', `Bearer ${submitterA.accessToken}`)
-      .send({ status: 'CLOSED' });
+    const closeRes = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`).send({ status: 'CLOSED' });
 
     expect(closeRes.status).toBe(200);
     expect(closeRes.body.status).toBe('CLOSED');
@@ -243,9 +218,7 @@ describe('Pro-Service Quotes (e2e)', () => {
     const orgBQuoteId: string = createRes.body.id;
 
     // orgA submitter tries to fetch it via orgA's namespace
-    const fetchRes = await request(app.getHttpServer())
-      .get(`/organizations/${orgAId}/pro-service-quotes/${orgBQuoteId}`)
-      .set('Authorization', `Bearer ${submitterA.accessToken}`);
+    const fetchRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/pro-service-quotes/${orgBQuoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(fetchRes.status).toBe(404);
   });
@@ -265,20 +238,14 @@ describe('Pro-Service Quotes (e2e)', () => {
     const quoteId: string = submitRes.body.id;
 
     // Admin marks IN_PROGRESS
-    const inProgRes = await request(app.getHttpServer())
-      .patch(`/admin/pro-service-quotes/${quoteId}`)
-      .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-      .send({ status: 'IN_PROGRESS' });
+    const inProgRes = await request(app.getHttpServer()).patch(`/admin/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'IN_PROGRESS' });
 
     expect(inProgRes.status).toBe(200);
     expect(inProgRes.body.status).toBe('IN_PROGRESS');
     expect(inProgRes.body.assignedAdminUserId).not.toBeNull();
 
     // Admin closes
-    const closedRes = await request(app.getHttpServer())
-      .patch(`/admin/pro-service-quotes/${quoteId}`)
-      .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-      .send({ status: 'CLOSED', closeReason: 'RESOLVED' });
+    const closedRes = await request(app.getHttpServer()).patch(`/admin/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'CLOSED', closeReason: 'RESOLVED' });
 
     expect(closedRes.status).toBe(200);
     expect(closedRes.body.status).toBe('CLOSED');

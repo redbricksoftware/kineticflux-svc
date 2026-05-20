@@ -74,8 +74,7 @@ export class RunsController {
   @Get('flow-filter-options')
   @ApiOperation({
     summary: 'List flows that have runs (for Logs filter)',
-    description:
-      'Returns every flow in this organization that has at least one FlowRun, including soft-deleted flows. Used by the Logs page filter dropdown. Requires FLOW_READ.',
+    description: 'Returns every flow in this organization that has at least one FlowRun, including soft-deleted flows. Used by the Logs page filter dropdown. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ type: [FlowFilterOptionDTO] })

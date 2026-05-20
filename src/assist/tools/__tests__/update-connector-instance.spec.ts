@@ -39,10 +39,7 @@ describe('update_connector_instance', () => {
       connector: { vendor: 's3' },
     });
     const ctx = buildCtx(update, 'org-xyz', 'user-7');
-    const result = (await updateConnectorInstanceTool.handler(
-      { connectorInstanceId: INSTANCE_ID, name: 'Renamed S3' },
-      ctx,
-    )) as { connectorInstanceId: string; name: string; vendor: string };
+    const result = (await updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID, name: 'Renamed S3' }, ctx)) as { connectorInstanceId: string; name: string; vendor: string };
     expect(result.connectorInstanceId).toBe(INSTANCE_ID);
     expect(result.name).toBe('Renamed S3');
     expect(result.vendor).toBe('s3');
@@ -97,14 +94,9 @@ describe('update_connector_instance', () => {
   });
 
   it('translates ConflictException with code into structured error', async () => {
-    const update = jest.fn().mockRejectedValue(
-      new ConflictException({ code: 'CONNECTOR_INSTANCE_NAME_CONFLICT', message: 'A connector instance named "Renamed" already exists in this organization.' }),
-    );
+    const update = jest.fn().mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_NAME_CONFLICT', message: 'A connector instance named "Renamed" already exists in this organization.' }));
     const ctx = buildCtx(update);
-    const result = (await updateConnectorInstanceTool.handler(
-      { connectorInstanceId: INSTANCE_ID, name: 'Renamed' },
-      ctx,
-    )) as { error: boolean; code: string; message: string };
+    const result = (await updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID, name: 'Renamed' }, ctx)) as { error: boolean; code: string; message: string };
     expect(result.error).toBe(true);
     expect(result.code).toBe('CONNECTOR_INSTANCE_NAME_CONFLICT');
     expect(result.message).toContain('Renamed');
@@ -113,10 +105,7 @@ describe('update_connector_instance', () => {
   it('translates NotFoundException into NOT_FOUND error', async () => {
     const update = jest.fn().mockRejectedValue(new NotFoundException('missing'));
     const ctx = buildCtx(update);
-    const result = (await updateConnectorInstanceTool.handler(
-      { connectorInstanceId: INSTANCE_ID },
-      ctx,
-    )) as { error: boolean; code: string };
+    const result = (await updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)) as { error: boolean; code: string };
     expect(result.error).toBe(true);
     expect(result.code).toBe('NOT_FOUND');
   });
@@ -131,16 +120,12 @@ describe('update_connector_instance', () => {
   });
 
   it('rejects when connectorInstanceId is not a UUID', async () => {
-    await expect(
-      updateConnectorInstanceTool.inputSchema.parseAsync({ connectorInstanceId: 'not-a-uuid' }),
-    ).rejects.toThrow();
+    await expect(updateConnectorInstanceTool.inputSchema.parseAsync({ connectorInstanceId: 'not-a-uuid' })).rejects.toThrow();
   });
 
   it('non-conflict, non-notfound errors are re-thrown', async () => {
     const update = jest.fn().mockRejectedValue(new Error('boom'));
     const ctx = buildCtx(update);
-    await expect(
-      updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx),
-    ).rejects.toThrow('boom');
+    await expect(updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)).rejects.toThrow('boom');
   });
 });

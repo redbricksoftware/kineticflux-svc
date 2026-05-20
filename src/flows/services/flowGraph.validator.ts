@@ -107,10 +107,7 @@ export class FlowGraphValidator {
   }
 
   async validate(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
-    return [
-      ...this.validateStructure(graph),
-      ...(await this.validateCompleteness(graph, organizationId, em)),
-    ];
+    return [...this.validateStructure(graph), ...(await this.validateCompleteness(graph, organizationId, em))];
   }
 }
 

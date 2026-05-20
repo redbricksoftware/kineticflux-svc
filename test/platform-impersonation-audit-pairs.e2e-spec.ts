@@ -39,7 +39,10 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
     admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
     const m1 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
-        userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true,
+        userId: admin.user.userId,
+        organizationId: null,
+        roleId: platformRole.roleId,
+        isActive: true,
       }),
     );
     membershipsToClean.push(m1.roleMembershipId);
@@ -73,15 +76,9 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
       .expect(201);
     const sessionId = start.body.id;
 
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
-    const rows = await ds.query(
-      `SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 ORDER BY "createdAt" ASC`,
-      [sessionId],
-    );
+    const rows = await ds.query(`SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 ORDER BY "createdAt" ASC`, [sessionId]);
     const actions = rows.map((r: { action: string }) => r.action);
     expect(actions).toEqual(expect.arrayContaining(['platform.impersonation.started', 'platform.impersonation.ended']));
   });
@@ -98,19 +95,10 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
       .expect(201);
     const sessionId = start.body.id;
 
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
-    const endedRows = await ds.query(
-      `SELECT id FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.ended'`,
-      [sessionId],
-    );
+    const endedRows = await ds.query(`SELECT id FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.ended'`, [sessionId]);
     expect(endedRows).toHaveLength(1);
   });
 });

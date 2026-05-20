@@ -57,12 +57,7 @@ export class SlackOauthService {
    * Slack" button. See spec §3 "Feature gate".
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('SLACK_CLIENT_ID') &&
-        this.envOr('SLACK_CLIENT_SECRET') &&
-        this.envOr('SLACK_OAUTH_STATE_SECRET') &&
-        this.envOr('SLACK_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('SLACK_CLIENT_ID') && this.envOr('SLACK_CLIENT_SECRET') && this.envOr('SLACK_OAUTH_STATE_SECRET') && this.envOr('SLACK_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -109,11 +104,7 @@ export class SlackOauthService {
     // (organizationId, name) so we suffix with workspaceId to avoid clashes
     // when the same workspace is reconnected.
     const secretName = `Slack OAuth — ${exchange.team.name} (${exchange.team.id})`;
-    const secret = await this.secretRefService.create(
-      payload.organizationId,
-      { name: secretName, kind: SecretKindENUM.GENERIC, value: exchange.access_token },
-      payload.userId,
-    );
+    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: exchange.access_token }, payload.userId);
 
     // 2) ConnectorInstance bound to the SecretRef + metadata.
     const instance = this.instanceWrite.create({

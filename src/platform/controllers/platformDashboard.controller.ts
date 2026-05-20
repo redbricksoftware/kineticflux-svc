@@ -1,13 +1,5 @@
 import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiQuery,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsIn, IsOptional } from 'class-validator';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -38,9 +30,6 @@ export class PlatformDashboardController {
   @ApiQuery({ name: 'window', required: false, enum: ['24h', '7d', '30d'] })
   @ApiOkResponse({ type: PlatformDashboardDTO })
   getDashboard(@Query() q: PlatformDashboardQueryDTO, @Req() req: PlatformRequest): Promise<PlatformDashboardDTO> {
-    return withPlatformContext(
-      { actorUserId: req.user.sub, actorRole: req.platformRole },
-      () => this.svc.getDashboard({ window: q.window ?? '24h' }),
-    );
+    return withPlatformContext({ actorUserId: req.user.sub, actorRole: req.platformRole }, () => this.svc.getDashboard({ window: q.window ?? '24h' }));
   }
 }

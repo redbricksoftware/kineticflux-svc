@@ -34,10 +34,7 @@ export class PlatformAuditLogService {
 
   async auditPlatformAction(input: AuditPlatformActionInput, manager?: EntityManager): Promise<void> {
     const impCtx = getImpersonationContext();
-    const impersonationSessionId =
-      input.impersonationSessionId !== undefined
-        ? input.impersonationSessionId
-        : impCtx?.sessionId ?? null;
+    const impersonationSessionId = input.impersonationSessionId !== undefined ? input.impersonationSessionId : (impCtx?.sessionId ?? null);
 
     const row: Partial<PlatformAuditLog> = {
       actorUserId: input.actorUserId,

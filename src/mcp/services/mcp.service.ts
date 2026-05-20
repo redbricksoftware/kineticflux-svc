@@ -9,10 +9,7 @@ export class McpService {
   constructor(private readonly dispatcher: McpToolDispatcher) {}
 
   buildServer(req: Request): Server {
-    const server = new Server(
-      { name: 'kf-svc-mcp', version: '0.1.0' },
-      { capabilities: { tools: {} } },
-    );
+    const server = new Server({ name: 'kf-svc-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: this.dispatcher.listForMcp(),

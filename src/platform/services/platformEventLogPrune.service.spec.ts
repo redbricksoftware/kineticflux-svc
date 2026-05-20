@@ -16,10 +16,7 @@ describe('PlatformEventLogPruneService', () => {
       })),
     };
     const mod = await Test.createTestingModule({
-      providers: [
-        PlatformEventLogPruneService,
-        { provide: getRepositoryToken(PlatformEventLog), useValue: repo },
-      ],
+      providers: [PlatformEventLogPruneService, { provide: getRepositoryToken(PlatformEventLog), useValue: repo }],
     }).compile();
     svc = mod.get(PlatformEventLogPruneService);
   });

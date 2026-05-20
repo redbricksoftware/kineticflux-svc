@@ -21,7 +21,7 @@ describe('EstimateService.aggregateMinutes', () => {
 
   it('skips non-object nodes and missing types', () => {
     const nodes = [null, undefined, {}, { data: {} }, { data: { type: '' } }, { data: { type: 'X' } }];
-    const result = svc.aggregateMinutes(nodes as any, new Map([['X', { low: 5, high: 10 }]]));
+    const result = svc.aggregateMinutes(nodes, new Map([['X', { low: 5, high: 10 }]]));
     expect(result.low).toBe(5);
     expect(result.high).toBe(10);
   });

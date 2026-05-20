@@ -34,7 +34,7 @@ function restoreEnv() {
 
 function build() {
   const connectorRead = {
-    findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'slack' } as Connector),
+    findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'slack' }),
   } as unknown as Repository<Connector>;
 
   const instanceWrite = {
@@ -45,7 +45,7 @@ function build() {
   const secretRefRead = {} as Repository<SecretRef>;
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Slack OAuth — Acme (T123)' } as SecretRef),
+    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Slack OAuth — Acme (T123)' }),
   } as unknown as SecretRefService;
 
   const events = {
@@ -153,18 +153,14 @@ describe('SlackOauthService', () => {
           bot_user_id: 'U-BOT',
           scope: 'chat:write,chat:write.public',
         }),
-      } as unknown as Response);
+      });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       const result = await svc.completeCallback('auth-code', state);
 
       expect(fetchSpy).toHaveBeenCalledWith('https://slack.com/api/oauth.v2.access', expect.objectContaining({ method: 'POST' }));
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG,
-        expect.objectContaining({ value: 'xoxb-real-bot-token-1234', name: expect.stringContaining('Slack OAuth — Acme Inc') }),
-        USER,
-      );
+      expect(secretRefService.create).toHaveBeenCalledWith(ORG, expect.objectContaining({ value: 'xoxb-real-bot-token-1234', name: expect.stringContaining('Slack OAuth — Acme Inc') }), USER);
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,
@@ -186,7 +182,7 @@ describe('SlackOauthService', () => {
         ok: true,
         status: 200,
         json: async () => ({ ok: false, error: 'invalid_code' }),
-      } as unknown as Response);
+      });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
@@ -197,7 +193,7 @@ describe('SlackOauthService', () => {
 
     it('throws SLACK_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, json: async () => ({}) } as unknown as Response);
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, json: async () => ({}) });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;

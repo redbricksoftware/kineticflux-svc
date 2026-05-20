@@ -27,21 +27,13 @@ export class AddMultiAuthColumnsToConnectors1779800000002 implements MigrationIn
     // created NOT NULL without breaking the existing rows; backfill from
     // authType in a single UPDATE; then drop the default so future inserts
     // must declare the column explicitly (catches accidentally-empty seeds).
-    await queryRunner.query(
-      `ALTER TABLE "connectors" ADD COLUMN IF NOT EXISTS "allowedAuthTypes" text[] NOT NULL DEFAULT '{}'`,
-    );
-    await queryRunner.query(
-      `UPDATE "connectors" SET "allowedAuthTypes" = ARRAY["authType"::text]::text[] WHERE "allowedAuthTypes" = '{}'`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "connectors" ALTER COLUMN "allowedAuthTypes" DROP DEFAULT`,
-    );
+    await queryRunner.query(`ALTER TABLE "connectors" ADD COLUMN IF NOT EXISTS "allowedAuthTypes" text[] NOT NULL DEFAULT '{}'`);
+    await queryRunner.query(`UPDATE "connectors" SET "allowedAuthTypes" = ARRAY["authType"::text]::text[] WHERE "allowedAuthTypes" = '{}'`);
+    await queryRunner.query(`ALTER TABLE "connectors" ALTER COLUMN "allowedAuthTypes" DROP DEFAULT`);
 
     // Per-instance authType is nullable. NULL means "inherit from
     // connector.authType" — the back-compat path for every existing row.
-    await queryRunner.query(
-      `ALTER TABLE "connector_instances" ADD COLUMN IF NOT EXISTS "authType" "public"."connectors_authtype_enum" NULL`,
-    );
+    await queryRunner.query(`ALTER TABLE "connector_instances" ADD COLUMN IF NOT EXISTS "authType" "public"."connectors_authtype_enum" NULL`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

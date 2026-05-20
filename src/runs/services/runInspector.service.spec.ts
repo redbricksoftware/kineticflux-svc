@@ -80,9 +80,7 @@ describe('RunInspectorService', () => {
         { id: 'webhook-v', data: { componentId: 'generic.webhook_trigger', path: '/hook' } },
         { id: 'log-v', data: { componentId: 'core.logger', level: 'info' } },
       ],
-      edges: [
-        { id: 'e1', source: 'webhook-v', sourceHandle: 'body', target: 'log-v', targetHandle: 'message' },
-      ],
+      edges: [{ id: 'e1', source: 'webhook-v', sourceHandle: 'body', target: 'log-v', targetHandle: 'message' }],
     };
 
     it('returns static node.data + wired upstream outputs merged by edge', async () => {

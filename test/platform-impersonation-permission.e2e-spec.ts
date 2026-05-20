@@ -29,9 +29,9 @@ describe('Platform impersonation — permission split (e2e)', () => {
 
   let adminWithImpersonate: BootstrappedUser;
   let adminWithoutImpersonate: BootstrappedUser;
-  let target: BootstrappedUser;       // org-scoped user we'll try to impersonate
-  let membershipsToClean: string[] = [];
-  let usersToClean: string[] = [];
+  let target: BootstrappedUser; // org-scoped user we'll try to impersonate
+  const membershipsToClean: string[] = [];
+  const usersToClean: string[] = [];
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -73,13 +73,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
 
     // Target: an org-scoped user in orgs[0]. bootstrapTestUser creates the
     // membership row too, which our PlatformImpersonationService.start() checks.
-    target = await bootstrapTestUser(
-      ds,
-      seeded.orgs[0].organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-      RoleENUM.ADMIN,
-    );
+    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
     membershipsToClean.push(target.roleMembershipId);
     usersToClean.push(target.user.userId);
   });
@@ -90,16 +84,9 @@ describe('Platform impersonation — permission split (e2e)', () => {
       await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [adminWithImpersonate.user.userId]);
     }
     // platform_audit_logs FK is nullable (no FK), so its rows can be left or cleaned via separate sweep.
-    await ds.query(
-      `DELETE FROM platform_audit_logs WHERE "actorUserId" IN (${usersToClean.map((_, i) => `$${i + 1}`).join(',')})`,
-      usersToClean,
-    ).catch(() => undefined);
-    await Promise.all(
-      membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })),
-    );
-    await Promise.all(
-      usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })),
-    );
+    await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" IN (${usersToClean.map((_, i) => `$${i + 1}`).join(',')})`, usersToClean).catch(() => undefined);
+    await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
+    await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
     await seeded.cleanup();
     await app.close();
   });

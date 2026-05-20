@@ -29,9 +29,12 @@ describe('CredentialTestController', () => {
       // The controller is decorated with three guards; for direct-call unit
       // tests we short-circuit each. Throttler/guards have their own dedicated
       // unit specs (see perUserVendor.throttler.guard.spec.ts).
-      .overrideGuard(AccessTokenGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionsRESTGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PerUserVendorThrottlerGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PerUserVendorThrottlerGuard)
+      .useValue({ canActivate: () => true })
       .compile();
     ctl = m.get(CredentialTestController);
   });

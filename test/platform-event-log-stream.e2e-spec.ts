@@ -72,9 +72,7 @@ describe('Platform event-log SSE (e2e)', () => {
 
   afterAll(async () => {
     // Clean up in reverse FK order.
-    await ds
-      .getRepository(RoleMembership)
-      .delete({ roleMembershipId: platformMembership.roleMembershipId });
+    await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
     await deleteBootstrappedUser(ds, platformUser);
     await app.close();
   });

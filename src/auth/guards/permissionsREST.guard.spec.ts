@@ -113,7 +113,10 @@ describe('PermissionsRESTGuard', () => {
         user: { sub: 'admin', userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }] },
         params: { orgId: 'org-1' },
         impersonation: {
-          sessionId: 's', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'org-1',
+          sessionId: 's',
+          adminUserId: 'admin',
+          effectiveUserId: 'u',
+          effectiveOrgId: 'org-1',
           effectiveUserPermissions: [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_READ] }],
           expiresAt: new Date(),
         },
@@ -128,7 +131,10 @@ describe('PermissionsRESTGuard', () => {
         user: { sub: 'admin', userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }] },
         params: { orgId: 'org-1' },
         impersonation: {
-          sessionId: 's', adminUserId: 'admin', effectiveUserId: 'u', effectiveOrgId: 'org-1',
+          sessionId: 's',
+          adminUserId: 'admin',
+          effectiveUserId: 'u',
+          effectiveOrgId: 'org-1',
           effectiveUserPermissions: [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_READ] }],
           expiresAt: new Date(),
         },

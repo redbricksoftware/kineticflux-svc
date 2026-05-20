@@ -60,9 +60,9 @@ export class PlatformEventLogService {
       occurredAt: row.occurredAt.toISOString(),
       eventName: row.eventName,
       organizationId: row.organizationId,
-      organization: null,       // joined-in by the read endpoint (Task 14), not here
+      organization: null, // joined-in by the read endpoint (Task 14), not here
       actorUserId: row.actorUserId,
-      actor: null,              // joined-in by the read endpoint (Task 14), not here
+      actor: null, // joined-in by the read endpoint (Task 14), not here
       redactionStatus: row.redactionStatus,
       payload: row.payload,
       impersonationSessionId: row.impersonationSessionId ?? null,
@@ -76,12 +76,9 @@ export class PlatformEventLogService {
     const since = input.since ? new Date(input.since) : new Date(now.getTime() - 24 * 3600_000);
     const until = input.until ? new Date(input.until) : now;
     const cursor = decodeCursor(input.cursor);
-    const statuses = input.redactionStatus
-      ? input.redactionStatus.split(',').map((s) => s.trim())
-      : null;
+    const statuses = input.redactionStatus ? input.redactionStatus.split(',').map((s) => s.trim()) : null;
 
-    const qb = this.reader.createQueryBuilder('pel')
-      .where('pel.occurredAt >= :since AND pel.occurredAt <= :until', { since, until });
+    const qb = this.reader.createQueryBuilder('pel').where('pel.occurredAt >= :since AND pel.occurredAt <= :until', { since, until });
 
     if (input.eventName) {
       if (input.eventName.endsWith('*')) {
@@ -91,15 +88,18 @@ export class PlatformEventLogService {
       }
     }
     if (input.organizationId) qb.andWhere('pel.organizationId = :oid', { oid: input.organizationId });
-    if (input.actorUserId)    qb.andWhere('pel.actorUserId = :aid',   { aid: input.actorUserId });
-    if (statuses)             qb.andWhere('pel.redactionStatus IN (:...statuses)', { statuses });
+    if (input.actorUserId) qb.andWhere('pel.actorUserId = :aid', { aid: input.actorUserId });
+    if (statuses) qb.andWhere('pel.redactionStatus IN (:...statuses)', { statuses });
     if (cursor) {
       qb.andWhere('(pel.occurredAt, pel.id) < (:cOccurredAt, :cId)', {
-        cOccurredAt: cursor.occurredAt, cId: cursor.id,
+        cOccurredAt: cursor.occurredAt,
+        cId: cursor.id,
       });
     }
 
-    qb.orderBy('pel.occurredAt', 'DESC').addOrderBy('pel.id', 'DESC').limit(limit + 1);
+    qb.orderBy('pel.occurredAt', 'DESC')
+      .addOrderBy('pel.id', 'DESC')
+      .limit(limit + 1);
 
     const rows = await qb.getMany();
     const hasMore = rows.length > limit;
@@ -110,12 +110,8 @@ export class PlatformEventLogService {
     const actorIds = [...new Set(page.map((r) => r.actorUserId).filter(Boolean) as string[])];
 
     const [orgs, actors] = await Promise.all([
-      orgIds.length
-        ? this.reader.manager.find(Organization, { where: { organizationId: In(orgIds) } as any })
-        : Promise.resolve([] as Organization[]),
-      actorIds.length
-        ? this.reader.manager.find(User, { where: { userId: In(actorIds) } as any })
-        : Promise.resolve([] as User[]),
+      orgIds.length ? this.reader.manager.find(Organization, { where: { organizationId: In(orgIds) } as any }) : Promise.resolve([] as Organization[]),
+      actorIds.length ? this.reader.manager.find(User, { where: { userId: In(actorIds) } as any }) : Promise.resolve([] as User[]),
     ]);
 
     const orgMap = new Map(orgs.map((o: any) => [o.organizationId, { name: o.name, externalOrgId: o.externalOrgId ?? null }]));
@@ -123,8 +119,8 @@ export class PlatformEventLogService {
 
     const items = page.map((r) => ({
       ...this.toDTO(r),
-      organization: r.organizationId ? orgMap.get(r.organizationId) ?? null : null,
-      actor:        r.actorUserId    ? actorMap.get(r.actorUserId) ?? null  : null,
+      organization: r.organizationId ? (orgMap.get(r.organizationId) ?? null) : null,
+      actor: r.actorUserId ? (actorMap.get(r.actorUserId) ?? null) : null,
     }));
 
     const last = page[page.length - 1];

@@ -26,9 +26,7 @@ export interface EvaluateOptions {
  */
 export function evaluateUserPermissions(user: EvaluatedUser, organizationId: string | null, opts: EvaluateOptions): boolean {
   const entries = user.userPermissions ?? [];
-  const effective: PermissionENUM[] = entries
-    .filter((entry) => entry.organizationId === null || (organizationId !== null && entry.organizationId === organizationId))
-    .flatMap((entry) => entry.permissions ?? []);
+  const effective: PermissionENUM[] = entries.filter((entry) => entry.organizationId === null || (organizationId !== null && entry.organizationId === organizationId)).flatMap((entry) => entry.permissions ?? []);
 
   if (effective.includes(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)) return true;
 

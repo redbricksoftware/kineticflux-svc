@@ -11,10 +11,7 @@ describe('McpAuditService', () => {
     emitted = [];
     const fakeEmitter = { emit: (name: string, payload: unknown) => emitted.push({ name, payload }) };
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        McpAuditService,
-        { provide: KFEventEmitterV2, useValue: fakeEmitter },
-      ],
+      providers: [McpAuditService, { provide: KFEventEmitterV2, useValue: fakeEmitter }],
     }).compile();
     audit = moduleRef.get(McpAuditService);
   });
@@ -38,7 +35,7 @@ describe('McpAuditService', () => {
 
   it('does not leak tool inputs/outputs (payload shape is fixed)', () => {
     audit.record({ userId: 'u1', organizationId: 'org1', toolName: 'list_categories', outcome: 'success', durationMs: 5 });
-    const keys = Object.keys((emitted[0].payload as Record<string, unknown>));
+    const keys = Object.keys(emitted[0].payload as Record<string, unknown>);
     expect(keys.sort()).toEqual(['durationMs', 'organizationId', 'outcome', 'toolName', 'userId']);
   });
 });

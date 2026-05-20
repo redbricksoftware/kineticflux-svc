@@ -17,20 +17,7 @@
  * cross-org comment so the MissingOrgFilterGuard dev interceptor ignores them.
  */
 import { JwtService } from '@nestjs/jwt';
-import {
-  Flow,
-  FlowRun,
-  FlowVersion,
-  Organization,
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  User,
-} from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import { type FlowGraph } from '@kineticflux/shared-dto';
 import { bootstrapPlatformUser, bootstrapTestUser, BootstrappedUser } from './authBootstrap';
@@ -107,12 +94,7 @@ async function seedSeedUser(userRepo: Repository<User>, stamp: string, index: nu
 // Helper: seed 2 flows (each with published v1 FlowVersion) for one org
 // ---------------------------------------------------------------------------
 
-async function seedFlowsForOrg(
-  ds: DataSource,
-  org: Organization,
-  seedUserId: string,
-  stamp: string,
-): Promise<string[]> {
+async function seedFlowsForOrg(ds: DataSource, org: Organization, seedUserId: string, stamp: string): Promise<string[]> {
   const flowRepo: Repository<Flow> = ds.getRepository(Flow);
   const versionRepo: Repository<FlowVersion> = ds.getRepository(FlowVersion);
 
@@ -135,10 +117,7 @@ async function seedFlowsForOrg(
         createdByUserId: seedUserId,
       }),
     );
-    await flowRepo.update(
-      { flowId: flow.flowId },
-      { publishedVersionId: v1.flowVersionId, draftVersionId: v1.flowVersionId },
-    );
+    await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: v1.flowVersionId, draftVersionId: v1.flowVersionId });
     flowIds.push(flow.flowId);
   }
   return flowIds;
@@ -192,19 +171,11 @@ export async function seedMultiOrg(ds: DataSource, jwt: JwtService): Promise<See
   const userRepo: Repository<User> = ds.getRepository(User);
 
   // 1. Seed 3 orgs.
-  const [org1, org2, org3] = await Promise.all([
-    seedOrg(orgRepo, 1, stamp),
-    seedOrg(orgRepo, 2, stamp),
-    seedOrg(orgRepo, 3, stamp),
-  ]);
+  const [org1, org2, org3] = await Promise.all([seedOrg(orgRepo, 1, stamp), seedOrg(orgRepo, 2, stamp), seedOrg(orgRepo, 3, stamp)]);
   const allOrgs: [Organization, Organization, Organization] = [org1, org2, org3];
 
   // 2. Seed one seed user per org (needed as FlowVersion.createdByUserId FK).
-  const [seedUser1, seedUser2, seedUser3] = await Promise.all([
-    seedSeedUser(userRepo, stamp, 1),
-    seedSeedUser(userRepo, stamp, 2),
-    seedSeedUser(userRepo, stamp, 3),
-  ]);
+  const [seedUser1, seedUser2, seedUser3] = await Promise.all([seedSeedUser(userRepo, stamp, 1), seedSeedUser(userRepo, stamp, 2), seedSeedUser(userRepo, stamp, 3)]);
   const seedUsers = [seedUser1, seedUser2, seedUser3];
 
   // 3. Seed 2 flows per org.
@@ -237,13 +208,7 @@ export async function seedMultiOrg(ds: DataSource, jwt: JwtService): Promise<See
   );
 
   // 6. Seed org-scoped admin user in org #1.
-  const orgBootstrap: BootstrappedUser = await bootstrapTestUser(
-    ds,
-    org1.organizationId,
-    jwt,
-    [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE],
-    RoleENUM.ADMIN,
-  );
+  const orgBootstrap: BootstrappedUser = await bootstrapTestUser(ds, org1.organizationId, jwt, [PermissionENUM.ORGANIZATION_READ, PermissionENUM.ORGANIZATION_UPDATE], RoleENUM.ADMIN);
 
   // -------------------------------------------------------------------------
   // Cleanup

@@ -1,12 +1,5 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, Req, UseGuards } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiForbiddenResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiTags,
-  ApiUnauthorizedResponse,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsBooleanString, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -43,17 +36,15 @@ export class PlatformFlowsController {
   @ApiOperation({ summary: 'All flows in every org, cursor-paginated.' })
   @ApiOkResponse({ type: PlatformFlowListDTO })
   list(@Query() q: PlatformFlowsQueryDTO, @Req() req: PlatformRequest): Promise<PlatformFlowListDTO> {
-    return withPlatformContext(
-      { actorUserId: req.user.sub, actorRole: req.platformRole },
-      () =>
-        this.svc.listFlows({
-          limit: q.limit ?? 25,
-          cursor: q.cursor ?? null,
-          organizationId: q.organizationId,
-          connectorVendor: q.connectorVendor,
-          isActive: q.isActive === undefined ? undefined : q.isActive === 'true',
-          search: q.search,
-        }),
+    return withPlatformContext({ actorUserId: req.user.sub, actorRole: req.platformRole }, () =>
+      this.svc.listFlows({
+        limit: q.limit ?? 25,
+        cursor: q.cursor ?? null,
+        organizationId: q.organizationId,
+        connectorVendor: q.connectorVendor,
+        isActive: q.isActive === undefined ? undefined : q.isActive === 'true',
+        search: q.search,
+      }),
     );
   }
 
@@ -61,14 +52,7 @@ export class PlatformFlowsController {
   @Get(':orgId/:flowId')
   @ApiOperation({ summary: 'Read-only flow detail (published version, falls back to draft).' })
   @ApiOkResponse({ type: PlatformFlowDetailDTO })
-  detail(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Req() req: PlatformRequest,
-  ): Promise<PlatformFlowDetailDTO> {
-    return withPlatformContext(
-      { actorUserId: req.user.sub, actorRole: req.platformRole },
-      () => this.svc.getFlowDetail(orgId, flowId),
-    );
+  detail(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Req() req: PlatformRequest): Promise<PlatformFlowDetailDTO> {
+    return withPlatformContext({ actorUserId: req.user.sub, actorRole: req.platformRole }, () => this.svc.getFlowDetail(orgId, flowId));
   }
 }

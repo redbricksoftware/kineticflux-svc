@@ -30,12 +30,7 @@ const MAX_PER_USER = Number(process.env['PLATFORM_EVENT_LOG_SSE_MAX_PER_USER'] ?
 export class PlatformEventLogStream {
   private readonly connections = new Map<string, ConnectionState>();
 
-  subscribe(
-    connectionId: string,
-    predicate: Predicate,
-    capacity = Number(process.env['PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE'] ?? 200),
-    userId: string | null = null,
-  ) {
+  subscribe(connectionId: string, predicate: Predicate, capacity = Number(process.env['PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE'] ?? 200), userId: string | null = null) {
     if (userId) {
       const userConns = [...this.connections.values()].filter((c) => c.userId === userId);
       if (userConns.length >= MAX_PER_USER) {

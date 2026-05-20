@@ -96,11 +96,7 @@ export class RunInspectorService {
    * Org-scoping: the where-clause includes `organizationId` so the
    * dev-only missing-org-filter guard stays happy.
    */
-  async getLatestVertexOutput(
-    organizationId: string,
-    flowId: string,
-    vertexId: string,
-  ): Promise<LatestVertexOutputDTO> {
+  async getLatestVertexOutput(organizationId: string, flowId: string, vertexId: string): Promise<LatestVertexOutputDTO> {
     // Use the `->` chain rather than the `?` jsonb-has-key operator: TypeORM
     // and node-postgres both reserve `?` in raw SQL and require awkward
     // double-escapes. `-> 'outputs' -> :vertexId IS NOT NULL` is equivalent

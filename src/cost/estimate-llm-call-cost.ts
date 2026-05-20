@@ -1,13 +1,7 @@
 import type { CostRangeStringified } from './handlers/types';
 import type { ModelPricing } from './pricing-table';
 
-export function estimateLlmCallCost(params: {
-  modelId: string | null;
-  inputTokens: number;
-  outputTokens: number;
-  retryFactor: number;
-  lookupPricing: (id: string) => ModelPricing | null;
-}): CostRangeStringified {
+export function estimateLlmCallCost(params: { modelId: string | null; inputTokens: number; outputTokens: number; retryFactor: number; lookupPricing: (id: string) => ModelPricing | null }): CostRangeStringified {
   const { modelId, inputTokens, outputTokens, retryFactor, lookupPricing } = params;
   if (!modelId) {
     return {
@@ -27,9 +21,7 @@ export function estimateLlmCallCost(params: {
     };
   }
 
-  const singleCallUsd =
-    (inputTokens * pricing.inputPerMtok) / 1_000_000 +
-    (outputTokens * pricing.outputPerMtok) / 1_000_000;
+  const singleCallUsd = (inputTokens * pricing.inputPerMtok) / 1_000_000 + (outputTokens * pricing.outputPerMtok) / 1_000_000;
 
   const low = singleCallUsd;
   const expected = singleCallUsd * retryFactor;

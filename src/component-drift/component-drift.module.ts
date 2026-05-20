@@ -8,12 +8,7 @@ import { ComponentDriftController } from './controllers/component-drift.controll
 import { ComponentDriftService } from './services/component-drift.service';
 
 @Module({
-  imports: [
-    AuthModule,
-    ComponentsModule,
-    TypeOrmModule.forFeature([FlowVersion, Flow]),
-    TypeOrmModule.forFeature([FlowVersion, Flow], 'read'),
-  ],
+  imports: [AuthModule, ComponentsModule, TypeOrmModule.forFeature([FlowVersion, Flow]), TypeOrmModule.forFeature([FlowVersion, Flow], 'read')],
   controllers: [ComponentDriftController],
   providers: [ComponentDriftService],
   exports: [ComponentDriftService],

@@ -36,8 +36,16 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     // the model gets an immediate structured error instead of a downstream
     // FlowGraph validator UNKNOWN_OUTPUT_HANDLE that aborts the whole turn.
     // Tracker entry #16.
-    interface ManifestOutput { name: string; type?: string; handleType?: string }
-    interface ManifestInput { name: string; type?: string; accepts?: string | string[] }
+    interface ManifestOutput {
+      name: string;
+      type?: string;
+      handleType?: string;
+    }
+    interface ManifestInput {
+      name: string;
+      type?: string;
+      accepts?: string | string[];
+    }
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; inputs: ManifestInput[]; outputs: ManifestOutput[] }> }).listManifests();
     const sourceComponentId = (sourceNode.data as { componentId?: string }).componentId;
     const targetComponentId = (targetNode.data as { componentId?: string }).componentId;
@@ -70,7 +78,7 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     if (sourceOutputDef && targetInputDef) {
       const sourceType = sourceOutputDef.handleType ?? (sourceOutputDef.type === 'DATA' ? 'json' : undefined);
       const accepts = targetInputDef.accepts;
-      const acceptsList = typeof accepts === 'string' ? [accepts] : accepts ?? [];
+      const acceptsList = typeof accepts === 'string' ? [accepts] : (accepts ?? []);
       if (sourceType && acceptsList.length > 0 && !acceptsList.includes(sourceType)) {
         const acceptsStr = acceptsList.join(', ');
         // Special-case the json → file mismatch since it's the one that

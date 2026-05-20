@@ -22,9 +22,7 @@ type RawRunRow = Omit<PlatformFailedRunRowDTO, 'startedAt' | 'finishedAt' | 'err
 
 @Injectable()
 export class PlatformRunsService {
-  constructor(
-    @InjectRepository(FlowRun, 'read') private readonly runs: Repository<FlowRun>,
-  ) {}
+  constructor(@InjectRepository(FlowRun, 'read') private readonly runs: Repository<FlowRun>) {}
 
   async listFailedRuns(input: ListFailedRunsInput): Promise<PlatformFailedRunsListDTO> {
     const qb = this.runs
@@ -67,8 +65,8 @@ export class PlatformRunsService {
       finishedAt: r.finishedAt instanceof Date ? r.finishedAt.toISOString() : r.finishedAt ? new Date(r.finishedAt).toISOString() : null,
       error: r.error
         ? {
-            type:    typeof r.error?.type    === 'string' ? r.error.type    as string : null,
-            message: typeof r.error?.message === 'string' ? r.error.message as string : null,
+            type: typeof r.error?.type === 'string' ? r.error.type : null,
+            message: typeof r.error?.message === 'string' ? r.error.message : null,
           }
         : null,
     }));

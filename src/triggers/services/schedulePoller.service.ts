@@ -28,9 +28,7 @@ export interface DueTriggerRow {
 
 @Injectable()
 export class SchedulePollerService {
-  constructor(
-    @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
-  ) {}
+  constructor(@InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>) {}
 
   /**
    * Returns SCHEDULE-kind triggers whose flow is NOT soft-deleted and which

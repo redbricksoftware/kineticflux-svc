@@ -1,27 +1,6 @@
-import {
-  Body,
-  Controller,
-  Get,
-  NotFoundException,
-  Param,
-  ParseUUIDPipe,
-  Patch,
-  Post,
-  Put,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import {
-  PermissionENUM,
-  ProServiceQuoteRead,
-  ProServiceQuoteSettingsRead,
-  QuoteStatusENUM,
-  UpdateOrgProServiceConfigDTO,
-  UpdateProServiceQuoteDTO,
-  UpdateProServiceQuoteSettingsDTO,
-  UpsertComponentIntegrationMinutesDTO,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, ProServiceQuoteRead, ProServiceQuoteSettingsRead, QuoteStatusENUM, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -44,12 +23,7 @@ export class ProServiceQuoteAdminController {
 
   @Get()
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
-  async listAll(
-    @Query('status') status: QuoteStatusENUM | undefined,
-    @Query('orgId') orgId: string | undefined,
-    @Query('limit') limit = '50',
-    @Query('cursor') cursor?: string,
-  ) {
+  async listAll(@Query('status') status: QuoteStatusENUM | undefined, @Query('orgId') orgId: string | undefined, @Query('limit') limit = '50', @Query('cursor') cursor?: string) {
     return this.svc.listAll({ status, orgId, limit: Number(limit), cursor });
   }
 
@@ -68,10 +42,7 @@ export class ProServiceQuoteAdminController {
 
   @Put('settings')
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
-  async putSettings(
-    @Body() body: UpdateProServiceQuoteSettingsDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<ProServiceQuoteSettingsRead> {
+  async putSettings(@Body() body: UpdateProServiceQuoteSettingsDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteSettingsRead> {
     const row = await this.settings.updateSingleton(user.sub, body);
     return {
       defaultRateLowPerHour: row.defaultRateLowPerHour,
@@ -110,9 +81,7 @@ export class ProServiceQuoteAdminController {
       webhookUrl: row.webhookUrl,
       secret,
     });
-    return result.ok
-      ? { status: 'ok', statusCode: result.statusCode }
-      : { status: 'failed', statusCode: result.statusCode, detail: result.detail };
+    return result.ok ? { status: 'ok', statusCode: result.statusCode } : { status: 'failed', statusCode: result.statusCode, detail: result.detail };
   }
 
   @Get('component-minutes')
@@ -131,11 +100,7 @@ export class ProServiceQuoteAdminController {
 
   @Put('component-minutes/:componentName')
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
-  async upsertMinutes(
-    @Param('componentName') componentName: string,
-    @Body() body: UpsertComponentIntegrationMinutesDTO,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async upsertMinutes(@Param('componentName') componentName: string, @Body() body: UpsertComponentIntegrationMinutesDTO, @CurrentUser() user: RequestUser) {
     const r = await this.settings.upsertComponentMinutes(componentName, user.sub, body);
     return {
       componentName: r.componentName,
@@ -147,10 +112,7 @@ export class ProServiceQuoteAdminController {
 
   @Put('org-rate-overrides/:orgId')
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
-  async upsertOrgConfig(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: UpdateOrgProServiceConfigDTO,
-  ) {
+  async upsertOrgConfig(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: UpdateOrgProServiceConfigDTO) {
     const r = await this.settings.upsertOrgConfig(orgId, body);
     return {
       organizationId: r.organizationId,
@@ -170,11 +132,7 @@ export class ProServiceQuoteAdminController {
 
   @Patch(':id')
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
-  async patch(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: UpdateProServiceQuoteDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<ProServiceQuoteRead> {
+  async patch(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateProServiceQuoteDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteRead> {
     try {
       const saved = await this.svc.patchAdmin({ quoteId: id, actorUserId: user.sub, body });
       return this.svc.toRead(saved, null, null, null);

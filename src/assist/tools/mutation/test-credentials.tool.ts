@@ -28,10 +28,7 @@ const Output = z.union([
 ]);
 
 interface ConnectorRegistryServiceLike {
-  validateAndRun(
-    vendor: string,
-    fields: Record<string, string | number>,
-  ): Promise<{ status: CredentialTestStatusENUM; durationMs: number; reason?: string }>;
+  validateAndRun(vendor: string, fields: Record<string, string | number>): Promise<{ status: CredentialTestStatusENUM; durationMs: number; reason?: string }>;
 }
 
 function isRateLimitError(err: unknown): boolean {
@@ -43,7 +40,7 @@ function isRateLimitError(err: unknown): boolean {
 export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.TEST_CREDENTIALS,
   description:
-    "Probe vendor credentials with a non-persistent authenticated read. Call this BEFORE create_connector_instance to confirm the credentials work; on a VERIFIED result, forward the returned status as lastTestStatus (plus the current timestamp as lastTestedAt) to create_connector_instance so the new instance starts life as verified.",
+    'Probe vendor credentials with a non-persistent authenticated read. Call this BEFORE create_connector_instance to confirm the credentials work; on a VERIFIED result, forward the returned status as lastTestStatus (plus the current timestamp as lastTestedAt) to create_connector_instance so the new instance starts life as verified.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

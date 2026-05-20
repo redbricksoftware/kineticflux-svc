@@ -45,10 +45,7 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
 
     // Admin: PLATFORM_ADMIN + PLATFORM_IMPERSONATE (PLATFORM_ADMIN is required by
     // PlatformDashboardController; PLATFORM_IMPERSONATE gates start/end/current).
-    admin = await bootstrapPlatformUser(ds, jwt, [
-      PermissionENUM.PLATFORM_ADMIN,
-      PermissionENUM.PLATFORM_IMPERSONATE,
-    ]);
+    admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
     const m1 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: admin.user.userId,
@@ -61,23 +58,14 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
     usersToClean.push(admin.user.userId);
 
     // Target: ADMIN role in orgs[0], so the impersonated user has FLOW_READ via that role.
-    target = await bootstrapTestUser(
-      ds,
-      seeded.orgs[0].organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ],
-      RoleENUM.ADMIN,
-    );
+    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
     membershipsToClean.push(target.roleMembershipId);
     usersToClean.push(target.user.userId);
   });
 
   afterAll(async () => {
     // End any leftover session for this admin and clean elevations + audits.
-    await ds.query(
-      `DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`,
-      [admin.user.userId],
-    );
+    await ds.query(`DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`, [admin.user.userId]);
     await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [admin.user.userId]);
     await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
@@ -99,41 +87,23 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
       .expect(201);
 
     // 2. /platform/impersonate/current returns the session (exempt route runs as admin).
-    const current = await request(app.getHttpServer())
-      .get('/platform/impersonate/current')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const current = await request(app.getHttpServer()).get('/platform/impersonate/current').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
     expect(current.body?.session?.targetUserId).toBe(target.user.userId);
     expect(current.body?.session?.targetOrgId).toBe(seeded.orgs[0].organizationId);
 
     // 3. Effective user CAN read effective org's flows.
-    await request(app.getHttpServer())
-      .get(`/organizations/${seeded.orgs[0].organizationId}/flows`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).get(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     // 4. Effective user CANNOT read other org's flows.
-    await request(app.getHttpServer())
-      .get(`/organizations/${seeded.orgs[1].organizationId}/flows`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(403);
+    await request(app.getHttpServer()).get(`/organizations/${seeded.orgs[1].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(403);
 
     // 5. /platform/dashboard is suppressed (effective user lacks PLATFORM_ADMIN).
-    await request(app.getHttpServer())
-      .get('/platform/dashboard')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(403);
+    await request(app.getHttpServer()).get('/platform/dashboard').set('Authorization', `Bearer ${admin.accessToken}`).expect(403);
 
     // 6. End impersonation.
-    await request(app.getHttpServer())
-      .post('/platform/impersonate/end')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
     // 7. /platform/dashboard works again.
-    await request(app.getHttpServer())
-      .get('/platform/dashboard')
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).get('/platform/dashboard').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
   });
 });

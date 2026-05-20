@@ -15,7 +15,7 @@ describe('PlatformAdminGuard', () => {
 
   beforeEach(() => {
     repo = { findOne: jest.fn() };
-    guard = new PlatformAdminGuard(repo as unknown as Repository<RoleMembership>);
+    guard = new PlatformAdminGuard(repo);
   });
 
   it('throws Unauthorized when there is no authenticated user on the request', async () => {
@@ -36,7 +36,7 @@ describe('PlatformAdminGuard', () => {
     repo.findOne.mockResolvedValue({
       role: { roleENUM: null },
       organizationId: null,
-    } as unknown as RoleMembership);
+    });
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -44,7 +44,7 @@ describe('PlatformAdminGuard', () => {
     repo.findOne.mockResolvedValue({
       role: { roleENUM: 'PLATFORM_ADMIN' },
       organizationId: null,
-    } as unknown as RoleMembership);
+    });
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).resolves.toBe(true);
   });
 
@@ -52,14 +52,14 @@ describe('PlatformAdminGuard', () => {
     repo.findOne.mockResolvedValue({
       role: { roleENUM: 'SUPER_ADMIN' },
       organizationId: null,
-    } as unknown as RoleMembership);
+    });
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).resolves.toBe(true);
   });
 
   it('attaches platformRole to the request when it accepts', async () => {
     const req: { user: { sub: string }; platformRole?: string } = { user: { sub: 'u1' } };
     const ctx = { switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
-    repo.findOne.mockResolvedValue({ role: { roleENUM: 'PLATFORM_ADMIN' }, organizationId: null } as unknown as RoleMembership);
+    repo.findOne.mockResolvedValue({ role: { roleENUM: 'PLATFORM_ADMIN' }, organizationId: null });
     await guard.canActivate(ctx);
     expect(req.platformRole).toBe('PLATFORM_ADMIN');
   });

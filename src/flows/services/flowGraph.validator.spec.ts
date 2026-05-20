@@ -859,8 +859,6 @@ describe('FlowGraphValidator — split passes', () => {
     const structErrs = v.validateStructure(g);
     expect(structErrs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
     const compErrs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    expect(compErrs).toContainEqual(
-      expect.objectContaining({ code: 'SECRET_REF_NOT_FOUND', nodeId: 'n1', inputName: 'sec' }),
-    );
+    expect(compErrs).toContainEqual(expect.objectContaining({ code: 'SECRET_REF_NOT_FOUND', nodeId: 'n1', inputName: 'sec' }));
   });
 });

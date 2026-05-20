@@ -31,9 +31,8 @@ export class PlatformRunsController {
   @ApiOperation({ summary: 'Failed runs across all orgs (window 24h/7d/30d).' })
   @ApiOkResponse({ type: PlatformFailedRunsListDTO })
   list(@Query() q: PlatformRunsQueryDTO, @Req() req: PlatformRequest): Promise<PlatformFailedRunsListDTO> {
-    return withPlatformContext(
-      { actorUserId: req.user.sub, actorRole: req.platformRole },
-      () => this.svc.listFailedRuns({
+    return withPlatformContext({ actorUserId: req.user.sub, actorRole: req.platformRole }, () =>
+      this.svc.listFailedRuns({
         limit: q.limit ?? 50,
         cursor: q.cursor ?? null,
         window: q.window ?? '24h',

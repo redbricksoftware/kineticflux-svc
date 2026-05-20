@@ -82,11 +82,7 @@ export class OrganizationController {
   @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_UPDATE in this org.' })
   @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
   @ApiConflictResponse({ description: 'New slug already in use.' })
-  update(
-    @CurrentUser() user: RequestUser,
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() dto: UpdateOrganizationDTO,
-  ): Promise<Organization> {
+  update(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: UpdateOrganizationDTO): Promise<Organization> {
     return this.service.update(user, orgId, dto);
   }
 

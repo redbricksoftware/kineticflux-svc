@@ -24,25 +24,26 @@ describe('PlatformDriftService', () => {
   beforeEach(() => {
     flows = { createQueryBuilder: jest.fn() };
     drift = { computeDrift: jest.fn() };
-    svc = new PlatformDriftService(
-      flows as unknown as Repository<Flow>,
-      drift as unknown as ComponentDriftService,
-    );
+    svc = new PlatformDriftService(flows, drift);
   });
 
   it('flattens per-flow drift into cross-org rows, includes externalOrgId', async () => {
-    flows.createQueryBuilder.mockReturnValue(makeQb([
-      { flowId: 'f1', flowName: 'Flow1', organizationId: 'o1', organizationName: 'Acme', externalOrgId: 'ACME-001' },
-      { flowId: 'f2', flowName: 'Flow2', organizationId: 'o2', organizationName: 'Beta', externalOrgId: null },
-    ]) as never);
+    flows.createQueryBuilder.mockReturnValue(
+      makeQb([
+        { flowId: 'f1', flowName: 'Flow1', organizationId: 'o1', organizationName: 'Acme', externalOrgId: 'ACME-001' },
+        { flowId: 'f2', flowName: 'Flow2', organizationId: 'o2', organizationName: 'Beta', externalOrgId: null },
+      ]),
+    );
     drift.computeDrift.mockImplementation(async (_org, flowId) => {
-      if (flowId === 'f1') return { flowVersionId: 'v', computedAt: '', drift: [
-        { vertexId: 'v1', componentId: 'comp.a', stampedVersion: 1, liveVersion: 3, hasBreaking: false, entries: [] },
-      ]};
-      return { flowVersionId: 'v', computedAt: '', drift: [
-        { vertexId: 'v2', componentId: 'comp.b', stampedVersion: 2, liveVersion: 2, hasBreaking: false, entries: [] }, // not drifted; should be filtered out
-        { vertexId: 'v3', componentId: 'comp.c', stampedVersion: 1, liveVersion: 5, hasBreaking: true, entries: [] },
-      ]};
+      if (flowId === 'f1') return { flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v1', componentId: 'comp.a', stampedVersion: 1, liveVersion: 3, hasBreaking: false, entries: [] }] };
+      return {
+        flowVersionId: 'v',
+        computedAt: '',
+        drift: [
+          { vertexId: 'v2', componentId: 'comp.b', stampedVersion: 2, liveVersion: 2, hasBreaking: false, entries: [] }, // not drifted; should be filtered out
+          { vertexId: 'v3', componentId: 'comp.c', stampedVersion: 1, liveVersion: 5, hasBreaking: true, entries: [] },
+        ],
+      };
     });
 
     const result = await svc.listDrift({ limit: 50, cursor: null, minVersionsBehind: 1 });
@@ -59,26 +60,30 @@ describe('PlatformDriftService', () => {
   });
 
   it('applies minVersionsBehind filter', async () => {
-    flows.createQueryBuilder.mockReturnValue(makeQb([
-      { flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null },
-    ]) as never);
-    drift.computeDrift.mockResolvedValue({ flowVersionId: 'v', computedAt: '', drift: [
-      { vertexId: 'a', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }, // 1 behind, filtered
-      { vertexId: 'b', componentId: 'c', stampedVersion: 1, liveVersion: 5, hasBreaking: false, entries: [] }, // 4 behind, kept
-    ]});
+    flows.createQueryBuilder.mockReturnValue(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }]));
+    drift.computeDrift.mockResolvedValue({
+      flowVersionId: 'v',
+      computedAt: '',
+      drift: [
+        { vertexId: 'a', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }, // 1 behind, filtered
+        { vertexId: 'b', componentId: 'c', stampedVersion: 1, liveVersion: 5, hasBreaking: false, entries: [] }, // 4 behind, kept
+      ],
+    });
     const result = await svc.listDrift({ limit: 50, cursor: null, minVersionsBehind: 3 });
     expect(result.items).toHaveLength(1);
     expect(result.items[0].vertexId).toBe('b');
   });
 
   it('applies componentName filter (substring on componentId)', async () => {
-    flows.createQueryBuilder.mockReturnValue(makeQb([
-      { flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null },
-    ]) as never);
-    drift.computeDrift.mockResolvedValue({ flowVersionId: 'v', computedAt: '', drift: [
-      { vertexId: 'a', componentId: 'slack.send', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-      { vertexId: 'b', componentId: 'stripe.charge', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-    ]});
+    flows.createQueryBuilder.mockReturnValue(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }]));
+    drift.computeDrift.mockResolvedValue({
+      flowVersionId: 'v',
+      computedAt: '',
+      drift: [
+        { vertexId: 'a', componentId: 'slack.send', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+        { vertexId: 'b', componentId: 'stripe.charge', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+      ],
+    });
     const result = await svc.listDrift({ limit: 50, cursor: null, componentName: 'slack' });
     expect(result.items).toHaveLength(1);
     expect(result.items[0].componentName).toBe('slack.send');
@@ -86,12 +91,14 @@ describe('PlatformDriftService', () => {
 
   it('paginates with composite cursor (orgId|flowId|vertexId)', async () => {
     const flowRows = Array.from({ length: 3 }, (_, i) => ({
-      flowId: `f${i}`, flowName: `F${i}`, organizationId: 'o', organizationName: 'N', externalOrgId: null,
+      flowId: `f${i}`,
+      flowName: `F${i}`,
+      organizationId: 'o',
+      organizationName: 'N',
+      externalOrgId: null,
     }));
-    flows.createQueryBuilder.mockReturnValue(makeQb(flowRows) as never);
-    drift.computeDrift.mockImplementation(async (_org, _flow) => ({ flowVersionId: 'v', computedAt: '', drift: [
-      { vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-    ]}));
+    flows.createQueryBuilder.mockReturnValue(makeQb(flowRows));
+    drift.computeDrift.mockImplementation(async (_org, _flow) => ({ flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }] }));
     const result = await svc.listDrift({ limit: 2, cursor: null, minVersionsBehind: 1 });
     expect(result.items).toHaveLength(2);
     expect(result.nextCursor).toBe('o|f1|v');
