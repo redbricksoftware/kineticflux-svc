@@ -5,6 +5,7 @@ import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { OrgVaultService } from './services/orgVault.service';
 import { MigrationSweeperService } from './services/migrationSweeper.service';
 import { VaultPolicyProvisionerService } from './services/vaultPolicyProvisioner.service';
+import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service';
 import { OrgVaultController } from './controllers/orgVault.controller';
 import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller';
 
@@ -16,7 +17,7 @@ import { InternalResolveSecretsController } from './controllers/internalResolveS
     SecretRefsModule,
   ],
   controllers: [OrgVaultController, InternalResolveSecretsController],
-  providers: [OrgVaultService, MigrationSweeperService, VaultPolicyProvisionerService],
+  providers: [OrgVaultService, MigrationSweeperService, VaultPolicyProvisionerService, OrgVaultReconcilerService],
   exports: [OrgVaultService],
 })
 export class OrgVaultModule {}

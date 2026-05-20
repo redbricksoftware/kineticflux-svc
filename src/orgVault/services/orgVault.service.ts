@@ -163,14 +163,37 @@ export class OrgVaultService {
   ) {}
 
   /**
+   * Reject if the org vault is STRANDED — its Transit key is gone from Vault
+   * (typically because dev Vault storage was wiped, bug #38). Mutating
+   * operations against a stranded vault can't succeed: rotate/recover/migrate
+   * all eventually call into Transit and 404. Throw early with a structured
+   * code so the UI maps it to a clear localized message + runbook pointer.
+   *
+   * The matching reconciliation step lives in `OrgVaultReconcilerService`
+   * (runs on `OnApplicationBootstrap`).
+   */
+  private assertNotStranded(orgVault: Pick<OrganizationVault, 'status'> | null): void {
+    if (orgVault?.status === OrgVaultStatusENUM.STRANDED) {
+      throw new ConflictException({
+        code: 'VAULT_STRANDED',
+        message: 'Vault is STRANDED — its Transit key was removed (typically a dev re-init). Operator must run the vault-dev-reinit.md cascade before further operations.',
+      });
+    }
+  }
+
+  /**
    * Initialize an org vault: create the Transit key, derive K_derived from the
    * supplied (or generated) T_org, encrypt the canary, and optionally split
    * T_org into Shamir recovery shares.
    * Spec §4.3.
    */
   async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string): Promise<InitOrgVaultResult> {
-    // Step 1 — Verify no existing ACTIVE/LOCKED vault for this org.
+    // Step 1 — Verify no existing ACTIVE/LOCKED/STRANDED vault for this org.
+    // STRANDED rows MUST be cleared via the operator runbook before re-init;
+    // silently overwriting would orphan PHASE2 secret_refs without a paper
+    // trail (and would conflict with the org_id unique constraint anyway).
     const existing = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    this.assertNotStranded(existing);
     if (existing && (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)) {
       throw new ConflictException(`Organization vault already exists for org "${orgId}" with status "${existing.status}". ` + 'Use the rotate endpoint to change the org token.');
     }
@@ -278,6 +301,7 @@ export class OrgVaultService {
     try {
       // Step 2 — Load OrganizationVault. Throw if not ACTIVE.
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
         throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
       }
@@ -398,6 +422,7 @@ export class OrgVaultService {
       // Vault must exist and be ACTIVE. (A vault mid-LOCKED has K_derived
       // already evicted from cache; the user should /verify-token first.)
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
         throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
       }
@@ -531,6 +556,7 @@ export class OrgVaultService {
 
     try {
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.pendingKekVersion == null) {
         throw new ConflictException('NO_ROTATION_IN_PROGRESS');
       }
@@ -630,6 +656,7 @@ export class OrgVaultService {
     if (!orgVaultPre) {
       throw new ConflictException('NO_ROTATION_IN_PROGRESS');
     }
+    this.assertNotStranded(orgVaultPre);
     if (orgVaultPre.pendingKekVersion == null) {
       throw new ConflictException('NO_ROTATION_IN_PROGRESS');
     }
@@ -719,6 +746,12 @@ export class OrgVaultService {
     let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' = 'internal-error';
     try {
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // STRANDED guard runs OUTSIDE the catch so it surfaces a structured 409
+      // instead of being collapsed into a generic `valid: false`. The wizard
+      // distinguishes "wrong token" (silent retry) from "vault unusable"
+      // (operator runbook prompt) — flattening both to valid:false would
+      // make STRANDED look like a typo.
+      this.assertNotStranded(orgVault);
       if (!orgVault || !orgVault.canaryCiphertext) {
         internalReason = 'no-vault-row';
         throw new Error('no vault row');
@@ -826,6 +859,9 @@ export class OrgVaultService {
     if (!orgVault || !orgVault.canaryCiphertext) {
       throw new NotFoundException('No vault for this org');
     }
+    // STRANDED rows have a missing Transit key — recover's internal rotate
+    // would 404 anyway. Reject upfront with a clear code.
+    this.assertNotStranded(orgVault);
 
     // Step 2 — Acquire rotation lock so the recover→rotate flow is atomic.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
@@ -1008,6 +1044,7 @@ export class OrgVaultService {
   async migrate(orgId: string, userId: string): Promise<{ migratedCount: number; skippedCount: number; failedCount: number }> {
     // Step 1 — Load org vault, verify ACTIVE.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    this.assertNotStranded(orgVault);
     if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
       throw new ConflictException('Org vault must be ACTIVE before migration');
     }

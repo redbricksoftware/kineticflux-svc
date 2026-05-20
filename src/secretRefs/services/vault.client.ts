@@ -144,6 +144,31 @@ export class VaultClient {
     if (!res.ok) throw new InternalServerErrorException(`Vault transitConfigKey failed (${res.status})`);
   }
 
+  /**
+   * List every Transit key name currently known to Vault.
+   *
+   * Vault LIST endpoints use a non-standard `LIST` HTTP verb; we use the
+   * documented `GET ?list=true` alias so this works with stock `fetch` (which
+   * does not allow arbitrary HTTP methods). Returns `[]` on a 404 — Vault
+   * returns 404 when the mount has zero keys, which is a "successfully listed
+   * nothing" answer, NOT an error.
+   *
+   * Used by `OrgVaultReconcilerService` on boot to detect rows in
+   * `organization_vaults` whose `transitKeyName` no longer exists in Vault
+   * (bug #38 — STRANDED detection after dev re-init).
+   */
+  async transitListKeys(): Promise<string[]> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys?list=true`, {
+      method: 'GET',
+      headers: { 'X-Vault-Token': token },
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) throw new InternalServerErrorException(`Vault transitListKeys failed (${res.status})`);
+    const body = (await res.json()) as { data: { keys: string[] } };
+    return body.data.keys ?? [];
+  }
+
   // ---------------------------------------------------------------------------
   // KV v2 methods
   // ---------------------------------------------------------------------------
