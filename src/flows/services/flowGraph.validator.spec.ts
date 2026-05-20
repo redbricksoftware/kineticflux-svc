@@ -61,7 +61,53 @@ const PRODUCER: ComponentManifestDTO = {
   inputs: [],
   outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
 };
-const MANIFESTS = [FULL_MANIFEST, PRODUCER];
+// Mirrors the §1.3 LLM-component shape: a provider dropdown plus N gated
+// per-provider Input.connectorInstance fields (one required per provider).
+// Used to verify that input-level `activeWhen` skips required-ness uniformly,
+// not just for SECRET / SECRET_FILE.
+const GATED_MANIFEST: ComponentManifestDTO = {
+  componentId: 'test.gated',
+  vendor: 'test',
+  name: 'gated',
+  displayName: 'Gated',
+  description: '',
+  icon: '',
+  category: ComponentCategoryENUM.CONNECTOR,
+  kind: ComponentKindENUM.ACTION,
+  version: 1,
+  inputs: [
+    { type: InputTypeENUM.DROPDOWN, name: 'provider', displayName: 'Provider', options: ['anthropic', 'openai'], required: true },
+    {
+      type: InputTypeENUM.CONNECTOR_INSTANCE,
+      name: 'anthropicCredential',
+      displayName: 'Anthropic Credential',
+      vendor: 'anthropic',
+      required: true,
+      dependsOn: ['provider'],
+      activeWhen: { provider: 'anthropic' },
+    },
+    {
+      type: InputTypeENUM.CONNECTOR_INSTANCE,
+      name: 'openaiCredential',
+      displayName: 'OpenAI Credential',
+      vendor: 'openai',
+      required: true,
+      dependsOn: ['provider'],
+      activeWhen: { provider: 'openai' },
+    },
+    // Non-CONNECTOR_INSTANCE gated string proves the gate applies uniformly.
+    {
+      type: InputTypeENUM.STRING,
+      name: 'openaiOrganization',
+      displayName: 'OpenAI Organization',
+      required: true,
+      dependsOn: ['provider'],
+      activeWhen: { provider: 'openai' },
+    },
+  ],
+  outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
+};
+const MANIFESTS = [FULL_MANIFEST, PRODUCER, GATED_MANIFEST];
 
 const node = (id: string, componentId: string, data: Record<string, unknown> = {}): FlowGraph['nodes'][number] => ({
   id,
@@ -209,6 +255,46 @@ describe('FlowGraphValidator — per-node component validation', () => {
     g.nodes = [node('n', 'test.full', { sReq: 'ok', componentVersion: 1 })];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs.filter((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'componentVersion')).toEqual([]);
+  });
+
+  describe('input-level activeWhen — skips required-ness for inactive inputs', () => {
+    it('skips MISSING_REQUIRED_INPUT for an inactive CONNECTOR_INSTANCE when activeWhen evaluates false', async () => {
+      // provider=openai → anthropicCredential's activeWhen { provider: 'anthropic' } is false → must not flag missing.
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.gated', { provider: 'openai', openaiCredential: 'inst-openai-1', openaiOrganization: 'acme' })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'MISSING_REQUIRED_INPUT' && e.inputName === 'anthropicCredential')).toBeUndefined();
+    });
+
+    it('still emits MISSING_REQUIRED_INPUT for the ACTIVE CONNECTOR_INSTANCE when its value is missing', async () => {
+      // provider=anthropic → anthropicCredential is active+required+missing → MUST flag.
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.gated', { provider: 'anthropic' })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'anthropicCredential' });
+    });
+
+    it('skips MISSING_REQUIRED_INPUT for an inactive STRING input — gate is uniform across input types', async () => {
+      // provider=anthropic → openaiOrganization (gated to openai) is inactive → must not flag.
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.gated', { provider: 'anthropic', anthropicCredential: 'inst-anth-1' })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'MISSING_REQUIRED_INPUT' && e.inputName === 'openaiOrganization')).toBeUndefined();
+    });
+
+    it('treats activeWhen as inactive when the gating input is missing from node.data', async () => {
+      // provider not set at all → every activeWhen-gated input is inactive → no MISSING for them.
+      // (provider itself is still required and will flag.)
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.gated', {})];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      const gatedMissing = errs.filter(
+        (e) => e.code === 'MISSING_REQUIRED_INPUT' && (e.inputName === 'anthropicCredential' || e.inputName === 'openaiCredential' || e.inputName === 'openaiOrganization'),
+      );
+      expect(gatedMissing).toEqual([]);
+      // provider itself must still be flagged
+      expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'provider' });
+    });
   });
 });
 

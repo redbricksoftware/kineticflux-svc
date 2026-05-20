@@ -218,6 +218,18 @@ function detectCycles(graph: FlowGraph): ValidationError[] {
  * this helper diverges from those, save-time validation will reject values
  * that the load-options endpoint and runtime actually accept.
  */
+/**
+ * Evaluates an `activeWhen` predicate against a node-data snapshot. Returns
+ * true when no gate is declared (undefined activeWhen = always active) OR
+ * when every (k,v) pair in the gate matches `data[k] === v`. Shared between
+ * input-level activeWhen (gates visibility + required-ness) and
+ * `LoadOptionsDeclaration.activeWhen` (gates the loadOptions HTTP fetch).
+ */
+function activeWhenMatches(activeWhen: Record<string, string | number | boolean> | undefined, data: Record<string, unknown>): boolean {
+  if (!activeWhen) return true;
+  return Object.entries(activeWhen).every(([k, v]) => data[k] === v);
+}
+
 function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string, unknown>): readonly string[] | null {
   if (input.type !== InputTypeENUM.DROPDOWN) {
     // TAB has no optionsByDep / loadOptions today — fall through to options.
@@ -226,9 +238,7 @@ function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string
   const dd = input;
 
   if (dd.loadOptions) {
-    const aw = dd.loadOptions.activeWhen;
-    const activeWhenMatches = !aw || Object.entries(aw).every(([k, v]) => data[k] === v);
-    if (activeWhenMatches) return null;
+    if (activeWhenMatches(dd.loadOptions.activeWhen, data)) return null;
   }
 
   if (dd.optionsByDep && dd.dependsOn && dd.dependsOn.length > 0) {
@@ -268,6 +278,12 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
 
   for (const input of manifest.inputs) {
     if (input.type === InputTypeENUM.HANDLE) continue;
+    // Input-level activeWhen skips ALL completeness checks (required-ness AND
+    // type-shape) for the inactive branch — the canvas hides the row, the user
+    // can't have entered a value, and the runtime won't read it. Matches the
+    // semantics of the canvas renderer and prevents stale values left over
+    // from a prior `provider` selection from failing validation.
+    if (!activeWhenMatches(input.activeWhen, data)) continue;
     const value = data[input.name];
     const isMissing = value === undefined || value === '';
     const isRequired = 'required' in input && input.required === true;
@@ -508,9 +524,15 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
     const componentId = (node.data as ComponentNodeData)?.componentId;
     const manifest = typeof componentId === 'string' ? manifestById.get(componentId) : undefined;
     if (!manifest) continue;
+    const data = (node.data ?? {}) as Record<string, unknown>;
     for (const input of manifest.inputs) {
       if (input.type !== InputTypeENUM.SECRET && input.type !== InputTypeENUM.SECRET_FILE) continue;
-      const v = (node.data as Record<string, unknown>)?.[input.name];
+      // Skip stale values left behind on inactive (activeWhen-gated) inputs —
+      // e.g. an `anthropicApiKey` value preserved in node.data after the user
+      // switched provider to openai. The canvas hides the input, runtime won't
+      // read it, and the SecretRef itself may have been deleted independently.
+      if (!activeWhenMatches(input.activeWhen, data)) continue;
+      const v = data[input.name];
       if (typeof v === 'string' && v.length > 0) {
         sites.push({ nodeId: node.id, inputName: input.name, secretRefId: v });
       }
