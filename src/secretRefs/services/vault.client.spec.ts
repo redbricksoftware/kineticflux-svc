@@ -493,7 +493,7 @@ describe('VaultClient', () => {
           headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({
             policies: ['org-1-transit-decrypt'],
-            metadata: { org_id: 'org-1' },
+            meta: { org_id: 'org-1' },
             ttl: '300s',
           }),
         }),

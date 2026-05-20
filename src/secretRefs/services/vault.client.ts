@@ -221,10 +221,18 @@ export class VaultClient {
    */
   async tokenCreate(opts: { policies: string[]; metadata: Record<string, string>; ttlSeconds: number }): Promise<{ clientToken: string }> {
     const token = await this.deps.tokenProvider.getToken();
+    // Vault's POST /auth/token/create accepts the metadata map under the field
+    // name `meta` (NOT `metadata`); when called with `metadata` Vault silently
+    // ignores the field with a warning, leaving the minted token's metadata
+    // null and breaking any templated policy that references
+    // `{{token.metadata.<key>}}` (the policy-side field name is `metadata`,
+    // even though the API-input field name is `meta` — a long-standing Vault
+    // inconsistency). The internal map is still queryable as `token.metadata`
+    // in policy templating after the rename.
     const res = await fetch(`${this.deps.baseUrl}/v1/auth/token/create`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ policies: opts.policies, metadata: opts.metadata, ttl: `${opts.ttlSeconds}s` }),
+      body: JSON.stringify({ policies: opts.policies, meta: opts.metadata, ttl: `${opts.ttlSeconds}s` }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault tokenCreate failed (${res.status})`);
     const body = (await res.json()) as { auth: { client_token: string } };
