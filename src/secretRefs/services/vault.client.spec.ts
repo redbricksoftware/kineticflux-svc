@@ -303,6 +303,49 @@ describe('VaultClient', () => {
     });
   });
 
+  describe('writePolicy', () => {
+    it('PUT /v1/sys/policies/acl/<name> with the policy body and parent token (#33)', async () => {
+      const recordAccess = jest.fn();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: async () => ({}), text: async () => '' });
+
+      await client.writePolicy('svc-org-vault-decrypt', 'path "x" { capabilities = ["update"] }');
+
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://v/v1/sys/policies/acl/svc-org-vault-decrypt',
+        expect.objectContaining({
+          method: 'PUT',
+          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
+          body: JSON.stringify({ policy: 'path "x" { capabilities = ["update"] }' }),
+        }),
+      );
+    });
+
+    it('URL-encodes the policy name to prevent path-injection', async () => {
+      const recordAccess = jest.fn();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: async () => ({}), text: async () => '' });
+
+      await client.writePolicy('weird name/with slashes', 'x');
+
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://v/v1/sys/policies/acl/weird%20name%2Fwith%20slashes',
+        expect.any(Object),
+      );
+    });
+
+    it('throws on non-2xx response so the boot-time provisioner fails fast', async () => {
+      const recordAccess = jest.fn();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}), text: async () => '' });
+
+      await expect(client.writePolicy('p', 'x')).rejects.toThrow(/Vault writePolicy\(p\) failed \(503\)/);
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // KV v2 methods
   // ---------------------------------------------------------------------------

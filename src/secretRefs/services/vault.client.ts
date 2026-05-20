@@ -199,6 +199,32 @@ export class VaultClient {
   }
 
   // ---------------------------------------------------------------------------
+  // System policy methods
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Idempotently install (or overwrite) an ACL policy.
+   *
+   * Used by `VaultPolicyProvisionerService` at svc boot to write the
+   * `svc-org-vault-decrypt` policy without requiring an operator to follow
+   * the manual `vault-deployment.md` §9.4 runbook step (closes #33).
+   *
+   * Vault's API endpoint is `PUT /v1/sys/policies/acl/<name>` — a PUT
+   * unconditionally replaces the policy body, so re-running on every boot
+   * costs one round-trip but converges on the intended state regardless of
+   * what was there before.
+   */
+  async writePolicy(name: string, policyBody: string): Promise<void> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/sys/policies/acl/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policy: policyBody }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault writePolicy(${name}) failed (${res.status})`);
+  }
+
+  // ---------------------------------------------------------------------------
   // Identity + Token methods
   // ---------------------------------------------------------------------------
 
