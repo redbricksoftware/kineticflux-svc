@@ -20,7 +20,6 @@ type RawFlowRow = {
   organizationName: string;
   externalOrgId: string | null;
   isActive: boolean;
-  /** Raw alias for standardFields.updatedDate */
   updatedDate: Date;
   lastEditedByUserId: string | null;
   lastEditedByEmail: string | null;
@@ -37,16 +36,16 @@ export class PlatformFlowsService {
     const qb = this.flows
       .createQueryBuilder('f')
       .innerJoin(Organization, 'o', 'o.organizationId = f.organizationId')
-      .leftJoin(User, 'u', 'u.userId = f.standardFields.modifiedByUserId')
+      .leftJoin(User, 'u', 'u.userId = f.modifiedByUserId')
       .select('f.flowId', 'flowId')
       .addSelect('f.name', 'name')
       .addSelect('f.organizationId', 'organizationId')
       .addSelect('o.name', 'organizationName')
       .addSelect('o.externalOrgId', 'externalOrgId')
       .addSelect('f.isActive', 'isActive')
-      // standardFields is an embedded entity; TypeORM exposes the column as 'updatedDate'
-      .addSelect('f.standardFields.updatedDate', 'updatedDate')
-      .addSelect('f.standardFields.modifiedByUserId', 'lastEditedByUserId')
+      // standardFields is @Column(() => StandardFields, { prefix: false }) — columns live directly on flows
+      .addSelect('f.updatedDate', 'updatedDate')
+      .addSelect('f.modifiedByUserId', 'lastEditedByUserId')
       .addSelect('u.emailOrUserName', 'lastEditedByEmail')
       .orderBy('"updatedDate"', 'DESC')
       .limit(input.limit + 1);
