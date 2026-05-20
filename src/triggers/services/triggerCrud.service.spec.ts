@@ -145,6 +145,26 @@ describe('TriggerCrudService', () => {
       expect(result.pollingSecret).toBeTruthy();
     });
 
+    it('persists the trigger row BEFORE soft-deleting the old SecretRef (bug #2 regression)', async () => {
+      // Pre-fix order was: create new ref → softDelete OLD ref → save row.
+      // softDelete hard-DELETEs when bindingCount === 0, which tripped FK
+      // RESTRICT because triggers.signingSecretRefId still pointed at OLD.
+      // Post-fix: save row → softDelete. This test pins the order via
+      // mock.invocationCallOrder.
+      triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: 'poll-old' }) as any);
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-new' } as any).mockResolvedValueOnce({ secretRefId: 'poll-new' } as any);
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true, rotatePollingSecret: true }, ACTOR_ID);
+
+      const saveOrder = triggers.save.mock.invocationCallOrder[0];
+      const softDeleteOrders = secretRefsService.softDelete.mock.invocationCallOrder;
+      expect(saveOrder).toBeDefined();
+      expect(softDeleteOrders.length).toBe(2);
+      for (const order of softDeleteOrders) {
+        expect(order).toBeGreaterThan(saveOrder);
+      }
+    });
+
     it('throws cannot_rotate_none_strategy when rotating either flag on a NONE trigger', async () => {
       triggers.findOne.mockResolvedValue(
         makeRow({

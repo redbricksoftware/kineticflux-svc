@@ -200,6 +200,8 @@ export class TriggerCrudService {
 
     let signingPlaintextOut: string | null = null;
     let pollingPlaintextOut: string | null = null;
+    let oldSigningRefId: string | null = null;
+    let oldPollingRefId: string | null = null;
 
     if (dto.rotateSecret === true) {
       const cfg = row.config as unknown as WebhookTriggerConfig;
@@ -216,18 +218,9 @@ export class TriggerCrudService {
         },
         actorUserId,
       );
-      const oldRefId = row.signingSecretRefId;
+      oldSigningRefId = row.signingSecretRefId;
       row.signingSecretRefId = newRef.secretRefId;
       signingPlaintextOut = newPlaintext;
-      // Soft-archive the old SecretRef. Hard delete is unsafe — there could be
-      // an in-flight ingress request still resolving the old SecretRef.
-      if (oldRefId) {
-        try {
-          await this.secretRefs.softDelete(organizationId, oldRefId, actorUserId);
-        } catch (err) {
-          this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${oldRefId}: ${(err as Error).message}`);
-        }
-      }
     }
 
     if (dto.rotatePollingSecret === true) {
@@ -245,19 +238,35 @@ export class TriggerCrudService {
         },
         actorUserId,
       );
-      const oldRefId = row.pollingSecretRefId;
+      oldPollingRefId = row.pollingSecretRefId;
       row.pollingSecretRefId = newRef.secretRefId;
       pollingPlaintextOut = newPlaintext;
-      if (oldRefId) {
-        try {
-          await this.secretRefs.softDelete(organizationId, oldRefId, actorUserId);
-        } catch (err) {
-          this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${oldRefId}: ${(err as Error).message}`);
-        }
+    }
+
+    // Persist the trigger row BEFORE soft-deleting old SecretRefs. SecretRef
+    // softDelete hard-DELETEs when bindingCount === 0; if the trigger row's
+    // FK still points at the old ref, that DELETE trips FK RESTRICT
+    // ("update or delete on table secret_refs violates RESTRICT setting of
+    // foreign key constraint on table triggers"). Save first so the FK
+    // points at the new ref, then archive the orphaned old refs. See bug #2.
+    const saved = await this.triggers.save(row);
+
+    if (oldSigningRefId) {
+      try {
+        await this.secretRefs.softDelete(organizationId, oldSigningRefId, actorUserId);
+      } catch (err) {
+        this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${oldSigningRefId}: ${(err as Error).message}`);
       }
     }
 
-    const saved = await this.triggers.save(row);
+    if (oldPollingRefId) {
+      try {
+        await this.secretRefs.softDelete(organizationId, oldPollingRefId, actorUserId);
+      } catch (err) {
+        this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${oldPollingRefId}: ${(err as Error).message}`);
+      }
+    }
+
     await this.events.sendMessage('trigger.updated', {
       triggerId: saved.triggerId,
       organizationId,
