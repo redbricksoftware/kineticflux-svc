@@ -4,7 +4,7 @@ export interface KDerivedEntry {
   kDerived: Buffer;
   kekVersion: number;
   populatedAt: Date;
-  populatedBy: 'initialize' | 'verify-token' | 'rotate' | 'recover' | 'rotation-resume';
+  populatedBy: 'initialize' | 'verify-token' | 'rotate' | 'rotate-preview' | 'rotate-commit' | 'recover' | 'rotation-resume';
 }
 
 interface OrgCacheSlot {

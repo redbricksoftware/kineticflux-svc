@@ -8,6 +8,8 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator'
 import { OrgVaultService } from '../services/orgVault.service';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto';
+import { RotatePreviewDTO } from '../dtos/rotatePreview.dto';
+import { RotateCommitDTO } from '../dtos/rotateCommit.dto';
 import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
@@ -43,14 +45,56 @@ export class OrgVaultController {
   @HttpCode(200)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
-    summary: 'Rotate org vault token',
-    description: 'Rotates the org token: rotates the Transit key, re-derives K_derived_new, and begins the background ' + 'sweep to re-encrypt all SecretRefs. Requires MANAGE_ORG_VAULT.',
+    summary: 'Rotate org vault token (legacy single-call)',
+    description:
+      'DEPRECATED — prefer POST /rotate/preview + POST /rotate/commit (bug #34 + #36). ' +
+      'This single-call form rotates Transit, persists pending state, runs rewrap, and finalizes in one go. ' +
+      'If rewrap fails the platform-generated newToken is unrecoverable. Kept for back-compat with existing ' +
+      'integration tests. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: 'Rotation started. generatedToken present only when no newToken was supplied.' })
+  @ApiOkResponse({ description: 'Rotation completed. generatedToken present only when no newToken was supplied.' })
   async rotate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateOrgVaultDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.rotate(orgId, dto, userId);
+  }
+
+  @Post('rotate/preview')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Preview a Rotate (phase 1 of the two-phase Rotate)',
+    description:
+      'Generates the new org token, re-splits the recovery shares from K_derived_new (preserving the existing ' +
+      'totalShares + threshold + holderHints), and persists pendingKekVersion / pendingCanaryCiphertext on the ' +
+      'org-vault row. NO rewrap, NO finalize, and the recovery_shares metadata stays untouched until the matching ' +
+      '/rotate/commit succeeds. Returns the new token AND every new share — both must be saved before commit. ' +
+      'Closes bug #34 + #36. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'Pending rotation persisted. newToken + newShares returned once.' })
+  async rotatePreview(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotatePreviewDTO, @Req() req: Request) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.rotatePreview(orgId, dto, userId);
+  }
+
+  @Post('rotate/commit')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Commit a Rotate (phase 2 of the two-phase Rotate)',
+    description:
+      'Verifies the user holds BOTH the currentToken and the newToken returned by /rotate/preview, then runs the ' +
+      'PHASE2 rewrap loop, finalizes the rotation (bumps kekVersion, promotes the pending canary, sets Transit ' +
+      'min_decryption_version), and atomically replaces the recovery_shares metadata with rows matching the ' +
+      'new share set. If rewrap fails the user can re-call commit or /resume-rotation since they hold the token. ' +
+      'Closes bug #34 + #36. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'Rotation finalized.' })
+  async rotateCommit(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateCommitDTO, @Req() req: Request) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.rotateCommit(orgId, dto, userId);
   }
 
   @Post('resume-rotation')

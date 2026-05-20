@@ -113,12 +113,17 @@ export interface OrgVaultTestHarness {
   vaultClient: VaultClientMock;
 
   /**
-   * DataSource mock — used by rotate for Postgres advisory locking.
-   * By default, pg_try_advisory_lock returns [{ acquired: true }] and
-   * pg_advisory_unlock returns [{}].
-   * Override dataSource.query for specific tests.
+   * DataSource mock — used by rotate for Postgres advisory locking and by
+   * recover/rotateCommit for atomic share-metadata replacement.
+   * By default, pg_try_advisory_lock returns [{ acquired: true }],
+   * pg_advisory_unlock returns [{}], and transaction(cb) invokes cb with a
+   * stub EntityManager whose delete() / save() succeed.
+   * Override dataSource.query or dataSource.transaction for specific tests.
    */
-  dataSource: { query: jest.MockedFunction<DataSource['query']> };
+  dataSource: {
+    query: jest.MockedFunction<DataSource['query']>;
+    transaction: jest.Mock;
+  };
 
   // -------------------------------------------------------------------------
   // Fixture helpers
@@ -179,13 +184,21 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
 
   const vaultClient = makeVaultClientMock();
 
-  // DataSource mock for Postgres advisory locks used in rotate().
-  // Default: lock acquisition succeeds; unlock is a no-op.
+  // DataSource mock for Postgres advisory locks used in rotate() and the
+  // transactional share-metadata replacement used in recover / rotateCommit.
+  // Default: lock acquisition succeeds, unlock is a no-op, and transaction(cb)
+  // invokes cb with a stub EntityManager whose delete + save succeed.
   const dataSource = {
     query: jest.fn().mockImplementation((sql: string) => {
       if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
       if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
       return Promise.resolve([]);
+    }),
+    transaction: jest.fn().mockImplementation(async (fn: (m: unknown) => Promise<unknown>) => {
+      return fn({
+        delete: jest.fn().mockResolvedValue({ affected: 1 }),
+        save: jest.fn().mockImplementation(async (_target: unknown, entity: unknown) => entity),
+      });
     }),
   };
 

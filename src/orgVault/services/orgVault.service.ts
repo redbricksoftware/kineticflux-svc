@@ -10,6 +10,8 @@ import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto';
+import { RotatePreviewDTO } from '../dtos/rotatePreview.dto';
+import { RotateCommitDTO } from '../dtos/rotateCommit.dto';
 import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
@@ -45,6 +47,52 @@ export interface RotateOrgVaultResult {
   generatedToken?: string;
   /** Warning that old recovery shares are invalidated after rotation. */
   warning?: string;
+}
+
+/**
+ * Result of `POST /vault/rotate/preview` — first half of the two-phase Rotate
+ * (bug #34 + #36). Holds every secret the user must save BEFORE the
+ * irreversible rewrap runs at commit time: the new token, the freshly
+ * re-split recovery shares (matching the original totalShares/threshold),
+ * and the pendingKekVersion they must reference when calling commit.
+ *
+ * Shares are returned once and never stored server-side. recovery_shares
+ * metadata rows are NOT replaced until commit succeeds — until then, the
+ * server still holds the OLD share metadata, so an abandoned preview leaves
+ * recovery shares (the v1 ones) intact and usable.
+ */
+export interface RotatePreviewResult {
+  orgVaultId: string;
+  organizationId: string;
+  /** The KEK version that will be promoted on commit (current + 1). */
+  pendingKekVersion: number;
+  /** The new org token. Echoed back regardless of who supplied it so the wizard always has it. */
+  newToken: string;
+  /** True when the server generated newToken (caller omitted it). False when the caller supplied it. */
+  generatedToken: boolean;
+  /** Freshly re-split recovery shares from K_derived_new. Empty when the org has no recovery config. */
+  newShares: string[];
+  /** Total share count copied from the existing recovery_shares metadata. 0 when no recovery config. */
+  totalShares: number;
+  /** Threshold copied from the existing recovery_shares metadata. 0 when no recovery config. */
+  threshold: number;
+  /** Holder hints copied from the existing recovery_shares metadata. */
+  holderHints: string[];
+  /** Warning surfaced to the wizard so the user knows what to save. */
+  warning: string;
+}
+
+/**
+ * Result of `POST /vault/rotate/commit` — second half of the two-phase
+ * Rotate. After commit, the new KEK is the active version and the old
+ * recovery share metadata has been replaced with rows matching the new
+ * share set previewed earlier.
+ */
+export interface RotateCommitResult {
+  orgVaultId: string;
+  organizationId: string;
+  kekVersion: number;
+  rotatedAt: Date;
 }
 
 export interface VerifyOrgTokenResult {
@@ -313,6 +361,261 @@ export class OrgVaultService {
       };
     } finally {
       // Always release the advisory lock.
+      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+    }
+  }
+
+  /**
+   * Phase 1 of the two-phase Rotate (bug #34 + #36).
+   *
+   * Generates the new token, derives K_derived_new, re-splits the recovery
+   * shares from K_derived_new (preserving the existing totalShares /
+   * threshold / holderHints from `recovery_shares`), rotates the Vault
+   * Transit key, and persists `pendingKekVersion + pendingCanaryCiphertext`
+   * on the org-vault row.
+   *
+   * Critically: NO rewrap, NO finalize, NO replacement of recovery_shares
+   * metadata. All of that lives in `rotateCommit()`, which the wizard only
+   * calls after the user has explicitly confirmed they saved both the new
+   * token AND every new share. That's how we close bug #34 (lost token on
+   * rewrap failure) and bug #36 (post-rotate Recover dead because shares
+   * are still split from K_derived_old).
+   *
+   * Idempotency: if a prior preview is still pending (uncommitted), calling
+   * preview again overwrites the pending state with a fresh token + shares.
+   * The prior preview's secrets are discarded. Transit accumulates an extra
+   * key version, which is harmless (min_decryption_version is only bumped
+   * on finalize).
+   */
+  async rotatePreview(orgId: string, dto: RotatePreviewDTO, userId: string): Promise<RotatePreviewResult> {
+    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
+    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    if (!lockResult[0].acquired) {
+      throw new ConflictException('ROTATION_IN_PROGRESS');
+    }
+
+    try {
+      // Vault must exist and be ACTIVE. (A vault mid-LOCKED has K_derived
+      // already evicted from cache; the user should /verify-token first.)
+      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+        throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
+      }
+
+      // Verify currentToken decrypts the canary — without this any caller
+      // could spam pending state and rotate Transit at will.
+      const kOld = deriveKDerived(dto.currentToken, orgId);
+      if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld)) {
+        throw new UnprocessableEntityException('TOKEN_INVALID');
+      }
+
+      // Resolve newToken: caller-supplied or platform-generated.
+      let newToken: string;
+      let generatedToken = false;
+      if (dto.newToken) {
+        assertOrgTokenEntropy(dto.newToken);
+        newToken = dto.newToken;
+      } else {
+        newToken = generatePlatformOrgToken();
+        generatedToken = true;
+      }
+
+      const kNew = deriveKDerived(newToken, orgId);
+
+      // Re-split the recovery shares from K_derived_new using the metadata
+      // the org configured at Init time. We DO NOT persist these new shares
+      // anywhere — only the metadata rows (totalShares/threshold/holderHint)
+      // get replaced, and only at commit time. If the org never configured
+      // recovery, we just skip share generation entirely.
+      const oldShareRows = await this.recoveryShareRead.find({
+        where: { organizationId: orgId },
+        order: { shareIndex: 'ASC' },
+      });
+      let newShares: string[] = [];
+      let totalShares = 0;
+      let threshold = 0;
+      let holderHints: string[] = [];
+      if (oldShareRows.length > 0) {
+        totalShares = oldShareRows[0].totalShares;
+        threshold = oldShareRows[0].threshold;
+        holderHints = oldShareRows.map((r) => r.holderHint ?? '');
+        const rawShares: Uint8Array[] = await split(new Uint8Array(kNew.buffer, kNew.byteOffset, kNew.byteLength), totalShares, threshold);
+        newShares = rawShares.map((s) => Buffer.from(s).toString('base64'));
+      }
+
+      // Rotate the Vault Transit key. This creates v_new. Note: every
+      // preview call rotates Transit — abandoned previews therefore leave
+      // unused versions behind. That's fine — Transit version IDs are just
+      // counters; only finalize bumps min_decryption_version.
+      await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
+      const newKekVersion = orgVault.kekVersion + 1;
+
+      // Persist pending state so a crashed-between-preview-and-commit org
+      // can finish via /resume-rotation. Overwrites any prior pending.
+      const pendingCanaryCiphertext = buildCanary(kNew, orgVault.canaryExpected);
+      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: newKekVersion, pendingCanaryCiphertext });
+
+      // Populate dual-version cache so commit's rewrap doesn't have to
+      // re-derive K from the user-supplied tokens.
+      this.kDerivedCache.setCurrent(orgId, {
+        kDerived: kNew,
+        kekVersion: newKekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotate-preview',
+      });
+      this.kDerivedCache.setPrevious(orgId, {
+        kDerived: kOld,
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotate-preview',
+      });
+
+      // Audit log preview as a distinct event so the timeline can
+      // distinguish "saw new secrets" from "actually rewrapped".
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: undefined,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_ROTATE,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+        errorReason: 'preview',
+      });
+
+      return {
+        orgVaultId: orgVault.orgVaultId,
+        organizationId: orgId,
+        pendingKekVersion: newKekVersion,
+        newToken,
+        generatedToken,
+        newShares,
+        totalShares,
+        threshold,
+        holderHints,
+        warning:
+          newShares.length > 0
+            ? 'Save the new token AND every new share before clicking Commit — they cannot be retrieved again. The previous recovery shares stay valid until commit succeeds.'
+            : 'Save the new token before clicking Commit — it cannot be retrieved again. No recovery shares are configured for this org.',
+      };
+    } finally {
+      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+    }
+  }
+
+  /**
+   * Phase 2 of the two-phase Rotate (bug #34 + #36).
+   *
+   * Verifies BOTH the original currentToken and the newToken the user just
+   * saved (proving the wizard didn't lose either secret), runs the rewrap
+   * loop against every PHASE2 ref, finalizes the rotation (promotes the
+   * pending canary, bumps kekVersion, drops the previous cache entry), and
+   * atomically replaces the `recovery_shares` metadata rows so the new
+   * share set is the one the org will use for future recovery.
+   *
+   * The shape mirrors `resumeRotation` because the underlying work is
+   * the same — both expect a vault with pendingKekVersion set and run
+   * rewrap+finalize. Commit additionally replaces share metadata so the
+   * org doesn't end up at "Recover broken" (bug #36) after rotation.
+   *
+   * If rewrap throws mid-flight, the user can re-call commit (idempotent —
+   * already-rewrapped refs filter out via `LessThan(targetKekVersion)`) or
+   * fall back to `/resume-rotation` because they hold both tokens.
+   */
+  async rotateCommit(orgId: string, dto: RotateCommitDTO, userId: string): Promise<RotateCommitResult> {
+    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
+    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    if (!lockResult[0].acquired) {
+      throw new ConflictException('ROTATION_IN_PROGRESS');
+    }
+
+    try {
+      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      if (!orgVault || orgVault.pendingKekVersion == null) {
+        throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+      }
+      const pendingKekVersion = orgVault.pendingKekVersion;
+
+      // Verify currentToken against the live canary.
+      const kOld = deriveKDerived(dto.currentToken, orgId);
+      if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld)) {
+        throw new UnprocessableEntityException('TOKEN_INVALID');
+      }
+
+      // Verify newToken against the pending canary written at preview.
+      const kNew = deriveKDerived(dto.newToken, orgId);
+      if (!orgVault.pendingCanaryCiphertext) {
+        throw new ConflictException('NO_PENDING_CANARY');
+      }
+      if (!verifyCanary(orgVault.pendingCanaryCiphertext, orgVault.canaryExpected, kNew)) {
+        throw new UnprocessableEntityException('NEWTOKEN_MISMATCH');
+      }
+
+      // Re-prime the cache in case the pod recycled between preview and
+      // commit (setCurrent first — setPrevious requires current to exist).
+      this.kDerivedCache.setCurrent(orgId, {
+        kDerived: kNew,
+        kekVersion: pendingKekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotate-commit',
+      });
+      this.kDerivedCache.setPrevious(orgId, {
+        kDerived: kOld,
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'rotate-commit',
+      });
+
+      // Rewrap every PHASE2 ref still on an older KEK version. Bug #34's
+      // failure point — if this throws, the user can /resume-rotation
+      // because they hold both tokens.
+      await this.rewrapPhase2Refs(orgId, orgVault, kOld, kNew, pendingKekVersion);
+
+      // Promote pending → current, bump kekVersion, set rotatedAt.
+      const rotatedAt = await this.finalizeRotation(orgId, orgVault, pendingKekVersion);
+
+      // Bug #36 fix: atomically replace recovery_shares metadata so future
+      // Recover calls match the shares the user just saved. Done in a
+      // single transaction so no observer ever sees "0 shares" mid-swap.
+      const oldShareRows = await this.recoveryShareWrite.find({
+        where: { organizationId: orgId },
+        order: { shareIndex: 'ASC' },
+      });
+      if (oldShareRows.length > 0) {
+        const { totalShares, threshold } = oldShareRows[0];
+        const holderHints = oldShareRows.map((r) => r.holderHint ?? undefined);
+        await this.dataSource.transaction(async (m) => {
+          await m.delete(this.recoveryShareWrite.target, { organizationId: orgId });
+          for (let i = 0; i < totalShares; i++) {
+            await m.save(this.recoveryShareWrite.target, {
+              organizationId: orgId,
+              shareIndex: i,
+              totalShares,
+              threshold,
+              holderHint: holderHints[i] ?? undefined,
+            });
+          }
+        });
+      }
+
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: undefined,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_ROTATE,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: true,
+        errorReason: 'commit',
+      });
+
+      return {
+        orgVaultId: orgVault.orgVaultId,
+        organizationId: orgId,
+        kekVersion: pendingKekVersion,
+        rotatedAt,
+      };
+    } finally {
       await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
     }
   }
@@ -732,10 +1035,7 @@ export class OrgVaultService {
           // organizationId predicate is required for org-scoped writes — even
           // though secretRefId is unique, missing-org-filter-guard rejects PK-only
           // mutations on tenant-scoped tables (see CLAUDE.md → "Org-filter guard").
-          const claim = await this.secretRefWrite.update(
-            { secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
-            { migrationState: SecretRefMigrationStateENUM.MIGRATING },
-          );
+          const claim = await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 }, { migrationState: SecretRefMigrationStateENUM.MIGRATING });
           if (!claim.affected) return;
 
           let prevVersion: number | null = null;
@@ -1025,10 +1325,7 @@ export class OrgVaultService {
           // Transit-encrypt inner blob with the new Transit key version.
           const wrappedDekNew = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobNewB64, 'utf8'));
           // Update SecretRef row.
-          await this.secretRefWrite.update(
-            { secretRefId: ref.secretRefId, organizationId: orgId },
-            { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion },
-          );
+          await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: orgId }, { wrappedDek: wrappedDekNew, kekVersion: targetKekVersion });
         }),
       );
     }

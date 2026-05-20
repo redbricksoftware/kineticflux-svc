@@ -1038,6 +1038,220 @@ describe('OrgVaultService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Phase 6.4a — rotatePreview + rotateCommit (two-phase Rotate, bug #34 + #36)
+  // -------------------------------------------------------------------------
+
+  describe('rotatePreview / rotateCommit', () => {
+    const ORG_ID = 'org-rotate-2phase-1';
+    const USER_ID = 'user-rotate-2phase-1';
+    const CURRENT_TOKEN = 'aB3dEfGhJkMnPqRsTuVwXyZ1234567890aB3dEfGhJk';
+    const SUPPLIED_NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
+
+    function buildVaultWithCanary(orgId: string, currentToken: string) {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const kOld: Buffer = deriveKDerived(currentToken, orgId);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kOld, canaryExpected);
+      return { kOld, canaryExpected, canaryCiphertext };
+    }
+
+    function seedShareRows(orgId: string, totalShares: number, threshold: number, holderHints: (string | undefined)[]) {
+      const rows = holderHints.map((hint, i) => ({
+        shareId: `share-${i}`,
+        organizationId: orgId,
+        shareIndex: i,
+        totalShares,
+        threshold,
+        holderHint: hint,
+      }));
+      h.repos.recoveryShareRead.find.mockResolvedValue(rows as any);
+      h.repos.recoveryShareWrite.find.mockResolvedValue(rows as any);
+      return rows;
+    }
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as any);
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1 } as any);
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 1 } as any);
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+      h.repos.recoveryShareRead.find.mockResolvedValue([] as any);
+      h.repos.recoveryShareWrite.find.mockResolvedValue([] as any);
+      // dataSource.transaction stub comes from the harness default; tests
+      // override it only when they need to assert specific behavior.
+    });
+
+    // preview: persists pending state, NO rewrap, NO finalize, returns secrets.
+    it('preview: persists pendingKekVersion + pendingCanaryCiphertext, does NOT rewrap or finalize, returns newToken + N shares', async () => {
+      const { canaryCiphertext, canaryExpected } = buildVaultWithCanary(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      seedShareRows(ORG_ID, 5, 3, ['alice', 'bob', 'carol', 'dave', 'eve']);
+
+      const result = await h.service.rotatePreview(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID);
+
+      expect(result.pendingKekVersion).toBe(2);
+      expect(typeof result.newToken).toBe('string');
+      expect(result.newToken.length).toBeGreaterThanOrEqual(40);
+      expect(result.generatedToken).toBe(true);
+      expect(result.totalShares).toBe(5);
+      expect(result.threshold).toBe(3);
+      expect(result.holderHints).toEqual(['alice', 'bob', 'carol', 'dave', 'eve']);
+      expect(result.newShares).toHaveLength(5);
+      const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[any, any]>;
+      const pendingUpdate = updateCalls.find(([, data]) => data.pendingKekVersion === 2);
+      expect(pendingUpdate).toBeDefined();
+      expect(pendingUpdate![1].pendingCanaryCiphertext).toBeDefined();
+      expect(h.vaultClient.transitRotateKey).toHaveBeenCalledTimes(1);
+      expect(h.vaultClient.transitConfigKey).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
+      expect(h.dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('preview: user-supplied newToken is echoed back with generatedToken=false', async () => {
+      const { canaryCiphertext, canaryExpected } = buildVaultWithCanary(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      const result = await h.service.rotatePreview(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID);
+
+      expect(result.newToken).toBe(SUPPLIED_NEW_TOKEN);
+      expect(result.generatedToken).toBe(false);
+    });
+
+    it('preview: wrong currentToken → 422; Transit NOT rotated, no pending state written', async () => {
+      const { canaryCiphertext, canaryExpected } = buildVaultWithCanary(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      const WRONG_TOKEN = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1111';
+      await expect(h.service.rotatePreview(ORG_ID, { currentToken: WRONG_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('preview: org with no recovery_shares rows returns empty newShares and a token-only warning', async () => {
+      const { canaryCiphertext, canaryExpected } = buildVaultWithCanary(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      const result = await h.service.rotatePreview(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID);
+
+      expect(result.newShares).toEqual([]);
+      expect(result.totalShares).toBe(0);
+      expect(result.threshold).toBe(0);
+      expect(result.warning).toMatch(/no recovery shares/i);
+    });
+
+    it('preview: vault LOCKED → ConflictException; Transit NOT rotated', async () => {
+      h.seedLockedOrg(ORG_ID);
+      await expect(h.service.rotatePreview(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID)).rejects.toBeDefined();
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    it('commit: verifies both tokens, rewraps PHASE2 refs, finalizes, and atomically replaces recovery_shares metadata', async () => {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
+      const kNew: Buffer = deriveKDerived(SUPPLIED_NEW_TOKEN, ORG_ID);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext = buildCanary(kOld, canaryExpected);
+      const pendingCanaryCiphertext = buildCanary(kNew, canaryExpected);
+      h.seedActiveOrg(ORG_ID, {
+        canaryCiphertext,
+        canaryExpected,
+        kekVersion: 1,
+        pendingKekVersion: 2,
+        pendingCanaryCiphertext,
+        transitKeyName: `org-kek-${ORG_ID}`,
+      });
+      seedShareRows(ORG_ID, 5, 3, ['alice', 'bob', 'carol', 'dave', 'eve']);
+
+      const result = await h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID);
+
+      expect(result.kekVersion).toBe(2);
+      expect(result.rotatedAt).toBeInstanceOf(Date);
+      expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`, expect.objectContaining({ minDecryptionVersion: 2 }));
+      expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('commit: no pendingKekVersion → ConflictException NO_ROTATION_IN_PROGRESS', async () => {
+      h.seedActiveOrg(ORG_ID, { pendingKekVersion: undefined });
+      await expect(h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('NO_ROTATION_IN_PROGRESS'),
+      });
+    });
+
+    it('commit: newToken does not match pendingCanaryCiphertext → 422 NEWTOKEN_MISMATCH', async () => {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
+      const kNewExpected: Buffer = deriveKDerived(SUPPLIED_NEW_TOKEN, ORG_ID);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext = buildCanary(kOld, canaryExpected);
+      const pendingCanaryCiphertext = buildCanary(kNewExpected, canaryExpected);
+      h.seedActiveOrg(ORG_ID, {
+        canaryCiphertext,
+        canaryExpected,
+        kekVersion: 1,
+        pendingKekVersion: 2,
+        pendingCanaryCiphertext,
+      });
+
+      const WRONG_NEW_TOKEN = 'pP8oO7nN6mM5lL4kK3jJ2iI1hH0gG9fF8eE7dD6cC5bB';
+      await expect(h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: WRONG_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({
+        status: 422,
+        message: expect.stringContaining('NEWTOKEN_MISMATCH'),
+      });
+
+      expect(h.dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('commit: rewrap throws → finalize does NOT run, recovery_shares metadata stays intact (user can re-call commit or /resume-rotation)', async () => {
+      const { deriveKDerived } = require('../utils/hkdf.util');
+      const { buildCanary } = require('../utils/canary.util');
+      const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
+      const kNew: Buffer = deriveKDerived(SUPPLIED_NEW_TOKEN, ORG_ID);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext = buildCanary(kOld, canaryExpected);
+      const pendingCanaryCiphertext = buildCanary(kNew, canaryExpected);
+      h.seedActiveOrg(ORG_ID, {
+        canaryCiphertext,
+        canaryExpected,
+        kekVersion: 1,
+        pendingKekVersion: 2,
+        pendingCanaryCiphertext,
+        transitKeyName: `org-kek-${ORG_ID}`,
+      });
+      h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase2-x',
+        migrationState: 'PHASE2' as any,
+        kekVersion: 1,
+        wrappedDek: 'vault:v1:WRAPPED',
+      });
+      h.vaultClient.tokenCreate.mockResolvedValue({ clientToken: 'tok' } as any);
+      h.vaultClient.transitDecrypt.mockRejectedValueOnce(new Error('vault unreachable'));
+
+      await expect(h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID)).rejects.toThrow('vault unreachable');
+
+      expect(h.vaultClient.transitConfigKey).not.toHaveBeenCalled();
+      expect(h.dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('preview emits KEK_ROTATE / succeeded=true / errorReason=preview', async () => {
+      const { canaryCiphertext, canaryExpected } = buildVaultWithCanary(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      await h.service.rotatePreview(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID);
+
+      h.expectAuditLog({
+        action: 'KEK_ROTATE' as any,
+        organizationId: ORG_ID,
+        succeeded: true,
+        errorReason: 'preview',
+      });
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Phase 6.5 — lock + getStatus
   // -------------------------------------------------------------------------
 
