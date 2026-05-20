@@ -28,6 +28,9 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 ## Template context (only when fullscreen entry from a template)
 ${inputs.flowTemplateContext || '(no template context)'}
 
+## UUIDs (vertexId, connectorInstanceId)
+When a tool returns a UUID (e.g. add_node returns vertexId), and you need to pass that UUID back to another tool, you MUST copy the UUID character-for-character. Do not retype, abbreviate, shorten, or reformat it. If a tool rejects your input as a "malformed UUID", re-read the most recent tool result and copy the exact string again — do not retry with a different variant.
+
 ## Guidelines
 - Always check the canvas before proposing changes. Don't add nodes that already exist.
 - For credentials, ALWAYS use request_user_input with kind: 'secret'. The encrypted value will be stored under a generated variable name; you will receive the name (not the value) back. Then call set_field_value with the variable name.

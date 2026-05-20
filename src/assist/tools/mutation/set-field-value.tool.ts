@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
+import { vertexIdString } from '../zod-helpers';
 import { looksLikeSecret } from './secret-pattern-detector';
 
 const logger = new Logger('SetFieldValueTool');
@@ -9,7 +10,7 @@ const logger = new Logger('SetFieldValueTool');
 const VarRef = z.object({ variableName: z.string().min(1) }).strict();
 const Input = z
   .object({
-    vertexId: z.string().min(1),
+    vertexId: vertexIdString(),
     fieldName: z.string().min(1),
     value: z.union([z.string(), z.number(), z.boolean(), z.null(), VarRef, z.record(z.string(), z.unknown()), z.array(z.unknown())]),
   })

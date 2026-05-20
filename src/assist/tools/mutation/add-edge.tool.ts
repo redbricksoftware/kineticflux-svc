@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowEdge, FlowNode, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types';
+import { vertexIdString } from '../zod-helpers';
 
 const Input = z
   .object({
-    sourceVertexId: z.string().min(1),
+    sourceVertexId: vertexIdString(),
     sourceOutput: z.string().min(1),
-    targetVertexId: z.string().min(1),
+    targetVertexId: vertexIdString(),
     targetInput: z.string().min(1),
   })
   .strict();

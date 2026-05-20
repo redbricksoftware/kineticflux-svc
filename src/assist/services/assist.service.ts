@@ -440,7 +440,11 @@ export class AssistService {
           }
           toolResults.push({ tool_use_id: tu.id, content: JSON.stringify(result) });
         } catch (e) {
-          const message = (e as Error).message;
+          // ZodError's raw .message is a JSON-stringified issues array — useful
+          // for code, useless for the model. Reformat as one human/model-
+          // readable line per issue so the actionable refinement messages
+          // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
+          const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
           blocks.push({ kind: 'error', code: 'tool_error', message });
           blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: message } });
           toolResults.push({
@@ -826,4 +830,16 @@ export class AssistService {
   public setAssistConfigForTest(svc: AssistConfigService): void {
     (this as unknown as { assistConfig: AssistConfigService }).assistConfig = svc;
   }
+}
+
+// Render a ZodError as a model-actionable bulleted string. Default
+// ZodError.message is a JSON dump that hides the custom refinement messages
+// we use to tell the model HOW to fix its inputs (e.g. "copy-paste the exact
+// vertexId..."). Bug #8.
+export function formatZodIssuesForModel(err: z.ZodError): string {
+  const lines = err.issues.map((iss) => {
+    const path = iss.path.length > 0 ? iss.path.join('.') : '(root)';
+    return `  - ${path}: ${iss.message}`;
+  });
+  return `tool input validation failed:\n${lines.join('\n')}`;
 }

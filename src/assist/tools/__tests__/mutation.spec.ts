@@ -148,6 +148,36 @@ describe('mutation tools', () => {
       expect(typeof r.edgeId).toBe('string');
     });
 
+    it('inputSchema rejects malformed UUIDs with an actionable refinement message (bug #8)', () => {
+      // Pre-fix: gemma4:26b emitted "01rm9be3-b5ef-..." (garbled hex) and the
+      // tool surfaced "source vertex not found" — useless feedback. The model
+      // retried with a slightly different but still-wrong UUID. With the
+      // UUID-shape gate at the schema boundary, malformed input is rejected
+      // BEFORE the handler runs with a message telling the model to copy-
+      // paste the exact UUID returned by add_node.
+      const parse = addEdgeTool.inputSchema.safeParse({
+        sourceVertexId: '01rm9be3-b5ef-70c9-ab3b-7152133c54dc',
+        sourceOutput: 'body',
+        targetVertexId: '019e32e5-b5ef-70c9-ab3b-7152133c54dc',
+        targetInput: 'url',
+      });
+      expect(parse.success).toBe(false);
+      if (!parse.success) {
+        const sourceIssue = parse.error.issues.find((iss) => iss.path[0] === 'sourceVertexId');
+        expect(sourceIssue?.message).toMatch(/malformed UUID.*copy-paste the exact vertexId/);
+      }
+    });
+
+    it('inputSchema accepts well-formed UUIDs', () => {
+      const parse = addEdgeTool.inputSchema.safeParse({
+        sourceVertexId: '019e32e5-b5ef-70c9-ab3b-7152133c54dc',
+        sourceOutput: 'body',
+        targetVertexId: '019e32e6-c000-7000-a000-000000000001',
+        targetInput: 'url',
+      });
+      expect(parse.success).toBe(true);
+    });
+
     it('allows fan-in: different source into the same target handle', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
@@ -161,6 +191,18 @@ describe('mutation tools', () => {
   });
 
   describe('set_field_value', () => {
+    it('inputSchema rejects malformed UUID vertexId (bug #8)', () => {
+      const parse = setFieldValueTool.inputSchema.safeParse({
+        vertexId: 'not-a-uuid',
+        fieldName: 'url',
+        value: 'https://example.com',
+      });
+      expect(parse.success).toBe(false);
+      if (!parse.success) {
+        expect(parse.error.issues[0]?.message).toMatch(/malformed UUID.*copy-paste the exact vertexId/);
+      }
+    });
+
     it('writes a non-secret value flat onto node.data', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
