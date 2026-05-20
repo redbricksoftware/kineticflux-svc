@@ -1,0 +1,112 @@
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+/**
+ * Dev-only auto-unsealer that runs at svc boot and POSTs the local Vault's
+ * unseal key to `/v1/sys/unseal` so the developer never sees the sealed-state
+ * loop. Closes the user-side half of bug #39 (the script-side half is
+ * `meta/scripts/vault-init.sh`, which writes the artefact file on first init).
+ *
+ * Lifecycle: `onModuleInit` so this runs strictly BEFORE
+ * `VaultPolicyProvisionerService` and `OrgVaultReconcilerService` (both on
+ * `onApplicationBootstrap`), which is the order we need — both downstream
+ * services hit Vault on bootstrap and would crash svc boot if Vault is sealed.
+ *
+ * Production gate: `NODE_ENV === 'production'` early-returns. Unseal keys in
+ * prod live in a KMS / Shamir holders — we DO NOT want a file-on-disk
+ * auto-unsealer in that environment.
+ *
+ * Failure mode: best-effort + clear logging. If the artefact file is missing,
+ * unreachable, or fails to parse, we log and proceed. Downstream services will
+ * fail with their own clearer messages if Vault is genuinely unusable. We
+ * intentionally do NOT crash boot here because:
+ *   - File missing on a CI box is expected (CI provisions its own Vault).
+ *   - File missing on a dev box typically means the developer is using an
+ *     external Vault and doesn't want auto-unseal; crashing would be hostile.
+ */
+@Injectable()
+export class VaultAutoUnsealerService implements OnModuleInit {
+  private readonly logger = new Logger(VaultAutoUnsealerService.name);
+
+  async onModuleInit(): Promise<void> {
+    if (process.env.NODE_ENV === 'production') {
+      // Silent in prod — this code path should never be exercised in prod
+      // anyway, but the explicit return keeps the no-op semantics audit-clear.
+      return;
+    }
+
+    const vaultAddr = process.env.VAULT_ADDR;
+    if (!vaultAddr) {
+      this.logger.debug('VAULT_ADDR unset — skipping auto-unseal');
+      return;
+    }
+
+    const initFile = process.env.KF_VAULT_INIT_FILE ?? path.join(os.homedir(), '.kineticflux', 'vault-init.json');
+    if (!fs.existsSync(initFile)) {
+      this.logger.debug(`No vault-init artefact at ${initFile} — skipping auto-unseal (run \`meta/scripts/vault-init.sh\` to create one)`);
+      return;
+    }
+
+    // -------- read seal status --------
+    let sealStatus: { sealed?: boolean; initialized?: boolean };
+    try {
+      const res = await fetch(`${vaultAddr}/v1/sys/seal-status`);
+      if (!res.ok) {
+        this.logger.warn(`Vault auto-unseal skipped — seal-status returned HTTP ${res.status}`);
+        return;
+      }
+      sealStatus = (await res.json()) as { sealed?: boolean; initialized?: boolean };
+    } catch (err) {
+      this.logger.warn(`Vault auto-unseal skipped — unable to reach ${vaultAddr}: ${(err as Error).message}`);
+      return;
+    }
+
+    if (sealStatus.initialized === false) {
+      this.logger.warn(`Vault at ${vaultAddr} is uninitialized — run \`meta/scripts/vault-init.sh\``);
+      return;
+    }
+
+    if (sealStatus.sealed === false) {
+      this.logger.debug(`Vault at ${vaultAddr} already unsealed — skipping`);
+      return;
+    }
+
+    // -------- read key --------
+    let key: string | undefined;
+    try {
+      const raw = fs.readFileSync(initFile, 'utf8');
+      const parsed = JSON.parse(raw) as { keys?: string[] };
+      key = parsed.keys?.[0];
+    } catch (err) {
+      this.logger.warn(`Vault auto-unseal skipped — could not read ${initFile}: ${(err as Error).message}`);
+      return;
+    }
+    if (!key) {
+      this.logger.warn(`Vault auto-unseal skipped — ${initFile} missing .keys[0]`);
+      return;
+    }
+
+    // -------- unseal --------
+    try {
+      const res = await fetch(`${vaultAddr}/v1/sys/unseal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
+      });
+      if (!res.ok) {
+        this.logger.warn(`Vault auto-unseal failed — POST /v1/sys/unseal returned HTTP ${res.status}`);
+        return;
+      }
+      const body = (await res.json()) as { sealed?: boolean };
+      if (body.sealed === false) {
+        this.logger.log(`Vault auto-unsealed at ${vaultAddr} using key from ${initFile}`);
+      } else {
+        this.logger.warn(`Vault auto-unseal POST returned 200 but seal status is still sealed — check init file matches Vault's current generation`);
+      }
+    } catch (err) {
+      this.logger.warn(`Vault auto-unseal POST failed: ${(err as Error).message}`);
+    }
+  }
+}

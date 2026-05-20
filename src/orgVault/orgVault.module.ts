@@ -6,6 +6,7 @@ import { OrgVaultService } from './services/orgVault.service';
 import { MigrationSweeperService } from './services/migrationSweeper.service';
 import { VaultPolicyProvisionerService } from './services/vaultPolicyProvisioner.service';
 import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service';
+import { VaultAutoUnsealerService } from './services/vaultAutoUnsealer.service';
 import { OrgVaultController } from './controllers/orgVault.controller';
 import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller';
 
@@ -17,7 +18,16 @@ import { InternalResolveSecretsController } from './controllers/internalResolveS
     SecretRefsModule,
   ],
   controllers: [OrgVaultController, InternalResolveSecretsController],
-  providers: [OrgVaultService, MigrationSweeperService, VaultPolicyProvisionerService, OrgVaultReconcilerService],
+  providers: [
+    // VaultAutoUnsealerService FIRST in the array so onModuleInit fires before
+    // VaultPolicyProvisionerService/OrgVaultReconcilerService bootstrap (both
+    // need an unsealed Vault).
+    VaultAutoUnsealerService,
+    OrgVaultService,
+    MigrationSweeperService,
+    VaultPolicyProvisionerService,
+    OrgVaultReconcilerService,
+  ],
   exports: [OrgVaultService],
 })
 export class OrgVaultModule {}
