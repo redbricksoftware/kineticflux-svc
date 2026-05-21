@@ -96,6 +96,16 @@ Active impersonation sessions can be terminated immediately via `POST /platform/
 
 **Note on env parsing:** the four numeric env vars above are parsed via `Number(...)` with a fallback default. An unparseable non-numeric value (e.g., `IMPERSONATION_INITIAL_DURATION_MIN=abc`) yields `NaN`, which propagates to an invalid `expiresAt` Date. Always set these to numeric values in deployment configs. Validation hardening is tracked as a follow-up.
 
+### Platform Admin — System Health
+
+The system-health board (`/platform/health`) requires:
+
+- `HEALTH_REDIS_URL` — env var, defaults to `REDIS_URL`. Set explicitly in prod if you want ops/infra Redis isolated from product Redis.
+- `eval-svc /readyz` must be reachable from svc's network namespace (used by the eval-svc probe).
+- `vault /v1/sys/health` must be reachable from svc (no token required for that endpoint).
+- svc's runtime user needs `DELETE` permission on `platform_health_transition` (for the daily retention cron).
+- Runner workers must be running v0.X+ (process-level heartbeat) for the `runner-pool` row to be populated; older runners will show `down` because they don't write the Redis heartbeat.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
