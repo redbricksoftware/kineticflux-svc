@@ -397,8 +397,15 @@ export class ConnectorInstanceService {
 
         // Merge derived metadata in memory now (the row save still happens
         // below, either inside the rotation txn or in the non-rotation save).
+        //
+        // Order matters — existing metadata first, derived (from new credsJson)
+        // overlays on top. The previous order had derived first and existing
+        // overlaying it, which silently dropped user-supplied non-secret
+        // changes (e.g. accessKeyId rotation paired with secret rotation
+        // would persist the new vault secret but leave the old AKID in
+        // metadata — mismatched IAM credentials, AWS rejects). bug #25.
         if (dto.metadata === undefined) {
-          instance.metadata = { ...metadata, ...(instance.metadata ?? {}) };
+          instance.metadata = { ...(instance.metadata ?? {}), ...metadata };
         }
       }
 

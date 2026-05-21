@@ -2229,6 +2229,45 @@ describe('ConnectorInstanceService', () => {
       // Row save DID happen
       expect(instanceWrite.save).toHaveBeenCalled();
     });
+
+    // Bug #25 (regression). Pre-fix, when the user changed BOTH a non-secret
+    // metadata field (accessKeyId, region, bucket) AND a secret field
+    // (secretAccessKey) in one Save, the existing instance.metadata won the
+    // merge and the new values were silently dropped. The row ended up with
+    // old AKID + freshly-rotated vault secret — mismatched IAM credentials,
+    // AWS rejects every subsequent call. Root cause was the spread order in
+    // the credsJson branch: `{ ...derived, ...existing }` instead of
+    // `{ ...existing, ...derived }`.
+    it('overlays NEW derived metadata onto existing on credsJson rotation (bug #25 — AKID drop)', async () => {
+      const OLD_AKID = 'AKIA' + 'X'.repeat(16);
+      const NEW_AKID = 'AKIA' + 'Y'.repeat(16);
+      const existing = buildInstance({
+        secretRefId: SECRET_REF_ID,
+        connectorId: S3_CONNECTOR_ID,
+        metadata: { accessKeyId: OLD_AKID, region: 'us-east-1', bucket: 'old-bucket' },
+      });
+      const { svc, instanceWrite } = build([existing], [buildS3Connector()]);
+
+      await svc.update(
+        ORG_A,
+        INSTANCE_ID,
+        {
+          credsJson: {
+            accessKeyId: NEW_AKID,
+            secretAccessKey: 'y'.repeat(40),
+            region: 'us-east-2',
+            bucket: 'new-bucket',
+          },
+        },
+        ACTOR,
+      );
+
+      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const meta = saved.metadata as Record<string, unknown>;
+      expect(meta.accessKeyId).toBe(NEW_AKID);
+      expect(meta.region).toBe('us-east-2');
+      expect(meta.bucket).toBe('new-bucket');
+    });
   });
 
   // ─── delete ───────────────────────────────────────────────────────────────
