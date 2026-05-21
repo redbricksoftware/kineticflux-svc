@@ -327,28 +327,37 @@ export class FlowRunVertexResultService {
    * rolls up onto `flow_runs.totalCostMicros` in the same transaction.
    *
    * appliedEventSeqs guards against double-counting the same eventSeq:
-   * - On conflict, token/cost columns are only updated when the incoming
-   *   eventSeq is NOT already in the persisted appliedEventSeqs array.
-   * - RETURNING the actual costDelta (0 when the seq was already applied)
-   *   drives the flow_runs rollup so same-seq replays don't compound.
+   * - Step 1: a SELECT … FOR UPDATE pre-flight check determines whether
+   *   this eventSeq was already applied. The FOR UPDATE lock serializes
+   *   concurrent consumers (e.g., Redis stream redelivery racing against the
+   *   reaper sweep) on the same vertex row, preventing the JS-level
+   *   seqAlreadyApplied from becoming stale before the step-3 rollup.
+   * - Step 2: ON CONFLICT upsert. The SQL-level CASE expressions re-check
+   *   the array in-database so the vertex columns are always safe even if the
+   *   pre-flight lock path is somehow bypassed.
+   * - Step 3: UPDATE flow_runs only when costMicros > 0 AND the pre-flight
+   *   confirmed the seq was NOT yet applied (seqAlreadyApplied=false).
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.4-6.6
    */
   async upsertWithCost(input: VertexResultUpsertInput & { usage?: UsageResultInput }): Promise<void> {
     const usage = input.usage;
     const costMicros = usage?.costMicros ?? 0n;
-    const eventSeqText = input.eventSeq; // text — used for appliedEventSeqs array
+    const eventSeqText = input.eventSeq; // text — cast to ::bigint at every SQL site
 
     await this.dataSource.transaction(async (mgr) => {
       // Step 1: check if this eventSeq was already applied (dedup guard).
-      // Returns 1 row with seqAlreadyApplied=true if the vertex row exists
-      // and appliedEventSeqs already contains this seq.
+      // SELECT … FOR UPDATE takes a row-level lock so concurrent consumer pods
+      // re-delivering the same eventSeq (Redis pending reaper + main consumer)
+      // can't both read seqApplied=false and double-count flow_runs.totalCostMicros.
+      // If no row exists yet, existing.length === 0 → seqAlreadyApplied = false.
       let seqAlreadyApplied = false;
       if (costMicros > 0n) {
         const existing: Array<{ seqApplied: boolean }> = await mgr.query(
-          `SELECT ($1 = ANY("appliedEventSeqs")) AS "seqApplied"
+          `SELECT ($1::bigint = ANY("appliedEventSeqs")) AS "seqApplied"
            FROM "flow_run_vertex_results"
-           WHERE "flowRunId" = $2 AND "vertexId" = $3`,
+           WHERE "flowRunId" = $2 AND "vertexId" = $3
+           FOR UPDATE`,
           [eventSeqText, input.flowRunId, input.vertexId],
         );
         seqAlreadyApplied = existing.length > 0 && existing[0].seqApplied === true;
@@ -372,7 +381,7 @@ export class FlowRunVertexResultService {
           $13, $14, $15,
           $16, $17, $18, $19,
           $20, $21, $22, $23, $24,
-          CASE WHEN $20::bigint > 0 THEN ARRAY[$25]::text[] ELSE ARRAY[]::text[] END
+          CASE WHEN $20::bigint > 0 THEN ARRAY[$25::bigint]::bigint[] ELSE ARRAY[]::bigint[] END
         )
         ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex" DO UPDATE SET
           "status"          = EXCLUDED."status",
@@ -389,37 +398,37 @@ export class FlowRunVertexResultService {
           "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
           "updatedAt"       = NOW(),
           "inputTokens"     = CASE
-            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."inputTokens" + EXCLUDED."inputTokens"
             ELSE "flow_run_vertex_results"."inputTokens"
           END,
           "outputTokens"    = CASE
-            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."outputTokens" + EXCLUDED."outputTokens"
             ELSE "flow_run_vertex_results"."outputTokens"
           END,
           "cacheCreationTokens" = CASE
-            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."cacheCreationTokens" + EXCLUDED."cacheCreationTokens"
             ELSE "flow_run_vertex_results"."cacheCreationTokens"
           END,
           "cacheReadTokens" = CASE
-            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."cacheReadTokens" + EXCLUDED."cacheReadTokens"
             ELSE "flow_run_vertex_results"."cacheReadTokens"
           END,
           "costMicros"      = CASE
-            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."costMicros" + EXCLUDED."costMicros"
             ELSE "flow_run_vertex_results"."costMicros"
           END,
           "usageEventId"    = COALESCE(EXCLUDED."usageEventId", "flow_run_vertex_results"."usageEventId"),
           "modelSlug"       = COALESCE(EXCLUDED."modelSlug", "flow_run_vertex_results"."modelSlug"),
           "providerSlug"    = COALESCE(EXCLUDED."providerSlug", "flow_run_vertex_results"."providerSlug"),
-          "usageOccurredAt" = COALESCE(EXCLUDED."usageOccurredAt", "flow_run_vertex_results"."usageOccurredAt"),
+          "usageOccurredAt" = COALESCE("flow_run_vertex_results"."usageOccurredAt", EXCLUDED."usageOccurredAt"),
           "appliedEventSeqs" = CASE
-            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN array_append("flow_run_vertex_results"."appliedEventSeqs", $25)
+            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN array_append("flow_run_vertex_results"."appliedEventSeqs", $25::bigint)
             ELSE "flow_run_vertex_results"."appliedEventSeqs"
           END
         WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint

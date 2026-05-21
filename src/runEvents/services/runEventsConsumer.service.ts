@@ -162,7 +162,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // will do internally). Pre-resolving here lets us pass it to token-svc.
         const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
         if (orgId) {
-          usageResult = await this.resolveUsage(usageEvent.usage, event.runId, usageEvent.vertexId, eventSeq, orgId);
+          usageResult = await this.resolveUsage(usageEvent.usage, event.runId, usageEvent.vertexId, eventSeq, orgId, event.ts);
         }
       }
 
@@ -214,9 +214,14 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * 2. Best-effort POST to token-svc /v1/admin/usage → usageEventId.
    *    On any failure, usageEventId is null (retry cron picks it up, Task 9).
    *
+   * `eventTs` is the event's `ts` field (ISO string from the runner), used as
+   * the LLM-call timestamp sent to token-svc and persisted as `usageOccurredAt`.
+   * Using the original event time (not wall-clock) ensures the retry cron
+   * (Task 9) sends the real LLM-call time to token-svc, not the retry wall-clock.
+   *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.5-6.6
    */
-  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, eventSeq: string, orgId: string): Promise<UsageResultInput> {
+  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, eventSeq: string, orgId: string, eventTs: string): Promise<UsageResultInput> {
     const pricing = this.pricingCache.lookup(wire.model);
     if (!pricing) {
       this.logger.warn(`No pricing for model=${wire.model} provider=${wire.provider}; costMicros=0`);
@@ -228,7 +233,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       const resp = await this.tokenSvc.recordUsageAdmin({
         orgId,
         name: `flow-run:${vertexId}`,
-        occurredAt: new Date().toISOString(),
+        occurredAt: eventTs,
         llm: wire.provider,
         model: wire.model,
         inputTokens: String(wire.inputTokens),
@@ -252,7 +257,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       cacheReadTokens: wire.cacheReadTokens ?? 0,
       modelSlug: wire.model,
       providerSlug: wire.provider,
-      usageOccurredAt: new Date(),
+      usageOccurredAt: new Date(eventTs),
     };
   }
 

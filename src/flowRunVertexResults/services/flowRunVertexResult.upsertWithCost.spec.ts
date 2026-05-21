@@ -64,7 +64,7 @@ const CREATE_SCHEMA_SQL = `
     "modelSlug"             text,
     "providerSlug"          text,
     "usageOccurredAt"       timestamptz,
-    "appliedEventSeqs"      text[] NOT NULL DEFAULT '{}',
+    "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW(),
     CONSTRAINT "uq_flow_run_vertex_result_run_vertex" UNIQUE ("flowRunId", "vertexId")
@@ -262,5 +262,26 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
 
     const run = await readFlowRun(ds, flowRunId);
     expect(BigInt(run!.totalCostMicros)).toBe(0n);
+  });
+
+  it('same-seq replay from concurrent consumers does NOT double-count totalCostMicros', async () => {
+    // Regression test for the FOR UPDATE pre-flight race:
+    // Two concurrent calls with the same eventSeq should result in exactly one
+    // cost application — not two. Without the FOR UPDATE lock, both concurrent
+    // callers could read seqApplied=false simultaneously and both execute the
+    // step-3 UPDATE on flow_runs, doubling totalCostMicros.
+    const vertexId = 'v5';
+    await Promise.all([
+      svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) }),
+      svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) }),
+    ]);
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(BigInt(row!.costMicros)).toBe(5000n);
+    expect(row!.appliedEventSeqs).toEqual(['100']);
+
+    const run = await readFlowRun(ds, flowRunId);
+    // Must be 5000, NOT 10000. Without FOR UPDATE this was 10000.
+    expect(BigInt(run!.totalCostMicros)).toBe(5000n);
   });
 });

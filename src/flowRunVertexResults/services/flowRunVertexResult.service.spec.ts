@@ -8,7 +8,9 @@ function makeDataSourceMock() {
   return {
     transaction: jest.fn().mockImplementation((cb: (mgr: unknown) => Promise<unknown>) =>
       cb({
-        query: jest.fn().mockResolvedValue([{ costDelta: '0' }]),
+        // Pre-flight SELECT FOR UPDATE returns { seqApplied: boolean };
+        // default to empty array (row not found → seqAlreadyApplied = false).
+        query: jest.fn().mockResolvedValue([]),
       }),
     ),
   };
