@@ -257,12 +257,12 @@ describe('ConnectorRegistryService', () => {
 
   describe('vendors / entries', () => {
     it('vendors() lists registered slugs', () => {
-      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'google', 'slack', 'generic_http']));
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'google', 'slack', 'generic_http', 'postgres', 'mysql', 'mssql']));
     });
 
     it('entries() yields every registration', () => {
       const got = [...svc.entries()].map(([v]) => v);
-      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'slack', 'generic_http']));
+      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'slack', 'generic_http', 'postgres', 'mysql', 'mssql']));
     });
   });
 

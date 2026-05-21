@@ -21,6 +21,9 @@ import { awsSnsCredentialSchema, awsSnsTestCredentials } from '@kineticflux/runn
 import { discordCredentialSchema } from '@kineticflux/runner/dist/connectors/discord';
 import { sendgridCredentialSchema, sendgridTestCredentials } from '@kineticflux/runner/dist/connectors/sendgrid';
 import { smtpCredentialSchema, smtpTestCredentials } from '@kineticflux/runner/dist/connectors/smtp';
+import { postgresCredentialSchema, postgresTestCredentials } from '@kineticflux/runner/dist/connectors/postgres';
+import { mysqlCredentialSchema, mysqlTestCredentials } from '@kineticflux/runner/dist/connectors/mysql';
+import { mssqlCredentialSchema, mssqlTestCredentials } from '@kineticflux/runner/dist/connectors/mssql';
 import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
@@ -82,6 +85,9 @@ export class ConnectorRegistryService {
     ['discord', { schema: discordCredentialSchema }],
     ['sendgrid', { schema: sendgridCredentialSchema, testAdapter: sendgridTestCredentials as unknown as TestAdapter }],
     ['smtp', { schema: smtpCredentialSchema, testAdapter: smtpTestCredentials as unknown as TestAdapter }],
+    ['postgres', { schema: postgresCredentialSchema, testAdapter: postgresTestCredentials as unknown as TestAdapter }],
+    ['mysql', { schema: mysqlCredentialSchema, testAdapter: mysqlTestCredentials as unknown as TestAdapter }],
+    ['mssql', { schema: mssqlCredentialSchema, testAdapter: mssqlTestCredentials as unknown as TestAdapter }],
     ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],

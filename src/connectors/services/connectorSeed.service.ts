@@ -308,6 +308,47 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'postgres',
+    displayName: 'PostgreSQL',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'postgres-logo',
+    // Six-field credential (host/port/database/username/password/ssl).
+    // host/port/database/username/ssl live in ConnectorInstance.metadata;
+    // password splits to Vault via splitCredsByClassification.
+    authType: ConnectorAuthTypeENUM.POSTGRES_USERPASS,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.POSTGRES_USERPASS],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://www.postgresql.org/docs/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'mysql',
+    displayName: 'MySQL',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'mysql-logo',
+    // Six-field credential identical to postgres in shape; distinct envelope
+    // arm so the runner dispatcher loads mysql2 rather than pg.
+    authType: ConnectorAuthTypeENUM.MYSQL_USERPASS,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MYSQL_USERPASS],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://dev.mysql.com/doc/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'mssql',
+    displayName: 'Microsoft SQL Server',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'mssql-logo',
+    // Six-field credential — server/port/database/username/encrypt live in
+    // ConnectorInstance.metadata; password splits to Vault. `server` and
+    // `encrypt` follow mssql idiom (the runner driver wants those keys).
+    authType: ConnectorAuthTypeENUM.MSSQL_USERPASS,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MSSQL_USERPASS],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://learn.microsoft.com/sql/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,
