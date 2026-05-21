@@ -38,7 +38,7 @@ export class PlatformSearchService {
     // Schema-corrected: users.userId (not id), users.emailOrUserName (not email)
     // No organizationId column on users — multi-org via roleMemberships
     const rows: any[] = await this.ds.query(
-      `
+      `/* @cross-org: platform-admin global UUID lookup across flows/runs/orgs/users */
       SELECT * FROM (
         SELECT 'flow' AS type, "flowId"::text AS id, "name" AS label,
                '/platform/flows/' || "organizationId" || '/' || "flowId" AS url,
@@ -120,7 +120,7 @@ export class PlatformSearchService {
     // Without parens, the parser treats the ORDER BY as belonging to the whole
     // UNION and rejects the syntax.
     const rows: any[] = await this.ds.query(
-      `
+      `/* @cross-org: platform-admin global trigram free-text search across orgs/users/flows */
       SELECT * FROM (
         (
           SELECT 'org'::text AS type, "organizationId"::text AS id, "name" AS label,
