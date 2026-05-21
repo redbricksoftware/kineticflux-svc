@@ -6,7 +6,9 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  *
  * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.1-6.2
  */
-export class FlowRunVertexResultCost1779370860371 implements MigrationInterface {
+export class FlowRunVertexResultCost1780800000001 implements MigrationInterface {
+  name = 'FlowRunVertexResultCost1780800000001';
+
   public async up(qr: QueryRunner): Promise<void> {
     await qr.query(`
       ALTER TABLE "flow_run_vertex_results"
