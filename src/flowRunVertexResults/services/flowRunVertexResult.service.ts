@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
@@ -254,8 +254,7 @@ export class FlowRunVertexResultService {
     private readonly readRuns: Repository<FlowRun>,
     @InjectDataSource()
     private readonly dataSource: DataSource,
-    @Optional()
-    private readonly events?: KFEventEmitterV2,
+    private readonly events: KFEventEmitterV2,
   ) {
     this.snapshotCache = new FlowRunSnapshotCache(this.runs);
   }
@@ -439,6 +438,7 @@ export class FlowRunVertexResultService {
             ELSE "flow_run_vertex_results"."appliedEventSeqs"
           END
         WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
+           OR EXCLUDED."costMicros"::bigint > 0
         `,
         [
           input.organizationId,
@@ -495,7 +495,7 @@ export class FlowRunVertexResultService {
 
     // run.costRolledUp — only when a new eventSeq applied a non-zero cost delta.
     if (newTotalMicros !== null && costDelta !== null && costDelta > 0n) {
-      this.events?.emit('run.costRolledUp', {
+      this.events.emit('run.costRolledUp', {
         organizationId: input.organizationId,
         flowRunId: input.flowRunId,
         deltaMicros: costDelta.toString(),
@@ -505,7 +505,7 @@ export class FlowRunVertexResultService {
 
     // run.vertex.usageRecorded — whenever usage is present, regardless of dedup.
     if (usage) {
-      this.events?.emit('run.vertex.usageRecorded', {
+      this.events.emit('run.vertex.usageRecorded', {
         organizationId: input.organizationId,
         flowRunId: input.flowRunId,
         vertexId: input.vertexId,

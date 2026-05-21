@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
 function makeDataSourceMock() {
   return {
@@ -232,6 +233,7 @@ describe('FlowRunVertexResultService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: writeRuns },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRuns },
         { provide: getDataSourceToken(), useValue: dataSourceMock },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
       ],
     }).compile();
 

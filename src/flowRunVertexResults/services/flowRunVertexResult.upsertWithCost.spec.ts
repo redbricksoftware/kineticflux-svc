@@ -12,6 +12,7 @@ import { DataSource, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
 // ---------------------------------------------------------------------------
 // Minimal schema DDL (only what the two tested tables need)
@@ -144,8 +145,9 @@ beforeAll(async () => {
   // The repos are not exercised by upsertWithCost (it uses dataSource.transaction
   // with raw SQL inside). Pass minimal stubs so the constructor is satisfied.
   const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as Repository<never>;
+  const mockEvents = { emit: jest.fn() } as unknown as KFEventEmitterV2;
 
-  svc = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, ds);
+  svc = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, ds, mockEvents);
 }, 120_000);
 
 afterAll(async () => {
@@ -283,5 +285,31 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     const run = await readFlowRun(ds, flowRunId);
     // Must be 5000, NOT 10000. Without FOR UPDATE this was 10000.
     expect(BigInt(run!.totalCostMicros)).toBe(5000n);
+  });
+
+  it('updates the row even when EXCLUDED.eventSeq is smaller, as long as costMicros > 0 (spec §6.6)', async () => {
+    // Seed a row with eventSeq=200 and no usage (costMicros=0, appliedEventSeqs=[]).
+    const vertexId = 'v6';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage: undefined });
+
+    const seedRow = await readVertexRow(ds, flowRunId, vertexId);
+    expect(seedRow).not.toBeNull();
+    expect(BigInt(seedRow!.costMicros)).toBe(0n);
+    expect(seedRow!.appliedEventSeqs).toEqual([]);
+
+    // Now call with eventSeq=100 (smaller than stored 200) but non-zero costMicros.
+    // The WHERE clause's OR EXCLUDED."costMicros"::bigint > 0 arm must allow the update.
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(500n) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row).not.toBeNull();
+    // costMicros and tokens must reflect the usage from seq=100.
+    expect(BigInt(row!.costMicros)).toBe(500n);
+    expect(BigInt(row!.inputTokens)).toBe(100n);
+    // appliedEventSeqs must include seq=100 (the cost-bearing seq).
+    expect(row!.appliedEventSeqs).toContain('100');
+
+    const run = await readFlowRun(ds, flowRunId);
+    expect(BigInt(run!.totalCostMicros)).toBe(500n);
   });
 });
