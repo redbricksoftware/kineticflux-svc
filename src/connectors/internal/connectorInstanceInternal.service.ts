@@ -204,6 +204,30 @@ export interface ResolvedDiscordWebhookCredentials {
 }
 
 /**
+ * SendGrid credentials. Single-field Bearer API key — the entire secret
+ * lives in Vault as `apiKey`. Distinct envelope arm (SENDGRID_API_KEY)
+ * rather than reusing API_KEY so future SendGrid-specific fields can extend
+ * the shape without affecting unrelated API_KEY consumers. Phase 4.
+ */
+export interface ResolvedSendgridCredentials {
+  readonly apiKey: string;
+}
+
+/**
+ * SMTP credentials. Five-field generic-server shape: host/port/secure/username
+ * are non-sensitive and live on ConnectorInstance.metadata; password is the
+ * single Vault-backed secret. port is coerced to Number and secure to Boolean
+ * at materialise time (the form stores them as strings). Phase 4.
+ */
+export interface ResolvedSmtpCredentials {
+  readonly host: string;
+  readonly port: number;
+  readonly secure: boolean;
+  readonly username: string;
+  readonly password: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -270,6 +294,13 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.TWILIO; creds: ResolvedTwilioCredentials }
   | { authType: ConnectorAuthTypeENUM.AWS_SNS; creds: ResolvedAwsSnsCredentials }
   | { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK; creds: ResolvedDiscordWebhookCredentials }
+  // Phase 4 (standalone-component credential migration): email-class vendor
+  // arms. SendGrid is pure-Vault (single apiKey field); SMTP splits
+  // host/port/secure/username to metadata and password to Vault. Distinct
+  // arms prevent future SendGrid-specific fields from polluting the generic
+  // API_KEY shape, and keep SMTP's multi-field shape self-documenting.
+  | { authType: ConnectorAuthTypeENUM.SENDGRID_API_KEY; creds: ResolvedSendgridCredentials }
+  | { authType: ConnectorAuthTypeENUM.SMTP; creds: ResolvedSmtpCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -315,6 +346,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.TWILIO,
   ConnectorAuthTypeENUM.AWS_SNS,
   ConnectorAuthTypeENUM.DISCORD_WEBHOOK,
+  ConnectorAuthTypeENUM.SENDGRID_API_KEY,
+  ConnectorAuthTypeENUM.SMTP,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -523,6 +556,16 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.DISCORD_WEBHOOK) {
       const creds = this.materialiseDiscordWebhook(connectorInstanceId, parsed);
       return { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SENDGRID_API_KEY) {
+      const creds = this.materialiseSendgrid(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.SENDGRID_API_KEY, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SMTP) {
+      const creds = this.materialiseSmtp(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SMTP, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -800,6 +843,54 @@ export class ConnectorInstanceInternalService {
     }
 
     return result;
+  }
+
+  // ─── Phase 4: email-class materialisers ──────────────────────────────────
+
+  private materialiseSendgrid(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSendgridCredentials {
+    // apiKey is type='password' — the entire secret lives in Vault. No metadata
+    // split needed; mirrors materialiseDiscordWebhook's pure-Vault pattern.
+    const apiKey = parsed.apiKey;
+    if (typeof apiKey !== 'string' || !apiKey) {
+      throw new BadRequestException(`SendGrid vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
+    }
+    return { apiKey };
+  }
+
+  private materialiseSmtp(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSmtpCredentials {
+    // host/port/secure/username are non-sensitive — live on instance.metadata.
+    // password is type='password' — lives in Vault. Merge defensively; Vault
+    // wins on any (defensive) overlap. Mirrors materialiseTwilio's pattern.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.host !== 'string' || !merged.host) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.host is missing or not a string`);
+    }
+    // port arrives as a string from the form ("465", "587") — coerce to Number.
+    const rawPort = merged.port;
+    const port = typeof rawPort === 'number' ? rawPort : Number(rawPort);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.port is missing or not a valid port number`);
+    }
+    // secure arrives as a string "true"/"false" from the form — coerce to Boolean.
+    const rawSecure = merged.secure;
+    let secure: boolean;
+    if (typeof rawSecure === 'boolean') {
+      secure = rawSecure;
+    } else if (rawSecure === 'true') {
+      secure = true;
+    } else if (rawSecure === 'false') {
+      secure = false;
+    } else {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.secure is missing or not a boolean`);
+    }
+    if (typeof merged.username !== 'string' || !merged.username) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.username is missing or not a string`);
+    }
+    if (typeof merged.password !== 'string' || !merged.password) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
+    }
+    return { host: merged.host, port, secure, username: merged.username, password: merged.password };
   }
 
   // ─── Phase 4: generic_http materialisers ─────────────────────────────────

@@ -46,8 +46,9 @@ describe('ConnectorSeedService', () => {
     it('seeds all known vendors on first run', async () => {
       const { svc, saved } = build([]);
       await svc.seedCatalog();
-      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'openai', 'ollama', 'cohere', 'deepgram', 'elevenlabs', 'twilio', 'aws-sns', 'discord', 'sftp', 's3', 'google', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
-      expect(saved).toHaveLength(22);
+      // Phase 4 added sendgrid + smtp (standalone-component credential migration).
+      expect(saved).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'openai', 'ollama', 'cohere', 'deepgram', 'elevenlabs', 'twilio', 'aws-sns', 'discord', 'sendgrid', 'smtp', 'sftp', 's3', 'google', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
+      expect(saved).toHaveLength(24);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -68,9 +69,9 @@ describe('ConnectorSeedService', () => {
     it('skips vendors that already exist', async () => {
       const { svc, saved } = build(['adp', 'system']);
       await svc.seedCatalog();
-      // Phase 7 added `google`; standalone-component credential migration added `openai` + `ollama` (Phase 1), `cohere` + `deepgram` + `elevenlabs` (Phase 2), and `twilio` + `aws-sns` + `discord` (Phase 3).
-      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'openai', 'ollama', 'cohere', 'deepgram', 'elevenlabs', 'twilio', 'aws-sns', 'discord', 'sftp', 's3', 'google', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
-      expect(saved).toHaveLength(20);
+      // Phase 7 added `google`; standalone-component credential migration added `openai` + `ollama` (Phase 1), `cohere` + `deepgram` + `elevenlabs` (Phase 2), `twilio` + `aws-sns` + `discord` (Phase 3), and `sendgrid` + `smtp` (Phase 4).
+      expect(saved).toEqual(expect.arrayContaining(['anthropic', 'openai', 'ollama', 'cohere', 'deepgram', 'elevenlabs', 'twilio', 'aws-sns', 'discord', 'sendgrid', 'smtp', 'sftp', 's3', 'google', 'slack', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'generic_http']));
+      expect(saved).toHaveLength(22);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {

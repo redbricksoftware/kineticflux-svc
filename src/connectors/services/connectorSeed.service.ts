@@ -280,6 +280,34 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'sendgrid',
+    displayName: 'SendGrid',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'sendgrid-logo',
+    // Single-field Bearer API key. Distinct envelope arm (SENDGRID_API_KEY)
+    // from the generic API_KEY so future fields can extend without affecting
+    // unrelated consumers.
+    authType: ConnectorAuthTypeENUM.SENDGRID_API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SENDGRID_API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.sendgrid.com/api-reference',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'smtp',
+    displayName: 'SMTP',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'mail',
+    // Five-field generic-server credential (host/port/secure/username/password).
+    // host/port/secure/username live in ConnectorInstance.metadata; password
+    // splits to Vault via splitCredsByClassification.
+    authType: ConnectorAuthTypeENUM.SMTP,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SMTP],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: null,
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,

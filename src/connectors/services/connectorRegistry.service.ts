@@ -19,6 +19,8 @@ import { elevenlabsCredentialSchema, elevenlabsTestCredentials } from '@kineticf
 import { twilioCredentialSchema, twilioTestCredentials } from '@kineticflux/runner/dist/connectors/twilio';
 import { awsSnsCredentialSchema, awsSnsTestCredentials } from '@kineticflux/runner/dist/connectors/aws-sns';
 import { discordCredentialSchema } from '@kineticflux/runner/dist/connectors/discord';
+import { sendgridCredentialSchema, sendgridTestCredentials } from '@kineticflux/runner/dist/connectors/sendgrid';
+import { smtpCredentialSchema, smtpTestCredentials } from '@kineticflux/runner/dist/connectors/smtp';
 import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
@@ -78,6 +80,8 @@ export class ConnectorRegistryService {
     ['twilio', { schema: twilioCredentialSchema, testAdapter: twilioTestCredentials as unknown as TestAdapter }],
     ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: awsSnsTestCredentials as unknown as TestAdapter }],
     ['discord', { schema: discordCredentialSchema }],
+    ['sendgrid', { schema: sendgridCredentialSchema, testAdapter: sendgridTestCredentials as unknown as TestAdapter }],
+    ['smtp', { schema: smtpCredentialSchema, testAdapter: smtpTestCredentials as unknown as TestAdapter }],
     ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
