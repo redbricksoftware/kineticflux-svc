@@ -49,6 +49,9 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
     input.contract.providerCacheable === 'anthropic-explicit' &&
     isAnthropicEligible(pricing);
 
+  // pricing is non-null here — the early-return above guards the null case.
+  const p = pricing;
+
   /**
    * Per-iteration cost for iteration index `i` (0-based).
    *   - Fresh tokens always bill at inputPerMtok, with growth factor applied.
@@ -58,14 +61,14 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
    *   - When useCacheSplit is false, all tokens (fresh + cacheable) bill at inputPerMtok.
    */
   function iterCost(i: number): number {
-    const outCost = (maxOut * pricing!.outputPerMtok) / 1e6;
+    const outCost = (maxOut * p.outputPerMtok) / 1e6;
     if (useCacheSplit) {
-      const cacheRate = i === 0 ? pricing!.cacheCreationPerMtok! : pricing!.cacheReadPerMtok!;
+      const cacheRate = i === 0 ? p.cacheCreationPerMtok! : p.cacheReadPerMtok!;
       const freshGrown = safeFresh * (1 + growth * i);
-      return (safeCacheable * cacheRate) / 1e6 + (freshGrown * pricing!.inputPerMtok) / 1e6 + outCost;
+      return (safeCacheable * cacheRate) / 1e6 + (freshGrown * p.inputPerMtok) / 1e6 + outCost;
     } else {
       const totalTokens = (safeCacheable + safeFresh) * (1 + growth * i);
-      return (totalTokens * pricing!.inputPerMtok) / 1e6 + outCost;
+      return (totalTokens * p.inputPerMtok) / 1e6 + outCost;
     }
   }
 

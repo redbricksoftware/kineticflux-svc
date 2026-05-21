@@ -362,4 +362,34 @@ describe('CostEstimatorService — Loop body multiplication', () => {
     } as any);
     expect(r.warnings.every((w) => !w.includes('cost shown is per single iteration'))).toBe(true);
   });
+
+  it('emits overflow warning when Loop multiplication brings a vertex cost >= $100K', () => {
+    // apiCall at $1 per call × 200,000 iterations (clamped to 100K) = $100K exactly → warning.
+    const expensiveApiCallManifest = manifest('core.expensiveApiCall', {
+      kind: 'apiCall',
+      pricePerCallUsd: 1.0,
+      outputSize: { kind: 'fixed', chars: 100 },
+    });
+    const svcOverflow = new CostEstimatorService(makeCache(), {
+      'core.loop': loopManifest,
+      'core.expensiveApiCall': expensiveApiCallManifest,
+    });
+    const flowData: FlowGraph = {
+      nodes: [
+        { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId: 'loopEnd' } },
+        { id: 'body', position: { x: 0, y: 0 }, data: { componentId: 'core.expensiveApiCall' } },
+      ],
+      edges: [{ id: 'e1', source: 'loop', target: 'body' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    // 100,000 iterations × $1.00 per call = $100,000 — exactly at the warning threshold.
+    const r = svcOverflow.estimate({
+      flowData,
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: 100_000 },
+    } as any);
+    const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
+    expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(100_000, 0);
+    expect(r.warnings.some((w) => w.includes('body') && w.includes('$100,000') && w.includes('Loop iteration multiplication'))).toBe(true);
+  });
 });

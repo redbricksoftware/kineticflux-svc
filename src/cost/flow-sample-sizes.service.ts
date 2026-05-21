@@ -45,15 +45,11 @@ export class FlowSampleSizesService {
 
     // Full per-vertex outputs live on FlowRun.result.outputs (spec §8.4 Option C).
     const priorOutputs = (lastRun.result as RunResult | null)?.outputs ?? {};
-    // Convert to Map<vertexId, JSON string> for the array-length resolver.
-    const priorRunOutputsByVertexId = new Map<string, string>();
+    // Pass parsed values directly — no stringify/parse round-trip needed.
+    const priorRunOutputsByVertexId = new Map<string, unknown>();
     for (const [vertexId, output] of Object.entries(priorOutputs)) {
       if (output !== undefined) {
-        try {
-          priorRunOutputsByVertexId.set(vertexId, JSON.stringify(output));
-        } catch {
-          // skip non-serialisable outputs
-        }
+        priorRunOutputsByVertexId.set(vertexId, output);
       }
     }
 
@@ -78,7 +74,7 @@ export class FlowSampleSizesService {
     return cur;
   }
 
-  computeArrayLengths(flowData: FlowGraph, priorRunOutputsByVertexId: Map<string, string>): Record<string, number> {
+  computeArrayLengths(flowData: FlowGraph, priorRunOutputsByVertexId: Map<string, unknown>): Record<string, number> {
     const sampleArrayLengthsByLoopVertexId: Record<string, number> = {};
 
     for (const node of flowData.nodes ?? []) {
@@ -90,22 +86,15 @@ export class FlowSampleSizesService {
       );
       if (!itemsEdge) continue;
 
-      const upstreamOutputJson = priorRunOutputsByVertexId.get(itemsEdge.source);
-      if (!upstreamOutputJson) continue;
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(upstreamOutputJson);
-      } catch {
-        continue;
-      }
+      const upstreamOutput = priorRunOutputsByVertexId.get(itemsEdge.source);
+      if (upstreamOutput === undefined) continue;
 
       const itemsPath =
         typeof (node.data as { itemsPath?: unknown } | null)?.itemsPath === 'string'
           ? (node.data as { itemsPath: string }).itemsPath
           : '';
 
-      const resolved = this.walkDotPath(parsed, itemsPath);
+      const resolved = this.walkDotPath(upstreamOutput, itemsPath);
       if (Array.isArray(resolved)) {
         sampleArrayLengthsByLoopVertexId[node.id] = resolved.length;
       }

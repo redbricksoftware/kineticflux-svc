@@ -134,7 +134,7 @@ describe('FlowSampleSizesService.computeArrayLengths — unit (direct)', () => {
       edges: [{ id: 'e1', source: 'up', target: 'loop', targetHandle: 'items' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const outputs = new Map([['up', JSON.stringify({ response: { items: [1, 2] } })]]);
+    const outputs = new Map<string, unknown>([['up', { response: { items: [1, 2] } }]]);
     const r = svc.computeArrayLengths(flowData, outputs);
     expect(r['loop']).toBe(2);
   });

@@ -158,6 +158,15 @@ export class CostEstimatorService {
     // For each Loop vertex: BFS from the Loop node to find body vertices,
     // resolve iteration count (override > sample > default), then post-multiply
     // those vertices' costs after the per-vertex dispatch.
+
+    // Pre-index outbound edges by source for O(V+E) BFS instead of O(V×E).
+    const outboundEdgesBySource = new Map<string, typeof flowData.edges[number][]>();
+    for (const e of flowData.edges ?? []) {
+      const list = outboundEdgesBySource.get(e.source) ?? [];
+      list.push(e);
+      outboundEdgesBySource.set(e.source, list);
+    }
+
     const loopBodyByVertexId = new Map<string, LoopBody[]>();
     const loopIterationsByVertexId = new Map<string, LoopBody>();
 
@@ -174,13 +183,12 @@ export class CostEstimatorService {
         continue;
       }
 
-      // BFS over outbound edges from the Loop node, stopping at endVertexId.
+      // BFS over outbound edges; stop traversing edges that lead into endVertexId (the body's terminator).
       const visited = new Set<string>();
       const queue: string[] = [node.id];
       while (queue.length > 0) {
         const cur = queue.shift()!;
-        for (const e of flowData.edges ?? []) {
-          if (e.source !== cur) continue;
+        for (const e of outboundEdgesBySource.get(cur) ?? []) {
           if (e.target === endVertexId) continue;
           if (visited.has(e.target)) continue;
           visited.add(e.target);
@@ -388,6 +396,9 @@ export class CostEstimatorService {
       v.lowUsd = (parseFloat(v.lowUsd) * multiplier).toFixed(6);
       v.expectedUsd = (parseFloat(v.expectedUsd) * multiplier).toFixed(6);
       v.highUsd = (parseFloat(v.highUsd) * multiplier).toFixed(6);
+      if (parseFloat(v.expectedUsd) >= 100_000) {
+        warnings.push(`Vertex ${v.vertexId}: estimated cost exceeds $100,000 after Loop iteration multiplication; verify iteration counts.`);
+      }
     }
 
     // ---- Emit per-Loop reporting rows (AFTER multiplier; $0 cost rows) ----
