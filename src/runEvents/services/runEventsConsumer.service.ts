@@ -123,8 +123,18 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           if (!this.running) return;
         }
       } catch (err) {
-        // Don't kill the loop on transient errors. Log + back off briefly.
-        this.logger.warn(`xreadgroup error: ${(err as Error).message}`);
+        const e = err as Error;
+        this.logger.warn(`xreadgroup error: ${e.message}`);
+        // NOGROUP = stream or group was deleted (Redis restart without
+        // persistence, ops DEL, a misbehaving test). Recreate before the
+        // backoff so we resume on the next tick instead of warning forever.
+        if (e.message.includes('NOGROUP')) {
+          try {
+            await this.ensureGroupExists();
+          } catch (createErr) {
+            this.logger.warn(`failed to recreate consumer group: ${(createErr as Error).message}`);
+          }
+        }
         await new Promise((r) => setTimeout(r, 1_000));
       }
     }

@@ -7,6 +7,7 @@ import request from 'supertest';
 import { Redis } from 'ioredis';
 import { AppModule } from '../../src/app.module';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
+import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service';
 import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
 
@@ -104,7 +105,9 @@ describe('RunEvents endpoints (e2e)', () => {
       // Pre-seed the SHARED Redis stream with a run-finished event so the SSE
       // endpoint terminates quickly without hanging. Per spec §4 (Option A),
       // every run shares the same stream key now and SSE filters by runId.
-      const streamKey = 'kf:run-events';
+      // Honor RUN_EVENTS_STREAM_KEY (test setup overrides it to a :e2e-test
+      // suffix) so this test does not delete the dev/prod stream on cleanup.
+      const streamKey = RUN_EVENTS_STREAM_KEY;
       const runFinishedPayload = JSON.stringify({
         type: 'run-finished',
         runId: run.flowRunId,

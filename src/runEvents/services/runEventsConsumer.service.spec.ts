@@ -62,6 +62,39 @@ describe('RunEventsConsumerService.ensureGroupExists', () => {
   });
 });
 
+describe('RunEventsConsumerService.runReadLoop NOGROUP self-heal', () => {
+  it('re-creates the consumer group when XREADGROUP fails with NOGROUP', async () => {
+    // First xreadgroup rejects with NOGROUP (stream/group disappeared).
+    // Subsequent calls hang so the loop pauses on its 1s backoff and we can
+    // assert without racing the next iteration.
+    let pendingResolve: ((v: null) => void) | undefined;
+    const xreadgroup = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('NOGROUP No such key kf:run-events or consumer group vertex-results-persistence in XREADGROUP with GROUP option'))
+      .mockImplementation(
+        () =>
+          new Promise<null>((resolve) => {
+            pendingResolve = resolve;
+          }),
+      );
+    const redis = makeRedis({ xreadgroup });
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+
+    await svc.onModuleInit();
+    // Flush microtasks until the catch block has finished calling
+    // ensureGroupExists. The backoff setTimeout is still pending afterward.
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    // ensureGroupExists fires once at boot, then again from the NOGROUP catch.
+    expect(redis.xgroup).toHaveBeenCalledTimes(2);
+    expect(redis.xgroup).toHaveBeenNthCalledWith(2, 'CREATE', RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '$', 'MKSTREAM');
+
+    // Release the hung xreadgroup before shutdown so the loop can exit.
+    pendingResolve?.(null);
+    await svc.onApplicationShutdown();
+  });
+});
+
 describe('RunEventsConsumerService.processEntry', () => {
   it('parses event JSON, calls upsertFromEvent with eventSeq, and ACKs on success', async () => {
     const redis = makeRedis();
