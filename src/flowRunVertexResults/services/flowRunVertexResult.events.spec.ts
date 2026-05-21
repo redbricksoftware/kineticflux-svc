@@ -265,4 +265,53 @@ describe('upsertWithCost event emission', () => {
     const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.costRolledUp');
     expect(costRolledUpCalls).toHaveLength(0);
   });
+
+  it('does NOT emit any events when the transaction throws (post-commit guard)', async () => {
+    // Regression test: emits must not fire for data that never committed.
+    // We inject a broken DataSource whose transaction callback throws after the
+    // pre-flight SELECT but before commit. The emit calls are hoisted outside the
+    // transaction callback, so if the transaction throws the awaited call propagates
+    // the error and the post-commit emit block is never reached.
+    const vertexId = uuidv4();
+    const usage = makeUsage(1000n);
+
+    // Build a minimal DataSource stub whose transaction() throws synchronously
+    // inside the callback to simulate a mid-transaction DB failure.
+    const throwingDs = {
+      transaction: async (cb: (mgr: unknown) => Promise<void>) => {
+        // Simulate partial execution: invoke the callback with a mgr that throws
+        // on the second query (the upsert INSERT) to trigger a rollback.
+        let callCount = 0;
+        const failingMgr = {
+          query: async () => {
+            callCount += 1;
+            if (callCount >= 2) {
+              throw new Error('simulated DB failure mid-transaction');
+            }
+            // First call (FOR UPDATE pre-flight) returns empty (no row yet)
+            return [];
+          },
+        };
+        await cb(failingMgr);
+      },
+    } as unknown as import('typeorm').DataSource;
+
+    const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as import('typeorm').Repository<never>;
+    const localMockEvents: jest.Mocked<Pick<KFEventEmitterV2, 'emit'>> = { emit: jest.fn() };
+
+    const svcWithThrowingDs = new FlowRunVertexResultService(
+      stubRepo,
+      stubRepo,
+      stubRepo,
+      stubRepo,
+      throwingDs,
+      localMockEvents as unknown as KFEventEmitterV2,
+    );
+
+    await expect(
+      svcWithThrowingDs.upsertWithCost({ ...baseInput(vertexId, '200'), usage }),
+    ).rejects.toThrow('simulated DB failure mid-transaction');
+
+    expect(localMockEvents.emit).not.toHaveBeenCalled();
+  });
 });

@@ -348,6 +348,10 @@ export class FlowRunVertexResultService {
     const costMicros = usage?.costMicros ?? 0n;
     const eventSeqText = input.eventSeq; // text — cast to ::bigint at every SQL site
 
+    // Capture values needed for post-commit emission; populated inside the transaction.
+    let costDelta: bigint | null = null;
+    let newTotalMicros: string | null = null;
+
     await this.dataSource.transaction(async (mgr) => {
       // Step 1: check if this eventSeq was already applied (dedup guard).
       // SELECT … FOR UPDATE takes a row-level lock so concurrent consumer pods
@@ -472,7 +476,6 @@ export class FlowRunVertexResultService {
       // RETURNING captures the post-update total for the run.costRolledUp event.
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE queries,
       // so we destructure accordingly.
-      let newTotalMicros: string | null = null;
       if (costMicros > 0n && !seqAlreadyApplied) {
         const updateResult = await mgr.query(
           `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 RETURNING "totalCostMicros"`,
@@ -480,30 +483,36 @@ export class FlowRunVertexResultService {
         ) as [Array<{ totalCostMicros: string }>, number];
         const [totalRows] = updateResult;
         newTotalMicros = totalRows?.[0]?.totalCostMicros ?? null;
-      }
-
-      // Step 4: emit events post-transaction (fire-and-forget, best effort).
-      // run.costRolledUp — only when a new eventSeq applied a non-zero cost delta.
-      if (newTotalMicros !== null) {
-        this.events?.emit('run.costRolledUp', {
-          organizationId: input.organizationId,
-          flowRunId: input.flowRunId,
-          deltaMicros: costMicros.toString(),
-          newTotalMicros,
-        });
-      }
-
-      // run.vertex.usageRecorded — whenever usage is present, regardless of dedup.
-      if (usage) {
-        this.events?.emit('run.vertex.usageRecorded', {
-          organizationId: input.organizationId,
-          flowRunId: input.flowRunId,
-          vertexId: input.vertexId,
-          costMicros: costMicros.toString(),
-          usageEventId: usage.usageEventId,
-        });
+        costDelta = costMicros;
       }
     });
+
+    // Step 4: emit events post-commit (fire-and-forget, best effort).
+    // These fire only if the transaction committed successfully — if the
+    // transaction throws, the awaited call above propagates the error and
+    // the emits below are never reached. This mirrors the canonical svc
+    // pattern in connectorInstance.service.ts.
+
+    // run.costRolledUp — only when a new eventSeq applied a non-zero cost delta.
+    if (newTotalMicros !== null && costDelta !== null && costDelta > 0n) {
+      this.events?.emit('run.costRolledUp', {
+        organizationId: input.organizationId,
+        flowRunId: input.flowRunId,
+        deltaMicros: costDelta.toString(),
+        newTotalMicros,
+      });
+    }
+
+    // run.vertex.usageRecorded — whenever usage is present, regardless of dedup.
+    if (usage) {
+      this.events?.emit('run.vertex.usageRecorded', {
+        organizationId: input.organizationId,
+        flowRunId: input.flowRunId,
+        vertexId: input.vertexId,
+        costMicros: costMicros.toString(),
+        usageEventId: usage.usageEventId,
+      });
+    }
   }
 
   /**
