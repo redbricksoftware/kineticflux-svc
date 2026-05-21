@@ -3,6 +3,14 @@ import { getEncoding, type Tiktoken, type TiktokenEncoding } from 'js-tiktoken';
 // Per spec §5: gpt-4o+/gpt-5/o-series use o200k_base; older OpenAI uses cl100k_base;
 // Anthropic uses cl100k_base as a proxy (Claude 4 BPE is custom but close enough for
 // estimation — ~5-15% off vs. ~25% with chars/4).
+//
+// Evaluated 2026-05-21 and rejected: @anthropic-ai/tokenizer v0.0.4 (Claude 2 BPE,
+// last published 2023) and Anthropic's count_tokens API. The local package would
+// add ~1.4 MB (tiktoken WASM + claude.json) for a marginal accuracy gain on
+// Claude 4 (still not exact). count_tokens would inject 50–300 ms per literal
+// per estimate and a hard Anthropic-uptime dependency on a hot UI path. Spec
+// 2026-05-10-cost-estimator-accuracy-design.md §5.3 explicitly leaves this
+// revisitable if Anthropic ships an official Claude 4 tokenizer.
 type Encoding = 'o200k_base' | 'cl100k_base';
 
 export const CHARS_PER_TOKEN_BY_ENCODING: Record<Encoding, number> = {
