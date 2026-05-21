@@ -6,7 +6,7 @@ import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface'
 export interface EntityState {
   status: HealthStatus;
   consecutiveFailures: number;
-  lastCheckAt: string;          // ISO
+  lastCheckAt: string; // ISO
   lastTransitionAt: string | null;
   lastErrorSummary: string | null;
 }
@@ -49,7 +49,18 @@ export class HealthStateService {
     let next: EntityState;
     let transition: ComputedTransition | null = null;
 
-    if (result.status === 'up') {
+    if (result.status === 'unknown') {
+      // Probe could not run (e.g., env var unset). Persist 'unknown' and
+      // surface the reason via errorSummary. No transition is ever fired —
+      // the platform_health_transition entity disallows to_status='unknown'.
+      next = {
+        status: 'unknown',
+        consecutiveFailures: 0,
+        lastCheckAt: now.toISOString(),
+        lastTransitionAt: prev?.lastTransitionAt ?? null,
+        lastErrorSummary: result.errorSummary?.slice(0, 200) ?? null,
+      };
+    } else if (result.status === 'up') {
       // 1 success → up (always reset counter)
       if (prevStatus !== 'up') {
         transition = {

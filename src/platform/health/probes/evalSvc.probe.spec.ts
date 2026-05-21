@@ -3,7 +3,7 @@ import { EvalSvcProbe } from './evalSvc.probe';
 const originalEnv = process.env;
 
 beforeEach(() => {
-  process.env = { ...originalEnv, EVAL_SVC_URL: 'http://eval-svc:3002' };
+  process.env = { ...originalEnv, EVAL_SVC_BASE_URL: 'http://eval-svc:3002' };
   globalThis.fetch = jest.fn();
 });
 
@@ -31,12 +31,12 @@ describe('EvalSvcProbe', () => {
     expect(r.errorSummary).toMatch(/500/);
   });
 
-  it('returns down when EVAL_SVC_URL is not set', async () => {
-    delete process.env.EVAL_SVC_URL;
+  it('returns unknown when EVAL_SVC_BASE_URL is not set', async () => {
+    delete process.env.EVAL_SVC_BASE_URL;
     const p = new EvalSvcProbe();
     const r = await p.probe();
-    expect(r.status).toBe('down');
-    expect(r.errorSummary).toMatch(/EVAL_SVC_URL/);
+    expect(r.status).toBe('unknown');
+    expect(r.errorSummary).toMatch(/EVAL_SVC_BASE_URL/);
   });
 
   it('returns down with truncated errorSummary when fetch throws', async () => {

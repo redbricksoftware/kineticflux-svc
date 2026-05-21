@@ -7,8 +7,8 @@ export class TokenSvcDbProbe implements HealthProbe {
   readonly kind = 'store' as const;
   readonly displayName = 'Postgres (token-svc)';
   async probe(): Promise<ProbeResult> {
-    const base = process.env.TOKEN_SVC_URL;
-    if (!base) return { status: 'down', errorSummary: 'TOKEN_SVC_URL not set' };
+    const base = process.env.TOKEN_SVC_BASE_URL;
+    if (!base) return { status: 'unknown', errorSummary: 'TOKEN_SVC_BASE_URL not set' };
     try {
       const res = await fetch(`${base.replace(/\/$/, '')}/readyz`, { signal: AbortSignal.timeout(4_500) });
       if (res.ok) return { status: 'up' };

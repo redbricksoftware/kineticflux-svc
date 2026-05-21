@@ -3,15 +3,13 @@
  * ioredis-mock is not installed in svc. The mock implements hget/hgetall/hset/expire
  * against an in-memory Map<field, value> for the single hash key used by this service.
  */
-import { HealthStateService, type EntityState } from './healthState.service';
+import { HealthStateService } from './healthState.service';
 import type Redis from 'ioredis';
 
 function makeHashRedis(): Redis {
   const store = new Map<string, string>();
   return {
-    hget: jest.fn((_key: string, field: string) =>
-      Promise.resolve(store.get(field) ?? null),
-    ),
+    hget: jest.fn((_key: string, field: string) => Promise.resolve(store.get(field) ?? null)),
     hgetall: jest.fn((_key: string) => {
       if (store.size === 0) return Promise.resolve({});
       const out: Record<string, string> = {};
@@ -67,6 +65,27 @@ describe('HealthStateService', () => {
     await s.recordProbe('postgres-primary', { status: 'down' }, new Date('2026-05-21T10:00:20Z'));
     const recover = await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:30Z'));
     expect(recover).toMatchObject({ fromStatus: 'down', toStatus: 'up' });
+  });
+
+  it('records unknown without firing a transition and preserves the prior transition timestamp', async () => {
+    const s = svc();
+    await s.recordProbe('eval-svc', { status: 'up' }, new Date('2026-05-21T10:00:00Z'));
+    const noTrans = await s.recordProbe('eval-svc', { status: 'unknown', errorSummary: 'EVAL_SVC_BASE_URL not set' }, new Date('2026-05-21T10:00:10Z'));
+    expect(noTrans).toBeNull();
+    const st = await s.readState('eval-svc');
+    expect(st).toMatchObject({
+      status: 'unknown',
+      consecutiveFailures: 0,
+      lastTransitionAt: '2026-05-21T10:00:00.000Z',
+      lastErrorSummary: 'EVAL_SVC_BASE_URL not set',
+    });
+  });
+
+  it('fires unknown→up transition when config becomes available', async () => {
+    const s = svc();
+    await s.recordProbe('eval-svc', { status: 'unknown', errorSummary: 'unset' }, new Date('2026-05-21T10:00:00Z'));
+    const t = await s.recordProbe('eval-svc', { status: 'up' }, new Date('2026-05-21T10:00:10Z'));
+    expect(t).toMatchObject({ fromStatus: 'unknown', toStatus: 'up' });
   });
 
   it('readState returns null when entity unseen', async () => {

@@ -3,7 +3,7 @@ import { TokenSvcProbe } from './tokenSvc.probe';
 const originalEnv = process.env;
 
 beforeEach(() => {
-  process.env = { ...originalEnv, TOKEN_SVC_URL: 'http://token-svc:3001' };
+  process.env = { ...originalEnv, TOKEN_SVC_BASE_URL: 'http://token-svc:3001' };
   globalThis.fetch = jest.fn();
 });
 
@@ -31,12 +31,12 @@ describe('TokenSvcProbe', () => {
     expect(r.errorSummary).toMatch(/500/);
   });
 
-  it('returns down when TOKEN_SVC_URL is not set', async () => {
-    delete process.env.TOKEN_SVC_URL;
+  it('returns unknown when TOKEN_SVC_BASE_URL is not set', async () => {
+    delete process.env.TOKEN_SVC_BASE_URL;
     const p = new TokenSvcProbe();
     const r = await p.probe();
-    expect(r.status).toBe('down');
-    expect(r.errorSummary).toMatch(/TOKEN_SVC_URL/);
+    expect(r.status).toBe('unknown');
+    expect(r.errorSummary).toMatch(/TOKEN_SVC_BASE_URL/);
   });
 
   it('returns down with truncated errorSummary when fetch throws', async () => {
