@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
 
 /**
@@ -155,6 +155,23 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, organizat
 }
 
 /**
+ * Optional usage payload passed to `upsertWithCost`. When present the SQL
+ * writes token counts / costMicros / usageEventId and accumulates onto the
+ * parent FlowRun's `totalCostMicros` in the same transaction.
+ */
+export interface UsageResultInput {
+  costMicros: bigint;
+  usageEventId: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  modelSlug: string;
+  providerSlug: string;
+  usageOccurredAt: Date | null;
+}
+
+/**
  * LRU-ish cache of (flowRunId → { componentId-by-vertexId, organizationId }).
  * Bounded to 1000 entries per spec §3.4. The map preserves insertion order in
  * V8, so we use that for FIFO eviction (good enough — the consumer's hot path
@@ -234,6 +251,8 @@ export class FlowRunVertexResultService {
     private readonly runs: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read')
     private readonly readRuns: Repository<FlowRun>,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
   ) {
     this.snapshotCache = new FlowRunSnapshotCache(this.runs);
   }
@@ -304,11 +323,155 @@ export class FlowRunVertexResultService {
   }
 
   /**
+   * Transactional upsert that additionally writes token/cost columns and
+   * rolls up onto `flow_runs.totalCostMicros` in the same transaction.
+   *
+   * appliedEventSeqs guards against double-counting the same eventSeq:
+   * - On conflict, token/cost columns are only updated when the incoming
+   *   eventSeq is NOT already in the persisted appliedEventSeqs array.
+   * - RETURNING the actual costDelta (0 when the seq was already applied)
+   *   drives the flow_runs rollup so same-seq replays don't compound.
+   *
+   * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.4-6.6
+   */
+  async upsertWithCost(input: VertexResultUpsertInput & { usage?: UsageResultInput }): Promise<void> {
+    const usage = input.usage;
+    const costMicros = usage?.costMicros ?? 0n;
+    const eventSeqText = input.eventSeq; // text — used for appliedEventSeqs array
+
+    await this.dataSource.transaction(async (mgr) => {
+      // Step 1: check if this eventSeq was already applied (dedup guard).
+      // Returns 1 row with seqAlreadyApplied=true if the vertex row exists
+      // and appliedEventSeqs already contains this seq.
+      let seqAlreadyApplied = false;
+      if (costMicros > 0n) {
+        const existing: Array<{ seqApplied: boolean }> = await mgr.query(
+          `SELECT ($1 = ANY("appliedEventSeqs")) AS "seqApplied"
+           FROM "flow_run_vertex_results"
+           WHERE "flowRunId" = $2 AND "vertexId" = $3`,
+          [eventSeqText, input.flowRunId, input.vertexId],
+        );
+        seqAlreadyApplied = existing.length > 0 && existing[0].seqApplied === true;
+      }
+
+      // Step 2: upsert the vertex result row.
+      await mgr.query(
+        `
+        INSERT INTO "flow_run_vertex_results" (
+          "organizationId", "flowRunId", "vertexId", "componentId", "vendor",
+          "status", "startedAt", "finishedAt", "durationMs",
+          "inputSummary", "outputSummary", "error",
+          "skipReason", "reusedFromRunId", "eventSeq",
+          "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
+          "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
+          "appliedEventSeqs"
+        ) VALUES (
+          $1, $2, $3, $4, $5,
+          $6, $7, $8, $9,
+          $10, $11, $12,
+          $13, $14, $15,
+          $16, $17, $18, $19,
+          $20, $21, $22, $23, $24,
+          CASE WHEN $20::bigint > 0 THEN ARRAY[$25]::text[] ELSE ARRAY[]::text[] END
+        )
+        ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex" DO UPDATE SET
+          "status"          = EXCLUDED."status",
+          "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
+          "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
+          "durationMs"      = COALESCE(EXCLUDED."durationMs", "flow_run_vertex_results"."durationMs"),
+          "inputSummary"    = COALESCE(EXCLUDED."inputSummary", "flow_run_vertex_results"."inputSummary"),
+          "outputSummary"   = COALESCE(EXCLUDED."outputSummary", "flow_run_vertex_results"."outputSummary"),
+          "error"           = COALESCE(EXCLUDED."error", "flow_run_vertex_results"."error"),
+          "skipReason"      = COALESCE(EXCLUDED."skipReason", "flow_run_vertex_results"."skipReason"),
+          "reusedFromRunId" = COALESCE(EXCLUDED."reusedFromRunId", "flow_run_vertex_results"."reusedFromRunId"),
+          "eventSeq"        = GREATEST("flow_run_vertex_results"."eventSeq", EXCLUDED."eventSeq"::bigint),
+          "vendor"          = COALESCE(EXCLUDED."vendor", "flow_run_vertex_results"."vendor"),
+          "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
+          "updatedAt"       = NOW(),
+          "inputTokens"     = CASE
+            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN "flow_run_vertex_results"."inputTokens" + EXCLUDED."inputTokens"
+            ELSE "flow_run_vertex_results"."inputTokens"
+          END,
+          "outputTokens"    = CASE
+            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN "flow_run_vertex_results"."outputTokens" + EXCLUDED."outputTokens"
+            ELSE "flow_run_vertex_results"."outputTokens"
+          END,
+          "cacheCreationTokens" = CASE
+            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN "flow_run_vertex_results"."cacheCreationTokens" + EXCLUDED."cacheCreationTokens"
+            ELSE "flow_run_vertex_results"."cacheCreationTokens"
+          END,
+          "cacheReadTokens" = CASE
+            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN "flow_run_vertex_results"."cacheReadTokens" + EXCLUDED."cacheReadTokens"
+            ELSE "flow_run_vertex_results"."cacheReadTokens"
+          END,
+          "costMicros"      = CASE
+            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN "flow_run_vertex_results"."costMicros" + EXCLUDED."costMicros"
+            ELSE "flow_run_vertex_results"."costMicros"
+          END,
+          "usageEventId"    = COALESCE(EXCLUDED."usageEventId", "flow_run_vertex_results"."usageEventId"),
+          "modelSlug"       = COALESCE(EXCLUDED."modelSlug", "flow_run_vertex_results"."modelSlug"),
+          "providerSlug"    = COALESCE(EXCLUDED."providerSlug", "flow_run_vertex_results"."providerSlug"),
+          "usageOccurredAt" = COALESCE(EXCLUDED."usageOccurredAt", "flow_run_vertex_results"."usageOccurredAt"),
+          "appliedEventSeqs" = CASE
+            WHEN $20::bigint > 0 AND NOT ($25 = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN array_append("flow_run_vertex_results"."appliedEventSeqs", $25)
+            ELSE "flow_run_vertex_results"."appliedEventSeqs"
+          END
+        WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
+        `,
+        [
+          input.organizationId,
+          input.flowRunId,
+          input.vertexId,
+          input.componentId,
+          input.vendor,
+          input.status,
+          input.startedAt,
+          input.finishedAt,
+          input.durationMs,
+          input.inputSummary ? JSON.stringify(input.inputSummary) : null,
+          input.outputSummary ? JSON.stringify(input.outputSummary) : null,
+          input.error ? JSON.stringify(input.error) : null,
+          input.skipReason,
+          input.reusedFromRunId,
+          input.eventSeq,
+          // usage columns — default to 0 / null when usage is absent
+          usage ? usage.inputTokens : 0,
+          usage ? usage.outputTokens : 0,
+          usage ? usage.cacheCreationTokens : 0,
+          usage ? usage.cacheReadTokens : 0,
+          costMicros.toString(),
+          usage?.usageEventId ?? null,
+          usage?.modelSlug ?? null,
+          usage?.providerSlug ?? null,
+          usage?.usageOccurredAt ?? null,
+          // $25: text copy of eventSeq for appliedEventSeqs array ops
+          // (kept separate from $15 to avoid Postgres bigint/text inference conflict)
+          eventSeqText,
+        ],
+      );
+
+      // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
+      if (costMicros > 0n && !seqAlreadyApplied) {
+        await mgr.query(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1 WHERE "flowRunId" = $2`, [costMicros.toString(), input.flowRunId]);
+      }
+    });
+  }
+
+  /**
    * High-level: take a wire RunEvent, derive the componentId, build the
    * upsert input, and commit. Returns whether a row was written (false for
    * non-vertex events like `run-started`).
+   *
+   * Pass `usage` when the event carries LLM token data; the cost columns +
+   * `appliedEventSeqs` guard are handled by `upsertWithCost`.
    */
-  async upsertFromEvent(event: RunEvent, eventSeq: string): Promise<boolean> {
+  async upsertFromEvent(event: RunEvent, eventSeq: string, usage?: UsageResultInput): Promise<boolean> {
     if (event.type === 'run-started' || event.type === 'run-finished' || event.type === 'loop-iteration-started' || event.type === 'loop-iteration-finished') {
       return false;
     }
@@ -326,7 +489,7 @@ export class FlowRunVertexResultService {
     }
     const input = mapEventToUpsert(event, componentId, orgId, eventSeq);
     if (!input) return false;
-    await this.upsert(input);
+    await this.upsertWithCost({ ...input, usage });
     return true;
   }
 

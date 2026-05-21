@@ -20,8 +20,10 @@ function makeRedis(
   };
 }
 
-function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock }) {
-  return new RunEventsConsumerService(redis as never, results as never);
+function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock; getSnapshotCache?: jest.Mock }) {
+  const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
+  const tokenSvc = { recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'uuid', replayed: false, costCents: '0', costUsd: '$0' }) };
+  return new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never);
 }
 
 describe('parseEventSeqFromStreamId', () => {
@@ -69,7 +71,7 @@ describe('RunEventsConsumerService.processEntry', () => {
 
     await svc.processEntry('1714972800123-0', ['event', eventJson]);
 
-    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-started' }), '1714972800123');
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-started' }), '1714972800123', undefined);
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1714972800123-0');
   });
 

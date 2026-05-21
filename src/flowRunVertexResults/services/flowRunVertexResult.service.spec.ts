@@ -1,8 +1,18 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service';
+
+function makeDataSourceMock() {
+  return {
+    transaction: jest.fn().mockImplementation((cb: (mgr: unknown) => Promise<unknown>) =>
+      cb({
+        query: jest.fn().mockResolvedValue([{ costDelta: '0' }]),
+      }),
+    ),
+  };
+}
 
 function makeRepoMock() {
   return {
@@ -194,6 +204,7 @@ describe('FlowRunVertexResultService', () => {
   let readRepo: ReturnType<typeof makeRepoMock>;
   let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: unknown | ((id: string) => unknown)) => void };
   let readRuns: { findOne: jest.Mock };
+  let dataSourceMock: ReturnType<typeof makeDataSourceMock>;
 
   beforeEach(async () => {
     writeRepo = makeRepoMock();
@@ -209,6 +220,7 @@ describe('FlowRunVertexResultService', () => {
       setSnapshotResolver: snapshotMock.setResolver,
     };
     readRuns = { findOne: jest.fn() };
+    dataSourceMock = makeDataSourceMock();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -217,6 +229,7 @@ describe('FlowRunVertexResultService', () => {
         { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: readRepo },
         { provide: getRepositoryToken(FlowRun), useValue: writeRuns },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRuns },
+        { provide: getDataSourceToken(), useValue: dataSourceMock },
       ],
     }).compile();
 
@@ -262,7 +275,8 @@ describe('FlowRunVertexResultService', () => {
       const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '2026-05-08T12:00:00Z' };
       const wrote = await svc.upsertFromEvent(ev, '500');
       expect(wrote).toBe(true);
-      expect(writeRepo.query).toHaveBeenCalledTimes(1);
+      // upsertFromEvent now delegates to upsertWithCost which uses dataSource.transaction
+      expect(dataSourceMock.transaction).toHaveBeenCalledTimes(1);
     });
 
     it('skips run-started events (returns false)', async () => {

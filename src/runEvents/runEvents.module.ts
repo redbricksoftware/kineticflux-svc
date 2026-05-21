@@ -3,13 +3,15 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
+import { CostModule } from '../cost/cost.module';
 import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module';
+import { TokenSvcModule } from '../token-svc/token-svc.module';
 import { RunEventsController } from './controllers/runEvents.controller';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service';
 import { RunEventsService, IB_REDIS_CLIENT } from './services/runEvents.service';
 
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature([FlowRun], 'read'), FlowRunVertexResultsModule],
+  imports: [AuthModule, TypeOrmModule.forFeature([FlowRun], 'read'), FlowRunVertexResultsModule, CostModule, TokenSvcModule],
   controllers: [RunEventsController],
   providers: [
     RunEventsService,

@@ -1,8 +1,11 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { hostname } from 'node:os';
 import type Redis from 'ioredis';
-import type { RunEvent } from '@kineticflux/shared-dto';
-import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
+import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
+import { computeCostMicrosLocal } from '../../cost/compute-cost-micros';
+import { PricingCacheService } from '../../cost/pricing-cache.service';
+import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
 import { IB_REDIS_CLIENT } from './runEvents.service';
 
 /**
@@ -51,6 +54,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   constructor(
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
     private readonly results: FlowRunVertexResultService,
+    private readonly pricingCache: PricingCacheService,
+    private readonly tokenSvc: TokenSvcClientService,
   ) {
     this.consumerName = process.env.POD_NAME ?? hostname();
   }
@@ -146,7 +151,22 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     }
     try {
       const eventSeq = parseEventSeqFromStreamId(id);
-      await this.results.upsertFromEvent(event, eventSeq);
+      // Branch on whether the event carries LLM usage data. Supported on
+      // vertex-built and vertex-failed (spec §6.4).
+      const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO; vertexId?: string };
+      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed') && Boolean(usageEvent.usage);
+
+      let usageResult: UsageResultInput | undefined;
+      if (hasUsage && usageEvent.usage && usageEvent.vertexId) {
+        // Resolve orgId from the snapshot cache (same lookup upsertFromEvent
+        // will do internally). Pre-resolving here lets us pass it to token-svc.
+        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+        if (orgId) {
+          usageResult = await this.resolveUsage(usageEvent.usage, event.runId, usageEvent.vertexId, eventSeq, orgId);
+        }
+      }
+
+      await this.results.upsertFromEvent(event, eventSeq, usageResult);
       await this.ack(id);
       this.reaperRetries.delete(id);
     } catch (err) {
@@ -186,6 +206,54 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       }
       await this.processEntry(id, got[0][1]);
     }
+  }
+
+  /**
+   * Resolve a UsageResultInput from an LlmUsageWireDTO:
+   * 1. Look up local pricing from PricingCacheService → costMicros.
+   * 2. Best-effort POST to token-svc /v1/admin/usage → usageEventId.
+   *    On any failure, usageEventId is null (retry cron picks it up, Task 9).
+   *
+   * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.5-6.6
+   */
+  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, eventSeq: string, orgId: string): Promise<UsageResultInput> {
+    const pricing = this.pricingCache.lookup(wire.model);
+    if (!pricing) {
+      this.logger.warn(`No pricing for model=${wire.model} provider=${wire.provider}; costMicros=0`);
+    }
+    const costMicros = pricing ? computeCostMicrosLocal(pricing, wire) : 0n;
+
+    let usageEventId: string | null = null;
+    try {
+      const resp = await this.tokenSvc.recordUsageAdmin({
+        orgId,
+        name: `flow-run:${vertexId}`,
+        occurredAt: new Date().toISOString(),
+        llm: wire.provider,
+        model: wire.model,
+        inputTokens: String(wire.inputTokens),
+        outputTokens: String(wire.outputTokens),
+        cacheWriteTokens: String(wire.cacheCreationTokens ?? 0),
+        cacheReadTokens: String(wire.cacheReadTokens ?? 0),
+        idempotencyKey: `${runId}:${vertexId}:${eventSeq}`,
+        metadata: { flowRunId: runId, vertexId },
+      });
+      usageEventId = resp.id;
+    } catch (err) {
+      this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
+    }
+
+    return {
+      costMicros,
+      usageEventId,
+      inputTokens: wire.inputTokens,
+      outputTokens: wire.outputTokens,
+      cacheCreationTokens: wire.cacheCreationTokens ?? 0,
+      cacheReadTokens: wire.cacheReadTokens ?? 0,
+      modelSlug: wire.model,
+      providerSlug: wire.provider,
+      usageOccurredAt: new Date(),
+    };
   }
 
   private async ack(id: string): Promise<void> {

@@ -1,0 +1,266 @@
+/**
+ * Integration tests for FlowRunVertexResultService.upsertWithCost using a
+ * real Postgres testcontainer so the SQL semantics (appliedEventSeqs dedup,
+ * totalCostMicros rollup) are verified end-to-end.
+ *
+ * We create the minimal schema manually via raw SQL rather than TypeORM
+ * synchronize, which avoids pulling in the full FlowRun entity relation
+ * graph (Organization, Flow, User, Trigger …) for a focused unit of work.
+ */
+import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { DataSource, Repository } from 'typeorm';
+import { v4 as uuidv4 } from 'uuid';
+import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service';
+
+// ---------------------------------------------------------------------------
+// Minimal schema DDL (only what the two tested tables need)
+// ---------------------------------------------------------------------------
+const CREATE_SCHEMA_SQL = `
+  CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'flow_run_vertex_result_status_enum') THEN
+      CREATE TYPE flow_run_vertex_result_status_enum AS ENUM (
+        'BUILDING','BUILT','FAILED','FAILED_HANDLED','CANCELLED','SKIPPED','CACHED'
+      );
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'flow_run_status_enum') THEN
+      CREATE TYPE flow_run_status_enum AS ENUM (
+        'QUEUED','RUNNING','SUCCEEDED','FAILED','TIMED_OUT','CANCELLED'
+      );
+    END IF;
+  END $$;
+
+  CREATE TABLE IF NOT EXISTS "flow_runs" (
+    "flowRunId"       uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+    "organizationId"  uuid NOT NULL,
+    "totalCostMicros" bigint NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS "flow_run_vertex_results" (
+    "flowRunVertexResultId" uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+    "organizationId"        uuid NOT NULL,
+    "flowRunId"             uuid NOT NULL REFERENCES "flow_runs"("flowRunId") ON DELETE CASCADE,
+    "vertexId"              text NOT NULL,
+    "componentId"           text NOT NULL DEFAULT '',
+    "vendor"                text,
+    "status"                flow_run_vertex_result_status_enum NOT NULL DEFAULT 'BUILDING',
+    "startedAt"             timestamptz,
+    "finishedAt"            timestamptz,
+    "durationMs"            integer,
+    "inputSummary"          jsonb,
+    "outputSummary"         jsonb,
+    "error"                 jsonb,
+    "skipReason"            text,
+    "reusedFromRunId"       uuid,
+    "eventSeq"              bigint NOT NULL DEFAULT 0,
+    "inputTokens"           bigint NOT NULL DEFAULT 0,
+    "outputTokens"          bigint NOT NULL DEFAULT 0,
+    "cacheCreationTokens"   bigint NOT NULL DEFAULT 0,
+    "cacheReadTokens"       bigint NOT NULL DEFAULT 0,
+    "costMicros"            bigint NOT NULL DEFAULT 0,
+    "usageEventId"          uuid,
+    "modelSlug"             text,
+    "providerSlug"          text,
+    "usageOccurredAt"       timestamptz,
+    "appliedEventSeqs"      text[] NOT NULL DEFAULT '{}',
+    "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
+    "updatedAt"             timestamptz NOT NULL DEFAULT NOW(),
+    CONSTRAINT "uq_flow_run_vertex_result_run_vertex" UNIQUE ("flowRunId", "vertexId")
+  );
+`;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+interface VertexRow {
+  appliedEventSeqs: string[];
+  costMicros: string;
+  inputTokens: string;
+  usageEventId: string | null;
+}
+
+interface RunRow {
+  totalCostMicros: string;
+}
+
+async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
+  const rows: VertexRow[] = await ds.query(
+    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId"
+     FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
+    [flowRunId, vertexId],
+  );
+  return rows[0] ?? null;
+}
+
+async function readFlowRun(ds: DataSource, flowRunId: string): Promise<RunRow | null> {
+  const rows: RunRow[] = await ds.query(`SELECT "totalCostMicros"::text FROM "flow_runs" WHERE "flowRunId" = $1`, [flowRunId]);
+  return rows[0] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Container / DataSource lifecycle (shared across all tests in this file)
+// ---------------------------------------------------------------------------
+let container: StartedTestContainer;
+let ds: DataSource;
+let svc: FlowRunVertexResultService;
+
+let organizationId: string;
+let flowRunId: string;
+const now = new Date('2026-05-21T00:00:00.000Z');
+
+beforeAll(async () => {
+  // Start a throwaway Postgres 16 container.
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({
+      POSTGRES_DB: 'kf_test',
+      POSTGRES_USER: 'postgres',
+      POSTGRES_PASSWORD: 'password',
+    })
+    .withStartupTimeout(60_000)
+    .start();
+
+  const host = container.getHost();
+  const port = container.getMappedPort(5432);
+
+  // Use a minimal entity-less DataSource — all queries are raw SQL so TypeORM
+  // doesn't need to resolve entity relations. This avoids pulling in the full
+  // FlowRun/FlowRunVertexResult relation graph (Organization, Flow, User, …).
+  ds = new DataSource({
+    type: 'postgres',
+    host,
+    port,
+    username: 'postgres',
+    password: 'password',
+    database: 'kf_test',
+    entities: [],
+    logging: false,
+  });
+  await ds.initialize();
+  await ds.query(CREATE_SCHEMA_SQL);
+
+  // The repos are not exercised by upsertWithCost (it uses dataSource.transaction
+  // with raw SQL inside). Pass minimal stubs so the constructor is satisfied.
+  const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as Repository<never>;
+
+  svc = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, ds);
+}, 120_000);
+
+afterAll(async () => {
+  if (ds?.isInitialized) await ds.destroy();
+  await container?.stop();
+});
+
+// Insert a minimal flow_run row before each test so the FK constraint is satisfied.
+beforeEach(async () => {
+  organizationId = uuidv4();
+  flowRunId = uuidv4();
+  await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId") VALUES ($1, $2)`, [flowRunId, organizationId]);
+});
+
+afterEach(async () => {
+  await ds.query(`DELETE FROM "flow_run_vertex_results" WHERE "flowRunId" = $1`, [flowRunId]);
+  await ds.query(`DELETE FROM "flow_runs" WHERE "flowRunId" = $1`, [flowRunId]);
+});
+
+// ---------------------------------------------------------------------------
+// Helpers to build input structs
+// ---------------------------------------------------------------------------
+function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput {
+  return {
+    organizationId,
+    flowRunId,
+    vertexId,
+    componentId: 'anthropic.agent',
+    vendor: 'anthropic',
+    status: VertexResultStatusENUM.BUILT,
+    startedAt: now,
+    finishedAt: now,
+    durationMs: 10,
+    inputSummary: null,
+    outputSummary: null,
+    error: null,
+    skipReason: null,
+    reusedFromRunId: null,
+    eventSeq,
+  };
+}
+
+function makeUsage(costMicros: bigint, usageEventId: string | null = null): UsageResultInput {
+  return {
+    costMicros,
+    usageEventId,
+    inputTokens: 100,
+    outputTokens: 200,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    modelSlug: 'claude-sonnet-4-6',
+    providerSlug: 'anthropic',
+    usageOccurredAt: now,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+describe('FlowRunVertexResultService.upsertWithCost', () => {
+  it('first write inserts row with appliedEventSeqs=[seq] and FlowRun cost delta = costMicros', async () => {
+    const vertexId = 'v1';
+    const usageEventId = uuidv4();
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n, usageEventId) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row).not.toBeNull();
+    expect(row!.appliedEventSeqs).toEqual(['100']);
+    expect(BigInt(row!.costMicros)).toBe(5000n);
+    expect(BigInt(row!.inputTokens)).toBe(100n);
+    expect(row!.usageEventId).toBe(usageEventId);
+
+    const run = await readFlowRun(ds, flowRunId);
+    expect(BigInt(run!.totalCostMicros)).toBe(5000n);
+  });
+
+  it('same-seq replay does NOT increment tokens or cost', async () => {
+    const vertexId = 'v2';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) });
+    // Second call with identical eventSeq — must be a no-op for cost/tokens.
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(BigInt(row!.costMicros)).toBe(5000n);
+    expect(row!.appliedEventSeqs).toEqual(['100']);
+
+    const run = await readFlowRun(ds, flowRunId);
+    expect(BigInt(run!.totalCostMicros)).toBe(5000n); // not 10000n
+  });
+
+  it('different-seq same vertex (loop iteration 2) ADDs tokens and cost', async () => {
+    const vertexId = 'v3';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage: makeUsage(3000n) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.appliedEventSeqs.sort()).toEqual(['100', '200']);
+    expect(BigInt(row!.costMicros)).toBe(8000n);
+    // token counts should also sum (100 + 100 = 200)
+    expect(BigInt(row!.inputTokens)).toBe(200n);
+
+    const run = await readFlowRun(ds, flowRunId);
+    expect(BigInt(run!.totalCostMicros)).toBe(8000n);
+  });
+
+  it('upsert with no usage (usage=undefined) writes row without cost columns', async () => {
+    const vertexId = 'v4';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: undefined });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row).not.toBeNull();
+    expect(BigInt(row!.costMicros)).toBe(0n);
+    expect(row!.appliedEventSeqs).toEqual([]);
+
+    const run = await readFlowRun(ds, flowRunId);
+    expect(BigInt(run!.totalCostMicros)).toBe(0n);
+  });
+});
