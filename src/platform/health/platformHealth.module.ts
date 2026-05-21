@@ -5,7 +5,9 @@ import Redis from 'ioredis';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
+import { RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { healthRedisProvider } from './healthRedis.provider';
 import { PlatformHealthController } from './controllers/platformHealth.controller';
@@ -27,7 +29,7 @@ import { TokenSvcDbProbe } from './probes/tokenSvcDb.probe';
 import { TokenSvcProbe } from './probes/tokenSvc.probe';
 import { VaultProbe } from './probes/vault.probe';
 
-const ENTITIES = [PlatformHealthTransition];
+const ENTITIES = [PlatformHealthTransition, RoleMembership];
 
 @Module({
   imports: [
@@ -38,6 +40,7 @@ const ENTITIES = [PlatformHealthTransition];
   ],
   controllers: [PlatformHealthController],
   providers: [
+    PlatformAdminGuard,
     healthRedisProvider,
     KFEventEmitterV2,
     HealthSseBroadcasterService,
