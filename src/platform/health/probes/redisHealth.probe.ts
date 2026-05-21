@@ -1,0 +1,20 @@
+import { Inject, Injectable } from '@nestjs/common';
+import Redis from 'ioredis';
+import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider';
+import type { HealthProbe, ProbeResult } from './healthProbe.interface';
+
+@Injectable()
+export class RedisHealthProbe implements HealthProbe {
+  readonly id = 'redis-health';
+  readonly kind = 'store' as const;
+  readonly displayName = 'Redis (health)';
+  constructor(@Inject(HEALTH_REDIS_TOKEN) private readonly redis: Redis) {}
+  async probe(): Promise<ProbeResult> {
+    try {
+      const r = await this.redis.ping();
+      return r === 'PONG' ? { status: 'up' } : { status: 'down', errorSummary: `unexpected ping reply: ${r}` };
+    } catch (err) {
+      return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };
+    }
+  }
+}

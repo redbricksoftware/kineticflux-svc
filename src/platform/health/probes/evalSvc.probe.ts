@@ -1,0 +1,19 @@
+import { Injectable } from '@nestjs/common';
+import type { HealthProbe, ProbeResult } from './healthProbe.interface';
+
+@Injectable()
+export class EvalSvcProbe implements HealthProbe {
+  readonly id = 'eval-svc';
+  readonly kind = 'service' as const;
+  readonly displayName = 'eval-svc';
+  async probe(): Promise<ProbeResult> {
+    const base = process.env.EVAL_SVC_URL;
+    if (!base) return { status: 'down', errorSummary: 'EVAL_SVC_URL not set' };
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/readyz`, { signal: AbortSignal.timeout(4_500) });
+      return res.ok ? { status: 'up' } : { status: 'down', errorSummary: `http ${res.status}` };
+    } catch (err) {
+      return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };
+    }
+  }
+}
