@@ -613,5 +613,15 @@ export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
     reusedFromRunId: row.reusedFromRunId,
     eventSeq: String(row.eventSeq),
     createdAt: row.createdAt.toISOString(),
+    // Cost tracking fields (added 2026-05-21)
+    inputTokens: String(row.inputTokens ?? '0'),
+    outputTokens: String(row.outputTokens ?? '0'),
+    cacheCreationTokens: String(row.cacheCreationTokens ?? '0'),
+    cacheReadTokens: String(row.cacheReadTokens ?? '0'),
+    costMicros: String(row.costMicros ?? '0'),
+    usageEventId: row.usageEventId ?? null,
+    modelSlug: row.modelSlug ?? null,
+    providerSlug: row.providerSlug ?? null,
+    usageOccurredAt: row.usageOccurredAt ? row.usageOccurredAt.toISOString() : null,
   };
 }

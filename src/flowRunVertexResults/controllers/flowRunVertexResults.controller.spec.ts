@@ -35,6 +35,15 @@ describe('FlowRunVertexResultsController', () => {
       reusedFromRunId: null,
       eventSeq: '1',
       createdAt: new Date().toISOString(),
+      inputTokens: '0',
+      outputTokens: '0',
+      cacheCreationTokens: '0',
+      cacheReadTokens: '0',
+      costMicros: '0',
+      usageEventId: null,
+      modelSlug: null,
+      providerSlug: null,
+      usageOccurredAt: null,
     };
     svc.findByRunId.mockResolvedValue([dto]);
     const result = await controller.list('org-1', 'run-1');
