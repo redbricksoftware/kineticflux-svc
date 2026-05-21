@@ -14,6 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard';
 
 // ---------------------------------------------------------------------------
 // Minimal schema DDL (mirrors upsertWithCost.spec.ts)
@@ -112,6 +113,12 @@ beforeAll(async () => {
   await ds.initialize();
   await ds.query(CREATE_SCHEMA_SQL);
 
+  // Install the dev-only org-filter guard so this spec catches the
+  // missing-orgId-predicate anti-pattern at the same place production
+  // dev catches it. Without this the spec would let through a regression
+  // like the one fixed in 1d8d7ec (rollup UPDATE without organizationId).
+  installMissingOrgFilterGuard(ds);
+
   mockEvents = { emit: jest.fn() } as jest.Mocked<Pick<KFEventEmitterV2, 'emit'>>;
 
   const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as Repository<never>;
@@ -139,8 +146,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await ds.query(`DELETE FROM "flow_run_vertex_results" WHERE "flowRunId" = $1`, [flowRunId]);
-  await ds.query(`DELETE FROM "flow_runs" WHERE "flowRunId" = $1`, [flowRunId]);
+  // Org-filter guard requires organizationId predicate on tenant-scoped tables.
+  await ds.query(`DELETE FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "organizationId" = $2`, [flowRunId, organizationId]);
+  await ds.query(`DELETE FROM "flow_runs" WHERE "flowRunId" = $1 AND "organizationId" = $2`, [flowRunId, organizationId]);
 });
 
 // ---------------------------------------------------------------------------

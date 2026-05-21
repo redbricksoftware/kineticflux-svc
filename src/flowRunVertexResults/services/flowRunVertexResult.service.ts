@@ -476,12 +476,17 @@ export class FlowRunVertexResultService {
 
       // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
       // RETURNING captures the post-update total for the run.cost_rolled_up event.
+      //
+      // `organizationId` predicate is required (not just `flowRunId`) — the
+      // dev-only installMissingOrgFilterGuard rejects tenant-scoped queries
+      // without it, and adding the predicate also tightens the row lookup.
+      //
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE
       // queries (this differs from raw `pg` which returns just rows).
       if (costMicros > 0n && !seqAlreadyApplied) {
         const updateResult = await mgr.query(
-          `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 RETURNING "totalCostMicros"`,
-          [costMicros.toString(), input.flowRunId],
+          `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`,
+          [costMicros.toString(), input.flowRunId, input.organizationId],
         ) as [Array<{ totalCostMicros: string }>, number];
         const [totalRows] = updateResult;
         newTotalMicros = totalRows?.[0]?.totalCostMicros ?? null;
