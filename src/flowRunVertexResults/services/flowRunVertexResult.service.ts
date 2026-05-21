@@ -1,7 +1,8 @@
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
 /**
  * Inputs to the consumer's per-event upsert. The consumer pre-computes these
@@ -253,6 +254,8 @@ export class FlowRunVertexResultService {
     private readonly readRuns: Repository<FlowRun>,
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    @Optional()
+    private readonly events?: KFEventEmitterV2,
   ) {
     this.snapshotCache = new FlowRunSnapshotCache(this.runs);
   }
@@ -466,8 +469,39 @@ export class FlowRunVertexResultService {
       );
 
       // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
+      // RETURNING captures the post-update total for the run.costRolledUp event.
+      // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE queries,
+      // so we destructure accordingly.
+      let newTotalMicros: string | null = null;
       if (costMicros > 0n && !seqAlreadyApplied) {
-        await mgr.query(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1 WHERE "flowRunId" = $2`, [costMicros.toString(), input.flowRunId]);
+        const updateResult = await mgr.query(
+          `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 RETURNING "totalCostMicros"`,
+          [costMicros.toString(), input.flowRunId],
+        ) as [Array<{ totalCostMicros: string }>, number];
+        const [totalRows] = updateResult;
+        newTotalMicros = totalRows?.[0]?.totalCostMicros ?? null;
+      }
+
+      // Step 4: emit events post-transaction (fire-and-forget, best effort).
+      // run.costRolledUp — only when a new eventSeq applied a non-zero cost delta.
+      if (newTotalMicros !== null) {
+        this.events?.emit('run.costRolledUp', {
+          organizationId: input.organizationId,
+          flowRunId: input.flowRunId,
+          deltaMicros: costMicros.toString(),
+          newTotalMicros,
+        });
+      }
+
+      // run.vertex.usageRecorded — whenever usage is present, regardless of dedup.
+      if (usage) {
+        this.events?.emit('run.vertex.usageRecorded', {
+          organizationId: input.organizationId,
+          flowRunId: input.flowRunId,
+          vertexId: input.vertexId,
+          costMicros: costMicros.toString(),
+          usageEventId: usage.usageEventId,
+        });
       }
     });
   }

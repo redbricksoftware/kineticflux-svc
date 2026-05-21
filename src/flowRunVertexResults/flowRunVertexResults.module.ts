@@ -9,6 +9,7 @@ import { FlowRunVertexResultsController } from './controllers/flowRunVertexResul
 import { FlowRunVertexResultService } from './services/flowRunVertexResult.service';
 import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule';
 import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule';
+import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 
 const ENTITIES = [FlowRunVertexResult, FlowRun];
 
@@ -16,6 +17,7 @@ const ENTITIES = [FlowRunVertexResult, FlowRun];
   imports: [AuthModule, TokenSvcModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowRunVertexResultsController],
   providers: [
+    KFEventEmitterV2,
     FlowRunVertexResultService,
     FlowRunVertexResultPruneSchedule,
     UsageEventRetrySchedule,

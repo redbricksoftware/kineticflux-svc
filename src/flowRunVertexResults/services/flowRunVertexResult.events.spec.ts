@@ -1,0 +1,268 @@
+/**
+ * Unit tests for FlowRunVertexResultService.upsertWithCost event emission.
+ *
+ * Uses a real Postgres testcontainer (same schema as upsertWithCost.spec.ts)
+ * so the transaction actually commits and we can assert on post-commit
+ * emission.
+ *
+ * KFEventEmitterV2 is provided as a jest mock so event calls are captured
+ * without the NestJS event-emitter infrastructure.
+ */
+import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { DataSource, Repository } from 'typeorm';
+import { v4 as uuidv4 } from 'uuid';
+import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+
+// ---------------------------------------------------------------------------
+// Minimal schema DDL (mirrors upsertWithCost.spec.ts)
+// ---------------------------------------------------------------------------
+const CREATE_SCHEMA_SQL = `
+  CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'flow_run_vertex_result_status_enum') THEN
+      CREATE TYPE flow_run_vertex_result_status_enum AS ENUM (
+        'BUILDING','BUILT','FAILED','FAILED_HANDLED','CANCELLED','SKIPPED','CACHED'
+      );
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'flow_run_status_enum') THEN
+      CREATE TYPE flow_run_status_enum AS ENUM (
+        'QUEUED','RUNNING','SUCCEEDED','FAILED','TIMED_OUT','CANCELLED'
+      );
+    END IF;
+  END $$;
+
+  CREATE TABLE IF NOT EXISTS "flow_runs" (
+    "flowRunId"       uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+    "organizationId"  uuid NOT NULL,
+    "totalCostMicros" bigint NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS "flow_run_vertex_results" (
+    "flowRunVertexResultId" uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+    "organizationId"        uuid NOT NULL,
+    "flowRunId"             uuid NOT NULL REFERENCES "flow_runs"("flowRunId") ON DELETE CASCADE,
+    "vertexId"              text NOT NULL,
+    "componentId"           text NOT NULL DEFAULT '',
+    "vendor"                text,
+    "status"                flow_run_vertex_result_status_enum NOT NULL DEFAULT 'BUILDING',
+    "startedAt"             timestamptz,
+    "finishedAt"            timestamptz,
+    "durationMs"            integer,
+    "inputSummary"          jsonb,
+    "outputSummary"         jsonb,
+    "error"                 jsonb,
+    "skipReason"            text,
+    "reusedFromRunId"       uuid,
+    "eventSeq"              bigint NOT NULL DEFAULT 0,
+    "inputTokens"           bigint NOT NULL DEFAULT 0,
+    "outputTokens"          bigint NOT NULL DEFAULT 0,
+    "cacheCreationTokens"   bigint NOT NULL DEFAULT 0,
+    "cacheReadTokens"       bigint NOT NULL DEFAULT 0,
+    "costMicros"            bigint NOT NULL DEFAULT 0,
+    "usageEventId"          uuid,
+    "modelSlug"             text,
+    "providerSlug"          text,
+    "usageOccurredAt"       timestamptz,
+    "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
+    "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
+    "updatedAt"             timestamptz NOT NULL DEFAULT NOW(),
+    CONSTRAINT "uq_flow_run_vertex_result_run_vertex" UNIQUE ("flowRunId", "vertexId")
+  );
+`;
+
+// ---------------------------------------------------------------------------
+// Container / DataSource lifecycle
+// ---------------------------------------------------------------------------
+let container: StartedTestContainer;
+let ds: DataSource;
+let svc: FlowRunVertexResultService;
+let mockEvents: jest.Mocked<Pick<KFEventEmitterV2, 'emit'>>;
+
+let organizationId: string;
+let flowRunId: string;
+const now = new Date('2026-05-21T00:00:00.000Z');
+
+beforeAll(async () => {
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({
+      POSTGRES_DB: 'kf_test',
+      POSTGRES_USER: 'postgres',
+      POSTGRES_PASSWORD: 'password',
+    })
+    .withStartupTimeout(60_000)
+    .start();
+
+  const host = container.getHost();
+  const port = container.getMappedPort(5432);
+
+  ds = new DataSource({
+    type: 'postgres',
+    host,
+    port,
+    username: 'postgres',
+    password: 'password',
+    database: 'kf_test',
+    entities: [],
+    logging: false,
+  });
+  await ds.initialize();
+  await ds.query(CREATE_SCHEMA_SQL);
+
+  mockEvents = { emit: jest.fn() } as jest.Mocked<Pick<KFEventEmitterV2, 'emit'>>;
+
+  const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as Repository<never>;
+
+  svc = new FlowRunVertexResultService(
+    stubRepo,
+    stubRepo,
+    stubRepo,
+    stubRepo,
+    ds,
+    mockEvents as unknown as KFEventEmitterV2,
+  );
+}, 120_000);
+
+afterAll(async () => {
+  if (ds?.isInitialized) await ds.destroy();
+  await container?.stop();
+});
+
+beforeEach(async () => {
+  organizationId = uuidv4();
+  flowRunId = uuidv4();
+  await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId") VALUES ($1, $2)`, [flowRunId, organizationId]);
+  jest.clearAllMocks();
+});
+
+afterEach(async () => {
+  await ds.query(`DELETE FROM "flow_run_vertex_results" WHERE "flowRunId" = $1`, [flowRunId]);
+  await ds.query(`DELETE FROM "flow_runs" WHERE "flowRunId" = $1`, [flowRunId]);
+});
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput {
+  return {
+    organizationId,
+    flowRunId,
+    vertexId,
+    componentId: 'anthropic.agent',
+    vendor: 'anthropic',
+    status: VertexResultStatusENUM.BUILT,
+    startedAt: now,
+    finishedAt: now,
+    durationMs: 10,
+    inputSummary: null,
+    outputSummary: null,
+    error: null,
+    skipReason: null,
+    reusedFromRunId: null,
+    eventSeq,
+  };
+}
+
+function makeUsage(costMicros: bigint, usageEventId: string | null = null): UsageResultInput {
+  return {
+    costMicros,
+    usageEventId: usageEventId ?? uuidv4(),
+    inputTokens: 100,
+    outputTokens: 200,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    modelSlug: 'claude-sonnet-4-6',
+    providerSlug: 'anthropic',
+    usageOccurredAt: now,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+describe('upsertWithCost event emission', () => {
+  it('emits run.vertex.usageRecorded when usage is present', async () => {
+    const vertexId = uuidv4();
+    const usageEventId = uuidv4();
+    const usage = makeUsage(1000n, usageEventId);
+
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+
+    expect(mockEvents.emit).toHaveBeenCalledWith(
+      'run.vertex.usageRecorded',
+      expect.objectContaining({
+        organizationId: expect.any(String),
+        flowRunId: expect.any(String),
+        vertexId: expect.any(String),
+        costMicros: '1000',
+        usageEventId,
+      }),
+    );
+  });
+
+  it('emits run.costRolledUp when costDelta > 0', async () => {
+    const vertexId = uuidv4();
+    const usage = makeUsage(2500n);
+
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+
+    expect(mockEvents.emit).toHaveBeenCalledWith(
+      'run.costRolledUp',
+      expect.objectContaining({
+        organizationId,
+        flowRunId,
+        deltaMicros: '2500',
+        newTotalMicros: expect.any(String),
+      }),
+    );
+    // newTotalMicros must be the post-update value
+    const call = (mockEvents.emit as jest.Mock).mock.calls.find(([name]) => name === 'run.costRolledUp');
+    expect(BigInt(call![1].newTotalMicros)).toBe(2500n);
+  });
+
+  it('does NOT emit run.costRolledUp on same-seq replay (costDelta = 0)', async () => {
+    const vertexId = uuidv4();
+    const usage = makeUsage(1000n);
+
+    // First call — applies the seq and rolls up cost
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+    jest.clearAllMocks();
+
+    // Second call with same seq — should be a no-op for cost rollup
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+
+    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.costRolledUp');
+    expect(costRolledUpCalls).toHaveLength(0);
+  });
+
+  it('does NOT emit run.vertex.usageRecorded when input.usage is undefined', async () => {
+    const vertexId = uuidv4();
+
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: undefined });
+
+    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usageRecorded');
+    expect(usageCalls).toHaveLength(0);
+  });
+
+  it('emits run.vertex.usageRecorded on same-seq replay (usage present, but cost not re-rolled)', async () => {
+    // Even when costDelta=0 (replay), usageRecorded should fire because usage is present.
+    // This preserves observability of the usage payload even for replays.
+    const vertexId = uuidv4();
+    const usageEventId = uuidv4();
+    const usage = makeUsage(1000n, usageEventId);
+
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+    jest.clearAllMocks();
+
+    // Replay: same seq, same usage — usageRecorded fires, costRolledUp does not
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+
+    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usageRecorded');
+    expect(usageCalls).toHaveLength(1);
+    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.costRolledUp');
+    expect(costRolledUpCalls).toHaveLength(0);
+  });
+});
