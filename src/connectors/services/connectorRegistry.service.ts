@@ -13,6 +13,9 @@ import { salesforceCredentialSchema, salesforceTestCredentials } from '@kineticf
 import { anthropicCredentialSchema, anthropicTestCredentials } from '@kineticflux/runner/dist/connectors/anthropic';
 import { openaiCredentialSchema, openaiTestCredentials } from '@kineticflux/runner/dist/connectors/openai';
 import { ollamaCredentialSchema, ollamaTestCredentials } from '@kineticflux/runner/dist/connectors/ollama';
+import { cohereCredentialSchema, cohereTestCredentials } from '@kineticflux/runner/dist/connectors/cohere';
+import { deepgramCredentialSchema, deepgramTestCredentials } from '@kineticflux/runner/dist/connectors/deepgram';
+import { elevenlabsCredentialSchema, elevenlabsTestCredentials } from '@kineticflux/runner/dist/connectors/elevenlabs';
 import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
@@ -66,6 +69,9 @@ export class ConnectorRegistryService {
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: anthropicTestCredentials as unknown as TestAdapter }],
     ['openai', { schema: openaiCredentialSchema, testAdapter: openaiTestCredentials as unknown as TestAdapter }],
     ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate as TestAdapter }],
+    ['cohere', { schema: cohereCredentialSchema, testAdapter: cohereTestCredentials as unknown as TestAdapter }],
+    ['deepgram', { schema: deepgramCredentialSchema, testAdapter: deepgramTestCredentials as unknown as TestAdapter }],
+    ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: elevenlabsTestCredentials as unknown as TestAdapter }],
     ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],

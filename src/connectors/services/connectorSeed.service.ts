@@ -69,6 +69,46 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'cohere',
+    displayName: 'Cohere',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'cohere-logo',
+    // Shares the generic API_KEY arm with Stripe/HubSpot/Anthropic/OpenAI/etc.
+    // Discrimination by vendor happens at the consuming component (embedding,
+    // rag), not in the resolver envelope.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.cohere.com/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'deepgram',
+    displayName: 'Deepgram',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'deepgram-logo',
+    // API_KEY shape; runtime client sends `Authorization: Token <key>` (not
+    // Bearer) — the per-component speech-to-text client knows the header form.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.deepgram.com/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'elevenlabs',
+    displayName: 'ElevenLabs',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'elevenlabs-logo',
+    // API_KEY shape; runtime client sends a custom `xi-api-key: <key>` header
+    // (neither Bearer nor Token) — handled inside the text-to-speech client.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://elevenlabs.io/docs/api-reference/introduction',
+    deprecationNote: null,
+  },
+  {
     vendor: 'sftp',
     displayName: 'SFTP',
     category: ConnectorCategoryENUM.STORAGE,
