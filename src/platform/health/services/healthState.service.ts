@@ -1,0 +1,96 @@
+import { Inject, Injectable } from '@nestjs/common';
+import Redis from 'ioredis';
+import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider';
+import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface';
+
+export interface EntityState {
+  status: HealthStatus;
+  consecutiveFailures: number;
+  lastCheckAt: string;          // ISO
+  lastTransitionAt: string | null;
+  lastErrorSummary: string | null;
+}
+
+export interface ComputedTransition {
+  entityId: string;
+  fromStatus: HealthStatus;
+  toStatus: 'up' | 'down';
+  atTs: Date;
+  errorSummary: string | null;
+}
+
+const KEY = 'kf:health:state';
+const TTL_SECONDS = 60;
+
+@Injectable()
+export class HealthStateService {
+  constructor(@Inject(HEALTH_REDIS_TOKEN) private readonly redis: Redis) {}
+
+  async readState(entityId: string): Promise<EntityState | null> {
+    const raw = await this.redis.hget(KEY, entityId);
+    return raw ? (JSON.parse(raw) as EntityState) : null;
+  }
+
+  async readAllStates(): Promise<Record<string, EntityState>> {
+    const raw = await this.redis.hgetall(KEY);
+    const out: Record<string, EntityState> = {};
+    for (const [id, json] of Object.entries(raw)) out[id] = JSON.parse(json) as EntityState;
+    return out;
+  }
+
+  /**
+   * Records a probe result and computes whether a transition fires.
+   * Debounce: 2 consecutive failures → down, 1 success → up.
+   * Returns the transition descriptor when one fires; otherwise null.
+   */
+  async recordProbe(entityId: string, result: ProbeResult, now: Date): Promise<ComputedTransition | null> {
+    const prev = await this.readState(entityId);
+    const prevStatus: HealthStatus = prev?.status ?? 'unknown';
+    let next: EntityState;
+    let transition: ComputedTransition | null = null;
+
+    if (result.status === 'up') {
+      // 1 success → up (always reset counter)
+      if (prevStatus !== 'up') {
+        transition = {
+          entityId,
+          fromStatus: prevStatus,
+          toStatus: 'up',
+          atTs: now,
+          errorSummary: null,
+        };
+      }
+      next = {
+        status: 'up',
+        consecutiveFailures: 0,
+        lastCheckAt: now.toISOString(),
+        lastTransitionAt: transition ? now.toISOString() : (prev?.lastTransitionAt ?? null),
+        lastErrorSummary: null,
+      };
+    } else {
+      // status === 'down': require 2 consecutive failures
+      const newFailures = (prev?.consecutiveFailures ?? 0) + 1;
+      const fireDown = prevStatus === 'up' ? newFailures >= 2 : prevStatus === 'unknown';
+      if (fireDown && prevStatus !== 'down') {
+        transition = {
+          entityId,
+          fromStatus: prevStatus,
+          toStatus: 'down',
+          atTs: now,
+          errorSummary: result.errorSummary?.slice(0, 200) ?? null,
+        };
+      }
+      next = {
+        status: fireDown ? 'down' : prevStatus,
+        consecutiveFailures: fireDown ? 0 : newFailures,
+        lastCheckAt: now.toISOString(),
+        lastTransitionAt: transition ? now.toISOString() : (prev?.lastTransitionAt ?? null),
+        lastErrorSummary: result.errorSummary?.slice(0, 200) ?? null,
+      };
+    }
+
+    await this.redis.hset(KEY, entityId, JSON.stringify(next));
+    await this.redis.expire(KEY, TTL_SECONDS);
+    return transition;
+  }
+}
