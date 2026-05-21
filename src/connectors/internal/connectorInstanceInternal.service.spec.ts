@@ -772,4 +772,53 @@ describe('ConnectorInstanceInternalService', () => {
       await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
   });
+
+  describe('resolveCredentialsEnvelope (ollama — Phase 1 standalone-component credential migration)', () => {
+    function buildOllamaInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: '77777777-7777-7777-7777-777777777777',
+        name: 'Local Ollama',
+        // No Vault payload — baseUrl is non-secret cleartext on metadata.
+        secretRefId: null,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { baseUrl: 'http://localhost:11434' },
+        connector: { vendor: 'ollama', authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION } as any,
+        standardFields: {} as any,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns an OLLAMA_CONNECTION envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
+      const instance = buildOllamaInstance();
+      const { svc, vault, secretRefRead } = build({ instance, secretRef: null });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+        creds: { baseUrl: 'http://localhost:11434' },
+      });
+      expect(vault.read).not.toHaveBeenCalled();
+      expect(secretRefRead.findOne).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when metadata.baseUrl is missing', async () => {
+      const instance = buildOllamaInstance({ metadata: {} });
+      const { svc } = build({ instance, secretRef: null });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when metadata.baseUrl is not a string', async () => {
+      const instance = buildOllamaInstance({ metadata: { baseUrl: 12345 } as any });
+      const { svc } = build({ instance, secretRef: null });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('returns NotFoundException for an unknown instance id (no special-casing)', async () => {
+      const { svc } = build({ instance: null });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
 });

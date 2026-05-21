@@ -41,6 +41,34 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'openai',
+    displayName: 'OpenAI',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'openai-logo',
+    // Shares the generic API_KEY arm with Stripe/HubSpot/Anthropic/etc.
+    // Discrimination by vendor happens at the consuming component, not in
+    // the resolver envelope (which carries shape, not identity).
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://platform.openai.com/docs/api-reference',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'ollama',
+    displayName: 'Ollama',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'ollama-logo',
+    // OLLAMA_CONNECTION is the only authType in the catalog whose resolved
+    // envelope has no Vault payload. baseUrl lives on instance.metadata; the
+    // resolver short-circuits before the SecretRef lookup for this authType.
+    authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.OLLAMA_CONNECTION],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://github.com/ollama/ollama/blob/main/docs/api.md',
+    deprecationNote: null,
+  },
+  {
     vendor: 'sftp',
     displayName: 'SFTP',
     category: ConnectorCategoryENUM.STORAGE,

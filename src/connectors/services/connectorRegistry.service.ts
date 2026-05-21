@@ -11,9 +11,12 @@ import { calendlyCredentialSchema, calendlyTestCredentials } from '@kineticflux/
 import { azureBlobCredentialSchema, azureBlobTestCredentials } from '@kineticflux/runner/dist/connectors/azure-blob';
 import { salesforceCredentialSchema, salesforceTestCredentials } from '@kineticflux/runner/dist/connectors/salesforce';
 import { anthropicCredentialSchema, anthropicTestCredentials } from '@kineticflux/runner/dist/connectors/anthropic';
+import { openaiCredentialSchema, openaiTestCredentials } from '@kineticflux/runner/dist/connectors/openai';
+import { ollamaCredentialSchema, ollamaTestCredentials } from '@kineticflux/runner/dist/connectors/ollama';
 import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
+import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
  * Per-vendor test adapter contract. Each adapter runs the smallest authenticated
@@ -61,6 +64,8 @@ export class ConnectorRegistryService {
     ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: azureBlobTestCredentials as unknown as TestAdapter }],
     ['salesforce', { schema: salesforceCredentialSchema, testAdapter: salesforceTestCredentials as unknown as TestAdapter }],
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: anthropicTestCredentials as unknown as TestAdapter }],
+    ['openai', { schema: openaiCredentialSchema, testAdapter: openaiTestCredentials as unknown as TestAdapter }],
+    ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate as TestAdapter }],
     ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
@@ -257,4 +262,32 @@ function matchesRequiredWhen(siblingValue: unknown, equals: string | string[]): 
   if (typeof siblingValue !== 'string') return false;
   const choices = Array.isArray(equals) ? equals : [equals];
   return choices.includes(siblingValue);
+}
+
+/**
+ * SSRF-gated wrapper around `ollamaTestCredentials`. The runner adapter does a
+ * server-to-server fetch against the admin-supplied `baseUrl`; in production
+ * we must keep that fetch off loopback / RFC-1918 / metadata / IPv6-local
+ * targets so the test endpoint cannot be used to probe the svc host's
+ * internals. The gate is a no-op in dev (matches the listOllamaModels rule).
+ *
+ * Lives at registration time (here, not inside the runner) so the runner
+ * stays headless and the security boundary is enforced once, in svc.
+ */
+async function ollamaTestWithSsrfGate(
+  fields: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const baseUrl = fields.baseUrl;
+  if (typeof baseUrl === 'string' && baseUrl) {
+    try {
+      const hostname = new URL(baseUrl).hostname;
+      if (isBlockedSsrfHostname(hostname)) {
+        return { ok: false, reason: 'Base URL is not reachable from this host' };
+      }
+    } catch {
+      // Invalid URL falls through to the adapter, which returns its own
+      // 'Base URL is not a valid URL' reason from URL parsing.
+    }
+  }
+  return ollamaTestCredentials(fields as { baseUrl: string });
 }

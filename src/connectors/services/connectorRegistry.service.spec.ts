@@ -42,6 +42,14 @@ jest.mock('@kineticflux/runner/dist/connectors/anthropic', () => {
   const actual = jest.requireActual('@kineticflux/runner/dist/connectors/anthropic');
   return { ...actual, anthropicTestCredentials: jest.fn() };
 });
+jest.mock('@kineticflux/runner/dist/connectors/openai', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/openai');
+  return { ...actual, openaiTestCredentials: jest.fn() };
+});
+jest.mock('@kineticflux/runner/dist/connectors/ollama', () => {
+  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/ollama');
+  return { ...actual, ollamaTestCredentials: jest.fn() };
+});
 jest.mock('@kineticflux/runner/dist/connectors/slack', () => {
   const actual = jest.requireActual('@kineticflux/runner/dist/connectors/slack');
   return { ...actual, slackTestCredentials: jest.fn() };
@@ -71,6 +79,10 @@ const { azureBlobTestCredentials } = jest.requireMock('@kineticflux/runner/dist/
 const { salesforceTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/salesforce');
 
 const { anthropicTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/anthropic');
+
+const { openaiTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/openai');
+
+const { ollamaTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/ollama');
 
 const { slackTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/slack');
 
@@ -245,12 +257,12 @@ describe('ConnectorRegistryService', () => {
 
   describe('vendors / entries', () => {
     it('vendors() lists registered slugs', () => {
-      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'google', 'slack', 'generic_http']));
+      expect(svc.vendors()).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'google', 'slack', 'generic_http']));
     });
 
     it('entries() yields every registration', () => {
       const got = [...svc.entries()].map(([v]) => v);
-      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'slack', 'generic_http']));
+      expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'slack', 'generic_http']));
     });
   });
 
@@ -284,6 +296,8 @@ describe('ConnectorRegistryService', () => {
     securityToken: 'tok',
   };
   const VALID_ANTHROPIC = { apiKey: 'sk-ant-aaa-bbb-ccc' };
+  const VALID_OPENAI = { apiKey: 'sk-openai-aaa-bbb-ccc' };
+  const VALID_OLLAMA = { baseUrl: 'http://ollama-host:11434' };
   const VALID_SLACK = { botToken: 'xoxb-1111111111-2222222222-AbCdEfGhIjKlMnOpQrStUvWx' };
   const VALID_GOOGLE = {
     clientId: '12345-abc.apps.googleusercontent.com',
@@ -448,6 +462,81 @@ describe('ConnectorRegistryService', () => {
       const result = await svc.validateAndRun('anthropic', VALID_ANTHROPIC);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('authentication_error');
+    });
+
+    it('routes openai to openaiTestCredentials and returns VERIFIED on ok', async () => {
+      openaiTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('openai', VALID_OPENAI);
+      expect(openaiTestCredentials).toHaveBeenCalledWith(VALID_OPENAI);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes openai to openaiTestCredentials and returns FAILED on error', async () => {
+      openaiTestCredentials.mockResolvedValue({
+        ok: false,
+        reason: 'Authentication failed — verify your OpenAI API key',
+      });
+      const result = await svc.validateAndRun('openai', VALID_OPENAI);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toBe('Authentication failed — verify your OpenAI API key');
+    });
+
+    it('routes ollama to ollamaTestCredentials (public hostname) and returns VERIFIED on ok', async () => {
+      ollamaTestCredentials.mockResolvedValue({ ok: true });
+      const result = await svc.validateAndRun('ollama', VALID_OLLAMA);
+      expect(ollamaTestCredentials).toHaveBeenCalledWith(VALID_OLLAMA);
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    });
+
+    it('routes ollama to ollamaTestCredentials and returns FAILED on adapter error', async () => {
+      ollamaTestCredentials.mockResolvedValue({
+        ok: false,
+        reason: 'Unable to reach Ollama — check the base URL and that the server is running',
+      });
+      const result = await svc.validateAndRun('ollama', VALID_OLLAMA);
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toMatch(/Unable to reach Ollama/);
+    });
+
+    describe('ollama SSRF gate (prod only)', () => {
+      const origEnv = process.env.NODE_ENV;
+      afterEach(() => {
+        process.env.NODE_ENV = origEnv;
+      });
+
+      it('blocks loopback / RFC-1918 / metadata in prod BEFORE calling the runner adapter', async () => {
+        process.env.NODE_ENV = 'production';
+        for (const baseUrl of [
+          'http://localhost:11434',
+          'http://127.0.0.1:11434',
+          'http://169.254.169.254:80',
+          'http://10.0.0.5:11434',
+          'http://192.168.1.50:11434',
+          'http://svc.internal:11434',
+        ]) {
+          ollamaTestCredentials.mockClear();
+          const result = await svc.validateAndRun('ollama', { baseUrl });
+          expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+          expect(result.reason).toMatch(/not reachable from this host/);
+          expect(ollamaTestCredentials).not.toHaveBeenCalled();
+        }
+      });
+
+      it('allows public hostnames in prod (delegates to runner adapter)', async () => {
+        process.env.NODE_ENV = 'production';
+        ollamaTestCredentials.mockResolvedValue({ ok: true });
+        const result = await svc.validateAndRun('ollama', { baseUrl: 'https://ollama.example.com' });
+        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+        expect(ollamaTestCredentials).toHaveBeenCalledTimes(1);
+      });
+
+      it('in dev, allows loopback (gate is a no-op)', async () => {
+        process.env.NODE_ENV = 'development';
+        ollamaTestCredentials.mockResolvedValue({ ok: true });
+        const result = await svc.validateAndRun('ollama', { baseUrl: 'http://localhost:11434' });
+        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+        expect(ollamaTestCredentials).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('routes slack to slackTestCredentials and returns VERIFIED on ok', async () => {

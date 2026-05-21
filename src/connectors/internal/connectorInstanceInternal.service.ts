@@ -157,6 +157,21 @@ export interface ResolvedGoogleOAuth2Credentials {
 }
 
 /**
+ * Credential shape for an Ollama ConnectorInstance
+ * (authType=OLLAMA_CONNECTION). Unique among supported authTypes in that
+ * the only "credential" is a non-secret baseUrl stored on
+ * ConnectorInstance.metadata — no Vault payload, no SecretRef. The
+ * resolver short-circuits before the SecretRef lookup for this authType.
+ * SSRF protection on the baseUrl is enforced at the test-credential
+ * boundary in svc (see ConnectorRegistryService.ollamaTestWithSsrfGate);
+ * the resolver does not re-validate the URL — it just returns whatever
+ * metadata.baseUrl says.
+ */
+export interface ResolvedOllamaCredentials {
+  readonly baseUrl: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -210,6 +225,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // products. Components dispatch by their own static `vendor='google'` and
   // their declared `requiredScopes`, not by sub-authType.
   | { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2; creds: ResolvedGoogleOAuth2Credentials }
+  // Phase 1 (standalone-component credential migration): Ollama. No Vault
+  // payload — baseUrl lives on instance.metadata. Resolver short-circuits
+  // before the SecretRef lookup for this authType.
+  | { authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION; creds: ResolvedOllamaCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -251,6 +270,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.AZURE_BLOB_KEY,
   ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
   ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+  ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -322,6 +342,15 @@ export class ConnectorInstanceInternalService {
     // arm where secretRefId is permitted to be null.
     if (vendor === 'generic_http' && authType === ConnectorAuthTypeENUM.NONE) {
       return { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE, creds: {} };
+    }
+
+    // Phase 1 (standalone-component credential migration): OLLAMA_CONNECTION
+    // is the only non-generic_http authType whose envelope has no Vault
+    // payload — baseUrl lives entirely on instance.metadata. Short-circuit
+    // before the SecretRef lookup just like the generic_http NONE arm above.
+    if (authType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION) {
+      const creds = this.materialiseOllama(connectorInstanceId, instance);
+      return { authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION, creds };
     }
 
     if (!instance.secretRefId) {
@@ -488,6 +517,14 @@ export class ConnectorInstanceInternalService {
     }
 
     return result;
+  }
+
+  private materialiseOllama(connectorInstanceId: string, instance: ConnectorInstance): ResolvedOllamaCredentials {
+    const meta = (instance.metadata ?? {}) as { baseUrl?: unknown };
+    if (typeof meta.baseUrl !== 'string' || !meta.baseUrl) {
+      throw new BadRequestException(`Ollama ConnectorInstance ${connectorInstanceId} metadata.baseUrl is missing or not a string`);
+    }
+    return { baseUrl: meta.baseUrl };
   }
 
   private materialiseSlack(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedSlackCredentials {
