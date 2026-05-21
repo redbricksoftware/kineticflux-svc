@@ -175,7 +175,12 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       await this.ack(id);
       this.reaperRetries.delete(id);
     } catch (err) {
-      this.logger.warn(`upsert failed for entry ${id}: ${(err as Error).message}`);
+      const e = err as Error;
+      this.logger.warn(`upsert failed for entry ${id}: ${e.message}`);
+      // Stack is important for diagnosis of intermittent failures. Keep it
+      // out of the warn-line headline so log search stays simple, but emit
+      // the full stack as a separate debug line.
+      this.logger.debug?.(`upsert failure stack for ${id}:\n${e.stack ?? '(no stack)'}`);
       // Leave on pending list; reaper will retry.
     }
   }

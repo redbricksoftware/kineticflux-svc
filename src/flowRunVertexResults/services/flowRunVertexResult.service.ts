@@ -347,11 +347,13 @@ export class FlowRunVertexResultService {
     const costMicros = usage?.costMicros ?? 0n;
     const eventSeqText = input.eventSeq; // text — cast to ::bigint at every SQL site
 
-    // Capture values needed for post-commit emission; populated inside the transaction.
-    let costDelta: bigint | null = null;
-    let newTotalMicros: string | null = null;
-
-    await this.dataSource.transaction(async (mgr) => {
+    // Capture values needed for post-commit emission. We thread them out via
+    // the transaction's return type so TypeScript's flow analysis tracks the
+    // assignment — `let` mutated inside an async callback narrows to `never`
+    // at the outer read site under strict settings.
+    const txOut = await this.dataSource.transaction(async (mgr): Promise<{ costDelta: bigint | null; newTotalMicros: string | null }> => {
+      let costDelta: bigint | null = null;
+      let newTotalMicros: string | null = null;
       // Step 1: check if this eventSeq was already applied (dedup guard).
       // SELECT … FOR UPDATE takes a row-level lock so concurrent consumer pods
       // re-delivering the same eventSeq (Redis pending reaper + main consumer)
@@ -474,8 +476,8 @@ export class FlowRunVertexResultService {
 
       // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
       // RETURNING captures the post-update total for the run.cost_rolled_up event.
-      // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE queries,
-      // so we destructure accordingly.
+      // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE
+      // queries (this differs from raw `pg` which returns just rows).
       if (costMicros > 0n && !seqAlreadyApplied) {
         const updateResult = await mgr.query(
           `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 RETURNING "totalCostMicros"`,
@@ -485,7 +487,10 @@ export class FlowRunVertexResultService {
         newTotalMicros = totalRows?.[0]?.totalCostMicros ?? null;
         costDelta = costMicros;
       }
+      return { costDelta, newTotalMicros };
     });
+
+    const { costDelta, newTotalMicros } = txOut;
 
     // Step 4: emit events post-commit (fire-and-forget, best effort).
     // These fire only if the transaction committed successfully — if the
