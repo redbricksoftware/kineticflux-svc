@@ -23,6 +23,7 @@ import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy';
 import { ApiKeyStrategy } from './strategies/apiKey.strategy';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy';
 import { NoneStrategy } from './strategies/none.strategy';
+import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.consumer';
 
 const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
 
@@ -44,6 +45,7 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRe
     WebhookPollApiKeyGuard,
     WebhookPollRateLimitGuard,
     WebhookRunsService,
+    FlowDeletedTriggerConsumer,
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
