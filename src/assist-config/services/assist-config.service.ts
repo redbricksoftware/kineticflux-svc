@@ -21,6 +21,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
+import { isBlockedSsrfHostname } from '../../connectors/internal/ssrf-guard';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
 
 export type ResolvedAssistConfig = { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null };
@@ -278,27 +279,7 @@ export class AssistConfigService {
       return { models: [] };
     }
     if (!['http:', 'https:'].includes(parsed.protocol)) return { models: [] };
-    // SSRF protection: in prod, block private/metadata IP ranges so an admin can't
-    // probe the svc host's internals via this endpoint. Skipped when NODE_ENV is
-    // anything other than 'production' (start:dev sets nothing) — local-Ollama is
-    // the dominant dev workflow and the developer owns the host. Same dev-only
-    // relaxation pattern as installMissingOrgFilterGuard.
-    if (process.env.NODE_ENV === 'production') {
-      const hostname = parsed.hostname;
-      const blockedPatterns = [
-        /^localhost$/i, // hostname loopback
-        /^127\./, // IPv4 loopback (127.0.0.0/8)
-        /^169\.254\./, // link-local (AWS metadata)
-        /^10\./, // RFC-1918
-        /^172\.(1[6-9]|2\d|3[01])\./, // RFC-1918
-        /^192\.168\./, // RFC-1918
-        /^0\./, // 0.0.0.0/8
-        /^\[?::1\]?$/, // IPv6 loopback (with or without brackets)
-        /^\[?fe[89ab][0-9a-f]:/i, // IPv6 link-local fe80::/10
-        /^\[?f[cd][0-9a-f]{2}:/i, // IPv6 ULA fc00::/7
-      ];
-      if (blockedPatterns.some((p) => p.test(hostname))) return { models: [] };
-    }
+    if (isBlockedSsrfHostname(parsed.hostname)) return { models: [] };
 
     try {
       const url = new URL('/api/tags', baseUrl).toString();
