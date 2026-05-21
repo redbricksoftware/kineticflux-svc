@@ -109,6 +109,48 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'twilio',
+    displayName: 'Twilio',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'twilio-logo',
+    // Two-field shape (Account SID + Auth Token) authenticating via HTTP
+    // Basic. Distinct envelope arm (TWILIO) because the public+secret pair
+    // doesn't fit API_KEY's single-field shape.
+    authType: ConnectorAuthTypeENUM.TWILIO,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.TWILIO],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://www.twilio.com/docs/sms',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'aws-sns',
+    displayName: 'AWS SNS',
+    // AMAZON cloud-giant category (Phase 7 grouping) — alongside `s3`.
+    category: ConnectorCategoryENUM.AMAZON,
+    icon: 'aws-sns-logo',
+    // Three-field shape (access key + secret + region). Distinct from
+    // S3_ACCESS_KEY because SNS has no bucket field.
+    authType: ConnectorAuthTypeENUM.AWS_SNS,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.AWS_SNS],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.aws.amazon.com/sns/latest/dg/sns-mobile-phone-number-as-subscriber.html',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'discord',
+    displayName: 'Discord',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'discord-logo',
+    // Single-secret shape (full webhook URL in Vault). The URL contains the
+    // channel token; no header authentication at send time. testable:false
+    // upstream because the only probe is "post a real message".
+    authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.DISCORD_WEBHOOK],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://discord.com/developers/docs/resources/webhook',
+    deprecationNote: null,
+  },
+  {
     vendor: 'sftp',
     displayName: 'SFTP',
     category: ConnectorCategoryENUM.STORAGE,

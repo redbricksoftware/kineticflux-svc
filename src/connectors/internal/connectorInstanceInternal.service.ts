@@ -172,6 +172,38 @@ export interface ResolvedOllamaCredentials {
 }
 
 /**
+ * Twilio credentials. accountSid is the public identifier (lives on
+ * instance.metadata); authToken is the Vault-backed secret. The runner's
+ * sms-send Twilio client Base64-encodes the pair for HTTP Basic at call
+ * time. Phase 3 (standalone-component credential migration).
+ */
+export interface ResolvedTwilioCredentials {
+  readonly accountSid: string;
+  readonly authToken: string;
+}
+
+/**
+ * AWS SNS credentials. accessKeyId + region live on instance.metadata;
+ * secretAccessKey lives in Vault. Distinct from ResolvedS3Credentials
+ * because SNS endpoints are region-scoped but not bucket-scoped — adding
+ * an optional `bucket` field here would muddle both shapes. Phase 3.
+ */
+export interface ResolvedAwsSnsCredentials {
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly region: string;
+}
+
+/**
+ * Discord webhook credentials. The entire URL is the secret — the channel
+ * token is embedded in the path — so webhookUrl lives in Vault rather than
+ * split across metadata + Vault. Phase 3.
+ */
+export interface ResolvedDiscordWebhookCredentials {
+  readonly webhookUrl: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -229,6 +261,15 @@ export type ResolvedConnectorCredentialsEnvelope =
   // payload — baseUrl lives on instance.metadata. Resolver short-circuits
   // before the SecretRef lookup for this authType.
   | { authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION; creds: ResolvedOllamaCredentials }
+  // Phase 3 (standalone-component credential migration): messaging-class
+  // vendor arms. Twilio + AWS SNS have multi-field shapes; Discord stores
+  // the entire URL as a single Vault secret. None reuse existing arms
+  // because Twilio's accountSid+authToken pair doesn't fit API_KEY, AWS
+  // SNS lacks S3's `bucket`, and Discord's webhookUrl is semantically
+  // distinct from `apiKey`.
+  | { authType: ConnectorAuthTypeENUM.TWILIO; creds: ResolvedTwilioCredentials }
+  | { authType: ConnectorAuthTypeENUM.AWS_SNS; creds: ResolvedAwsSnsCredentials }
+  | { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK; creds: ResolvedDiscordWebhookCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -271,6 +312,9 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
   ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
   ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+  ConnectorAuthTypeENUM.TWILIO,
+  ConnectorAuthTypeENUM.AWS_SNS,
+  ConnectorAuthTypeENUM.DISCORD_WEBHOOK,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -466,6 +510,21 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.TWILIO) {
+      const creds = this.materialiseTwilio(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.TWILIO, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.AWS_SNS) {
+      const creds = this.materialiseAwsSns(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.AWS_SNS, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.DISCORD_WEBHOOK) {
+      const creds = this.materialiseDiscordWebhook(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -541,6 +600,45 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
     }
     return { apiKey };
+  }
+
+  private materialiseTwilio(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedTwilioCredentials {
+    // accountSid (text) lands in metadata; authToken (password) in Vault.
+    // Merge defensively; Vault wins on any collision so a regression that
+    // double-stores the token can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.accountSid !== 'string' || !merged.accountSid) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.accountSid is missing or not a string`);
+    }
+    if (typeof merged.authToken !== 'string' || !merged.authToken) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing authToken`);
+    }
+    return { accountSid: merged.accountSid, authToken: merged.authToken };
+  }
+
+  private materialiseAwsSns(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAwsSnsCredentials {
+    // accessKeyId + region live on metadata; secretAccessKey in Vault.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.accessKeyId !== 'string' || !merged.accessKeyId) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.accessKeyId is missing or not a string`);
+    }
+    if (typeof merged.secretAccessKey !== 'string' || !merged.secretAccessKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing secretAccessKey`);
+    }
+    if (typeof merged.region !== 'string' || !merged.region) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
+    }
+    return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region };
+  }
+
+  private materialiseDiscordWebhook(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedDiscordWebhookCredentials {
+    // webhookUrl is type='password' — the URL contains the channel token, so
+    // the whole URL lands in Vault rather than being split across surfaces.
+    const webhookUrl = parsed.webhookUrl;
+    if (typeof webhookUrl !== 'string' || !webhookUrl) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing webhookUrl`);
+    }
+    return { webhookUrl };
   }
 
   private materialiseAzureBlob(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAzureBlobCredentials {

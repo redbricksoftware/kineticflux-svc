@@ -16,6 +16,9 @@ import { ollamaCredentialSchema, ollamaTestCredentials } from '@kineticflux/runn
 import { cohereCredentialSchema, cohereTestCredentials } from '@kineticflux/runner/dist/connectors/cohere';
 import { deepgramCredentialSchema, deepgramTestCredentials } from '@kineticflux/runner/dist/connectors/deepgram';
 import { elevenlabsCredentialSchema, elevenlabsTestCredentials } from '@kineticflux/runner/dist/connectors/elevenlabs';
+import { twilioCredentialSchema, twilioTestCredentials } from '@kineticflux/runner/dist/connectors/twilio';
+import { awsSnsCredentialSchema, awsSnsTestCredentials } from '@kineticflux/runner/dist/connectors/aws-sns';
+import { discordCredentialSchema } from '@kineticflux/runner/dist/connectors/discord';
 import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
@@ -72,6 +75,9 @@ export class ConnectorRegistryService {
     ['cohere', { schema: cohereCredentialSchema, testAdapter: cohereTestCredentials as unknown as TestAdapter }],
     ['deepgram', { schema: deepgramCredentialSchema, testAdapter: deepgramTestCredentials as unknown as TestAdapter }],
     ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: elevenlabsTestCredentials as unknown as TestAdapter }],
+    ['twilio', { schema: twilioCredentialSchema, testAdapter: twilioTestCredentials as unknown as TestAdapter }],
+    ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: awsSnsTestCredentials as unknown as TestAdapter }],
+    ['discord', { schema: discordCredentialSchema }],
     ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
