@@ -110,7 +110,7 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
     }
 
     if (!isValidPayload(payload)) {
-      this.log.warn({ payload }, 'rateLimit.alertHigh: unexpected payload shape; dropping');
+      this.log.warn('rateLimit.alertHigh: unexpected payload shape; dropping', { payload });
       return;
     }
 
@@ -145,7 +145,7 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
       });
       this.log.log(`RATE_LIMIT_HIGH alert persisted — org=${payload.organizationId} vendor=${payload.vendor} limitName=${payload.limitName} utilization=${payload.utilizationPct}%`);
     } catch (err) {
-      this.log.warn({ err: (err as Error).message, organizationId: payload.organizationId, vendor: payload.vendor }, 'rateLimit.alertHigh: AlertService.create failed; dropping');
+      this.log.warn('rateLimit.alertHigh: AlertService.create failed; dropping', { err: (err as Error).message, organizationId: payload.organizationId, vendor: payload.vendor });
     }
   }
 }

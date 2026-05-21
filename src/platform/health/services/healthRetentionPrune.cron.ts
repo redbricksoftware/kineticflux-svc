@@ -21,6 +21,6 @@ export class HealthRetentionPruneCron {
       .delete()
       .where('at_ts < :cutoff', { cutoff })
       .execute();
-    this.log.log({ deleted: r.affected ?? 0, cutoff: cutoff.toISOString() }, 'health-transition retention prune');
+    this.log.log('health-transition retention prune', { deleted: r.affected ?? 0, cutoff: cutoff.toISOString() });
   }
 }

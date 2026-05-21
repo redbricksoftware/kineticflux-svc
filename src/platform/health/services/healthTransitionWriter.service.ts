@@ -49,13 +49,13 @@ export class HealthTransitionWriterService {
     const queued: QueuedTransition = { ...t, id: uuidv7() };
     const payload = this.toPayload(queued);
 
-    this.log.warn({ event: 'health.transition.wal', transition: payload }, 'health-transition WAL entry');
+    this.log.warn('health-transition WAL entry', { event: 'health.transition.wal', transition: payload });
     this.events.emit('platform.health.transition', payload);
     this.sse.push(payload);
 
     try {
       await this.repo.save(this.toRow(queued));
-      this.log.log({ transition: payload }, 'health transition');
+      this.log.log('health transition', { transition: payload });
       await this.drainPending();
     } catch (err) {
       this.enqueuePending(queued, err);
@@ -67,10 +67,10 @@ export class HealthTransitionWriterService {
       const next = this.pending[0];
       try {
         await this.repo.save(this.toRow(next));
-        this.log.log({ transition: this.toPayload(next), queueDepth: this.pending.length - 1 }, 'health transition (drained from queue)');
+        this.log.log('health transition (drained from queue)', { transition: this.toPayload(next), queueDepth: this.pending.length - 1 });
         this.pending.shift();
       } catch (err) {
-        this.log.warn({ event: 'health.transition.drain.failed', queueDepth: this.pending.length, err: (err as Error).message.slice(0, 200) }, 'health-transition queue drain stalled');
+        this.log.warn('health-transition queue drain stalled', { event: 'health.transition.drain.failed', queueDepth: this.pending.length, err: (err as Error).message.slice(0, 200) });
         return;
       }
     }
@@ -79,17 +79,17 @@ export class HealthTransitionWriterService {
   private enqueuePending(t: QueuedTransition, err: unknown): void {
     if (this.pending.length >= PENDING_QUEUE_CAP) {
       const dropped = this.pending.shift();
-      this.log.error({ event: 'health.transition.wal.overflow', dropped: dropped && this.toPayload(dropped) }, 'health-transition queue overflow — dropping oldest entry');
+      this.log.error('health-transition queue overflow — dropping oldest entry', { event: 'health.transition.wal.overflow', dropped: dropped && this.toPayload(dropped) });
     }
     this.pending.push(t);
     this.log.warn(
+      'health-transition persist failed; queued for retry',
       {
         event: 'health.transition.persist.failed',
         transition: this.toPayload(t),
         queueDepth: this.pending.length,
         err: (err as Error).message.slice(0, 200),
       },
-      'health-transition persist failed; queued for retry',
     );
   }
 

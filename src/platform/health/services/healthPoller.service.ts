@@ -53,7 +53,7 @@ export class HealthPollerService {
         PROBE_TIMEOUT_MS,
         () => ({ status: 'down' as const, errorSummary: `probe timed out after ${PROBE_TIMEOUT_MS}ms` }),
       ).catch((err) => ({ status: 'down' as const, errorSummary: (err as Error).message.slice(0, 200) }));
-      this.log.log({ entityId: probe.id, status: res.status, durationMs: Date.now() - start }, 'kf_health_probe_duration_ms');
+      this.log.log('kf_health_probe_duration_ms', { entityId: probe.id, status: res.status, durationMs: Date.now() - start });
       return [probe, res] as const;
     }));
 
