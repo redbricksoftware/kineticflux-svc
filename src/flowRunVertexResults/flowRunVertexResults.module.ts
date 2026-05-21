@@ -4,18 +4,21 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
+import { TokenSvcModule } from '../token-svc/token-svc.module';
 import { FlowRunVertexResultsController } from './controllers/flowRunVertexResults.controller';
 import { FlowRunVertexResultService } from './services/flowRunVertexResult.service';
 import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule';
+import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule';
 
 const ENTITIES = [FlowRunVertexResult, FlowRun];
 
 @Module({
-  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, TokenSvcModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowRunVertexResultsController],
   providers: [
     FlowRunVertexResultService,
     FlowRunVertexResultPruneSchedule,
+    UsageEventRetrySchedule,
     {
       provide: VERTEX_RESULT_RETENTION_DAYS_TOKEN,
       useFactory: () => clampRetentionDays(process.env.VERTEX_RESULT_RETENTION_DAYS),
