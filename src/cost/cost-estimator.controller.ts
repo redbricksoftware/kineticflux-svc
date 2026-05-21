@@ -9,6 +9,7 @@ import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { CostEstimatorService } from './cost-estimator.service';
+import { FlowSampleSizesService } from './flow-sample-sizes.service';
 
 @ApiTags('cost-estimate')
 @ApiBearerAuth()
@@ -18,6 +19,7 @@ import { CostEstimatorService } from './cost-estimator.service';
 export class CostEstimatorController {
   constructor(
     private readonly svc: CostEstimatorService,
+    private readonly flowSampleSizesService: FlowSampleSizesService,
     @InjectRepository(Flow, 'read') private readonly flowRepo: Repository<Flow>,
     @InjectRepository(FlowRun, 'read') private readonly runRepo: Repository<FlowRun>,
     @InjectRepository(FlowRunVertexResult, 'read') private readonly resultRepo: Repository<FlowRunVertexResult>,
@@ -32,14 +34,24 @@ export class CostEstimatorController {
   @Post()
   async estimate(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
+
+    // Server-side merge: fetch per-Loop array lengths from the last successful run
+    // and inject into the estimate input. The web client doesn't send these — the
+    // server derives them from FlowRun.result.outputs via FlowSampleSizesService.
+    const sample = await this.flowSampleSizesService.compute(orgId, flowId, body.flowData);
+    const inputWithArrayLengths = {
+      ...body,
+      sampleArrayLengthsByLoopVertexId: sample.sampleArrayLengthsByLoopVertexId,
+    };
+
     // Run propagateSizes once and reuse: missing-sample check feeds 422 here,
     // and the same SizePropagationResult feeds estimate() to skip a duplicate
     // topo walk.
-    const sizes = this.svc.propagate(body.flowData, body.sampleSizesByVertexId);
+    const sizes = this.svc.propagate(inputWithArrayLengths.flowData, inputWithArrayLengths.sampleSizesByVertexId);
     if (sizes.missingSampleVertexIds.length > 0) {
       throw new HttpException({ statusCode: 422, message: 'sample data required', missingSampleVertexIds: sizes.missingSampleVertexIds }, HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    return this.svc.estimate(body, sizes);
+    return this.svc.estimate(inputWithArrayLengths, sizes);
   }
 
   @ApiOperation({ summary: 'Pre-fill cost-estimator sample sizes from the last successful run.' })
@@ -50,22 +62,7 @@ export class CostEstimatorController {
   @Get('sample-sizes')
   async getSampleSizes(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<CostEstimateSampleSizesDTO> {
     await this.assertFlowInOrg(orgId, flowId);
-    const lastRun = await this.runRepo.findOne({
-      where: { flowId, organizationId: orgId, status: RunStatusENUM.SUCCEEDED },
-      order: { standardFields: { createdDate: 'DESC' } },
-    });
-    if (!lastRun) return { sampleSizesByVertexId: {}, sourcedFromRunId: null };
-
-    const rows = await this.resultRepo.find({
-      where: { flowRunId: lastRun.flowRunId },
-    });
-    const sampleSizesByVertexId: Record<string, number> = {};
-    for (const row of rows) {
-      if (row.outputSummary && typeof row.outputSummary.size === 'number') {
-        sampleSizesByVertexId[row.vertexId] = row.outputSummary.size;
-      }
-    }
-    return { sampleSizesByVertexId, sourcedFromRunId: lastRun.flowRunId };
+    return this.flowSampleSizesService.compute(orgId, flowId);
   }
 
   private async assertFlowInOrg(orgId: string, flowId: string): Promise<void> {

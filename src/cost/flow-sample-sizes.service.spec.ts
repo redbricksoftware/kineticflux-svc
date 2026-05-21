@@ -1,0 +1,151 @@
+import { FlowSampleSizesService } from './flow-sample-sizes.service';
+import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
+import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun.enum';
+
+function makeService(runRepo: object, resultRepo: object): FlowSampleSizesService {
+  return new (FlowSampleSizesService as any)(runRepo, resultRepo);
+}
+
+describe('FlowSampleSizesService.compute — basic sample sizes', () => {
+  it('returns empty record when no successful run exists', async () => {
+    const runRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    const resultRepo = { find: jest.fn() };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1');
+    expect(r).toEqual({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} });
+  });
+
+  it('returns sizes from vertex outputSummary.size', async () => {
+    const runRepo = { findOne: jest.fn().mockResolvedValue({ flowRunId: 'r1', result: null, status: RunStatusENUM.SUCCEEDED }) };
+    const resultRepo = {
+      find: jest.fn().mockResolvedValue([
+        { vertexId: 'v1', outputSummary: { keys: ['data'], size: 1234 } },
+        { vertexId: 'v2', outputSummary: { keys: ['text'], size: 567 } },
+        { vertexId: 'v3', outputSummary: null },
+      ]),
+    };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1');
+    expect(r.sourcedFromRunId).toBe('r1');
+    expect(r.sampleSizesByVertexId).toEqual({ v1: 1234, v2: 567 });
+    expect(r.sampleSizesByVertexId['v3']).toBeUndefined();
+  });
+});
+
+describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', () => {
+  function loopFlow(extra: { itemsPath?: string; itemsEdge?: boolean } = {}): FlowGraph {
+    const { itemsPath = '', itemsEdge = true } = extra;
+    return {
+      nodes: [
+        { id: 'upstream', position: { x: 0, y: 0 }, data: { componentId: 'some.component' } },
+        { id: 'loop1', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', itemsPath } },
+      ],
+      edges: itemsEdge
+        ? [{ id: 'e1', source: 'upstream', target: 'loop1', targetHandle: 'items' }]
+        : [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+  }
+
+  it('emits array length keyed by Loop vertex id when upstream output is a simple array', async () => {
+    const upstreamOutput = [{ id: 1 }, { id: 2 }, { id: 3 }];
+    const runRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'r1',
+        result: { outputs: { upstream: upstreamOutput } },
+        status: RunStatusENUM.SUCCEEDED,
+      }),
+    };
+    const resultRepo = { find: jest.fn().mockResolvedValue([]) };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1', loopFlow());
+    expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBe(3);
+  });
+
+  it('walks dot path into upstream output when itemsPath is non-empty', async () => {
+    const upstreamOutput = { rows: ['a', 'b', 'c', 'd'] };
+    const runRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'r1',
+        result: { outputs: { upstream: upstreamOutput } },
+        status: RunStatusENUM.SUCCEEDED,
+      }),
+    };
+    const resultRepo = { find: jest.fn().mockResolvedValue([]) };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1', loopFlow({ itemsPath: 'rows' }));
+    expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBe(4);
+  });
+
+  it('does not emit an entry when the resolved value is not an array', async () => {
+    const upstreamOutput = { notAnArray: 42 };
+    const runRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'r1',
+        result: { outputs: { upstream: upstreamOutput } },
+        status: RunStatusENUM.SUCCEEDED,
+      }),
+    };
+    const resultRepo = { find: jest.fn().mockResolvedValue([]) };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1', loopFlow({ itemsPath: 'notAnArray' }));
+    expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBeUndefined();
+  });
+
+  it('does not emit an entry when there is no prior-run output for the upstream vertex', async () => {
+    const runRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'r1',
+        result: { outputs: {} }, // upstream not present
+        status: RunStatusENUM.SUCCEEDED,
+      }),
+    };
+    const resultRepo = { find: jest.fn().mockResolvedValue([]) };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1', loopFlow());
+    expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBeUndefined();
+  });
+
+  it('does not emit an entry when there is no inbound items edge for the Loop', async () => {
+    const upstreamOutput = [1, 2, 3];
+    const runRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        flowRunId: 'r1',
+        result: { outputs: { upstream: upstreamOutput } },
+        status: RunStatusENUM.SUCCEEDED,
+      }),
+    };
+    const resultRepo = { find: jest.fn().mockResolvedValue([]) };
+    const svc = makeService(runRepo, resultRepo);
+    const r = await svc.compute('org1', 'flow1', loopFlow({ itemsEdge: false }));
+    expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBeUndefined();
+  });
+});
+
+describe('FlowSampleSizesService.computeArrayLengths — unit (direct)', () => {
+  const svc = makeService({}, {});
+
+  it('handles nested dot path (e.g. "response.items")', () => {
+    const flowData: FlowGraph = {
+      nodes: [
+        { id: 'up', position: { x: 0, y: 0 }, data: { componentId: 'x' } },
+        { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', itemsPath: 'response.items' } },
+      ],
+      edges: [{ id: 'e1', source: 'up', target: 'loop', targetHandle: 'items' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const outputs = new Map([['up', JSON.stringify({ response: { items: [1, 2] } })]]);
+    const r = svc.computeArrayLengths(flowData, outputs);
+    expect(r['loop']).toBe(2);
+  });
+
+  it('returns empty object when no loop nodes exist', () => {
+    const flowData: FlowGraph = {
+      nodes: [{ id: 'x', position: { x: 0, y: 0 }, data: { componentId: 'something.else' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const r = svc.computeArrayLengths(flowData, new Map());
+    expect(r).toEqual({});
+  });
+});

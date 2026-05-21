@@ -52,10 +52,25 @@ function asInt(v: unknown, fallback: number): number {
  *     ~5-15% for Claude via cl100k_base proxy).
  *   - Upstream-flowed inputs (sample-derived char counts): convert via the
  *     encoding-aware chars/token ratio.
+ *
+ * Returns { cacheableTokens, freshTokens } split based on contract.cacheableInputs.
+ * When cacheableInputs is absent/empty, all tokens go to freshTokens.
+ * Tool tokens always go to freshTokens (× toolGrowthFactor).
  */
-function computeBaseTokens(agentNode: FlowNode, agentVertexId: string, contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>, flowData: FlowGraph, outputCharSize: Map<string, number>, modelId: string): number {
+function computeBaseTokens(
+  agentNode: FlowNode,
+  agentVertexId: string,
+  contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>,
+  flowData: FlowGraph,
+  outputCharSize: Map<string, number>,
+  modelId: string,
+): { cacheableTokens: number; freshTokens: number } {
   const data = nodeData(agentNode);
-  let baseTokens = 0;
+  const cacheableInputs = new Set(contract.cacheableInputs ?? []);
+
+  let cacheableTokens = 0;
+  let freshTokens = 0;
+
   const inboundByTargetHandle = new Map<string, string[]>();
   for (const e of flowData.edges ?? []) {
     if (e.target !== agentVertexId) continue;
@@ -64,28 +79,46 @@ function computeBaseTokens(agentNode: FlowNode, agentVertexId: string, contract:
     list.push(e.source);
     inboundByTargetHandle.set(handle, list);
   }
+
   for (const inputName of contract.promptInputs) {
     const sources = inboundByTargetHandle.get(inputName) ?? [];
+    let tokens = 0;
     if (sources.length > 0) {
       for (const s of sources) {
-        baseTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId);
+        tokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId);
       }
     } else {
       const literal = data[inputName];
-      if (typeof literal === 'string') baseTokens += countTokens(literal, modelId);
+      if (typeof literal === 'string') tokens += countTokens(literal, modelId);
+    }
+    if (cacheableInputs.has(inputName)) {
+      cacheableTokens += tokens;
+    } else {
+      freshTokens += tokens;
     }
   }
-  // tools contribution (each connected tool-emitting vertex × growth, in tokens).
+
+  // Tools contribution (each connected tool-emitting vertex × growth, in tokens).
+  // Tool tokens are always fresh (not cacheable).
   const toolSources = inboundByTargetHandle.get('tools') ?? [];
   for (const s of toolSources) {
-    baseTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId) * contract.toolGrowthFactor;
+    freshTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId) * contract.toolGrowthFactor;
   }
-  return baseTokens;
+
+  return { cacheableTokens, freshTokens };
 }
 
 function add6(a: string, b: string): string {
   return (parseFloat(a) + parseFloat(b)).toFixed(6);
 }
+
+/** Internal type used for Loop body tracking. */
+type LoopBody = { bodyVertexIds: Set<string>; iterations: number; source: 'override' | 'sample' | 'default' };
+
+/** Extended input type that includes server-merged sampleArrayLengthsByLoopVertexId. */
+type CostEstimateRequestWithArrayLengths = CostEstimateRequestDTO & {
+  sampleArrayLengthsByLoopVertexId?: Record<string, number>;
+};
 
 @Injectable()
 export class CostEstimatorService {
@@ -114,19 +147,78 @@ export class CostEstimatorService {
     return propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
   }
 
-  estimate(input: CostEstimateRequestDTO, precomputedSizes?: SizePropagationResult): CostEstimateResponseDTO {
+  estimate(input: CostEstimateRequestWithArrayLengths, precomputedSizes?: SizePropagationResult): CostEstimateResponseDTO {
     const { flowData, sampleSizesByVertexId } = input;
     const sizes = precomputedSizes ?? this.propagate(flowData, sampleSizesByVertexId);
 
     const perVertex: CostEstimateVertexDTO[] = [];
     const warnings: string[] = [];
 
-    // Loop warning: if any vertex's componentId is core.loop, emit one global warning.
-    const hasLoop = (flowData.nodes ?? []).some((n) => getComponentId(n) === 'core.loop');
-    if (hasLoop) {
-      warnings.push('Flow contains Loop components; cost shown is per single iteration. Multiply by your expected iteration count.');
+    // ---- Loop body-subgraph detection ----
+    // For each Loop vertex: BFS from the Loop node to find body vertices,
+    // resolve iteration count (override > sample > default), then post-multiply
+    // those vertices' costs after the per-vertex dispatch.
+    const loopBodyByVertexId = new Map<string, LoopBody[]>();
+    const loopIterationsByVertexId = new Map<string, LoopBody>();
+
+    for (const node of flowData.nodes ?? []) {
+      const componentId = getComponentId(node);
+      if (!componentId) continue;
+      const manifest = this.manifestById[componentId];
+      if (manifest?.costContract?.kind !== 'loop') continue;
+      const contract = manifest.costContract;
+
+      const endVertexId = (nodeData(node) as Record<string, unknown>)[contract.bodyVertexEndIdInput];
+      if (typeof endVertexId !== 'string' || !endVertexId) {
+        warnings.push(`Loop vertex ${node.id}: no paired LoopEnd; iterations not applied`);
+        continue;
+      }
+
+      // BFS over outbound edges from the Loop node, stopping at endVertexId.
+      const visited = new Set<string>();
+      const queue: string[] = [node.id];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const e of flowData.edges ?? []) {
+          if (e.source !== cur) continue;
+          if (e.target === endVertexId) continue;
+          if (visited.has(e.target)) continue;
+          visited.add(e.target);
+          queue.push(e.target);
+        }
+      }
+      visited.delete(node.id);
+
+      // Resolve iteration count: override > sample array length > contract default.
+      const override = input.iterationsByLoopVertexId?.[node.id];
+      let iterations: number;
+      let source: 'override' | 'sample' | 'default';
+
+      if (override != null && Number.isFinite(override)) {
+        iterations = Math.max(0, Math.min(100_000, Math.floor(override)));
+        source = 'override';
+      } else if (input.sampleArrayLengthsByLoopVertexId?.[node.id] != null) {
+        const n = input.sampleArrayLengthsByLoopVertexId[node.id];
+        iterations = Math.max(0, Math.min(100_000, Math.floor(n)));
+        source = 'sample';
+        if (n > 100_000) warnings.push(`Loop vertex ${node.id}: sampled iteration count ${n} exceeds 100K; clamped to 100K. Real cost may differ.`);
+        if (n === 0) warnings.push(`Loop vertex ${node.id}: sampled iteration count = 0; body cost shown as zero`);
+      } else {
+        iterations = contract.defaultIterations;
+        source = 'default';
+        warnings.push(`Loop vertex ${node.id}: iteration count guessed at ${iterations}; supply a sample or override for accuracy`);
+      }
+
+      const body: LoopBody = { bodyVertexIds: visited, iterations, source };
+      loopIterationsByVertexId.set(node.id, body);
+      for (const bv of visited) {
+        const list = loopBodyByVertexId.get(bv) ?? [];
+        list.push(body);
+        loopBodyByVertexId.set(bv, list);
+      }
     }
 
+    // ---- Per-vertex cost dispatch ----
     for (const node of flowData.nodes ?? []) {
       const componentId = getComponentId(node);
       if (!componentId) continue;
@@ -139,6 +231,10 @@ export class CostEstimatorService {
       let llmVendor: string | null = null;
       let inputTokens: string | null = null;
       let outputTokens: string | null = null;
+      let agentExpectedIterations: number | null = null;
+      let agentMaxIterations: number | null = null;
+      let cacheableInputTokens: string | null = null;
+      let freshInputTokens: string | null = null;
 
       switch (contract.kind) {
         case 'agent': {
@@ -155,26 +251,36 @@ export class CostEstimatorService {
 
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
           const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
-          // Tokenize once for both the cost handler and the budget-check surface.
-          // Spec §5.5.a: cost-estimator.service computes tokens; the handler
-          // consumes baseTokens directly (no internal /4).
-          const baseTokens = resolvedModelId ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId) : 0;
+
+          const { cacheableTokens, freshTokens } = resolvedModelId
+            ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId)
+            : { cacheableTokens: 0, freshTokens: 0 };
+
+          const expectedItersOverride = input.expectedIterationsByAgentVertexId?.[node.id];
+          const effectiveContract = expectedItersOverride != null
+            ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) }
+            : contract;
 
           cost = estimateAgentCost({
-            contract,
+            contract: effectiveContract,
             modelId: resolvedModelId,
             maxOutTokens,
             maxIterations,
-            baseTokens,
+            cacheableTokens,
+            freshTokens,
             lookupPricing: (id) => this.pricingCache.lookup(id),
           });
           if (cost.warning) {
             warnings.push(`Agent vertex ${node.id}: ${cost.warning}`);
           }
-          // Surface the inputs to the budget-check verdict the web/ CostEstimator
-          // widget needs. inputTokens is the real tokenizer count (was chars/4).
+
+          // Surface token breakdown for the web CostEstimator widget.
           llmVendor = upstream.manifest.vendor ?? null;
-          inputTokens = String(Math.floor(baseTokens));
+          agentExpectedIterations = effectiveContract.expectedIterations;
+          agentMaxIterations = maxIterations;
+          cacheableInputTokens = String(Math.floor(cacheableTokens));
+          freshInputTokens = String(Math.floor(freshTokens));
+          inputTokens = String(Math.floor(cacheableTokens + freshTokens));
           outputTokens = String(maxOutTokens);
           break;
         }
@@ -245,6 +351,10 @@ export class CostEstimatorService {
           outputTokens = String(outputTokensEst);
           break;
         }
+        case 'loop':
+          // Loop vertices themselves have $0 direct cost; they are represented
+          // as a reporting row emitted after the body multiplier pass below.
+          continue;
         default: {
           const _exhaustive: never = contract;
           void _exhaustive;
@@ -262,6 +372,41 @@ export class CostEstimatorService {
         llmVendor,
         inputTokens,
         outputTokens,
+        agentExpectedIterations,
+        agentMaxIterations,
+        cacheableInputTokens,
+        freshInputTokens,
+      });
+    }
+
+    // ---- Loop multiplier post-process ----
+    // Multiply body vertices' costs by loop iteration counts.
+    for (const v of perVertex) {
+      const memberships = loopBodyByVertexId.get(v.vertexId) ?? [];
+      if (memberships.length === 0) continue;
+      const multiplier = memberships.reduce((acc, m) => acc * m.iterations, 1);
+      v.lowUsd = (parseFloat(v.lowUsd) * multiplier).toFixed(6);
+      v.expectedUsd = (parseFloat(v.expectedUsd) * multiplier).toFixed(6);
+      v.highUsd = (parseFloat(v.highUsd) * multiplier).toFixed(6);
+    }
+
+    // ---- Emit per-Loop reporting rows (AFTER multiplier; $0 cost rows) ----
+    for (const node of flowData.nodes ?? []) {
+      const body = loopIterationsByVertexId.get(node.id);
+      if (!body) continue;
+      const manifest = this.manifestById[getComponentId(node) ?? ''];
+      perVertex.push({
+        vertexId: node.id,
+        componentName: manifest?.name ?? 'Loop',
+        lowUsd: '0.000000',
+        expectedUsd: '0.000000',
+        highUsd: '0.000000',
+        resolvedModelId: null,
+        llmVendor: null,
+        inputTokens: null,
+        outputTokens: null,
+        loopIterationsUsed: body.iterations,
+        loopIterationsSource: body.source,
       });
     }
 

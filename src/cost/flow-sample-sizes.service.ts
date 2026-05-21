@@ -1,0 +1,116 @@
+// svc/src/cost/flow-sample-sizes.service.ts
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
+import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun.enum';
+import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
+import type { CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
+
+interface RunResult {
+  outputs?: Record<string, unknown>;
+}
+
+@Injectable()
+export class FlowSampleSizesService {
+  constructor(
+    @InjectRepository(FlowRun, 'read') private readonly runRepo: Repository<FlowRun>,
+    @InjectRepository(FlowRunVertexResult, 'read') private readonly resultRepo: Repository<FlowRunVertexResult>,
+  ) {}
+
+  async compute(orgId: string, flowId: string, flowData?: FlowGraph): Promise<CostEstimateSampleSizesDTO> {
+    const lastRun = await this.runRepo.findOne({
+      where: { flowId, organizationId: orgId, status: RunStatusENUM.SUCCEEDED },
+      order: { standardFields: { createdDate: 'DESC' } },
+    });
+
+    if (!lastRun) {
+      return {
+        sampleSizesByVertexId: {},
+        sourcedFromRunId: null,
+        sampleArrayLengthsByLoopVertexId: {},
+      };
+    }
+
+    const rows = await this.resultRepo.find({
+      where: { flowRunId: lastRun.flowRunId },
+    });
+
+    const sampleSizesByVertexId: Record<string, number> = {};
+    for (const row of rows) {
+      if (row.outputSummary && typeof row.outputSummary.size === 'number') {
+        sampleSizesByVertexId[row.vertexId] = row.outputSummary.size;
+      }
+    }
+
+    // Full per-vertex outputs live on FlowRun.result.outputs (spec §8.4 Option C).
+    const priorOutputs = (lastRun.result as RunResult | null)?.outputs ?? {};
+    // Convert to Map<vertexId, JSON string> for the array-length resolver.
+    const priorRunOutputsByVertexId = new Map<string, string>();
+    for (const [vertexId, output] of Object.entries(priorOutputs)) {
+      if (output !== undefined) {
+        try {
+          priorRunOutputsByVertexId.set(vertexId, JSON.stringify(output));
+        } catch {
+          // skip non-serialisable outputs
+        }
+      }
+    }
+
+    const sampleArrayLengthsByLoopVertexId = flowData
+      ? this.computeArrayLengths(flowData, priorRunOutputsByVertexId)
+      : {};
+
+    return {
+      sampleSizesByVertexId,
+      sourcedFromRunId: lastRun.flowRunId,
+      sampleArrayLengthsByLoopVertexId,
+    };
+  }
+
+  private walkDotPath(root: unknown, path: string): unknown {
+    if (!path) return root;
+    let cur: unknown = root;
+    for (const key of path.split('.')) {
+      if (cur == null || typeof cur !== 'object') return undefined;
+      cur = (cur as Record<string, unknown>)[key];
+    }
+    return cur;
+  }
+
+  computeArrayLengths(flowData: FlowGraph, priorRunOutputsByVertexId: Map<string, string>): Record<string, number> {
+    const sampleArrayLengthsByLoopVertexId: Record<string, number> = {};
+
+    for (const node of flowData.nodes ?? []) {
+      const componentId = (node.data as { componentId?: string } | null)?.componentId;
+      if (componentId !== 'core.loop') continue;
+
+      const itemsEdge = (flowData.edges ?? []).find(
+        (e) => e.target === node.id && (e.targetHandle ?? null) === 'items',
+      );
+      if (!itemsEdge) continue;
+
+      const upstreamOutputJson = priorRunOutputsByVertexId.get(itemsEdge.source);
+      if (!upstreamOutputJson) continue;
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(upstreamOutputJson);
+      } catch {
+        continue;
+      }
+
+      const itemsPath =
+        typeof (node.data as { itemsPath?: unknown } | null)?.itemsPath === 'string'
+          ? (node.data as { itemsPath: string }).itemsPath
+          : '';
+
+      const resolved = this.walkDotPath(parsed, itemsPath);
+      if (Array.isArray(resolved)) {
+        sampleArrayLengthsByLoopVertexId[node.id] = resolved.length;
+      }
+    }
+
+    return sampleArrayLengthsByLoopVertexId;
+  }
+}

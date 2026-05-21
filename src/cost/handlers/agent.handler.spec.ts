@@ -4,7 +4,7 @@ import { BOOTSTRAP_PRICING } from '../pricing-table';
 describe('estimateAgentCost', () => {
   const haikuRate = BOOTSTRAP_PRICING['claude-haiku-4-5'];
 
-  const lookupPricing = (id: string) => (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number }>)[id] ?? null;
+  const lookupPricing = (id: string) => (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number; cacheCreationPerMtok?: number; cacheReadPerMtok?: number }>)[id] ?? null;
 
   function call(overrides: Partial<Parameters<typeof estimateAgentCost>[0]> = {}) {
     return estimateAgentCost({
@@ -19,8 +19,9 @@ describe('estimateAgentCost', () => {
       modelId: 'claude-haiku-4-5',
       maxOutTokens: 1024,
       maxIterations: 5,
-      // 1000 tokens (was 4000 chars / 4 in the old chars-based contract).
-      baseTokens: 1000,
+      // 1000 tokens split: 0 cacheable, 1000 fresh (no cache contract on this test group).
+      cacheableTokens: 0,
+      freshTokens: 1000,
       lookupPricing,
       ...overrides,
     });
@@ -82,10 +83,107 @@ describe('estimateAgentCost', () => {
   });
 
   it('treats NaN / negative numeric inputs as zero (no NaN leakage to toFixed)', () => {
-    const r = call({ baseTokens: NaN, maxOutTokens: -100 });
+    const r = call({ cacheableTokens: NaN, freshTokens: NaN, maxOutTokens: -100 });
     expect(r.lowUsd).toMatch(/^\d+\.\d{6}$/);
     expect(r.expectedUsd).toMatch(/^\d+\.\d{6}$/);
     expect(r.highUsd).toMatch(/^\d+\.\d{6}$/);
     expect(parseFloat(r.lowUsd)).toBe(0);
+  });
+});
+
+describe('estimateAgentCost — Anthropic cache split', () => {
+  const anthropicPricing = {
+    inputPerMtok: 3.0,
+    outputPerMtok: 15.0,
+    cacheCreationPerMtok: 3.75,
+    cacheReadPerMtok: 0.3,
+  };
+
+  it('bills cacheableTokens at creation rate on iter 0, read rate on iters 1+', () => {
+    const cost = estimateAgentCost({
+      contract: {
+        kind: 'agent',
+        modelFrom: { handleInput: 'llm' },
+        promptInputs: ['input', 'systemPrompt'],
+        iterationsFrom: 'maxIterations',
+        expectedIterations: 3,
+        toolGrowthFactor: 0,
+        cacheableInputs: ['systemPrompt'],
+        providerCacheable: 'anthropic-explicit',
+      },
+      modelId: 'claude-sonnet-4-6',
+      maxOutTokens: 100,
+      maxIterations: 3,
+      cacheableTokens: 1000,
+      freshTokens: 500,
+      lookupPricing: () => anthropicPricing,
+    });
+    expect(parseFloat(cost.expectedUsd)).toBeCloseTo(0.01335, 5);
+    expect(parseFloat(cost.lowUsd)).toBeCloseTo(0.00675, 5);
+  });
+
+  it('falls back to existing math when cacheableInputs is undefined', () => {
+    const cost = estimateAgentCost({
+      contract: {
+        kind: 'agent',
+        modelFrom: { handleInput: 'llm' },
+        promptInputs: ['input', 'systemPrompt'],
+        iterationsFrom: 'maxIterations',
+        expectedIterations: 3,
+        toolGrowthFactor: 0,
+      },
+      modelId: 'claude-sonnet-4-6',
+      maxOutTokens: 100,
+      maxIterations: 3,
+      cacheableTokens: 0,
+      freshTokens: 1500,
+      lookupPricing: () => anthropicPricing,
+    });
+    expect(parseFloat(cost.expectedUsd)).toBeCloseTo(0.018, 5);
+  });
+
+  it('falls back to existing math for OpenAI even when contract requests cache', () => {
+    const openaiPricing = { inputPerMtok: 1.25, outputPerMtok: 10.0, cacheReadPerMtok: 0.125 };
+    const cost = estimateAgentCost({
+      contract: {
+        kind: 'agent',
+        modelFrom: { handleInput: 'llm' },
+        promptInputs: ['input', 'systemPrompt'],
+        iterationsFrom: 'maxIterations',
+        expectedIterations: 2,
+        toolGrowthFactor: 0,
+        cacheableInputs: ['systemPrompt'],
+        providerCacheable: 'anthropic-explicit',
+      },
+      modelId: 'gpt-5',
+      maxOutTokens: 100,
+      maxIterations: 2,
+      cacheableTokens: 1000,
+      freshTokens: 500,
+      lookupPricing: () => openaiPricing,
+    });
+    expect(parseFloat(cost.expectedUsd)).toBeCloseTo(0.00575, 5);
+  });
+
+  it('skips cache split when cacheableTokens is 0', () => {
+    const cost = estimateAgentCost({
+      contract: {
+        kind: 'agent',
+        modelFrom: { handleInput: 'llm' },
+        promptInputs: ['input', 'systemPrompt'],
+        iterationsFrom: 'maxIterations',
+        expectedIterations: 2,
+        toolGrowthFactor: 0,
+        cacheableInputs: ['systemPrompt'],
+        providerCacheable: 'anthropic-explicit',
+      },
+      modelId: 'claude-sonnet-4-6',
+      maxOutTokens: 100,
+      maxIterations: 2,
+      cacheableTokens: 0,
+      freshTokens: 1500,
+      lookupPricing: () => anthropicPricing,
+    });
+    expect(parseFloat(cost.expectedUsd)).toBeCloseTo(0.012, 5);
   });
 });

@@ -19,12 +19,17 @@ export interface AgentHandlerInput {
   /** Resolved maxIterations from the Agent vertex inputs. */
   maxIterations: number;
   /**
-   * Pre-tokenized sum of upstream non-handle input tokens whose names ∈
-   * promptInputs, plus literal-input tokens (counted via js-tiktoken), plus
-   * tools × growth (in tokens). Computed by `cost-estimator.service.ts` using
-   * the encoding for `modelId`.
+   * Pre-tokenized count of input tokens from prompt inputs that are listed in
+   * `contract.cacheableInputs`. Zero when no cacheable inputs are configured.
    */
-  baseTokens: number;
+  cacheableTokens: number;
+  /**
+   * Pre-tokenized count of input tokens from prompt inputs NOT in
+   * `contract.cacheableInputs`, plus tool tokens × toolGrowthFactor.
+   * When no cache split applies (no `cacheableInputs` on the contract),
+   * all tokens go here.
+   */
+  freshTokens: number;
   /**
    * Resolves a modelId to its pricing rates. Injected by the caller — the
    * production wiring uses `PricingCacheService.lookup`; tests pass a mock.

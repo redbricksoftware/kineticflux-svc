@@ -63,7 +63,8 @@ export function propagateSizes(flowData: FlowGraph, manifestById: Record<string,
     // Vertices that emit handles only (llmHandle / agent) carry no char-output budget.
     // llmCall also has no outputSize field — its output is schema-structured JSON
     // whose size is estimated separately during cost calculation.
-    if (contract.kind === 'llmHandle' || contract.kind === 'agent' || contract.kind === 'llmCall') {
+    // loop has no outputSize field — iteration cost is handled by the Loop multiplier pass.
+    if (contract.kind === 'llmHandle' || contract.kind === 'agent' || contract.kind === 'llmCall' || contract.kind === 'loop') {
       outputCharSize.set(id, 0);
       continue;
     }

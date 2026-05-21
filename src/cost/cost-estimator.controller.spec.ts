@@ -4,6 +4,7 @@ import { INestApplication, NotFoundException, HttpException, ValidationPipe } fr
 const request = require('supertest') as typeof import('supertest');
 import { CostEstimatorController } from './cost-estimator.controller';
 import { CostEstimatorService } from './cost-estimator.service';
+import { FlowSampleSizesService } from './flow-sample-sizes.service';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow } from '@kineticflux/shared-dto/dist/runs/flow.entity';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto/dist/runs/flowRunVertexResult.entity';
@@ -16,12 +17,14 @@ describe('CostEstimatorController', () => {
   let ctrl: CostEstimatorController;
   let app: INestApplication;
   let svc: { estimate: jest.Mock; computeMissingSampleVertexIds: jest.Mock; propagate: jest.Mock };
+  let flowSampleSizesSvc: { compute: jest.Mock };
   let flowRepo: { findOne: jest.Mock };
   let runRepo: { findOne: jest.Mock };
   let resultRepo: { find: jest.Mock };
 
   beforeEach(async () => {
     svc = { estimate: jest.fn(), computeMissingSampleVertexIds: jest.fn(), propagate: jest.fn() };
+    flowSampleSizesSvc = { compute: jest.fn().mockResolvedValue({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} }) };
     flowRepo = { findOne: jest.fn() };
     runRepo = { findOne: jest.fn() };
     resultRepo = { find: jest.fn() };
@@ -30,6 +33,7 @@ describe('CostEstimatorController', () => {
       controllers: [CostEstimatorController],
       providers: [
         { provide: CostEstimatorService, useValue: svc },
+        { provide: FlowSampleSizesService, useValue: flowSampleSizesSvc },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRepo },
         { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: resultRepo },
@@ -62,7 +66,21 @@ describe('CostEstimatorController', () => {
       // Dedup: controller should run propagate exactly once and pass it to estimate.
       expect(svc.propagate).toHaveBeenCalledTimes(1);
       expect(svc.estimate).toHaveBeenCalledTimes(1);
-      expect(svc.estimate).toHaveBeenCalledWith({ flowData, sampleSizesByVertexId: {} }, { outputCharSize: expect.any(Map), missingSampleVertexIds: [] });
+    });
+
+    it('merges sampleArrayLengthsByLoopVertexId from FlowSampleSizesService into estimate call', async () => {
+      flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
+      flowSampleSizesSvc.compute.mockResolvedValue({
+        sampleSizesByVertexId: {},
+        sourcedFromRunId: 'r1',
+        sampleArrayLengthsByLoopVertexId: { loop1: 42 },
+      });
+      svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: [] });
+      svc.estimate.mockReturnValue({ perVertex: [], total: { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' }, warnings: [] });
+      await ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: {} });
+      // estimate should be called with the merged sampleArrayLengthsByLoopVertexId
+      const estimateCall = svc.estimate.mock.calls[0][0];
+      expect(estimateCall.sampleArrayLengthsByLoopVertexId).toEqual({ loop1: 42 });
     });
 
     it('throws NotFound for cross-org flow', async () => {
@@ -82,32 +100,18 @@ describe('CostEstimatorController', () => {
   describe('getSampleSizes', () => {
     it('returns empty record when no successful run exists', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
-      runRepo.findOne.mockResolvedValue(null);
+      flowSampleSizesSvc.compute.mockResolvedValue({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} });
       const r = await ctrl.getSampleSizes('o1', 'f1');
-      expect(r).toEqual({ sampleSizesByVertexId: {}, sourcedFromRunId: null });
+      expect(r).toEqual({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} });
     });
 
-    it('returns sizes from latest successful run vertex outputSummary.size', async () => {
+    it('delegates to FlowSampleSizesService.compute with org and flow ids', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
-      runRepo.findOne.mockResolvedValue({ flowRunId: 'r1' });
-      resultRepo.find.mockResolvedValue([
-        { vertexId: 'v1', outputSummary: { keys: ['data'], size: 1234 } },
-        { vertexId: 'v2', outputSummary: { keys: ['text'], size: 567 } },
-        { vertexId: 'v3', outputSummary: null },
-      ]);
+      flowSampleSizesSvc.compute.mockResolvedValue({ sampleSizesByVertexId: { v1: 100 }, sourcedFromRunId: 'r1', sampleArrayLengthsByLoopVertexId: { loop: 5 } });
       const r = await ctrl.getSampleSizes('o1', 'f1');
-      expect(r.sourcedFromRunId).toBe('r1');
-      expect(r.sampleSizesByVertexId).toEqual({ v1: 1234, v2: 567 });
-      // v3 has null outputSummary — excluded.
-      expect(r.sampleSizesByVertexId.v3).toBeUndefined();
-    });
-
-    it('queries runRepo with status SUCCEEDED filter', async () => {
-      flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
-      runRepo.findOne.mockResolvedValue(null);
-      await ctrl.getSampleSizes('o1', 'f1');
-      const call = runRepo.findOne.mock.calls[0][0];
-      expect(call.where.status).toBe(RunStatusENUM.SUCCEEDED);
+      expect(flowSampleSizesSvc.compute).toHaveBeenCalledWith('o1', 'f1');
+      expect(r.sampleSizesByVertexId).toEqual({ v1: 100 });
+      expect(r.sampleArrayLengthsByLoopVertexId).toEqual({ loop: 5 });
     });
   });
 

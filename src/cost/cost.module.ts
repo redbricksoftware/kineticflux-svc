@@ -9,6 +9,7 @@ import { CostEstimatorController } from './cost-estimator.controller';
 import { PricingCacheAdminController } from './pricing-cache-admin.controller';
 import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.service';
 import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client';
+import { FlowSampleSizesService } from './flow-sample-sizes.service';
 
 const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
 const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
@@ -41,9 +42,10 @@ const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
       useFactory: (client: TokenSvcClient, cfg: PricingCacheConfig) => new PricingCacheService(client, cfg),
     },
     CostEstimatorService,
+    FlowSampleSizesService,
   ],
   controllers: [CostEstimatorController, PricingCacheAdminController],
-  exports: [CostEstimatorService, PricingCacheService],
+  exports: [CostEstimatorService, PricingCacheService, FlowSampleSizesService],
 })
 export class CostModule implements OnModuleInit {
   constructor(private readonly svc: CostEstimatorService) {}
