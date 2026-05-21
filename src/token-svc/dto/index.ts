@@ -28,6 +28,7 @@ export {
   PublicModelPriceDTO,
   // usage
   PostUsageDTO,
+  PostAdminUsageDTO,
   UsageEventResponseDTO,
   UsageEventRowDTO,
   UsageBalancesDTO,
