@@ -11,5 +11,6 @@
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
   "transformIgnorePatterns": ["node_modules/(?!@kineticflux/runner)"],
-  "forceExit": true
+  "forceExit": true,
+  "maxWorkers": 1
 }

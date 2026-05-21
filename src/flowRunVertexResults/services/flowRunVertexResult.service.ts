@@ -473,7 +473,7 @@ export class FlowRunVertexResultService {
       );
 
       // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
-      // RETURNING captures the post-update total for the run.costRolledUp event.
+      // RETURNING captures the post-update total for the run.cost_rolled_up event.
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE queries,
       // so we destructure accordingly.
       if (costMicros > 0n && !seqAlreadyApplied) {
@@ -493,9 +493,9 @@ export class FlowRunVertexResultService {
     // the emits below are never reached. This mirrors the canonical svc
     // pattern in connectorInstance.service.ts.
 
-    // run.costRolledUp — only when a new eventSeq applied a non-zero cost delta.
+    // run.cost_rolled_up — only when a new eventSeq applied a non-zero cost delta.
     if (newTotalMicros !== null && costDelta !== null && costDelta > 0n) {
-      this.events.emit('run.costRolledUp', {
+      this.events.emit('run.cost_rolled_up', {
         organizationId: input.organizationId,
         flowRunId: input.flowRunId,
         deltaMicros: costDelta.toString(),
@@ -503,9 +503,9 @@ export class FlowRunVertexResultService {
       });
     }
 
-    // run.vertex.usageRecorded — whenever usage is present, regardless of dedup.
+    // run.vertex.usage_recorded — whenever usage is present, regardless of dedup.
     if (usage) {
-      this.events.emit('run.vertex.usageRecorded', {
+      this.events.emit('run.vertex.usage_recorded', {
         organizationId: input.organizationId,
         flowRunId: input.flowRunId,
         vertexId: input.vertexId,

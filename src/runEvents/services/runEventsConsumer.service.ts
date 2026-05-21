@@ -11,18 +11,21 @@ import { IB_REDIS_CLIENT } from './runEvents.service';
 /**
  * Shared Redis Stream key — must match the runner's
  * `RUN_EVENTS_STREAM_KEY` (Option A migration step 1, spec §4).
+ *
+ * Override via `RUN_EVENTS_STREAM_KEY` env var for isolated test
+ * environments where a local dev server shares the same Redis instance.
  */
-export const RUN_EVENTS_STREAM_KEY = 'kf:run-events';
+export const RUN_EVENTS_STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:run-events';
 
 /** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
-export const RUN_EVENTS_CONSUMER_GROUP = 'vertex-results-persistence';
+export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?? 'vertex-results-persistence';
 
 /**
  * Dead-letter stream for entries that fail upsert 3 times in a row. The
  * reaper writes the original entry payload here and ACKs the original to
  * release it from the pending list.
  */
-export const RUN_EVENTS_DLQ_STREAM_KEY = 'kf:run-events:dlq';
+export const RUN_EVENTS_DLQ_STREAM_KEY = process.env.RUN_EVENTS_DLQ_STREAM_KEY ?? 'kf:run-events:dlq';
 
 const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;

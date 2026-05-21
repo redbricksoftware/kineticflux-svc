@@ -15,10 +15,11 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import nock from 'nock';
-import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module';
 import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP } from '../src/runEvents/services/runEventsConsumer.service';
+import { FlowRunVertexResultService } from '../src/flowRunVertexResults/services/flowRunVertexResult.service';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock';
 import type { Redis } from 'ioredis';
@@ -33,19 +34,40 @@ const EXPECTED_COST_MICROS = 10500n; // (1000 * 3) + (500 * 15) — integer math
 
 const TOKEN_SVC_USAGE_PATH = '/v1/admin/usage';
 
-/** Waits up to 20 × 50ms = 1s for the predicate to become truthy. */
+// Valid UUIDs for token-svc mock responses.
+// usageEventId is stored as Postgres uuid — non-UUID strings cause QueryFailedError.
+const EVT_HAPPY_01 = '11111111-0001-4000-a000-000000000001';
+const EVT_IDEMPOTENT_01 = '11111111-0002-4000-a000-000000000002';
+const EVT_LOOP_01 = '11111111-0003-4000-a000-000000000003';
+const EVT_LOOP_02 = '11111111-0004-4000-a000-000000000004';
+
+/** Default poll: 80 attempts × 100ms = 8s total (must outlast the consumer's 5s XREADGROUP BLOCK). */
+const DEFAULT_POLL_ATTEMPTS = 80;
+const DEFAULT_POLL_DELAY_MS = 100;
+
+/** Loop-accumulation poll: 150 attempts × 100ms = 15s total (two events must process sequentially). */
+const LOOP_POLL_ATTEMPTS = 150;
+const LOOP_POLL_DELAY_MS = 100;
+
+/**
+ * Waits up to `attempts × delayMs` for the predicate to become truthy.
+ * Throws a clear error on timeout so test failures name the root cause
+ * rather than surfacing a logic assertion on stale data.
+ */
 async function pollUntil<T>(
   fn: () => Promise<T | null | undefined>,
   check: (v: T | null | undefined) => boolean,
-  attempts = 40,
-  delayMs = 50,
+  attempts = DEFAULT_POLL_ATTEMPTS,
+  delayMs = DEFAULT_POLL_DELAY_MS,
 ): Promise<T | null | undefined> {
   for (let i = 0; i < attempts; i++) {
     const val = await fn();
     if (check(val)) return val;
     await new Promise((r) => setTimeout(r, delayMs));
   }
-  return fn();
+  const val = await fn();
+  if (check(val)) return val;
+  throw new Error(`pollUntil timed out after ${attempts * delayMs}ms; last value: ${JSON.stringify(val)}`);
 }
 
 describe('RunEventsConsumer — cost persistence (e2e)', () => {
@@ -88,28 +110,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     flowId = flow.flowId;
 
     // Seed a RUNNING FlowRun
-    const runRepo = ds.getRepository(FlowRun);
-    const run = await runRepo.save(
-      runRepo.create({
-        organizationId: orgId,
-        flowId,
-        status: RunStatusENUM.RUNNING,
-        triggeredBy: RunTriggerENUM.API,
-        priorityTier: RunPriorityTierENUM.DEFAULT,
-        attempt: 1,
-        maxRetries: 3,
-        autoRetry: false,
-        inputs: {},
-        flowSnapshot: {
-          nodes: [
-            { id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } },
-          ],
-          edges: [],
-          viewport: { x: 0, y: 0, zoom: 1 },
-        } as FlowRun['flowSnapshot'],
-      }),
-    );
-    flowRunId = run.flowRunId;
+    flowRunId = await seedRunningRun(ds, orgId, flowId, VERTEX_ID, COMPONENT_ID);
   });
 
   afterAll(async () => {
@@ -167,15 +168,12 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       // Nock: token-svc returns 201 with a fake event id
       tokenSvcAdminNock()
         .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: 'evt-happy-01', replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+        .reply(201, { id: EVT_HAPPY_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       streamId = await pushEvent(buildUsageEvent());
     });
 
     it('row.costMicros > 0n after the consumer processes the entry', async () => {
-      // Extract the ms portion of the Redis stream id as the expected seq
-      const seq = streamId.split('-')[0];
-
       const row = await pollUntil(
         () => getVertexRow(),
         (r) => r !== null && r.costMicros !== null && BigInt(String(r.costMicros)) > 0n,
@@ -190,7 +188,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         () => getVertexRow(),
         (r) => r !== null && r.usageEventId !== null,
       );
-      expect(row!.usageEventId).toBe('evt-happy-01');
+      expect(row!.usageEventId).toBe(EVT_HAPPY_01);
     });
 
     it('run.totalCostMicros equals row.costMicros', async () => {
@@ -203,8 +201,16 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
     it('appliedEventSeqs contains the eventSeq from the stream id', async () => {
       const seq = streamId.split('-')[0];
-      const row = await getVertexRow();
+      const row = await pollUntil(
+        () => getVertexRow(),
+        (r) => {
+          if (!r) return false;
+          const seqs = (r.appliedEventSeqs as unknown as string[]) ?? [];
+          return seqs.map((s) => String(s)).includes(String(seq));
+        },
+      );
       expect(row).not.toBeNull();
+      expect(row!.appliedEventSeqs).not.toBeNull();
       const seqs = (row!.appliedEventSeqs as unknown as string[] | bigint[]) ?? [];
       const seqStrings = seqs.map((s) => String(s));
       expect(seqStrings).toContain(seq);
@@ -221,33 +227,14 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       // Start with a fresh run row for this sub-suite to avoid polluting the
       // happy-path run's totalCostMicros. We re-use orgId/flowId but mint a
       // separate FlowRun.
-      const runRepo = ds.getRepository(FlowRun);
-      const run = await runRepo.save(
-        runRepo.create({
-          organizationId: orgId,
-          flowId,
-          status: RunStatusENUM.RUNNING,
-          triggeredBy: RunTriggerENUM.API,
-          priorityTier: RunPriorityTierENUM.DEFAULT,
-          attempt: 1,
-          maxRetries: 3,
-          autoRetry: false,
-          inputs: {},
-          flowSnapshot: {
-            nodes: [{ id: 'v-idempotent', type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } }],
-            edges: [],
-            viewport: { x: 0, y: 0, zoom: 1 },
-          } as FlowRun['flowSnapshot'],
-        }),
-      );
-      replayRunId = run.flowRunId;
+      replayRunId = await seedRunningRun(ds, orgId, flowId, 'v-idempotent', COMPONENT_ID);
 
       // Nock two calls: both succeed so the second delivery also hits token-svc
       // but the SQL-level dedup guard prevents double-counting.
       tokenSvcAdminNock()
         .post(TOKEN_SVC_USAGE_PATH)
         .twice()
-        .reply(201, { id: 'evt-idempotent-01', replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+        .reply(201, { id: EVT_IDEMPOTENT_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       const payload = JSON.stringify({
         type: 'vertex-built',
@@ -264,11 +251,17 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         },
       });
 
-      // Push first delivery; wait for it to be processed
+      // Push first delivery; wait for appliedEventSeqs to have length 1
+      // (not just usageEventId — the FlowRun rollup is a separate statement
+      // in the same transaction; waiting for the array ensures the full txn settled).
       firstStreamId = await pushEvent(payload);
       await pollUntil(
         () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: replayRunId, vertexId: 'v-idempotent', organizationId: orgId } }),
-        (r) => r !== null && r.usageEventId !== null,
+        (r) => {
+          if (!r) return false;
+          const seqs = (r.appliedEventSeqs as unknown as string[]) ?? [];
+          return seqs.length >= 1;
+        },
       );
 
       // Simulate a replay: to test TRUE idempotency (same seq), we call
@@ -276,7 +269,6 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       // The consumer path uses stream-id ms as seq; the re-deliver scenario
       // is covered by the reaper sweep or by out-of-order entries with the
       // same eventSeq.
-      const { FlowRunVertexResultService } = await import('../src/flowRunVertexResults/services/flowRunVertexResult.service');
       const svc = app.get(FlowRunVertexResultService);
 
       const seq = firstStreamId.split('-')[0];
@@ -287,7 +279,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         vertexId: 'v-idempotent',
         componentId: COMPONENT_ID,
         vendor: null,
-        status: 'BUILT' as import('@kineticflux/shared-dto').VertexResultStatusENUM,
+        status: VertexResultStatusENUM.BUILT,
         startedAt: null,
         finishedAt: new Date(),
         durationMs: null,
@@ -299,7 +291,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         eventSeq: seq,
         usage: {
           costMicros: EXPECTED_COST_MICROS,
-          usageEventId: 'evt-idempotent-01',
+          usageEventId: EVT_IDEMPOTENT_01,
           inputTokens: INPUT_TOKENS,
           outputTokens: OUTPUT_TOKENS,
           cacheCreationTokens: 0,
@@ -312,7 +304,11 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     });
 
     it('run.totalCostMicros is not double-counted after replay', async () => {
-      const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: replayRunId } });
+      // Poll for the run to have totalCostMicros settled before asserting.
+      const run = await pollUntil(
+        () => ds.getRepository(FlowRun).findOne({ where: { flowRunId: replayRunId } }),
+        (r) => r !== null && BigInt(String(r.totalCostMicros ?? 0)) > 0n,
+      );
       expect(run).not.toBeNull();
       // totalCostMicros must equal exactly one application of EXPECTED_COST_MICROS
       expect(BigInt(String(run!.totalCostMicros ?? 0))).toBe(EXPECTED_COST_MICROS);
@@ -323,6 +319,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         where: { flowRunId: replayRunId, vertexId: 'v-idempotent', organizationId: orgId },
       });
       expect(row).not.toBeNull();
+      expect(row!.appliedEventSeqs).not.toBeNull();
       const seqs = (row!.appliedEventSeqs as unknown as string[]) ?? [];
       expect(seqs).toHaveLength(1);
     });
@@ -336,34 +333,15 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     let seq2: string;
 
     beforeAll(async () => {
-      const runRepo = ds.getRepository(FlowRun);
-      const run = await runRepo.save(
-        runRepo.create({
-          organizationId: orgId,
-          flowId,
-          status: RunStatusENUM.RUNNING,
-          triggeredBy: RunTriggerENUM.API,
-          priorityTier: RunPriorityTierENUM.DEFAULT,
-          attempt: 1,
-          maxRetries: 3,
-          autoRetry: false,
-          inputs: {},
-          flowSnapshot: {
-            nodes: [{ id: 'v-loop', type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } }],
-            edges: [],
-            viewport: { x: 0, y: 0, zoom: 1 },
-          } as FlowRun['flowSnapshot'],
-        }),
-      );
-      loopRunId = run.flowRunId;
+      loopRunId = await seedRunningRun(ds, orgId, flowId, 'v-loop', COMPONENT_ID);
 
       // Nock two calls for two distinct token-svc events
       tokenSvcAdminNock()
         .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: 'evt-loop-01', replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+        .reply(201, { id: EVT_LOOP_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
       tokenSvcAdminNock()
         .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: 'evt-loop-02', replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+        .reply(201, { id: EVT_LOOP_02, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       const payload = (ts: string) =>
         JSON.stringify({
@@ -374,12 +352,15 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
           usage: { model: MODEL, provider: PROVIDER, inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS, cacheCreationTokens: 0, cacheReadTokens: 0 },
         });
 
+      // Push first event
       const id1 = await redis.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', payload(new Date().toISOString()));
       if (!id1) throw new Error('xadd 1 returned null');
       seq1 = id1.split('-')[0];
 
-      // Small delay to guarantee a different ms-based stream id
-      await new Promise((r) => setTimeout(r, 10));
+      // Wait at least 2ms to guarantee different millisecond-based stream id
+      // (parseEventSeqFromStreamId uses the ms portion as the dedup key).
+      // 150ms gives ample margin and matches real loop timing.
+      await new Promise((r) => setTimeout(r, 150));
 
       const id2 = await redis.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', payload(new Date().toISOString()));
       if (!id2) throw new Error('xadd 2 returned null');
@@ -393,8 +374,8 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
           const seqs = (r.appliedEventSeqs as unknown as string[]) ?? [];
           return seqs.length >= 2;
         },
-        60,
-        100,
+        LOOP_POLL_ATTEMPTS,
+        LOOP_POLL_DELAY_MS,
       );
     });
 
@@ -417,6 +398,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         where: { flowRunId: loopRunId, vertexId: 'v-loop', organizationId: orgId },
       });
       expect(row).not.toBeNull();
+      expect(row!.appliedEventSeqs).not.toBeNull();
       const seqs = (row!.appliedEventSeqs as unknown as string[]) ?? [];
       const seqStrings = seqs.map((s) => String(s));
       expect(seqStrings).toContain(String(seq1));
@@ -425,3 +407,34 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     });
   });
 });
+
+// ─── Shared seed helper ──────────────────────────────────────────────────────
+
+async function seedRunningRun(
+  ds: DataSource,
+  orgId: string,
+  flowId: string,
+  vertexId: string,
+  componentId: string,
+): Promise<string> {
+  const runRepo = ds.getRepository(FlowRun);
+  const run = await runRepo.save(
+    runRepo.create({
+      organizationId: orgId,
+      flowId,
+      status: RunStatusENUM.RUNNING,
+      triggeredBy: RunTriggerENUM.API,
+      priorityTier: RunPriorityTierENUM.DEFAULT,
+      attempt: 1,
+      maxRetries: 3,
+      autoRetry: false,
+      inputs: {},
+      flowSnapshot: {
+        nodes: [{ id: vertexId, type: 'component', position: { x: 0, y: 0 }, data: { componentId } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      } as FlowRun['flowSnapshot'],
+    }),
+  );
+  return run.flowRunId;
+}

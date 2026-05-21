@@ -23,3 +23,10 @@ process.env.TOKEN_SVC_TIMEOUT_MS ??= '10000';
 // Pro-service webhook encryption key — 32-byte hex. In dev/CI, .env provides
 // the real key; this fallback is only for isolated unit/e2e runs without .env.
 process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);
+// Isolate e2e tests from the local dev server by using a dedicated Redis stream
+// namespace. Without this, a running dev svc instance would race the test
+// consumer for events on the shared `kf:run-events` stream, causing events to be
+// delivered to the wrong consumer and test assertions to time out.
+process.env.RUN_EVENTS_STREAM_KEY ??= 'kf:run-events:e2e-test';
+process.env.RUN_EVENTS_CONSUMER_GROUP ??= 'vertex-results-persistence:e2e-test';
+process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= 'kf:run-events:dlq:e2e-test';

@@ -184,7 +184,7 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null): Usag
 // Tests
 // ---------------------------------------------------------------------------
 describe('upsertWithCost event emission', () => {
-  it('emits run.vertex.usageRecorded when usage is present', async () => {
+  it('emits run.vertex.usage_recorded when usage is present', async () => {
     const vertexId = uuidv4();
     const usageEventId = uuidv4();
     const usage = makeUsage(1000n, usageEventId);
@@ -192,7 +192,7 @@ describe('upsertWithCost event emission', () => {
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
     expect(mockEvents.emit).toHaveBeenCalledWith(
-      'run.vertex.usageRecorded',
+      'run.vertex.usage_recorded',
       expect.objectContaining({
         organizationId: expect.any(String),
         flowRunId: expect.any(String),
@@ -203,14 +203,14 @@ describe('upsertWithCost event emission', () => {
     );
   });
 
-  it('emits run.costRolledUp when costDelta > 0', async () => {
+  it('emits run.cost_rolled_up when costDelta > 0', async () => {
     const vertexId = uuidv4();
     const usage = makeUsage(2500n);
 
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
     expect(mockEvents.emit).toHaveBeenCalledWith(
-      'run.costRolledUp',
+      'run.cost_rolled_up',
       expect.objectContaining({
         organizationId,
         flowRunId,
@@ -219,11 +219,11 @@ describe('upsertWithCost event emission', () => {
       }),
     );
     // newTotalMicros must be the post-update value
-    const call = (mockEvents.emit as jest.Mock).mock.calls.find(([name]) => name === 'run.costRolledUp');
+    const call = (mockEvents.emit as jest.Mock).mock.calls.find(([name]) => name === 'run.cost_rolled_up');
     expect(BigInt(call![1].newTotalMicros)).toBe(2500n);
   });
 
-  it('does NOT emit run.costRolledUp on same-seq replay (costDelta = 0)', async () => {
+  it('does NOT emit run.cost_rolled_up on same-seq replay (costDelta = 0)', async () => {
     const vertexId = uuidv4();
     const usage = makeUsage(1000n);
 
@@ -234,20 +234,20 @@ describe('upsertWithCost event emission', () => {
     // Second call with same seq — should be a no-op for cost rollup
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
-    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.costRolledUp');
+    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.cost_rolled_up');
     expect(costRolledUpCalls).toHaveLength(0);
   });
 
-  it('does NOT emit run.vertex.usageRecorded when input.usage is undefined', async () => {
+  it('does NOT emit run.vertex.usage_recorded when input.usage is undefined', async () => {
     const vertexId = uuidv4();
 
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: undefined });
 
-    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usageRecorded');
+    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usage_recorded');
     expect(usageCalls).toHaveLength(0);
   });
 
-  it('emits run.vertex.usageRecorded on same-seq replay (usage present, but cost not re-rolled)', async () => {
+  it('emits run.vertex.usage_recorded on same-seq replay (usage present, but cost not re-rolled)', async () => {
     // Even when costDelta=0 (replay), usageRecorded should fire because usage is present.
     // This preserves observability of the usage payload even for replays.
     const vertexId = uuidv4();
@@ -260,9 +260,9 @@ describe('upsertWithCost event emission', () => {
     // Replay: same seq, same usage — usageRecorded fires, costRolledUp does not
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
-    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usageRecorded');
+    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usage_recorded');
     expect(usageCalls).toHaveLength(1);
-    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.costRolledUp');
+    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.cost_rolled_up');
     expect(costRolledUpCalls).toHaveLength(0);
   });
 

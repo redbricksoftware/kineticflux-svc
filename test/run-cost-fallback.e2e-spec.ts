@@ -33,19 +33,33 @@ const EXPECTED_COST_MICROS = 10500n;
 
 const TOKEN_SVC_USAGE_PATH = '/v1/admin/usage';
 
-/** Waits up to `attempts × delayMs` for the predicate to become truthy. */
+// Valid UUIDs for token-svc mock responses.
+// usageEventId is stored as Postgres uuid — non-UUID strings cause QueryFailedError.
+const EVT_RETRY_WRITTEN_01 = '11111111-0005-4000-a000-000000000005';
+
+/** Default poll: 80 attempts × 100ms = 8s total (must outlast the consumer's 5s XREADGROUP BLOCK). */
+const DEFAULT_POLL_ATTEMPTS = 80;
+const DEFAULT_POLL_DELAY_MS = 100;
+
+/**
+ * Waits up to `attempts × delayMs` for the predicate to become truthy.
+ * Throws a clear error on timeout so test failures name the root cause
+ * rather than surfacing a logic assertion on stale data.
+ */
 async function pollUntil<T>(
   fn: () => Promise<T | null | undefined>,
   check: (v: T | null | undefined) => boolean,
-  attempts = 60,
-  delayMs = 100,
+  attempts = DEFAULT_POLL_ATTEMPTS,
+  delayMs = DEFAULT_POLL_DELAY_MS,
 ): Promise<T | null | undefined> {
   for (let i = 0; i < attempts; i++) {
     const val = await fn();
     if (check(val)) return val;
     await new Promise((r) => setTimeout(r, delayMs));
   }
-  return fn();
+  const val = await fn();
+  if (check(val)) return val;
+  throw new Error(`pollUntil timed out after ${attempts * delayMs}ms; last value: ${JSON.stringify(val)}`);
 }
 
 describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
@@ -153,10 +167,21 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       fallbackRunId = await seedRunningRun('v-fallback-503');
       await pushVertexBuiltWithUsage(fallbackRunId, 'v-fallback-503');
 
-      // Wait until the row appears with costMicros > 0 (local pricing applied)
+      // Wait until both the row's costMicros AND the run's totalCostMicros are
+      // settled. The rollup is a separate UPDATE in the same transaction as the
+      // vertex upsert; polling only row.costMicros > 0 can race before the
+      // FlowRun UPDATE is visible to subsequent reads.
       await pollUntil(
-        () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: fallbackRunId, vertexId: 'v-fallback-503', organizationId: orgId } }),
-        (r) => r !== null && BigInt(String(r.costMicros ?? 0)) > 0n,
+        async () => {
+          const row = await ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: fallbackRunId, vertexId: 'v-fallback-503', organizationId: orgId } });
+          const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: fallbackRunId } });
+          return { row, run };
+        },
+        ({ row, run }) =>
+          row !== null &&
+          BigInt(String(row!.costMicros ?? 0)) > 0n &&
+          run !== null &&
+          BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
       );
     });
 
@@ -197,10 +222,19 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       retryRunId = await seedRunningRun('v-retry-503');
       await pushVertexBuiltWithUsage(retryRunId, 'v-retry-503');
 
-      // Wait until row is persisted (usageEventId is still null at this point)
+      // Wait until both the vertex row AND the run's rollup are committed
+      // (same race guard as Test 4 — rollup is a separate statement in the txn).
       await pollUntil(
-        () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId } }),
-        (r) => r !== null && BigInt(String(r.costMicros ?? 0)) > 0n,
+        async () => {
+          const row = await ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId } });
+          const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: retryRunId } });
+          return { row, run };
+        },
+        ({ row, run }) =>
+          row !== null &&
+          BigInt(String(row!.costMicros ?? 0)) > 0n &&
+          run !== null &&
+          BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
       );
 
       // Verify the row has null usageEventId before the sweep
@@ -209,10 +243,14 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       });
       expect(rowBefore?.usageEventId).toBeNull();
 
-      // Now nock 201 for the retry sweep
+      // Nock 201 for the retry sweep with .times(100) so it handles every row the
+      // sweep finds (stale null-usageEventId rows from prior test runs in the same DB
+      // would otherwise exhaust a single-use interceptor and throw Nock: No match).
+      // afterEach's nock.cleanAll() removes unused interceptors after the test.
       tokenSvcAdminNock()
         .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: 'evt-retry-written-01', replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+        .times(100)
+        .reply(201, { id: EVT_RETRY_WRITTEN_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       // Trigger the cron directly (don't wait 5 minutes)
       await retrySchedule.sweep();
@@ -223,7 +261,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
         where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId },
       });
       expect(row).not.toBeNull();
-      expect(row!.usageEventId).toBe('evt-retry-written-01');
+      expect(row!.usageEventId).toBe(EVT_RETRY_WRITTEN_01);
     });
 
     it('row.costMicros remains > 0n after the retry sweep', async () => {
