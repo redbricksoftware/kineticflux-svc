@@ -49,6 +49,22 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.run<T>('DELETE', path, { headers: this.adminHeaders() });
   }
 
+  recordUsageAdmin(body: {
+    orgId: string;
+    name: string;
+    occurredAt: string;
+    llm: string;
+    model: string;
+    inputTokens: string;
+    outputTokens: string;
+    cacheWriteTokens?: string;
+    cacheReadTokens?: string;
+    idempotencyKey?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string }> {
+    return this.adminPost('/v1/admin/usage', body);
+  }
+
   orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
     return this.run<T>('GET', path, { params, headers: this.orgHeaders(orgKey) });
   }
