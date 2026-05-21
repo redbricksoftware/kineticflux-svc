@@ -435,5 +435,21 @@ describe('Flows CRUD (e2e)', () => {
       const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
       expect(getRes.status).toBe(404);
     });
+
+    // Snapshot-view depends on the History tab in the Settings drawer being
+    // viewable when a run's parent flow has been soft-deleted. Guard against
+    // a future regression that JOINs flow_versions → flows with an implicit
+    // `deletedAt IS NULL` filter.
+    it('after delete, GET /flows/:id/versions still returns the version row', async () => {
+      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-versions-check' }).expect(201);
+
+      const flowId: string = createRes.body.flowId;
+
+      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
+
+      const versionsRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${flowId}/versions`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
+      expect(Array.isArray(versionsRes.body.items)).toBe(true);
+      expect(versionsRes.body.items.length).toBeGreaterThan(0);
+    });
   });
 });
