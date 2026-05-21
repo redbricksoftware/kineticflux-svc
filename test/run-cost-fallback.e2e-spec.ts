@@ -1,0 +1,245 @@
+/**
+ * run-cost-fallback.e2e-spec.ts
+ *
+ * E2E tests for the token-svc fallback + retry cron path.
+ * Covers:
+ *  4. token-svc 503: usageEventId is null but costMicros > 0n (local-pricing
+ *     fallback) and run.totalCostMicros equals it.
+ *  5. Retry cron writeback: after 503 + sweep with 201 nock, row.usageEventId
+ *     is set to the returned id.
+ *
+ * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §8.3-8.4
+ */
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import nock from 'nock';
+import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service';
+import { RUN_EVENTS_STREAM_KEY } from '../src/runEvents/services/runEventsConsumer.service';
+import { UsageEventRetrySchedule } from '../src/flowRunVertexResults/services/usage-event-retry.schedule';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
+import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock';
+import type { Redis } from 'ioredis';
+
+// BOOTSTRAP_PRICING for claude-sonnet-4-6: inputPerMtok=3.0, outputPerMtok=15.0
+// 1000 input * 3 + 500 output * 15 = 3000 + 7500 = 10500 micros
+const MODEL = 'claude-sonnet-4-6';
+const PROVIDER = 'anthropic';
+const INPUT_TOKENS = 1000;
+const OUTPUT_TOKENS = 500;
+const EXPECTED_COST_MICROS = 10500n;
+
+const TOKEN_SVC_USAGE_PATH = '/v1/admin/usage';
+
+/** Waits up to `attempts × delayMs` for the predicate to become truthy. */
+async function pollUntil<T>(
+  fn: () => Promise<T | null | undefined>,
+  check: (v: T | null | undefined) => boolean,
+  attempts = 60,
+  delayMs = 100,
+): Promise<T | null | undefined> {
+  for (let i = 0; i < attempts; i++) {
+    const val = await fn();
+    if (check(val)) return val;
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return fn();
+}
+
+describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let redis: Redis;
+  let retrySchedule: UsageEventRetrySchedule;
+
+  let orgId: string;
+  let flowId: string;
+
+  const VERTEX_ID = 'v-fallback-test';
+  const COMPONENT_ID = 'echo';
+
+  beforeAll(async () => {
+    process.env['COST_TRACKING_ENABLED'] = 'true';
+    disableUpstreamNet();
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+
+    ds = app.get(DataSource);
+    redis = moduleRef.get<Redis>(IB_REDIS_CLIENT, { strict: false });
+    retrySchedule = app.get(UsageEventRetrySchedule);
+
+    const { org, flow } = await seedOrgAndFlow(ds, {
+      flowGraph: {
+        nodes: [{ id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    });
+    orgId = org.organizationId;
+    flowId = flow.flowId;
+  });
+
+  afterAll(async () => {
+    nock.cleanAll();
+    nock.enableNetConnect();
+    await deleteSeededOrg(ds, orgId).catch(() => { /* best-effort */ });
+    await app?.close();
+  });
+
+  afterEach(() => {
+    nock.cleanAll();
+  });
+
+  // ─── Helpers ───────────────────────────────────────────────────────────────
+
+  async function seedRunningRun(vertexId = VERTEX_ID): Promise<string> {
+    const runRepo = ds.getRepository(FlowRun);
+    const run = await runRepo.save(
+      runRepo.create({
+        organizationId: orgId,
+        flowId,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: {
+          nodes: [{ id: vertexId, type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } }],
+          edges: [],
+          viewport: { x: 0, y: 0, zoom: 1 },
+        } as FlowRun['flowSnapshot'],
+      }),
+    );
+    return run.flowRunId;
+  }
+
+  async function pushVertexBuiltWithUsage(flowRunId: string, vertexId = VERTEX_ID): Promise<string> {
+    const id = await redis.xadd(
+      RUN_EVENTS_STREAM_KEY,
+      '*',
+      'event',
+      JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId,
+        ts: new Date().toISOString(),
+        usage: { model: MODEL, provider: PROVIDER, inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS, cacheCreationTokens: 0, cacheReadTokens: 0 },
+      }),
+    );
+    if (!id) throw new Error('xadd returned null');
+    return id;
+  }
+
+  // ─── Test 4: token-svc 503 fallback ───────────────────────────────────────
+
+  describe('token-svc 503 → local-pricing fallback', () => {
+    let fallbackRunId: string;
+
+    beforeAll(async () => {
+      // token-svc returns 503 — axios validateStatus passes through ≥500 as error
+      // because validateStatus only accepts <500. The 503 will flow through
+      // fromUpstream → BadGatewayException, which the consumer catches and logs.
+      tokenSvcAdminNock()
+        .post(TOKEN_SVC_USAGE_PATH)
+        .reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
+
+      fallbackRunId = await seedRunningRun('v-fallback-503');
+      await pushVertexBuiltWithUsage(fallbackRunId, 'v-fallback-503');
+
+      // Wait until the row appears with costMicros > 0 (local pricing applied)
+      await pollUntil(
+        () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: fallbackRunId, vertexId: 'v-fallback-503', organizationId: orgId } }),
+        (r) => r !== null && BigInt(String(r.costMicros ?? 0)) > 0n,
+      );
+    });
+
+    it('row.usageEventId is null when token-svc returns 503', async () => {
+      const row = await ds.getRepository(FlowRunVertexResult).findOne({
+        where: { flowRunId: fallbackRunId, vertexId: 'v-fallback-503', organizationId: orgId },
+      });
+      expect(row).not.toBeNull();
+      expect(row!.usageEventId).toBeNull();
+    });
+
+    it('row.costMicros > 0n from local pricing fallback', async () => {
+      const row = await ds.getRepository(FlowRunVertexResult).findOne({
+        where: { flowRunId: fallbackRunId, vertexId: 'v-fallback-503', organizationId: orgId },
+      });
+      expect(row).not.toBeNull();
+      expect(BigInt(String(row!.costMicros ?? 0))).toBe(EXPECTED_COST_MICROS);
+    });
+
+    it('run.totalCostMicros equals row.costMicros despite token-svc failure', async () => {
+      const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: fallbackRunId } });
+      expect(run).not.toBeNull();
+      expect(BigInt(String(run!.totalCostMicros ?? 0))).toBe(EXPECTED_COST_MICROS);
+    });
+  });
+
+  // ─── Test 5: Retry cron writeback ─────────────────────────────────────────
+
+  describe('retry cron writeback: 503 then sweep with 201', () => {
+    let retryRunId: string;
+
+    beforeAll(async () => {
+      // First delivery: token-svc is down
+      tokenSvcAdminNock()
+        .post(TOKEN_SVC_USAGE_PATH)
+        .reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
+
+      retryRunId = await seedRunningRun('v-retry-503');
+      await pushVertexBuiltWithUsage(retryRunId, 'v-retry-503');
+
+      // Wait until row is persisted (usageEventId is still null at this point)
+      await pollUntil(
+        () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId } }),
+        (r) => r !== null && BigInt(String(r.costMicros ?? 0)) > 0n,
+      );
+
+      // Verify the row has null usageEventId before the sweep
+      const rowBefore = await ds.getRepository(FlowRunVertexResult).findOne({
+        where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId },
+      });
+      expect(rowBefore?.usageEventId).toBeNull();
+
+      // Now nock 201 for the retry sweep
+      tokenSvcAdminNock()
+        .post(TOKEN_SVC_USAGE_PATH)
+        .reply(201, { id: 'evt-retry-written-01', replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+
+      // Trigger the cron directly (don't wait 5 minutes)
+      await retrySchedule.sweep();
+    });
+
+    it('row.usageEventId is set after the retry sweep succeeds', async () => {
+      const row = await ds.getRepository(FlowRunVertexResult).findOne({
+        where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId },
+      });
+      expect(row).not.toBeNull();
+      expect(row!.usageEventId).toBe('evt-retry-written-01');
+    });
+
+    it('row.costMicros remains > 0n after the retry sweep', async () => {
+      const row = await ds.getRepository(FlowRunVertexResult).findOne({
+        where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId },
+      });
+      expect(row).not.toBeNull();
+      expect(BigInt(String(row!.costMicros ?? 0))).toBe(EXPECTED_COST_MICROS);
+    });
+
+    it('run.totalCostMicros is unchanged after the retry sweep (no double-count)', async () => {
+      const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: retryRunId } });
+      expect(run).not.toBeNull();
+      // totalCostMicros was already accumulated on first delivery; sweep only
+      // writes back usageEventId, it does NOT re-accumulate cost.
+      expect(BigInt(String(run!.totalCostMicros ?? 0))).toBe(EXPECTED_COST_MICROS);
+    });
+  });
+});
