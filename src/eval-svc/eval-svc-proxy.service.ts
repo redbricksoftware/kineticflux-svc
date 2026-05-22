@@ -34,17 +34,19 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Forward a standard JSON request to eval-svc.
-   * Strips the user JWT; attaches the internal token.
+   * The user's JWT cookie is forwarded for user-identity context; eval-svc
+   * additionally requires `Authorization: Bearer ${EVAL_INTERNAL_TOKEN}` for
+   * cross-svc auth.
    */
-  async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string>; body?: unknown }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
-    const { method, path, params, body } = opts;
+  async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string>; body?: unknown; cookie?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
+    const { method, path, params, body, cookie } = opts;
     try {
       const res = await this.client.request<T>({
         method,
         url: path,
         params,
         data: body,
-        headers: this.internalHeaders(),
+        headers: this.internalHeaders(cookie),
       });
       return { status: res.status, data: res.data, headers: res.headers as Record<string, string> };
     } catch (err) {
@@ -57,15 +59,15 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * Caller is responsible for piping `axiosResponse.data` (Node Readable) to
    * the Express response.
    */
-  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string>; body?: unknown }): Promise<AxiosResponse<IncomingMessage>> {
-    const { method, path, params, body } = opts;
+  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string>; body?: unknown; cookie?: string }): Promise<AxiosResponse<IncomingMessage>> {
+    const { method, path, params, body, cookie } = opts;
     try {
       return await this.client.request<IncomingMessage>({
         method,
         url: path,
         params,
         data: body,
-        headers: this.internalHeaders(),
+        headers: this.internalHeaders(cookie),
         responseType: 'stream',
         // No timeout for streaming endpoints — connection lives for the run duration.
         timeout: 0,
@@ -75,10 +77,14 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private internalHeaders(): Record<string, string> {
-    return {
+  private internalHeaders(cookie?: string): Record<string, string> {
+    const headers: Record<string, string> = {
       Authorization: `Bearer ${this.internalToken}`,
     };
+    if (cookie) {
+      headers['Cookie'] = cookie;
+    }
+    return headers;
   }
 
   private toHttp(err: Error, path: string): HttpException {

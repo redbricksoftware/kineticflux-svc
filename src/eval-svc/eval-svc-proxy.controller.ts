@@ -5,8 +5,10 @@
  *   1. Authenticated (AccessTokenGuard validates the JWT cookie / bearer).
  *   2. Authorization-checked (PermissionsRESTGuard requires PLATFORM_ADMIN).
  *   3. Forwarded to eval-svc:3002 with the prefix stripped.
- *   4. The user's JWT is REPLACED by Authorization: Bearer ${EVAL_INTERNAL_TOKEN}
- *      before forwarding — eval-svc never sees the user JWT.
+ *   4. The user's JWT cookie is forwarded for user-identity context (eval-svc
+ *      uses it to populate runs.triggeredByUserId per spec §5.2); eval-svc
+ *      additionally requires `Authorization: Bearer ${EVAL_INTERNAL_TOKEN}` for
+ *      cross-svc auth, which replaces any inbound Authorization header.
  *
  * SSE pass-through: when the client requests /admin/eval-svc/runs/:id/events,
  * the downstream response is `text/event-stream`. We detect this via the
@@ -70,7 +72,8 @@ export class EvalSvcProxyController {
     const method = req.method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     const body = ['POST', 'PUT', 'PATCH'].includes(method) ? req.body : undefined;
 
-    const upstream = await this.proxy.forward({ method, path, params, body });
+    const cookie = req.headers['cookie'];
+    const upstream = await this.proxy.forward({ method, path, params, body, cookie });
 
     // Forward upstream response headers that are safe to re-expose.
     const safeHeaders = ['content-type', 'location', 'x-request-id'];
@@ -100,9 +103,10 @@ export class EvalSvcProxyController {
     res.setHeader('X-Accel-Buffering', 'no'); // Nginx: disable proxy buffering for SSE.
     res.flushHeaders(); // Flush headers before the first event arrives.
 
+    const cookie = req.headers['cookie'];
     let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
     try {
-      upstream = await this.proxy.forwardStream({ method, path, params });
+      upstream = await this.proxy.forwardStream({ method, path, params, cookie });
     } catch (err) {
       // Service already threw an HttpException — let the global filter handle it.
       throw err;

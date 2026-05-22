@@ -8,11 +8,11 @@
  * Test cases:
  *   1. GET /admin/eval-svc/test-cases (PLATFORM_ADMIN) → prefix stripped,
  *      downstream receives Authorization: Bearer <EVAL_INTERNAL_TOKEN>,
- *      user JWT is NOT forwarded to eval-svc.
+ *      user JWT cookie IS forwarded to eval-svc (spec §9).
  *   2. POST /admin/eval-svc/test-cases with a body → body forwarded byte-identical.
  *   3. Non-admin JWT → 403.
  *   4. GET /admin/eval-svc/runs/abc-123/events → Content-Type: text/event-stream,
- *      downstream SSE stream piped through.
+ *      Connection: keep-alive, downstream SSE stream piped through.
  */
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -101,16 +101,24 @@ describe('Eval-svc proxy (e2e)', () => {
       expect(res.body.items[0].id).toBe('tc-1');
     });
 
-    it('does NOT forward the user JWT to eval-svc (only internal token allowed)', async () => {
-      // nock asserts the Authorization header is the INTERNAL token, not the user JWT.
-      // If the user JWT leaked through, nock would fail to match and nock.pendingMocks()
-      // would be non-empty → interceptor would not catch the request → axios would
-      // throw ECONNREFUSED (no real server) → test would fail with 502/503.
-      evalSvcNock().get('/test-cases').reply(200, { items: [], nextCursor: null });
+    it('forwards user JWT cookie alongside internal token Bearer header (spec §9)', async () => {
+      // nock asserts BOTH:
+      //   - Authorization header is the INTERNAL token (user JWT is not leaked via Authorization)
+      //   - Cookie header is forwarded so eval-svc can resolve runs.triggeredByUserId
+      const fakeCookie = `kf_refresh=some-refresh-token; kf_session=sess-abc`;
+      nock(EVAL_SVC_BASE_URL)
+        .matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`)
+        .matchHeader('cookie', fakeCookie)
+        .get('/test-cases')
+        .reply(200, { items: [], nextCursor: null });
 
-      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      await request(app.getHttpServer())
+        .get('/admin/eval-svc/test-cases')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .set('Cookie', fakeCookie)
+        .expect(200);
 
-      // No pending mocks = nock matched = internal token was present
+      // No pending mocks = nock matched both headers = both conditions satisfied
       expect(nock.pendingMocks()).toHaveLength(0);
     });
 
@@ -184,6 +192,7 @@ describe('Eval-svc proxy (e2e)', () => {
 
       expect(res.headers['content-type']).toMatch(/text\/event-stream/);
       expect(res.headers['cache-control']).toMatch(/no-cache/);
+      expect(res.headers['connection']).toMatch(/keep-alive/);
       const body = (res.body as Buffer).toString('utf8');
       expect(body).toContain('event: cell.status');
       expect(body).toContain('event: run.completed');

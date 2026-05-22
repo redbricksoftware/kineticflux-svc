@@ -22,6 +22,7 @@ function makeReq(
     query: Record<string, string>;
     body: unknown;
     on: jest.Mock;
+    headers: Record<string, string>;
   }>,
 ): any {
   return {
@@ -29,6 +30,7 @@ function makeReq(
     path: '/admin/eval-svc/test-cases',
     query: {},
     body: undefined,
+    headers: {},
     on: jest.fn(),
     ...overrides,
   };
@@ -183,22 +185,30 @@ describe('EvalSvcProxyController', () => {
     expect(res.end).toHaveBeenCalled();
   });
 
-  // ─── Internal-token pass-through (contract) ─────────────────────────
+  // ─── Cookie forwarding + Authorization contract ──────────────────────
 
-  it('does not forward the user JWT — service is called without Authorization', async () => {
-    // The controller does NOT pass the user's Authorization header to the service.
-    // The service itself attaches the internal token in internalHeaders().
-    // Verify: proxyService.forward is called WITHOUT any Authorization field in its args.
+  it('forwards the cookie header to the service but not the user Authorization header', async () => {
+    // Per spec §9: the Cookie header is forwarded so eval-svc can resolve
+    // runs.triggeredByUserId. The user's Authorization bearer is NOT forwarded —
+    // the service attaches the internal token in internalHeaders() instead.
     proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
 
-    const req = makeReq({ path: '/admin/eval-svc/test-cases' });
-    req.headers = { authorization: 'Bearer user-jwt-should-not-reach-eval-svc' };
+    const req = makeReq({
+      path: '/admin/eval-svc/test-cases',
+      headers: {
+        authorization: 'Bearer user-jwt-should-not-reach-eval-svc',
+        cookie: 'kf_refresh=tok; kf_session=sess',
+      },
+    });
     const res = makeRes();
 
     await controller.proxyAll(req, res);
 
     const callArg = proxyService.forward.mock.calls[0][0];
-    // The call arg should not contain any authorization header
+    // Cookie is forwarded
+    expect(callArg).toHaveProperty('cookie', 'kf_refresh=tok; kf_session=sess');
+    // The controller does not pass Authorization — the service owns that
+    expect(callArg).not.toHaveProperty('authorization');
     expect(callArg).not.toHaveProperty('headers');
   });
 });
