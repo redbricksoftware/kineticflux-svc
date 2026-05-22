@@ -31,8 +31,15 @@ export class InternalRunTerminalController {
   @HttpCode(204)
   @ApiOperation({ summary: 'Runner posts a terminal status; svc emits the event.' })
   async postTerminal(@Param('flowRunId', new ParseUUIDPipe()) flowRunId: string, @Body() body: PostRunTerminalDTO): Promise<void> {
+    // SECURITY (audit 2026-05-21 svc-Vuln-3): resolve flowId and flowName from
+    // the joined Flow row, not from the request body. A compromised runner /
+    // leaked SVC_INTERNAL_TOKEN must not be able to ship attacker-controlled
+    // flowName values (e.g. `<script>alert(1)</script>`) into the event
+    // payload, which downstream consumers may render. Same DB-row-of-truth
+    // pattern that artifacts H2 uses (run-artifacts-internal.controller.ts).
     const row = await this.runsRead.findOne({
       where: { flowRunId, organizationId: body.organizationId },
+      relations: { flow: true },
     });
     if (!row) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
@@ -40,9 +47,9 @@ export class InternalRunTerminalController {
 
     const eventName = mapStatusToEventName(body.status);
     const payload: RunTerminalEventPayload = {
-      organizationId: body.organizationId,
-      flowId: body.flowId,
-      flowName: body.flowName ?? null,
+      organizationId: row.organizationId,
+      flowId: row.flowId,
+      flowName: row.flow?.name ?? null,
       flowRunId,
       errorType: body.errorType ?? null,
       errorMessage: body.errorMessage ?? null,

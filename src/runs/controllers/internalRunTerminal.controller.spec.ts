@@ -44,6 +44,7 @@ describe('InternalRunTerminalController', () => {
       organizationId,
       flowId,
       status: RunStatusENUM.FAILED,
+      flow: { flowId, name: 'My Flow' } as FlowRun['flow'],
       ...overrides,
     } as FlowRun;
   }
@@ -113,7 +114,7 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('forwards optional fields as null when omitted', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row());
+    runsRead.findOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as FlowRun['flow'] }));
     await controller.postTerminal(flowRunId, {
       organizationId,
       flowId,
@@ -128,5 +129,44 @@ describe('InternalRunTerminalController', () => {
       errorType: null,
       errorMessage: null,
     });
+  });
+
+  it('ignores body.flowId / body.flowName and uses DB row values (audit svc-Vuln-3)', async () => {
+    // A compromised runner / leaked SVC_INTERNAL_TOKEN must not be able to
+    // forge attacker-controlled flowName values into the event payload. The
+    // controller MUST resolve flowId and flowName from the DB row.
+    const realFlowId = '22222222-2222-2222-2222-222222222222';
+    const realFlowName = 'Real Customer Flow';
+    runsRead.findOne.mockResolvedValueOnce(
+      row({ flowId: realFlowId, flow: { flowId: realFlowId, name: realFlowName } as FlowRun['flow'] }),
+    );
+
+    await controller.postTerminal(flowRunId, {
+      organizationId,
+      flowId: '99999999-9999-9999-9999-999999999999', // attacker-supplied
+      flowName: '<script>alert(1)</script>',          // attacker-supplied
+      status: 'FAILED',
+      finishedAt: '2026-05-10T12:34:56.000Z',
+    });
+
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', {
+      organizationId,
+      flowId: realFlowId,
+      flowName: realFlowName,
+      flowRunId,
+      errorType: null,
+      errorMessage: null,
+    });
+  });
+
+  it('uses relations: { flow: true } so flowName joins from Flow.name (audit svc-Vuln-3)', async () => {
+    runsRead.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('FAILED'));
+    expect(runsRead.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ flowRunId, organizationId }),
+        relations: expect.objectContaining({ flow: true }),
+      }),
+    );
   });
 });
