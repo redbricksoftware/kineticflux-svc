@@ -53,9 +53,7 @@ export class FlowSampleSizesService {
       }
     }
 
-    const sampleArrayLengthsByLoopVertexId = flowData
-      ? this.computeArrayLengths(flowData, priorRunOutputsByVertexId)
-      : {};
+    const sampleArrayLengthsByLoopVertexId = flowData ? this.computeArrayLengths(flowData, priorRunOutputsByVertexId) : {};
 
     return {
       sampleSizesByVertexId,
@@ -81,18 +79,13 @@ export class FlowSampleSizesService {
       const componentId = (node.data as { componentId?: string } | null)?.componentId;
       if (componentId !== 'core.loop') continue;
 
-      const itemsEdge = (flowData.edges ?? []).find(
-        (e) => e.target === node.id && (e.targetHandle ?? null) === 'items',
-      );
+      const itemsEdge = (flowData.edges ?? []).find((e) => e.target === node.id && (e.targetHandle ?? null) === 'items');
       if (!itemsEdge) continue;
 
       const upstreamOutput = priorRunOutputsByVertexId.get(itemsEdge.source);
       if (upstreamOutput === undefined) continue;
 
-      const itemsPath =
-        typeof (node.data as { itemsPath?: unknown } | null)?.itemsPath === 'string'
-          ? (node.data as { itemsPath: string }).itemsPath
-          : '';
+      const itemsPath = typeof (node.data as { itemsPath?: unknown } | null)?.itemsPath === 'string' ? (node.data as { itemsPath: string }).itemsPath : '';
 
       const resolved = this.walkDotPath(upstreamOutput, itemsPath);
       if (Array.isArray(resolved)) {

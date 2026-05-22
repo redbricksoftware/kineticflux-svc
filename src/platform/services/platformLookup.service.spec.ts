@@ -100,9 +100,7 @@ describe('PlatformLookupService', () => {
     });
 
     it('uses a substring LIKE so an org name fragment matches anywhere', async () => {
-      queryFn.mockResolvedValueOnce([
-        { organizationId: 'o1', name: 'Acme Corp', externalOrgId: 'ACME-001' },
-      ]);
+      queryFn.mockResolvedValueOnce([{ organizationId: 'o1', name: 'Acme Corp', externalOrgId: 'ACME-001' }]);
 
       const out = await svc.lookupOrganizations('cme');
 

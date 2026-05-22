@@ -269,7 +269,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
       flowData: loopFlow(),
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { loop: 50 },
-    } as any);
+    });
     const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
     // $0.001 per call × 50 iterations = $0.05
     expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(0.05, 5);
@@ -300,7 +300,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
       sampleSizesByVertexId: {},
       iterationsByLoopVertexId: { loop: 10 },
       sampleArrayLengthsByLoopVertexId: { loop: 50 },
-    } as any);
+    });
     const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
     // override wins: 10 × $0.001 = $0.01
     expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(0.01, 5);
@@ -332,7 +332,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
       flowData,
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { outerLoop: 5, innerLoop: 3 },
-    } as any);
+    });
     const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
     // outer 5 × inner 3 = 15; $0.001 × 15 = $0.015
     expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(0.015, 5);
@@ -344,7 +344,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
       flowData: loopFlow(),
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { loop: 7 },
-    } as any);
+    });
     const loopRow = r.perVertex.find((v) => v.vertexId === 'loop');
     expect(loopRow).toBeDefined();
     expect(loopRow?.loopIterationsUsed).toBe(7);
@@ -359,7 +359,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
       flowData: loopFlow(),
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { loop: 3 },
-    } as any);
+    });
     expect(r.warnings.every((w) => !w.includes('cost shown is per single iteration'))).toBe(true);
   });
 
@@ -387,7 +387,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
       flowData,
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { loop: 100_000 },
-    } as any);
+    });
     const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
     expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(100_000, 0);
     expect(r.warnings.some((w) => w.includes('body') && w.includes('$100,000') && w.includes('Loop iteration multiplication'))).toBe(true);

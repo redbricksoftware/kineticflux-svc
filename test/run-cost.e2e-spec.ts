@@ -54,12 +54,7 @@ const LOOP_POLL_DELAY_MS = 100;
  * Throws a clear error on timeout so test failures name the root cause
  * rather than surfacing a logic assertion on stale data.
  */
-async function pollUntil<T>(
-  fn: () => Promise<T | null | undefined>,
-  check: (v: T | null | undefined) => boolean,
-  attempts = DEFAULT_POLL_ATTEMPTS,
-  delayMs = DEFAULT_POLL_DELAY_MS,
-): Promise<T | null | undefined> {
+async function pollUntil<T>(fn: () => Promise<T | null | undefined>, check: (v: T | null | undefined) => boolean, attempts = DEFAULT_POLL_ATTEMPTS, delayMs = DEFAULT_POLL_DELAY_MS): Promise<T | null | undefined> {
   for (let i = 0; i < attempts; i++) {
     const val = await fn();
     if (check(val)) return val;
@@ -99,9 +94,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     // Seed org + flow with a snapshot node matching our VERTEX_ID
     const { org, flow } = await seedOrgAndFlow(ds, {
       flowGraph: {
-        nodes: [
-          { id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } },
-        ],
+        nodes: [{ id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID } }],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       },
@@ -116,7 +109,9 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
   afterAll(async () => {
     nock.cleanAll();
     nock.enableNetConnect();
-    await deleteSeededOrg(ds, orgId).catch(() => { /* best-effort */ });
+    await deleteSeededOrg(ds, orgId).catch(() => {
+      /* best-effort */
+    });
     await app?.close();
   });
 
@@ -166,9 +161,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
     beforeAll(async () => {
       // Nock: token-svc returns 201 with a fake event id
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: EVT_HAPPY_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_HAPPY_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       streamId = await pushEvent(buildUsageEvent());
     });
@@ -205,7 +198,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         () => getVertexRow(),
         (r) => {
           if (!r) return false;
-          const seqs = (r.appliedEventSeqs as unknown as string[]) ?? [];
+          const seqs = r.appliedEventSeqs ?? [];
           return seqs.map((s) => String(s)).includes(String(seq));
         },
       );
@@ -231,10 +224,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
       // Nock two calls: both succeed so the second delivery also hits token-svc
       // but the SQL-level dedup guard prevents double-counting.
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .twice()
-        .reply(201, { id: EVT_IDEMPOTENT_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).twice().reply(201, { id: EVT_IDEMPOTENT_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       const payload = JSON.stringify({
         type: 'vertex-built',
@@ -259,7 +249,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: replayRunId, vertexId: 'v-idempotent', organizationId: orgId } }),
         (r) => {
           if (!r) return false;
-          const seqs = (r.appliedEventSeqs as unknown as string[]) ?? [];
+          const seqs = r.appliedEventSeqs ?? [];
           return seqs.length >= 1;
         },
       );
@@ -320,7 +310,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       });
       expect(row).not.toBeNull();
       expect(row!.appliedEventSeqs).not.toBeNull();
-      const seqs = (row!.appliedEventSeqs as unknown as string[]) ?? [];
+      const seqs = row!.appliedEventSeqs ?? [];
       expect(seqs).toHaveLength(1);
     });
   });
@@ -336,12 +326,8 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       loopRunId = await seedRunningRun(ds, orgId, flowId, 'v-loop', COMPONENT_ID);
 
       // Nock two calls for two distinct token-svc events
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: EVT_LOOP_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .reply(201, { id: EVT_LOOP_02, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_LOOP_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_LOOP_02, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       const payload = (ts: string) =>
         JSON.stringify({
@@ -371,7 +357,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: loopRunId, vertexId: 'v-loop', organizationId: orgId } }),
         (r) => {
           if (!r) return false;
-          const seqs = (r.appliedEventSeqs as unknown as string[]) ?? [];
+          const seqs = r.appliedEventSeqs ?? [];
           return seqs.length >= 2;
         },
         LOOP_POLL_ATTEMPTS,
@@ -399,7 +385,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       });
       expect(row).not.toBeNull();
       expect(row!.appliedEventSeqs).not.toBeNull();
-      const seqs = (row!.appliedEventSeqs as unknown as string[]) ?? [];
+      const seqs = row!.appliedEventSeqs ?? [];
       const seqStrings = seqs.map((s) => String(s));
       expect(seqStrings).toContain(String(seq1));
       expect(seqStrings).toContain(String(seq2));
@@ -410,13 +396,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
 // ─── Shared seed helper ──────────────────────────────────────────────────────
 
-async function seedRunningRun(
-  ds: DataSource,
-  orgId: string,
-  flowId: string,
-  vertexId: string,
-  componentId: string,
-): Promise<string> {
+async function seedRunningRun(ds: DataSource, orgId: string, flowId: string, vertexId: string, componentId: string): Promise<string> {
   const runRepo = ds.getRepository(FlowRun);
   const run = await runRepo.save(
     runRepo.create({

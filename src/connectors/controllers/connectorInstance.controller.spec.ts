@@ -193,11 +193,7 @@ describe('ConnectorInstanceController', () => {
         fields: { apiKey: 'sk_test_override' },
       });
 
-      expect(instanceService.testInstance).toHaveBeenCalledWith(
-        ORG_A,
-        INSTANCE_ID,
-        { apiKey: 'sk_test_override' },
-      );
+      expect(instanceService.testInstance).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { apiKey: 'sk_test_override' });
       expect(result).toMatchObject({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 10 });
     });
 
@@ -211,9 +207,7 @@ describe('ConnectorInstanceController', () => {
 
     it('propagates NotFoundException from the service (cross-org or missing instance)', async () => {
       const { ctrl, instanceService } = build();
-      (instanceService.testInstance as jest.Mock).mockRejectedValueOnce(
-        new NotFoundException('ConnectorInstance not found'),
-      );
+      (instanceService.testInstance as jest.Mock).mockRejectedValueOnce(new NotFoundException('ConnectorInstance not found'));
 
       await expect(ctrl.testInstance(ORG_A, 'adp', INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
     });

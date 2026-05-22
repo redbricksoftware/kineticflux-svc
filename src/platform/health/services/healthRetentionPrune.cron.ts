@@ -9,18 +9,12 @@ import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/
 export class HealthRetentionPruneCron {
   private readonly log = new Logger('HealthRetentionPrune');
 
-  constructor(
-    @InjectRepository(PlatformHealthTransition) private readonly repo: Repository<PlatformHealthTransition>,
-  ) {}
+  constructor(@InjectRepository(PlatformHealthTransition) private readonly repo: Repository<PlatformHealthTransition>) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_3AM, { name: 'platform-health-retention-prune' })
   async run(): Promise<void> {
     const cutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    const r = await this.repo
-      .createQueryBuilder()
-      .delete()
-      .where('at_ts < :cutoff', { cutoff })
-      .execute();
+    const r = await this.repo.createQueryBuilder().delete().where('at_ts < :cutoff', { cutoff }).execute();
     this.log.log('health-transition retention prune', { deleted: r.affected ?? 0, cutoff: cutoff.toISOString() });
   }
 }

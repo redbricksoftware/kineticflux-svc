@@ -52,9 +52,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
 
   it('forwards optional cacheWriteTokens and cacheReadTokens in the body', async () => {
     const scope = nock(baseUrl)
-      .post('/v1/admin/usage', (body) =>
-        body.cacheWriteTokens === '50' && body.cacheReadTokens === '75',
-      )
+      .post('/v1/admin/usage', (body) => body.cacheWriteTokens === '50' && body.cacheReadTokens === '75')
       .matchHeader('x-admin-key', adminKey)
       .reply(201, { id: 'evt-2', replayed: false, costCents: '300', costUsd: '$3.00' });
 
@@ -90,10 +88,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
 
   it('includes idempotencyKey and metadata when provided', async () => {
     const scope = nock(baseUrl)
-      .post('/v1/admin/usage', (body) =>
-        body.idempotencyKey === 'idem-123' &&
-        body.metadata?.flowRunId === 'run-abc',
-      )
+      .post('/v1/admin/usage', (body) => body.idempotencyKey === 'idem-123' && body.metadata?.flowRunId === 'run-abc')
       .matchHeader('x-admin-key', adminKey)
       .reply(201, { id: 'evt-3', replayed: true, costCents: '100', costUsd: '$1.00' });
 

@@ -484,10 +484,11 @@ export class FlowRunVertexResultService {
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE
       // queries (this differs from raw `pg` which returns just rows).
       if (costMicros > 0n && !seqAlreadyApplied) {
-        const updateResult = await mgr.query(
-          `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`,
-          [costMicros.toString(), input.flowRunId, input.organizationId],
-        ) as [Array<{ totalCostMicros: string }>, number];
+        const updateResult = await mgr.query(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`, [
+          costMicros.toString(),
+          input.flowRunId,
+          input.organizationId,
+        ]);
         const [totalRows] = updateResult;
         newTotalMicros = totalRows?.[0]?.totalCostMicros ?? null;
         costDelta = costMicros;

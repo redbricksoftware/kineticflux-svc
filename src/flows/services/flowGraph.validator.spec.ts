@@ -288,9 +288,7 @@ describe('FlowGraphValidator — per-node component validation', () => {
       const g = emptyGraph();
       g.nodes = [node('n', 'test.gated', {})];
       const errs = await v.validate(g, ORG, buildEntityManager([]));
-      const gatedMissing = errs.filter(
-        (e) => e.code === 'MISSING_REQUIRED_INPUT' && (e.inputName === 'anthropicCredential' || e.inputName === 'openaiCredential' || e.inputName === 'openaiOrganization'),
-      );
+      const gatedMissing = errs.filter((e) => e.code === 'MISSING_REQUIRED_INPUT' && (e.inputName === 'anthropicCredential' || e.inputName === 'openaiCredential' || e.inputName === 'openaiOrganization'));
       expect(gatedMissing).toEqual([]);
       // provider itself must still be flagged
       expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'provider' });

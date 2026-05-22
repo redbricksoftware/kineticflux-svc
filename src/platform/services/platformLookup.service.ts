@@ -1,11 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import {
-  PlatformLookupOrgListDTO,
-  PlatformLookupUserListDTO,
-  PlatformLookupUserMembershipListDTO,
-} from '@kineticflux/shared-dto';
+import { PlatformLookupOrgListDTO, PlatformLookupUserListDTO, PlatformLookupUserMembershipListDTO } from '@kineticflux/shared-dto';
 
 const MIN_QUERY_LENGTH = 2;
 const DEFAULT_LIMIT = 10;

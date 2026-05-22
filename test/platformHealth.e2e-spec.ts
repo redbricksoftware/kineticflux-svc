@@ -161,10 +161,7 @@ describe('/platform/health (e2e)', () => {
     });
 
     it('returns 403 for an org-scoped user with no platform role', async () => {
-      await request(app.getHttpServer())
-        .get('/platform/health')
-        .set('Authorization', `Bearer ${orgScopedUser.accessToken}`)
-        .expect(403);
+      await request(app.getHttpServer()).get('/platform/health').set('Authorization', `Bearer ${orgScopedUser.accessToken}`).expect(403);
     });
   });
 
@@ -178,10 +175,7 @@ describe('/platform/health (e2e)', () => {
       await releaseLock();
       await poller.runOnce(); // unknown → up
 
-      const res = await request(app.getHttpServer())
-        .get('/platform/health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(res.body).toHaveProperty('entities');
       expect(res.body).toHaveProperty('recentTransitions');
@@ -196,10 +190,7 @@ describe('/platform/health (e2e)', () => {
       await releaseLock();
       await poller.runOnce(); // first failure — debounce absorbs
 
-      const res = await request(app.getHttpServer())
-        .get('/platform/health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const entity = res.body.entities.find((e: { id: string }) => e.id === FAKE_ENTITY_ID);
       expect(entity).toBeDefined();
@@ -211,10 +202,7 @@ describe('/platform/health (e2e)', () => {
       await releaseLock();
       await poller.runOnce(); // second failure → flip
 
-      const res = await request(app.getHttpServer())
-        .get('/platform/health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       // Entity status must be "down".
       const entity = res.body.entities.find((e: { id: string }) => e.id === FAKE_ENTITY_ID);
@@ -222,17 +210,11 @@ describe('/platform/health (e2e)', () => {
       expect(entity.status).toBe('down');
 
       // recentTransitions must contain the up→down flip.
-      const flip = res.body.recentTransitions.find(
-        (t: { entityId: string; fromStatus: string; toStatus: string }) =>
-          t.entityId === FAKE_ENTITY_ID && t.fromStatus === 'up' && t.toStatus === 'down',
-      );
+      const flip = res.body.recentTransitions.find((t: { entityId: string; fromStatus: string; toStatus: string }) => t.entityId === FAKE_ENTITY_ID && t.fromStatus === 'up' && t.toStatus === 'down');
       expect(flip).toBeDefined();
 
       // Verify the row also landed in Postgres.
-      const rows = await ds.query(
-        `SELECT * FROM platform_health_transition WHERE entity_id = $1 AND from_status = 'up' AND to_status = 'down'`,
-        [FAKE_ENTITY_ID],
-      );
+      const rows = await ds.query(`SELECT * FROM platform_health_transition WHERE entity_id = $1 AND from_status = 'up' AND to_status = 'down'`, [FAKE_ENTITY_ID]);
       expect(rows.length).toBeGreaterThanOrEqual(1);
     });
   });

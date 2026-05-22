@@ -14,25 +14,23 @@ import type { HealthTransitionWriterService } from './healthTransitionWriter.ser
 function makeLockRedis(): Redis {
   const store = new Map<string, { value: string; expiresAt: number }>();
 
-  const set = jest.fn(
-    async (key: string, value: string, ...args: unknown[]): Promise<'OK' | null> => {
-      const hasNX = args.includes('NX');
-      const pxIdx = args.indexOf('PX');
-      const ttl = pxIdx !== -1 ? (args[pxIdx + 1] as number) : 0;
-      const expiresAt = ttl > 0 ? Date.now() + ttl : Infinity;
+  const set = jest.fn(async (key: string, value: string, ...args: unknown[]): Promise<'OK' | null> => {
+    const hasNX = args.includes('NX');
+    const pxIdx = args.indexOf('PX');
+    const ttl = pxIdx !== -1 ? (args[pxIdx + 1] as number) : 0;
+    const expiresAt = ttl > 0 ? Date.now() + ttl : Infinity;
 
-      if (hasNX) {
-        const existing = store.get(key);
-        if (existing && existing.expiresAt > Date.now()) {
-          // Key is held and not expired — NX refuses
-          return null;
-        }
+    if (hasNX) {
+      const existing = store.get(key);
+      if (existing && existing.expiresAt > Date.now()) {
+        // Key is held and not expired — NX refuses
+        return null;
       }
+    }
 
-      store.set(key, { value, expiresAt });
-      return 'OK';
-    },
-  ) as unknown as Redis['set'];
+    store.set(key, { value, expiresAt });
+    return 'OK';
+  }) as unknown as Redis['set'];
 
   return { set } as unknown as Redis;
 }
@@ -98,11 +96,7 @@ describe('HealthPollerService', () => {
     await jest.advanceTimersByTimeAsync(5_500);
     await p;
 
-    expect(state.recordProbe).toHaveBeenCalledWith(
-      'h',
-      expect.objectContaining({ status: 'down', errorSummary: expect.stringMatching(/timed out/) }),
-      expect.any(Date),
-    );
+    expect(state.recordProbe).toHaveBeenCalledWith('h', expect.objectContaining({ status: 'down', errorSummary: expect.stringMatching(/timed out/) }), expect.any(Date));
 
     jest.useRealTimers();
   });

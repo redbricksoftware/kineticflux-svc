@@ -22,12 +22,7 @@ describe('OrgVaultReconcilerService', () => {
     write = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
     vaultClient = { transitListKeys: jest.fn() };
     const mod: TestingModule = await Test.createTestingModule({
-      providers: [
-        OrgVaultReconcilerService,
-        { provide: getRepositoryToken(OrganizationVault), useValue: write },
-        { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: read },
-        { provide: VaultClient, useValue: vaultClient },
-      ],
+      providers: [OrgVaultReconcilerService, { provide: getRepositoryToken(OrganizationVault), useValue: write }, { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: read }, { provide: VaultClient, useValue: vaultClient }],
     }).compile();
     svc = mod.get(OrgVaultReconcilerService);
   });
@@ -68,10 +63,7 @@ describe('OrgVaultReconcilerService', () => {
   });
 
   it('leaves rows alone when every transit key is present', async () => {
-    read.find.mockResolvedValue([
-      row({ orgVaultId: 'v-1', transitKeyName: 'org-kek-org-1' }),
-      row({ orgVaultId: 'v-2', transitKeyName: 'org-kek-org-2', status: OrgVaultStatusENUM.LOCKED }),
-    ]);
+    read.find.mockResolvedValue([row({ orgVaultId: 'v-1', transitKeyName: 'org-kek-org-1' }), row({ orgVaultId: 'v-2', transitKeyName: 'org-kek-org-2', status: OrgVaultStatusENUM.LOCKED })]);
     vaultClient.transitListKeys.mockResolvedValue(['org-kek-org-1', 'org-kek-org-2', 'unrelated-key']);
 
     const result = await svc.reconcile();
@@ -83,10 +75,7 @@ describe('OrgVaultReconcilerService', () => {
   it('treats an empty Transit mount (Vault returns []) as "every row is stranded"', async () => {
     // This is the canonical post-`docker volume rm vault-data` state: Vault
     // has zero keys, but Postgres has every row from before the wipe.
-    read.find.mockResolvedValue([
-      row({ orgVaultId: 'v-1', transitKeyName: 'org-kek-org-1' }),
-      row({ orgVaultId: 'v-2', transitKeyName: 'org-kek-org-2' }),
-    ]);
+    read.find.mockResolvedValue([row({ orgVaultId: 'v-1', transitKeyName: 'org-kek-org-1' }), row({ orgVaultId: 'v-2', transitKeyName: 'org-kek-org-2' })]);
     vaultClient.transitListKeys.mockResolvedValue([]);
 
     const result = await svc.reconcile();

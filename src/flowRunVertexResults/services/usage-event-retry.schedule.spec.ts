@@ -65,10 +65,10 @@ describe('UsageEventRetrySchedule', () => {
     expect(firstCall.orgId).toBe('org-1');
     expect(firstCall.llm).toBe('anthropic');
     expect(firstCall.model).toBe('claude-sonnet-4-6');
-    expect(firstCall.inputTokens).toBe('300');   // 600 / 2
-    expect(firstCall.outputTokens).toBe('150');  // 300 / 2
-    expect(firstCall.cacheWriteTokens).toBe('30');  // 60 / 2
-    expect(firstCall.cacheReadTokens).toBe('15');   // 30 / 2
+    expect(firstCall.inputTokens).toBe('300'); // 600 / 2
+    expect(firstCall.outputTokens).toBe('150'); // 300 / 2
+    expect(firstCall.cacheWriteTokens).toBe('30'); // 60 / 2
+    expect(firstCall.cacheReadTokens).toBe('15'); // 30 / 2
     expect(firstCall.idempotencyKey).toBe('run-1:vertex-1:seq-1');
     expect(firstCall.metadata).toMatchObject({ flowRunId: 'run-1', vertexId: 'vertex-1', retried: true });
 

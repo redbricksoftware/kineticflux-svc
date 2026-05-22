@@ -81,12 +81,8 @@ export class FlowDeletedTriggerConsumer {
       .execute();
 
     for (const trigger of affected) {
-      const vendor = trigger.kind === TriggerKindENUM.WEBHOOK
-        ? (trigger.config as unknown as WebhookTriggerConfig | undefined)?.vendor ?? 'generic'
-        : 'n/a';
-      const ingressPath = trigger.kind === TriggerKindENUM.WEBHOOK
-        ? `/webhooks/${trigger.flowId}/${trigger.triggerId}`
-        : null;
+      const vendor = trigger.kind === TriggerKindENUM.WEBHOOK ? ((trigger.config as unknown as WebhookTriggerConfig | undefined)?.vendor ?? 'generic') : 'n/a';
+      const ingressPath = trigger.kind === TriggerKindENUM.WEBHOOK ? `/webhooks/${trigger.flowId}/${trigger.triggerId}` : null;
 
       this.log.log({
         event: 'trigger.disabled',
@@ -98,9 +94,7 @@ export class FlowDeletedTriggerConsumer {
         kind: trigger.kind,
         trigger_name: trigger.name,
         ingress_path: ingressPath,
-        operator_note: vendor !== 'generic' && vendor !== 'n/a'
-          ? `Manual revoke needed at vendor "${vendor}" — external subscriptions still point here.`
-          : null,
+        operator_note: vendor !== 'generic' && vendor !== 'n/a' ? `Manual revoke needed at vendor "${vendor}" — external subscriptions still point here.` : null,
       });
 
       try {

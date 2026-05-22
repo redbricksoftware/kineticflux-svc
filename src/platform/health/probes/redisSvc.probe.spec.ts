@@ -3,9 +3,7 @@ import type Redis from 'ioredis';
 
 function makeRedis(pingResult: string | Error): Redis {
   return {
-    ping: jest.fn().mockImplementation(() =>
-      pingResult instanceof Error ? Promise.reject(pingResult) : Promise.resolve(pingResult),
-    ),
+    ping: jest.fn().mockImplementation(() => (pingResult instanceof Error ? Promise.reject(pingResult) : Promise.resolve(pingResult))),
   } as unknown as Redis;
 }
 

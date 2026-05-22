@@ -78,10 +78,7 @@ describe('PlatformAuditLogService', () => {
       };
       readRepo.createQueryBuilder.mockReturnValue(qb);
       await svc.listAuditLog({ limit: 20, impersonationSessionId: 'sess-abc' });
-      expect(qb.andWhere).toHaveBeenCalledWith(
-        'a.impersonationSessionId = :sid',
-        { sid: 'sess-abc' },
-      );
+      expect(qb.andWhere).toHaveBeenCalledWith('a.impersonationSessionId = :sid', { sid: 'sess-abc' });
     });
 
     it('omits the impersonationSessionId predicate when not provided', async () => {
@@ -94,9 +91,7 @@ describe('PlatformAuditLogService', () => {
       };
       readRepo.createQueryBuilder.mockReturnValue(qb);
       await svc.listAuditLog({ limit: 20 });
-      const sidCalls = qb.andWhere.mock.calls.filter(
-        ([sql]) => typeof sql === 'string' && sql.includes('impersonationSessionId'),
-      );
+      const sidCalls = qb.andWhere.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('impersonationSessionId'));
       expect(sidCalls).toHaveLength(0);
     });
   });

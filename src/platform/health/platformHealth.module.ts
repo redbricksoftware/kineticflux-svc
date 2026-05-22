@@ -32,12 +32,7 @@ import { VaultProbe } from './probes/vault.probe';
 const ENTITIES = [PlatformHealthTransition, RoleMembership];
 
 @Module({
-  imports: [
-    AuthModule,
-    ScheduleModule.forRoot(),
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [PlatformHealthController],
   providers: [
     PlatformAdminGuard,
@@ -49,18 +44,24 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     PlatformHealthReadService,
     HealthRetentionPruneCron,
     // probes
-    SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe,
-    PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe,
+    SvcProbe,
+    RunnerPoolProbe,
+    TokenSvcProbe,
+    EvalSvcProbe,
+    VaultProbe,
+    PostgresPrimaryProbe,
+    PostgresReplicaProbe,
+    RedisSvcProbe,
+    RedisHealthProbe,
+    TokenSvcDbProbe,
     {
       provide: REDIS_SVC_PROBE_TOKEN,
       useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null, lazyConnect: false }),
     },
     {
       provide: HealthProbeRegistry,
-      useFactory: (
-        svc: SvcProbe, runner: RunnerPoolProbe, token: TokenSvcProbe, evalSvc: EvalSvcProbe, vault: VaultProbe,
-        pgP: PostgresPrimaryProbe, pgR: PostgresReplicaProbe, rSvc: RedisSvcProbe, rH: RedisHealthProbe, tDb: TokenSvcDbProbe,
-      ) => new HealthProbeRegistry([svc, runner, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb]),
+      useFactory: (svc: SvcProbe, runner: RunnerPoolProbe, token: TokenSvcProbe, evalSvc: EvalSvcProbe, vault: VaultProbe, pgP: PostgresPrimaryProbe, pgR: PostgresReplicaProbe, rSvc: RedisSvcProbe, rH: RedisHealthProbe, tDb: TokenSvcDbProbe) =>
+        new HealthProbeRegistry([svc, runner, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb]),
       inject: [SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
     },
     HealthPollerService,

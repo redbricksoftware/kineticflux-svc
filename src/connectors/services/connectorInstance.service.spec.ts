@@ -2590,10 +2590,7 @@ describe('ConnectorInstanceService', () => {
 
     it('loads vault, merges empty patch, and calls validateAndRun with merged credsJson', async () => {
       const stripeInstance = buildStripeInstance();
-      const { svc, secretRefService, connectorRegistry } = build(
-        [stripeInstance],
-        [buildStripeConnector()],
-      );
+      const { svc, secretRefService, connectorRegistry } = build([stripeInstance], [buildStripeConnector()]);
 
       // Vault holds the stored secret key
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_stored' }));
@@ -2616,10 +2613,7 @@ describe('ConnectorInstanceService', () => {
 
     it('merges caller patch on top of vault — patch wins over stored value', async () => {
       const stripeInstance = buildStripeInstance();
-      const { svc, secretRefService, connectorRegistry } = build(
-        [stripeInstance],
-        [buildStripeConnector()],
-      );
+      const { svc, secretRefService, connectorRegistry } = build([stripeInstance], [buildStripeConnector()]);
 
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_old' }));
 
@@ -2641,10 +2635,7 @@ describe('ConnectorInstanceService', () => {
       const instanceWithMeta = buildStripeInstance({
         metadata: { mode: 'live' },
       });
-      const { svc, secretRefService, connectorRegistry } = build(
-        [instanceWithMeta],
-        [buildStripeConnector()],
-      );
+      const { svc, secretRefService, connectorRegistry } = build([instanceWithMeta], [buildStripeConnector()]);
 
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_vault' }));
 
@@ -2687,10 +2678,7 @@ describe('ConnectorInstanceService', () => {
         secretRefId: null,
         metadata: { baseUrl: 'https://api.example.com' },
       });
-      const { svc, secretRefService, connectorRegistry } = build(
-        [noneInstance],
-        [buildGenericHttpConnector()],
-      );
+      const { svc, secretRefService, connectorRegistry } = build([noneInstance], [buildGenericHttpConnector()]);
 
       const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValueOnce({
         status: CredentialTestStatusENUM.VERIFIED,
@@ -2709,20 +2697,13 @@ describe('ConnectorInstanceService', () => {
 
     it('propagates BadRequestException from validateAndRun (shape validation failure)', async () => {
       const stripeInstance = buildStripeInstance();
-      const { svc, secretRefService, connectorRegistry } = build(
-        [stripeInstance],
-        [buildStripeConnector()],
-      );
+      const { svc, secretRefService, connectorRegistry } = build([stripeInstance], [buildStripeConnector()]);
 
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_stored' }));
 
-      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(
-        new (require('@nestjs/common').BadRequestException)('Invalid credential shape'),
-      );
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(new (require('@nestjs/common').BadRequestException)('Invalid credential shape'));
 
-      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(
-        require('@nestjs/common').BadRequestException,
-      );
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(require('@nestjs/common').BadRequestException);
 
       validateAndRunSpy.mockRestore();
     });

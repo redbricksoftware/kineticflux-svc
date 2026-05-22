@@ -17,9 +17,6 @@ export function computeCostMicrosLocal(pricing: ModelPricing, u: LlmUsageWireDTO
   const cacheCreationRate = pricing.cacheCreationPerMtok ?? pricing.inputPerMtok;
   const cacheReadRate = pricing.cacheReadPerMtok ?? pricing.inputPerMtok;
   return (
-    BigInt(Math.round(u.inputTokens * pricing.inputPerMtok)) +
-    BigInt(Math.round(u.outputTokens * pricing.outputPerMtok)) +
-    BigInt(Math.round((u.cacheCreationTokens ?? 0) * cacheCreationRate)) +
-    BigInt(Math.round((u.cacheReadTokens ?? 0) * cacheReadRate))
+    BigInt(Math.round(u.inputTokens * pricing.inputPerMtok)) + BigInt(Math.round(u.outputTokens * pricing.outputPerMtok)) + BigInt(Math.round((u.cacheCreationTokens ?? 0) * cacheCreationRate)) + BigInt(Math.round((u.cacheReadTokens ?? 0) * cacheReadRate))
   );
 }

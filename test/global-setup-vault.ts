@@ -14,14 +14,13 @@
 import { startVault, type VaultHandle } from './helpers/vaultTestcontainer';
 
 declare global {
-  // eslint-disable-next-line no-var
   var __KF_VAULT_HANDLE: VaultHandle | undefined;
 }
 
 export default async function setup(): Promise<void> {
   if (process.env.KF_E2E_VAULT === 'skip') {
     // Explicit skip — leave env vars unset so suites short-circuit cleanly.
-    // eslint-disable-next-line no-console
+
     console.log('[vault-e2e] KF_E2E_VAULT=skip — skipping testcontainer boot; orgVault suites will describe.skip.');
     return;
   }
@@ -39,10 +38,9 @@ export default async function setup(): Promise<void> {
     globalThis.__KF_VAULT_HANDLE = handle;
     process.env.VAULT_ADDR = handle.baseUrl;
     process.env.VAULT_TOKEN = handle.rootToken;
-    // eslint-disable-next-line no-console
+
     console.log(`[vault-e2e] Vault testcontainer ready at ${handle.baseUrl}`);
   } catch (err) {
-    // eslint-disable-next-line no-console
     console.error(`[vault-e2e] Failed to boot Vault testcontainer: ${(err as Error).message}`);
     console.error('[vault-e2e] Set KF_E2E_VAULT=skip to bypass on hosts without Docker.');
     throw err;

@@ -69,12 +69,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     tokenSvcClient = makeTokenSvcMock();
 
     // Use Reflect to bypass NestJS DI and construct directly with our mocks.
-    consumer = new (RunEventsConsumerService as unknown as new (
-      redis: unknown,
-      results: unknown,
-      pricingCache: unknown,
-      tokenSvc: unknown,
-    ) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient);
+    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient);
   });
 
   afterEach(() => {
@@ -150,11 +145,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     await consumer.processEntry(id, fields);
 
     // costMicros = 100 * 3 + 0 * 15 = 300
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      '1716249600123',
-      expect.objectContaining({ costMicros: 300n, usageEventId: null }),
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), '1716249600123', expect.objectContaining({ costMicros: 300n, usageEventId: null }));
     // Entry should still ACK (upsert succeeded, only token-svc failed)
     expect(redis.xack).toHaveBeenCalled();
   });
@@ -191,10 +182,6 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
 
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.any(String),
-      expect.objectContaining({ costMicros: 0n, usageEventId: 'evt-2' }),
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ costMicros: 0n, usageEventId: 'evt-2' }));
   });
 });

@@ -76,7 +76,7 @@ export class ConnectorRegistryService {
     ['salesforce', { schema: salesforceCredentialSchema, testAdapter: salesforceTestCredentials as unknown as TestAdapter }],
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: anthropicTestCredentials as unknown as TestAdapter }],
     ['openai', { schema: openaiCredentialSchema, testAdapter: openaiTestCredentials as unknown as TestAdapter }],
-    ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate as TestAdapter }],
+    ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate }],
     ['cohere', { schema: cohereCredentialSchema, testAdapter: cohereTestCredentials as unknown as TestAdapter }],
     ['deepgram', { schema: deepgramCredentialSchema, testAdapter: deepgramTestCredentials as unknown as TestAdapter }],
     ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: elevenlabsTestCredentials as unknown as TestAdapter }],
@@ -296,9 +296,7 @@ function matchesRequiredWhen(siblingValue: unknown, equals: string | string[]): 
  * Lives at registration time (here, not inside the runner) so the runner
  * stays headless and the security boundary is enforced once, in svc.
  */
-async function ollamaTestWithSsrfGate(
-  fields: Record<string, unknown>,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+async function ollamaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
   const baseUrl = fields.baseUrl;
   if (typeof baseUrl === 'string' && baseUrl) {
     try {

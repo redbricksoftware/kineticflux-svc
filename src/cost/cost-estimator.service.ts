@@ -160,7 +160,7 @@ export class CostEstimatorService {
     // those vertices' costs after the per-vertex dispatch.
 
     // Pre-index outbound edges by source for O(V+E) BFS instead of O(V×E).
-    const outboundEdgesBySource = new Map<string, typeof flowData.edges[number][]>();
+    const outboundEdgesBySource = new Map<string, (typeof flowData.edges)[number][]>();
     for (const e of flowData.edges ?? []) {
       const list = outboundEdgesBySource.get(e.source) ?? [];
       list.push(e);
@@ -177,7 +177,7 @@ export class CostEstimatorService {
       if (manifest?.costContract?.kind !== 'loop') continue;
       const contract = manifest.costContract;
 
-      const endVertexId = (nodeData(node) as Record<string, unknown>)[contract.bodyVertexEndIdInput];
+      const endVertexId = nodeData(node)[contract.bodyVertexEndIdInput];
       if (typeof endVertexId !== 'string' || !endVertexId) {
         warnings.push(`Loop vertex ${node.id}: no paired LoopEnd; iterations not applied`);
         continue;
@@ -260,14 +260,10 @@ export class CostEstimatorService {
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
           const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
 
-          const { cacheableTokens, freshTokens } = resolvedModelId
-            ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId)
-            : { cacheableTokens: 0, freshTokens: 0 };
+          const { cacheableTokens, freshTokens } = resolvedModelId ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId) : { cacheableTokens: 0, freshTokens: 0 };
 
           const expectedItersOverride = input.expectedIterationsByAgentVertexId?.[node.id];
-          const effectiveContract = expectedItersOverride != null
-            ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) }
-            : contract;
+          const effectiveContract = expectedItersOverride != null ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) } : contract;
 
           cost = estimateAgentCost({
             contract: effectiveContract,

@@ -9,10 +9,7 @@ import type Redis from 'ioredis';
 
 function makeScanRedis(keys: string[]): Redis {
   return {
-    scan: jest.fn().mockImplementation(
-      (_cursor: string, _match: string, _pattern: string, _count: string, _n: number) =>
-        Promise.resolve(['0', keys.filter((k) => k.startsWith('kf:health:worker:'))]),
-    ),
+    scan: jest.fn().mockImplementation((_cursor: string, _match: string, _pattern: string, _count: string, _n: number) => Promise.resolve(['0', keys.filter((k) => k.startsWith('kf:health:worker:'))])),
   } as unknown as Redis;
 }
 

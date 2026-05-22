@@ -5,5 +5,7 @@ import type { HealthTransitionDTO } from '@kineticflux/shared-dto/dist/platform/
 @Injectable()
 export class HealthSseBroadcasterService {
   readonly subject$ = new Subject<HealthTransitionDTO>();
-  push(t: HealthTransitionDTO): void { this.subject$.next(t); }
+  push(t: HealthTransitionDTO): void {
+    this.subject$.next(t);
+  }
 }

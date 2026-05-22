@@ -506,14 +506,7 @@ describe('ConnectorRegistryService', () => {
 
       it('blocks loopback / RFC-1918 / metadata in prod BEFORE calling the runner adapter', async () => {
         process.env.NODE_ENV = 'production';
-        for (const baseUrl of [
-          'http://localhost:11434',
-          'http://127.0.0.1:11434',
-          'http://169.254.169.254:80',
-          'http://10.0.0.5:11434',
-          'http://192.168.1.50:11434',
-          'http://svc.internal:11434',
-        ]) {
+        for (const baseUrl of ['http://localhost:11434', 'http://127.0.0.1:11434', 'http://169.254.169.254:80', 'http://10.0.0.5:11434', 'http://192.168.1.50:11434', 'http://svc.internal:11434']) {
           ollamaTestCredentials.mockClear();
           const result = await svc.validateAndRun('ollama', { baseUrl });
           expect(result.status).toBe(CredentialTestStatusENUM.FAILED);

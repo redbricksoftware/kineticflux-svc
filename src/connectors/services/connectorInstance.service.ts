@@ -665,11 +665,7 @@ export class ConnectorInstanceService {
    * Security: org-scoping enforced at step 1 via `findOne({ where: { organizationId } })`.
    * vault payload and merged credsJson are NEVER logged or returned to the caller.
    */
-  async testInstance(
-    organizationId: string,
-    connectorInstanceId: string,
-    credsJsonPatch: Record<string, unknown>,
-  ): Promise<CredentialTestResponseDTO> {
+  async testInstance(organizationId: string, connectorInstanceId: string, credsJsonPatch: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
     const instance = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
     });

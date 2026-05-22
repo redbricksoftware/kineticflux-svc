@@ -40,9 +40,7 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
         { id: 'upstream', position: { x: 0, y: 0 }, data: { componentId: 'some.component' } },
         { id: 'loop1', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', itemsPath } },
       ],
-      edges: itemsEdge
-        ? [{ id: 'e1', source: 'upstream', target: 'loop1', targetHandle: 'items' }]
-        : [],
+      edges: itemsEdge ? [{ id: 'e1', source: 'upstream', target: 'loop1', targetHandle: 'items' }] : [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
   }

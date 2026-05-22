@@ -6,7 +6,6 @@
 import { stopVault, type VaultHandle } from './helpers/vaultTestcontainer';
 
 declare global {
-  // eslint-disable-next-line no-var
   var __KF_VAULT_HANDLE: VaultHandle | undefined;
 }
 

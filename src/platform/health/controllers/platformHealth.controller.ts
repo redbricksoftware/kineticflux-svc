@@ -10,7 +10,12 @@ import { RequirePermissions } from '../../../auth/decorators/permissions.decorat
 import { HealthSseBroadcasterService } from '../services/healthSseBroadcaster.service';
 import { PlatformHealthReadService } from '../services/platformHealthRead.service';
 
-interface MessageEvent { data: string; type?: string; id?: string; retry?: number; }
+interface MessageEvent {
+  data: string;
+  type?: string;
+  id?: string;
+  retry?: number;
+}
 
 @ApiTags('Platform Health')
 @ApiBearerAuth()
@@ -26,7 +31,9 @@ export class PlatformHealthController {
   @Get()
   @ApiOperation({ summary: 'Current health snapshot + recent transitions (24h).' })
   @ApiOkResponse({ type: PlatformHealthSnapshotDTO })
-  snapshot(): Promise<PlatformHealthSnapshotDTO> { return this.read.snapshot(); }
+  snapshot(): Promise<PlatformHealthSnapshotDTO> {
+    return this.read.snapshot();
+  }
 
   @Sse('events')
   @ApiOperation({ summary: 'SSE stream of health transitions.' })

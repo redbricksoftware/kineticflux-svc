@@ -48,12 +48,15 @@ describe('computeCostMicrosLocal', () => {
   });
 
   it('mixed usage sums all four components', () => {
-    const result = computeCostMicrosLocal(sonnet, usage({
-      inputTokens: 100,
-      outputTokens: 200,
-      cacheCreationTokens: 300,
-      cacheReadTokens: 400,
-    }));
+    const result = computeCostMicrosLocal(
+      sonnet,
+      usage({
+        inputTokens: 100,
+        outputTokens: 200,
+        cacheCreationTokens: 300,
+        cacheReadTokens: 400,
+      }),
+    );
     // 100*3 + 200*15 + 300*3.75 + 400*0.3 = 300 + 3000 + 1125 + 120 = 4545
     expect(result).toBe(4545n);
   });

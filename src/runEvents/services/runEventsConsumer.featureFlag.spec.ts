@@ -37,18 +37,9 @@ function makeResultsServiceMock() {
   };
 }
 
-function makeConsumer(
-  redis: ReturnType<typeof makeRedisMock>,
-  results: ReturnType<typeof makeResultsServiceMock>,
-  tokenSvcClient: { recordUsageAdmin: jest.Mock },
-) {
+function makeConsumer(redis: ReturnType<typeof makeRedisMock>, results: ReturnType<typeof makeResultsServiceMock>, tokenSvcClient: { recordUsageAdmin: jest.Mock }) {
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-  return new (RunEventsConsumerService as unknown as new (
-    redis: unknown,
-    results: unknown,
-    pricingCache: unknown,
-    tokenSvc: unknown,
-  ) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient);
+  return new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient);
 }
 
 /** A vertex-built event that carries LLM usage data. */
@@ -107,11 +98,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
 
     expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
     // upsertFromEvent must still be called (row still written) but with usage=undefined
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'vertex-built', runId: 'fr-flag-test' }),
-      '1716249600000',
-      undefined,
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built', runId: 'fr-flag-test' }), '1716249600000', undefined);
     // Entry should still be ACKed (upsert succeeded)
     expect(redis.xack).toHaveBeenCalled();
   });
@@ -145,11 +132,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     await consumer.processEntry(id, fields);
 
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'vertex-built' }),
-      expect.any(String),
-      expect.objectContaining({ costMicros: expect.any(BigInt) }),
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built' }), expect.any(String), expect.objectContaining({ costMicros: expect.any(BigInt) }));
   });
 
   it('accepts "1" as truthy — resolveUsage fires', async () => {
@@ -159,11 +142,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     await consumer.processEntry(id, fields);
 
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'vertex-built' }),
-      expect.any(String),
-      expect.objectContaining({ costMicros: expect.any(BigInt) }),
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built' }), expect.any(String), expect.objectContaining({ costMicros: expect.any(BigInt) }));
   });
 
   it('accepts "true" (explicit) — resolveUsage fires', async () => {

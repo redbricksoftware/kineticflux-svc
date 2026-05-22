@@ -330,10 +330,7 @@ describe('VaultClient', () => {
 
       await client.writePolicy('weird name/with slashes', 'x');
 
-      expect(fetchSpy).toHaveBeenCalledWith(
-        'http://v/v1/sys/policies/acl/weird%20name%2Fwith%20slashes',
-        expect.any(Object),
-      );
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/sys/policies/acl/weird%20name%2Fwith%20slashes', expect.any(Object));
     });
 
     it('throws on non-2xx response so the boot-time provisioner fails fast', async () => {

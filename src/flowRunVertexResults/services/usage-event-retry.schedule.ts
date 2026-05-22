@@ -99,17 +99,12 @@ export class UsageEventRetrySchedule {
           });
           lastEventId = resp.id;
         } catch (err) {
-          this.log.warn(
-            `retry POST failed for row ${row.flowRunVertexResultId} seq ${seq}: ${(err as Error).message}`,
-          );
+          this.log.warn(`retry POST failed for row ${row.flowRunVertexResultId} seq ${seq}: ${(err as Error).message}`);
         }
       }
 
       if (lastEventId) {
-        await this.repo.update(
-          { flowRunVertexResultId: row.flowRunVertexResultId },
-          { usageEventId: lastEventId },
-        );
+        await this.repo.update({ flowRunVertexResultId: row.flowRunVertexResultId }, { usageEventId: lastEventId });
       }
     }
   }

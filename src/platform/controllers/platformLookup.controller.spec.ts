@@ -67,9 +67,7 @@ describe('PlatformLookupController', () => {
     await ctrl.lookupOrgs('acme', undefined, fakeReq());
 
     expect(svc.lookupOrganizations).toHaveBeenCalledWith('acme', undefined);
-    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'platform.impersonation.lookup.organizations' }),
-    );
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'platform.impersonation.lookup.organizations' }));
   });
 
   it('forwards listUserMemberships and audits the call', async () => {

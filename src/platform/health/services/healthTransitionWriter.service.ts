@@ -82,15 +82,12 @@ export class HealthTransitionWriterService {
       this.log.error('health-transition queue overflow — dropping oldest entry', { event: 'health.transition.wal.overflow', dropped: dropped && this.toPayload(dropped) });
     }
     this.pending.push(t);
-    this.log.warn(
-      'health-transition persist failed; queued for retry',
-      {
-        event: 'health.transition.persist.failed',
-        transition: this.toPayload(t),
-        queueDepth: this.pending.length,
-        err: (err as Error).message.slice(0, 200),
-      },
-    );
+    this.log.warn('health-transition persist failed; queued for retry', {
+      event: 'health.transition.persist.failed',
+      transition: this.toPayload(t),
+      queueDepth: this.pending.length,
+      err: (err as Error).message.slice(0, 200),
+    });
   }
 
   /** Exposed for tests — read-only depth probe. */

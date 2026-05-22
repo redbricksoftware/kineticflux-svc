@@ -273,10 +273,7 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     // callers could read seqApplied=false simultaneously and both execute the
     // step-3 UPDATE on flow_runs, doubling totalCostMicros.
     const vertexId = 'v5';
-    await Promise.all([
-      svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) }),
-      svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) }),
-    ]);
+    await Promise.all([svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) }), svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) })]);
 
     const row = await readVertexRow(ds, flowRunId, vertexId);
     expect(BigInt(row!.costMicros)).toBe(5000n);

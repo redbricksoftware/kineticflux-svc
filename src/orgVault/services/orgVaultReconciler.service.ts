@@ -53,10 +53,7 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
       if (result.stranded === 0) {
         this.logger.log(`Vault reconcile OK — ${result.scanned} active vault row(s) all resolve to live Transit keys`);
       } else {
-        this.logger.warn(
-          `Vault reconcile marked ${result.stranded} of ${result.scanned} vault row(s) STRANDED — ` +
-            `their Transit keys are missing from Vault. Operator must run vault-dev-reinit.md cascade.`,
-        );
+        this.logger.warn(`Vault reconcile marked ${result.stranded} of ${result.scanned} vault row(s) STRANDED — ` + `their Transit keys are missing from Vault. Operator must run vault-dev-reinit.md cascade.`);
       }
     } catch (err) {
       this.logger.error(`Vault reconcile failed: ${(err as Error).message}`);
@@ -83,9 +80,7 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
     }
 
     const liveKeys = new Set(await this.vaultClient.transitListKeys());
-    const strandedIds = candidates
-      .filter((v) => !liveKeys.has(v.transitKeyName))
-      .map((v) => v.orgVaultId);
+    const strandedIds = candidates.filter((v) => !liveKeys.has(v.transitKeyName)).map((v) => v.orgVaultId);
 
     if (strandedIds.length === 0) {
       return { scanned: candidates.length, stranded: 0 };
@@ -94,17 +89,11 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
     // Single UPDATE; org-scoping not applicable here because the platform
     // reconciler is intentionally cross-org. The id list pre-filters to the
     // exact rows we're flipping, so this is safe.
-    await this.orgVaultWrite.update(
-      { orgVaultId: In(strandedIds), status: Not(OrgVaultStatusENUM.STRANDED) },
-      { status: OrgVaultStatusENUM.STRANDED },
-    );
+    await this.orgVaultWrite.update({ orgVaultId: In(strandedIds), status: Not(OrgVaultStatusENUM.STRANDED) }, { status: OrgVaultStatusENUM.STRANDED });
 
     for (const orgVault of candidates) {
       if (!liveKeys.has(orgVault.transitKeyName)) {
-        this.logger.warn(
-          `Marked org_vault ${orgVault.orgVaultId} (org=${orgVault.organizationId}) STRANDED — ` +
-            `transit key "${orgVault.transitKeyName}" not found in Vault`,
-        );
+        this.logger.warn(`Marked org_vault ${orgVault.orgVaultId} (org=${orgVault.organizationId}) STRANDED — ` + `transit key "${orgVault.transitKeyName}" not found in Vault`);
       }
     }
 

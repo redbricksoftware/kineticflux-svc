@@ -188,10 +188,10 @@ export class ConnectorInstanceController {
   @Throttle({ default: { ttl: 60_000, limit: 5 } })
   @Version('1')
   @ApiOperation({
-    summary: 'Test an existing connector instance\'s credentials (vault-merge path)',
+    summary: "Test an existing connector instance's credentials (vault-merge path)",
     description:
       'Loads the stored vault for the instance, merges the caller-supplied `fields` patch on top ' +
-      '(empty patch = test exactly what\'s stored), validates the merged shape, then calls the ' +
+      "(empty patch = test exactly what's stored), validates the merged shape, then calls the " +
       'runner test adapter. Returns the same {status, durationMs, reason?} shape as the create-mode ' +
       'test endpoint. No persistence, no SecretRef rotation. ' +
       'Enables the canvas Edit-modal "Test connection" button to work without the user re-typing secrets. ' +
@@ -205,12 +205,7 @@ export class ConnectorInstanceController {
   @ApiBadRequestResponse({ description: 'Merged credential shape fails schema validation.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   @ApiMethodNotAllowedResponse({ description: 'Vendor does not support credential testing.' })
-  async testInstance(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('vendor') _vendor: string,
-    @Param('instanceId', ParseUUIDPipe) instanceId: string,
-    @Body() body: { fields?: Record<string, unknown> },
-  ): Promise<CredentialTestResponseDTO> {
+  async testInstance(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('vendor') _vendor: string, @Param('instanceId', ParseUUIDPipe) instanceId: string, @Body() body: { fields?: Record<string, unknown> }): Promise<CredentialTestResponseDTO> {
     this.logger.debug(`testInstance org=${organizationId} instance=${instanceId}`);
     const patch = body?.fields ?? {};
     return this.instanceService.testInstance(organizationId, instanceId, patch);

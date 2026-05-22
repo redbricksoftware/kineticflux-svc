@@ -167,9 +167,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // Branch on whether the event carries LLM usage data. Supported on
       // vertex-built and vertex-failed (spec §6.4).
       const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO; vertexId?: string };
-      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed')
-                    && Boolean(usageEvent.usage)
-                    && this.isCostTrackingEnabled();
+      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed') && Boolean(usageEvent.usage) && this.isCostTrackingEnabled();
 
       let usageResult: UsageResultInput | undefined;
       if (hasUsage && usageEvent.usage && usageEvent.vertexId) {

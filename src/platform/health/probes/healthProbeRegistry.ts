@@ -15,6 +15,10 @@ export class HealthProbeRegistry {
     }
   }
 
-  all(): readonly HealthProbe[] { return this.probes; }
-  byId(id: string): HealthProbe | undefined { return this.index.get(id); }
+  all(): readonly HealthProbe[] {
+    return this.probes;
+  }
+  byId(id: string): HealthProbe | undefined {
+    return this.index.get(id);
+  }
 }

@@ -36,12 +36,7 @@ export class PlatformHealthReadService {
       .sort((a, b) => a.kind.localeCompare(b.kind) || a.displayName.localeCompare(b.displayName));
 
     const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const rows = await this.txRepo
-      .createQueryBuilder('t')
-      .where('t.atTs > :cutoff', { cutoff })
-      .orderBy('t.atTs', 'DESC')
-      .limit(200)
-      .getMany();
+    const rows = await this.txRepo.createQueryBuilder('t').where('t.atTs > :cutoff', { cutoff }).orderBy('t.atTs', 'DESC').limit(200).getMany();
 
     const recentTransitions: HealthTransitionDTO[] = rows.map((r) => ({
       id: r.id,

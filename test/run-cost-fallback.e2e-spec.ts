@@ -46,12 +46,7 @@ const DEFAULT_POLL_DELAY_MS = 100;
  * Throws a clear error on timeout so test failures name the root cause
  * rather than surfacing a logic assertion on stale data.
  */
-async function pollUntil<T>(
-  fn: () => Promise<T | null | undefined>,
-  check: (v: T | null | undefined) => boolean,
-  attempts = DEFAULT_POLL_ATTEMPTS,
-  delayMs = DEFAULT_POLL_DELAY_MS,
-): Promise<T | null | undefined> {
+async function pollUntil<T>(fn: () => Promise<T | null | undefined>, check: (v: T | null | undefined) => boolean, attempts = DEFAULT_POLL_ATTEMPTS, delayMs = DEFAULT_POLL_DELAY_MS): Promise<T | null | undefined> {
   for (let i = 0; i < attempts; i++) {
     const val = await fn();
     if (check(val)) return val;
@@ -101,7 +96,9 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
   afterAll(async () => {
     nock.cleanAll();
     nock.enableNetConnect();
-    await deleteSeededOrg(ds, orgId).catch(() => { /* best-effort */ });
+    await deleteSeededOrg(ds, orgId).catch(() => {
+      /* best-effort */
+    });
     await app?.close();
   });
 
@@ -160,9 +157,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       // token-svc returns 503 — axios validateStatus passes through ≥500 as error
       // because validateStatus only accepts <500. The 503 will flow through
       // fromUpstream → BadGatewayException, which the consumer catches and logs.
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
 
       fallbackRunId = await seedRunningRun('v-fallback-503');
       await pushVertexBuiltWithUsage(fallbackRunId, 'v-fallback-503');
@@ -177,11 +172,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
           const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: fallbackRunId } });
           return { row, run };
         },
-        ({ row, run }) =>
-          row !== null &&
-          BigInt(String(row!.costMicros ?? 0)) > 0n &&
-          run !== null &&
-          BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
+        ({ row, run }) => row !== null && BigInt(String(row!.costMicros ?? 0)) > 0n && run !== null && BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
       );
     });
 
@@ -215,9 +206,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
 
     beforeAll(async () => {
       // First delivery: token-svc is down
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
 
       retryRunId = await seedRunningRun('v-retry-503');
       await pushVertexBuiltWithUsage(retryRunId, 'v-retry-503');
@@ -230,11 +219,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
           const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: retryRunId } });
           return { row, run };
         },
-        ({ row, run }) =>
-          row !== null &&
-          BigInt(String(row!.costMicros ?? 0)) > 0n &&
-          run !== null &&
-          BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
+        ({ row, run }) => row !== null && BigInt(String(row!.costMicros ?? 0)) > 0n && run !== null && BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
       );
 
       // Verify the row has null usageEventId before the sweep
@@ -247,10 +232,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       // sweep finds (stale null-usageEventId rows from prior test runs in the same DB
       // would otherwise exhaust a single-use interceptor and throw Nock: No match).
       // afterEach's nock.cleanAll() removes unused interceptors after the test.
-      tokenSvcAdminNock()
-        .post(TOKEN_SVC_USAGE_PATH)
-        .times(100)
-        .reply(201, { id: EVT_RETRY_WRITTEN_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).times(100).reply(201, { id: EVT_RETRY_WRITTEN_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
 
       // Trigger the cron directly (don't wait 5 minutes)
       await retrySchedule.sweep();

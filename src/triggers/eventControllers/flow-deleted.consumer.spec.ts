@@ -50,10 +50,10 @@ describe('FlowDeletedTriggerConsumer', () => {
     };
     triggers = {
       createQueryBuilder: jest.fn().mockReturnValue(qb),
-    } as unknown as jest.Mocked<Repository<Trigger>>;
+    };
     triggersRead = {
       find: jest.fn().mockResolvedValue([]),
-    } as unknown as jest.Mocked<Repository<Trigger>>;
+    };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     consumer = new FlowDeletedTriggerConsumer(triggers, triggersRead, events as never);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -92,41 +92,45 @@ describe('FlowDeletedTriggerConsumer', () => {
 
     expect(triggers.createQueryBuilder).toHaveBeenCalledTimes(1);
     expect(qb.set).toHaveBeenCalledWith({ enabled: false });
-    expect(qb.where).toHaveBeenCalledWith(
-      expect.stringContaining('flowId = :flowId'),
-      { flowId: FLOW_ID, orgId: ORG_ID },
-    );
+    expect(qb.where).toHaveBeenCalledWith(expect.stringContaining('flowId = :flowId'), { flowId: FLOW_ID, orgId: ORG_ID });
     expect(qb.execute).toHaveBeenCalledTimes(1);
 
     expect(events.sendMessage).toHaveBeenCalledTimes(3);
-    expect(events.sendMessage).toHaveBeenNthCalledWith(1, 'trigger.disabled', expect.objectContaining({
-      triggerId: 't1',
-      vendor: 'slack',
-      reason: 'flow_deleted',
-      ingressPath: `/webhooks/${FLOW_ID}/t1`,
-      kind: TriggerKindENUM.WEBHOOK,
-    }));
-    expect(events.sendMessage).toHaveBeenNthCalledWith(2, 'trigger.disabled', expect.objectContaining({
-      triggerId: 't2',
-      vendor: 'stripe',
-      ingressPath: `/webhooks/${FLOW_ID}/t2`,
-    }));
-    expect(events.sendMessage).toHaveBeenNthCalledWith(3, 'trigger.disabled', expect.objectContaining({
-      triggerId: 't3',
-      vendor: 'generic',
-      ingressPath: `/webhooks/${FLOW_ID}/t3`,
-    }));
+    expect(events.sendMessage).toHaveBeenNthCalledWith(
+      1,
+      'trigger.disabled',
+      expect.objectContaining({
+        triggerId: 't1',
+        vendor: 'slack',
+        reason: 'flow_deleted',
+        ingressPath: `/webhooks/${FLOW_ID}/t1`,
+        kind: TriggerKindENUM.WEBHOOK,
+      }),
+    );
+    expect(events.sendMessage).toHaveBeenNthCalledWith(
+      2,
+      'trigger.disabled',
+      expect.objectContaining({
+        triggerId: 't2',
+        vendor: 'stripe',
+        ingressPath: `/webhooks/${FLOW_ID}/t2`,
+      }),
+    );
+    expect(events.sendMessage).toHaveBeenNthCalledWith(
+      3,
+      'trigger.disabled',
+      expect.objectContaining({
+        triggerId: 't3',
+        vendor: 'generic',
+        ingressPath: `/webhooks/${FLOW_ID}/t3`,
+      }),
+    );
   });
 
   it('continues with the rest when one trigger.disabled emit fails', async () => {
-    const rows = [
-      makeTrigger({ triggerId: 't1', vertexId: 'v1', vendor: 'slack' }),
-      makeTrigger({ triggerId: 't2', vertexId: 'v2', vendor: 'stripe' }),
-    ];
+    const rows = [makeTrigger({ triggerId: 't1', vertexId: 'v1', vendor: 'slack' }), makeTrigger({ triggerId: 't2', vertexId: 'v2', vendor: 'stripe' })];
     triggersRead.find.mockResolvedValueOnce(rows);
-    events.sendMessage
-      .mockRejectedValueOnce(new Error('emit boom'))
-      .mockResolvedValueOnce(undefined);
+    events.sendMessage.mockRejectedValueOnce(new Error('emit boom')).mockResolvedValueOnce(undefined);
 
     await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
     expect(events.sendMessage).toHaveBeenCalledTimes(2);
@@ -143,11 +147,14 @@ describe('FlowDeletedTriggerConsumer', () => {
 
     await consumer.onFlowDeleted(payload);
 
-    expect(events.sendMessage).toHaveBeenCalledWith('trigger.disabled', expect.objectContaining({
-      triggerId: 't-sched',
-      kind: TriggerKindENUM.SCHEDULE,
-      vendor: 'n/a',
-      ingressPath: null,
-    }));
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'trigger.disabled',
+      expect.objectContaining({
+        triggerId: 't-sched',
+        kind: TriggerKindENUM.SCHEDULE,
+        vendor: 'n/a',
+        ingressPath: null,
+      }),
+    );
   });
 });

@@ -44,10 +44,7 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
   // Cache split: applies when contract declares providerCacheable === 'anthropic-explicit',
   // the model's pricing row carries both cacheCreation + cacheRead rates (Anthropic models),
   // and the caller supplied a non-zero cacheableTokens.
-  const useCacheSplit =
-    safeCacheable > 0 &&
-    input.contract.providerCacheable === 'anthropic-explicit' &&
-    isAnthropicEligible(pricing);
+  const useCacheSplit = safeCacheable > 0 && input.contract.providerCacheable === 'anthropic-explicit' && isAnthropicEligible(pricing);
 
   // pricing is non-null here — the early-return above guards the null case.
   const p = pricing;

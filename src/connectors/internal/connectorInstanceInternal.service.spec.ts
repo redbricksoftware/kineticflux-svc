@@ -811,7 +811,7 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     it('throws BadRequestException when metadata.baseUrl is not a string', async () => {
-      const instance = buildOllamaInstance({ metadata: { baseUrl: 12345 } as any });
+      const instance = buildOllamaInstance({ metadata: { baseUrl: 12345 } });
       const { svc } = build({ instance, secretRef: null });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });

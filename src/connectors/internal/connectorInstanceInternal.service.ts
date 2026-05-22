@@ -992,11 +992,7 @@ export class ConnectorInstanceInternalService {
    * argument only flavours error messages; the return type is satisfied by
    * both `ResolvedPostgresCredentials` and `ResolvedMysqlCredentials`.
    */
-  private materialisePostgresLikeUserpass(
-    connectorInstanceId: string,
-    merged: Record<string, unknown>,
-    vendorLabel: 'Postgres' | 'MySQL',
-  ): ResolvedPostgresCredentials {
+  private materialisePostgresLikeUserpass(connectorInstanceId: string, merged: Record<string, unknown>, vendorLabel: 'Postgres' | 'MySQL'): ResolvedPostgresCredentials {
     if (typeof merged.host !== 'string' || !merged.host) {
       throw new BadRequestException(`${vendorLabel} ConnectorInstance ${connectorInstanceId} metadata.host is missing or not a string`);
     }

@@ -14,7 +14,9 @@ const PROBE_TIMEOUT_MS = 5_000;
 
 async function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
   let timer: NodeJS.Timeout;
-  const t = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(onTimeout()), ms); });
+  const t = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(onTimeout()), ms);
+  });
   try {
     return await Promise.race([p.finally(() => clearTimeout(timer!)), t]);
   } finally {
@@ -46,16 +48,17 @@ export class HealthPollerService {
       return;
     }
     const probes = this.registry.all();
-    const results = await Promise.all(probes.map(async (probe) => {
-      const start = Date.now();
-      const res: ProbeResult = await withTimeout(
-        probe.probe(),
-        PROBE_TIMEOUT_MS,
-        () => ({ status: 'down' as const, errorSummary: `probe timed out after ${PROBE_TIMEOUT_MS}ms` }),
-      ).catch((err) => ({ status: 'down' as const, errorSummary: (err as Error).message.slice(0, 200) }));
-      this.log.log('kf_health_probe_duration_ms', { entityId: probe.id, status: res.status, durationMs: Date.now() - start });
-      return [probe, res] as const;
-    }));
+    const results = await Promise.all(
+      probes.map(async (probe) => {
+        const start = Date.now();
+        const res: ProbeResult = await withTimeout(probe.probe(), PROBE_TIMEOUT_MS, () => ({ status: 'down' as const, errorSummary: `probe timed out after ${PROBE_TIMEOUT_MS}ms` })).catch((err) => ({
+          status: 'down' as const,
+          errorSummary: (err as Error).message.slice(0, 200),
+        }));
+        this.log.log('kf_health_probe_duration_ms', { entityId: probe.id, status: res.status, durationMs: Date.now() - start });
+        return [probe, res] as const;
+      }),
+    );
 
     const now = new Date();
     for (const [probe, res] of results) {

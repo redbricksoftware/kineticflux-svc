@@ -123,14 +123,7 @@ beforeAll(async () => {
 
   const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as Repository<never>;
 
-  svc = new FlowRunVertexResultService(
-    stubRepo,
-    stubRepo,
-    stubRepo,
-    stubRepo,
-    ds,
-    mockEvents as unknown as KFEventEmitterV2,
-  );
+  svc = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, ds, mockEvents);
 }, 120_000);
 
 afterAll(async () => {
@@ -307,18 +300,9 @@ describe('upsertWithCost event emission', () => {
     const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as import('typeorm').Repository<never>;
     const localMockEvents: jest.Mocked<Pick<KFEventEmitterV2, 'emit'>> = { emit: jest.fn() };
 
-    const svcWithThrowingDs = new FlowRunVertexResultService(
-      stubRepo,
-      stubRepo,
-      stubRepo,
-      stubRepo,
-      throwingDs,
-      localMockEvents as unknown as KFEventEmitterV2,
-    );
+    const svcWithThrowingDs = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, throwingDs, localMockEvents);
 
-    await expect(
-      svcWithThrowingDs.upsertWithCost({ ...baseInput(vertexId, '200'), usage }),
-    ).rejects.toThrow('simulated DB failure mid-transaction');
+    await expect(svcWithThrowingDs.upsertWithCost({ ...baseInput(vertexId, '200'), usage })).rejects.toThrow('simulated DB failure mid-transaction');
 
     expect(localMockEvents.emit).not.toHaveBeenCalled();
   });

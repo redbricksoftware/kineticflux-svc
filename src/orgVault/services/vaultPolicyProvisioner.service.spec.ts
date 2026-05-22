@@ -1,10 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { VaultClient } from '../../secretRefs/services/vault.client';
-import {
-  SVC_ORG_VAULT_DECRYPT_POLICY,
-  SVC_ORG_VAULT_DECRYPT_POLICY_BODY,
-  VaultPolicyProvisionerService,
-} from './vaultPolicyProvisioner.service';
+import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY, VaultPolicyProvisionerService } from './vaultPolicyProvisioner.service';
 
 describe('VaultPolicyProvisionerService', () => {
   let svc: VaultPolicyProvisionerService;
@@ -13,10 +9,7 @@ describe('VaultPolicyProvisionerService', () => {
   beforeEach(async () => {
     vaultClient = { writePolicy: jest.fn().mockResolvedValue(undefined) };
     const mod: TestingModule = await Test.createTestingModule({
-      providers: [
-        VaultPolicyProvisionerService,
-        { provide: VaultClient, useValue: vaultClient },
-      ],
+      providers: [VaultPolicyProvisionerService, { provide: VaultClient, useValue: vaultClient }],
     }).compile();
     svc = mod.get(VaultPolicyProvisionerService);
   });
@@ -24,10 +17,7 @@ describe('VaultPolicyProvisionerService', () => {
   it('writes the wildcard svc-org-vault-decrypt policy on bootstrap', async () => {
     await svc.onApplicationBootstrap();
     expect(vaultClient.writePolicy).toHaveBeenCalledTimes(1);
-    expect(vaultClient.writePolicy).toHaveBeenCalledWith(
-      SVC_ORG_VAULT_DECRYPT_POLICY,
-      SVC_ORG_VAULT_DECRYPT_POLICY_BODY,
-    );
+    expect(vaultClient.writePolicy).toHaveBeenCalledWith(SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY);
   });
 
   it('policy body uses non-templated wildcards (not {{token.metadata.org_id}}) so it works on OSS Vault', () => {
