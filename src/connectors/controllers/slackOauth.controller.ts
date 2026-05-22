@@ -8,6 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { SlackOauthService } from '../services/slackOauth.service';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Slack chooses when to redirect
@@ -102,13 +103,15 @@ export class SlackOauthController {
 }
 
 /**
- * Renders the "the popup is closing itself" page. postMessage target is the
- * WEB_ORIGIN env value when set — otherwise '*' (dev fallback; never use '*'
- * in production, set WEB_ORIGIN before launch). Includes a manual close link
- * for the rare browser that blocks programmatic window.close().
+ * Renders the "the popup is closing itself" page. postMessage target is
+ * `WEB_ORIGIN` in production (boot-asserted set + well-formed) and
+ * `http://localhost:5173` in dev — never `'*'`, since that would broadcast
+ * the OAuth result payload (including connectorInstanceId + workspaceName)
+ * to any window in the browser. Includes a manual close link for the rare
+ * browser that blocks programmatic window.close().
  */
 function buildCloseHtml(result: { ok: true; instanceId: string; workspaceName: string } | { ok: false; message: string }): string {
-  const targetOrigin = process.env.WEB_ORIGIN || '*';
+  const targetOrigin = resolveOauthTargetOrigin();
   // JSON-stringify the payload; embedded in a string literal in the inline
   // script. JSON.stringify already escapes quotes and backslashes; we also
   // strip the </ sequence to neutralize a </script> injection vector via

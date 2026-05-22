@@ -8,6 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { GoogleOauthService } from '../services/googleOauth.service';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
 // NOT throttled — Google chooses when to redirect back so throttling there
@@ -114,13 +115,15 @@ export class GoogleOauthController {
 }
 
 /**
- * Renders the "the popup is closing itself" page. postMessage target is the
- * WEB_ORIGIN env value when set — otherwise '*' (dev fallback; never use '*'
- * in production, set WEB_ORIGIN before launch). Includes a manual close link
- * for the rare browser that blocks programmatic window.close().
+ * Renders the "the popup is closing itself" page. postMessage target is
+ * `WEB_ORIGIN` in production (boot-asserted set + well-formed) and
+ * `http://localhost:5173` in dev — never `'*'`, since that would broadcast
+ * the OAuth result payload (including connectorInstanceId + accountEmail)
+ * to any window in the browser. Includes a manual close link for the rare
+ * browser that blocks programmatic window.close().
  */
 function buildCloseHtml(result: { ok: true; instanceId: string; accountEmail: string } | { ok: false; message: string }): string {
-  const targetOrigin = process.env.WEB_ORIGIN || '*';
+  const targetOrigin = resolveOauthTargetOrigin();
   // JSON.stringify already escapes quotes/backslashes; also strip the </
   // sequence to neutralize a </script> injection vector via accountEmail or
   // message.

@@ -105,6 +105,16 @@ describe('SlackOauthController', () => {
       expect(sent).not.toMatch(/postMessage\([^)]*, *"\*"\)/);
     });
 
+    it('falls back to http://localhost:5173 when WEB_ORIGIN is unset (never "*")', async () => {
+      delete process.env.WEB_ORIGIN;
+      const { ctrl } = build();
+      const res = mockRes();
+      await ctrl.callback('c', 's', res);
+      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      expect(sent).toContain('"http://localhost:5173"');
+      expect(sent).not.toMatch(/postMessage\([^)]*, *"\*"\)/);
+    });
+
     it('escapes `</` sequences in the payload to neutralize </script> injection via workspaceName', async () => {
       const { ctrl, svc } = build();
       (svc.completeCallback as jest.Mock).mockResolvedValue({ connectorInstanceId: 'ci', workspaceName: '</script><img>' });
