@@ -2250,6 +2250,34 @@ describe('OrgVaultService', () => {
       });
     });
 
+    it('PHASE1 ref: 422 SECRET_VALUE_MISSING body does NOT leak the Vault storage path (audit svc-Vuln-5)', async () => {
+      // Storage-topology fields (vaultPath, kekVersion, etc.) MUST NOT appear
+      // in any HttpException body — the global exception filter spreads the
+      // body into the response, so anything thrown here is user-visible.
+      const { NotFoundException } = require('@nestjs/common');
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase1-leak',
+        migrationState: 'PHASE1' as any,
+        wrappedDek: null as any,
+        kekVersion: null as any,
+        vaultPath: `${ORG_ID}/ref-phase1-leak`,
+      });
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+
+      let captured: unknown = null;
+      try {
+        await h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {});
+      } catch (err) {
+        captured = err;
+      }
+      expect(captured).not.toBeNull();
+      const response = (captured as { response?: Record<string, unknown> }).response ?? {};
+      expect(response).not.toHaveProperty('vaultPath');
+      expect(JSON.stringify(response)).not.toContain(`${ORG_ID}/ref-phase1-leak`);
+    });
+
     it('PHASE2 ref: Vault 404 on value read → 422 SECRET_VALUE_MISSING (not 503 VAULT_UNREACHABLE)', async () => {
       const { NotFoundException } = require('@nestjs/common');
       h.seedActiveOrg(ORG_ID);
@@ -2287,6 +2315,38 @@ describe('OrgVaultService', () => {
         succeeded: false,
         errorReason: 'vault-path-missing',
       });
+    });
+
+    it('PHASE2 ref: 422 SECRET_VALUE_MISSING body does NOT leak the Vault storage path (audit svc-Vuln-5)', async () => {
+      const { NotFoundException } = require('@nestjs/common');
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: K_DERIVED,
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'test',
+      });
+      const ref = h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-phase2-leak',
+        migrationState: 'PHASE2' as any,
+        wrappedDek: 'vault:v1:WRAPPED',
+        kekVersion: KEK_VERSION,
+        vaultPath: `${ORG_ID}/ref-phase2-leak`,
+      });
+      h.vaultClient.transitDecrypt.mockResolvedValueOnce(Buffer.from(buildInnerBlob(Buffer.alloc(32, 0xaa), K_DERIVED), 'utf8'));
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+
+      let captured: unknown = null;
+      try {
+        await h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {});
+      } catch (err) {
+        captured = err;
+      }
+      expect(captured).not.toBeNull();
+      const response = (captured as { response?: Record<string, unknown> }).response ?? {};
+      expect(response).not.toHaveProperty('vaultPath');
+      expect(JSON.stringify(response)).not.toContain(`${ORG_ID}/ref-phase2-leak`);
     });
   });
 });

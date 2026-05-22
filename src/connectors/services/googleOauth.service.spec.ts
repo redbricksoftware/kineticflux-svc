@@ -53,8 +53,14 @@ function build() {
     emit: jest.fn().mockReturnValue(true),
   } as unknown as KFEventEmitterV2;
 
-  const svc = new GoogleOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events);
-  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events };
+  // Default behavior: first nonce claim succeeds (returns 'OK').
+  // Tests that exercise the replay path override this mock.
+  const redis = {
+    set: jest.fn().mockResolvedValue('OK'),
+  };
+
+  const svc = new GoogleOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
 describe('GoogleOauthService', () => {
@@ -155,6 +161,39 @@ describe('GoogleOauthService', () => {
       jest.setSystemTime(new Date('2026-01-01T00:11:00Z')); // 11 minutes later
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_EXPIRED' } });
       jest.useRealTimers();
+    });
+
+    it('rejects with OAUTH_STATE_REPLAYED when the nonce has already been consumed (audit svc-Vuln-4)', async () => {
+      // State tokens are HMAC-signed with a 10-min TTL but were previously not
+      // marked single-use, so a replay within the window was accepted. The
+      // service must atomically claim the nonce in Redis on first verify; any
+      // subsequent presentation of the same state token is rejected.
+      const { svc, redis } = build();
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      // Simulate Redis SET NX returning null on the second call (key already exists).
+      (redis.set as jest.Mock).mockResolvedValueOnce(null);
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_REPLAYED' } });
+    });
+
+    it('claims the nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
+      const { svc, redis } = build();
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => '', json: async () => ({}) });
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      // We don't care about the outcome of the exchange — we only care that the
+      // nonce was claimed BEFORE the exchange ran, so a Redis call must have
+      // fired with NX semantics and a TTL >= 600s (10 min).
+      await expect(svc.completeCallback('code', state)).rejects.toBeDefined();
+      expect(redis.set).toHaveBeenCalledTimes(1);
+      const [key, value, ...opts] = (redis.set as jest.Mock).mock.calls[0];
+      expect(typeof key).toBe('string');
+      expect(key.startsWith('kf:oauth:google:state:')).toBe(true);
+      expect(value).toBeDefined();
+      // ioredis variadic SET signature: SET key value EX ttl_seconds NX
+      expect(opts).toEqual(expect.arrayContaining(['NX', 'EX', expect.any(Number)]));
+      const ttlSeconds = opts[opts.indexOf('EX') + 1] as number;
+      expect(ttlSeconds).toBeGreaterThanOrEqual(600);
     });
   });
 

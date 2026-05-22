@@ -244,7 +244,10 @@ export class FlowService {
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
         // would fail. Order: actor → lock holder → existing version's author.
         const fallbackVersionId = flow.draftVersionId ?? flow.publishedVersionId;
-        const fallbackAuthor = fallbackVersionId ? (await em.findOne(FlowVersion, { where: { flowVersionId: fallbackVersionId } }))?.createdByUserId : null;
+        // SECURITY (audit 2026-05-21 svc-Vuln-2): scope FlowVersion lookup by organizationId.
+        // FlowVersion is not in TENANT_SCOPED_TABLES, so installMissingOrgFilterGuard does not
+        // catch a missing predicate here. Same anti-pattern the org-filter-guard memo flags.
+        const fallbackAuthor = fallbackVersionId ? (await em.findOne(FlowVersion, { where: { flowVersionId: fallbackVersionId, organizationId } }))?.createdByUserId : null;
         const resolvedCreatedBy = actorUserId && actorUserId !== 'system' ? actorUserId : (flow.lockedByUserId ?? fallbackAuthor ?? actorUserId ?? 'system');
         const newVersion = await this.flowVersionService.createNewVersion(em, {
           organizationId,
@@ -302,8 +305,9 @@ export class FlowService {
 
       // Idempotent: draft is already published.
       if (flow.publishedVersionId === flow.draftVersionId) {
+        // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
         const version = await em.findOne(FlowVersion, {
-          where: { flowVersionId: flow.publishedVersionId },
+          where: { flowVersionId: flow.publishedVersionId, organizationId },
         });
         return {
           flowId: flow.flowId,
@@ -328,8 +332,9 @@ export class FlowService {
       const now = new Date();
       await em.update(FlowVersion, { flowVersionId: flow.draftVersionId }, { publishedAt: now });
 
+      // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
-        where: { flowVersionId: flow.draftVersionId },
+        where: { flowVersionId: flow.draftVersionId, organizationId },
       });
 
       await this.events.sendMessage('flow.published', {

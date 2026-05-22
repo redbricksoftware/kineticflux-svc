@@ -1221,11 +1221,15 @@ export class OrgVaultService {
               succeeded: false,
               errorReason: 'vault-path-missing',
             });
+            // SECURITY (audit 2026-05-21 svc-Vuln-5): do not include vaultPath
+            // (or any other storage-topology field) in the thrown body. The
+            // global exception filter spreads HttpException bodies into the
+            // 422 response, so vaultPath would land in user-visible JSON. The
+            // path is still captured in the audit log (appendAuditLog above).
             throw new UnprocessableEntityException({
               code: 'SECRET_VALUE_MISSING',
               message: `SecretRef ${ref.secretRefId} has no backing value in Vault`,
               secretRefId: ref.secretRefId,
-              vaultPath: ref.vaultPath,
             });
           }
           throw err;
@@ -1290,11 +1294,13 @@ export class OrgVaultService {
             succeeded: false,
             errorReason: 'vault-path-missing',
           });
+          // SECURITY (audit 2026-05-21 svc-Vuln-5): see PHASE1 branch above —
+          // vaultPath stays out of the response body and lives only in the
+          // audit log.
           throw new UnprocessableEntityException({
             code: 'SECRET_VALUE_MISSING',
             message: `SecretRef ${ref.secretRefId} has no backing value in Vault`,
             secretRefId: ref.secretRefId,
-            vaultPath: ref.vaultPath,
           });
         }
         throw new ServiceUnavailableException('VAULT_UNREACHABLE');

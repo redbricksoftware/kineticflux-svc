@@ -30,7 +30,11 @@ export class VertexRunService {
     // author tests their work-in-progress, not what's published to triggers.
     const versionId = flow.draftVersionId ?? flow.publishedVersionId;
     if (!versionId) throw new NotFoundException(`Flow ${flowId} has no version to run`);
-    const version = await this.flowVersionReadRepo.findOne({ where: { flowVersionId: versionId } });
+    // SECURITY (audit 2026-05-21 svc-Vuln-2): scope FlowVersion lookup by organizationId.
+    // FlowVersion is not in TENANT_SCOPED_TABLES so installMissingOrgFilterGuard does not
+    // catch a missing predicate here. Same anti-pattern the org-filter-guard memo flags
+    // for PK lookups on tenant-scoped tables.
+    const version = await this.flowVersionReadRepo.findOne({ where: { flowVersionId: versionId, organizationId } });
     if (!version) throw new NotFoundException(`FlowVersion ${versionId} not found`);
 
     const graph = new Graph(mapFlowDataToEngineGraph(version.data), defaultRegistry);

@@ -254,6 +254,21 @@ describe('FlowService.update with data patch', () => {
 
     expect(flowVersionService.createNewVersion).toHaveBeenCalled();
   });
+
+  it('scopes the fallbackAuthor FlowVersion lookup by organizationId (audit svc-Vuln-2)', async () => {
+    // The fallback author lookup at flow.service.ts:247 reads a FlowVersion
+    // by PK. FlowVersion is not in TENANT_SCOPED_TABLES so the dev guard does
+    // not catch a missing organizationId predicate. Same anti-pattern the
+    // org-filter-guard memo flags for PK lookups on tenant-scoped tables.
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    const versionLookup = (em.findOne as jest.Mock).mock.calls.find(([cls, opts]) => cls === FlowVersion && opts?.where?.flowVersionId === DRAFT_VERSION_ID);
+    expect(versionLookup).toBeDefined();
+    expect(versionLookup![1].where).toMatchObject({ flowVersionId: DRAFT_VERSION_ID, organizationId: ORG });
+  });
 });
 
 // ─── FlowService.update (scalar only) ────────────────────────────────────────
@@ -352,6 +367,45 @@ describe('FlowService.publish', () => {
     (em.findOne as jest.Mock).mockResolvedValue(flow);
 
     await expect(sut.publish(ORG, FLOW_ID, ACTOR)).rejects.toMatchObject(expect.objectContaining({ status: 400 }));
+  });
+
+  it('scopes the idempotent-publish FlowVersion lookup by organizationId (audit svc-Vuln-2)', async () => {
+    // Idempotent path at flow.service.ts:305 reads FlowVersion by PK to
+    // populate the response — must be org-scoped.
+    const flow = buildFlow({ publishedVersionId: DRAFT_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em } = build(flow);
+    (em.findOne as jest.Mock).mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ versionNumber: 1 }));
+      return Promise.resolve(flow);
+    });
+
+    await sut.publish(ORG, FLOW_ID, ACTOR);
+
+    const versionLookup = (em.findOne as jest.Mock).mock.calls.find(([cls, opts]) => cls === FlowVersion && opts?.where?.flowVersionId === DRAFT_VERSION_ID);
+    expect(versionLookup).toBeDefined();
+    expect(versionLookup![1].where).toMatchObject({ flowVersionId: DRAFT_VERSION_ID, organizationId: ORG });
+  });
+
+  it('scopes the post-publish reload FlowVersion lookup by organizationId (audit svc-Vuln-2)', async () => {
+    // Post-publish reload at flow.service.ts:331 reads FlowVersion by PK to
+    // emit the versionNumber in the response/event — must be org-scoped.
+    // We assert EVERY FlowVersion lookup during publish() carries organizationId
+    // so the predicate at line 331 cannot regress without tripping this test.
+    const newDraftVersionId = 'new-draft-version-id';
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: newDraftVersionId });
+    const { sut, em } = build(flow);
+    (em.findOne as jest.Mock).mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ flowVersionId: newDraftVersionId, versionNumber: 2 }));
+      return Promise.resolve(flow);
+    });
+
+    await sut.publish(ORG, FLOW_ID, ACTOR);
+
+    const versionLookups = (em.findOne as jest.Mock).mock.calls.filter(([cls]) => cls === FlowVersion);
+    expect(versionLookups.length).toBeGreaterThan(0);
+    for (const [, opts] of versionLookups) {
+      expect(opts.where).toMatchObject({ organizationId: ORG });
+    }
   });
 });
 

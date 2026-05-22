@@ -1,9 +1,11 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service';
 import { ConnectorCatalogController } from './controllers/connectorCatalog.controller';
 import { ConnectorInstanceController } from './controllers/connectorInstance.controller';
 import { ConnectorInstanceInternalController } from './internal/connectorInstanceInternal.controller';
@@ -24,7 +26,27 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
 @Module({
   imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, CredentialSchemaController, CredentialTestController],
-  providers: [ConnectorCatalogService, ConnectorInstanceService, ConnectorSeedService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ConnectorRegistryService, KFEventEmitterV2],
+  providers: [
+    ConnectorCatalogService,
+    ConnectorInstanceService,
+    ConnectorSeedService,
+    ConnectorInstanceInternalService,
+    SlackOauthService,
+    GoogleOauthService,
+    ConnectorRegistryService,
+    KFEventEmitterV2,
+    // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
+    // GoogleOauthService claim OAuth state nonces here to enforce single-use
+    // semantics. Same per-module Redis-factory pattern triggers.module.ts uses.
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
+    },
+  ],
   exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ConnectorRegistryService],
 })
 export class ConnectorsModule {}

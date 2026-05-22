@@ -1,12 +1,14 @@
-import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type Redis from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { ALL_COMPONENTS } from '@kineticflux/runner';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
 
 interface StatePayload {
   organizationId: string;
@@ -79,6 +81,7 @@ export class GoogleOauthService {
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   /**
@@ -127,7 +130,7 @@ export class GoogleOauthService {
   async completeCallback(code: string, state: string): Promise<{ connectorInstanceId: string; accountEmail: string }> {
     this.requireConfigured();
 
-    const payload = this.verifyState(state);
+    const payload = await this.verifyState(state);
     const tokens = await this.exchangeCode(code);
 
     if (tokens.error || !tokens.refresh_token || !tokens.access_token) {
@@ -284,7 +287,7 @@ export class GoogleOauthService {
     return `${body}.${sig}`;
   }
 
-  private verifyState(state: string | undefined): StatePayload {
+  private async verifyState(state: string | undefined): Promise<StatePayload> {
     if (!state || typeof state !== 'string') {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state missing' });
     }
@@ -313,6 +316,19 @@ export class GoogleOauthService {
     }
     if (payload.expiresAt < Date.now()) {
       throw new BadRequestException({ code: 'OAUTH_STATE_EXPIRED' });
+    }
+
+    // SECURITY (audit 2026-05-21 svc-Vuln-4): single-use state enforcement.
+    // HMAC + expiry alone allow replay within the 10-min TTL — practical risk
+    // is duplicate SecretRef + ConnectorInstance creation on a re-fired
+    // callback. Atomically claim the nonce with SET NX EX; the *first*
+    // successful verify wins, and any subsequent presentation of the same
+    // state token is rejected. TTL set to STATE_TTL_MS so the dedupe entry
+    // outlives any state token signed with this nonce.
+    const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
+    const claim = await this.redis.set(`kf:oauth:google:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
+    if (claim === null) {
+      throw new BadRequestException({ code: 'OAUTH_STATE_REPLAYED', message: 'state already consumed' });
     }
     return payload;
   }

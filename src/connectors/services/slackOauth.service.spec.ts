@@ -53,8 +53,14 @@ function build() {
     emit: jest.fn().mockReturnValue(true),
   } as unknown as KFEventEmitterV2;
 
-  const svc = new SlackOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events);
-  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events };
+  // Default behavior: first nonce claim succeeds (returns 'OK').
+  // Tests that exercise the replay path override this mock.
+  const redis = {
+    set: jest.fn().mockResolvedValue('OK'),
+  };
+
+  const svc = new SlackOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
 describe('SlackOauthService', () => {
@@ -133,6 +139,31 @@ describe('SlackOauthService', () => {
       jest.setSystemTime(new Date('2026-01-01T00:11:00Z')); // 11 minutes later
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_EXPIRED' } });
       jest.useRealTimers();
+    });
+
+    it('rejects with OAUTH_STATE_REPLAYED when the nonce has already been consumed (audit svc-Vuln-4)', async () => {
+      const { svc, redis } = build();
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      (redis.set as jest.Mock).mockResolvedValueOnce(null);
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_REPLAYED' } });
+    });
+
+    it('claims the nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
+      const { svc, redis } = build();
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => '', json: async () => ({}) });
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      await expect(svc.completeCallback('code', state)).rejects.toBeDefined();
+      expect(redis.set).toHaveBeenCalledTimes(1);
+      const [key, value, ...opts] = (redis.set as jest.Mock).mock.calls[0];
+      expect(typeof key).toBe('string');
+      expect(key.startsWith('kf:oauth:slack:state:')).toBe(true);
+      expect(value).toBeDefined();
+      // ioredis variadic SET signature: SET key value EX ttl_seconds NX
+      expect(opts).toEqual(expect.arrayContaining(['NX', 'EX', expect.any(Number)]));
+      const ttlSeconds = opts[opts.indexOf('EX') + 1] as number;
+      expect(ttlSeconds).toBeGreaterThanOrEqual(600);
     });
   });
 

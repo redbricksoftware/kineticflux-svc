@@ -93,4 +93,48 @@ describe('VertexRunService', () => {
   it('uses Executor (smoke) — sanity that runVertex is the entry', () => {
     expect(typeof Executor.runVertex).toBe('function');
   });
+
+  it('scopes the FlowVersion lookup by organizationId (audit svc-Vuln-2)', async () => {
+    // PK-only lookup on tenant-scoped tables is the org-leak anti-pattern
+    // the org-filter-guard memory flags. FlowVersion is not in TENANT_SCOPED_TABLES
+    // so the dev guard does not catch it — the predicate must be explicit.
+    const data: FlowGraph = {
+      nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'echo' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    flowReadRepo.findOne.mockResolvedValueOnce({
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      isActive: true,
+      draftVersionId: 'v-1',
+      publishedVersionId: 'v-1',
+    });
+    flowVersionReadRepo.findOne.mockResolvedValueOnce({
+      flowVersionId: 'v-1',
+      flowId: 'flow-1',
+      versionNumber: 1,
+      data,
+    });
+
+    await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
+
+    expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
+      where: { flowVersionId: 'v-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('returns NotFound when FlowVersion belongs to another org (audit svc-Vuln-2)', async () => {
+    flowReadRepo.findOne.mockResolvedValueOnce({
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      isActive: true,
+      draftVersionId: 'v-1',
+      publishedVersionId: 'v-1',
+    });
+    // Cross-org row exists but the WHERE now filters it out, so findOne returns null.
+    flowVersionReadRepo.findOne.mockResolvedValueOnce(null);
+
+    await expect(service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' })).rejects.toThrow(NotFoundException);
+  });
 });
