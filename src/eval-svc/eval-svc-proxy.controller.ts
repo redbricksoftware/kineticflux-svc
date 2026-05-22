@@ -13,6 +13,11 @@
  * SSE pass-through: when the client requests /admin/eval-svc/runs/:id/events,
  * the downstream response is `text/event-stream`. We detect this via the
  * request URL and switch to stream-pipe mode, preserving the SSE headers.
+ *
+ * SSE limits (M2):
+ *   - EVAL_SVC_SSE_MAX_CONNECTIONS (default 50): 429 when exceeded.
+ *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 300000 / 5 min): forced close to
+ *     clean orphaned connections.
  */
 import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
@@ -22,6 +27,7 @@ import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { EvalSvcProxyService } from './eval-svc-proxy.service';
+import { evalSvcConfig } from './eval-svc.config';
 
 /** Routes that should be proxied as SSE streams (keep-alive, no body buffering). */
 const SSE_PATH_PATTERN = /\/runs\/[^/]+\/events$/;
@@ -35,8 +41,15 @@ const SSE_PATH_PATTERN = /\/runs\/[^/]+\/events$/;
 @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
 export class EvalSvcProxyController {
   private readonly logger = new Logger(EvalSvcProxyController.name);
+  private readonly sseMaxConnections: number;
+  private readonly sseMaxDurationMs: number;
+  private sseActiveConnections = 0;
 
-  constructor(private readonly proxy: EvalSvcProxyService) {}
+  constructor(private readonly proxy: EvalSvcProxyService) {
+    const cfg = evalSvcConfig();
+    this.sseMaxConnections = cfg.sseMaxConnections;
+    this.sseMaxDurationMs = cfg.sseMaxDurationMs;
+  }
 
   /**
    * Wildcard catch-all: forward every method + sub-path to eval-svc.
@@ -48,6 +61,7 @@ export class EvalSvcProxyController {
   @ApiResponse({ status: 200, description: 'Response from eval-svc (shape varies by route).' })
   @ApiResponse({ status: 202, description: 'Accepted (e.g. POST /test-cases/:id/run).' })
   @ApiResponse({ status: 204, description: 'No content (DELETE).' })
+  @ApiResponse({ status: 429, description: 'SSE connection cap exceeded.' })
   @All('*')
   async proxyAll(@Req() req: Request, @Res() res: Response): Promise<void> {
     // Strip the /admin/eval-svc prefix to get the downstream path.
@@ -72,6 +86,11 @@ export class EvalSvcProxyController {
     const method = req.method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     const body = ['POST', 'PUT', 'PATCH'].includes(method) ? req.body : undefined;
 
+    // L2: Audit log for mutating requests — forensic trail if eval-svc logs are lost.
+    if (method !== 'GET') {
+      this.logger.log('eval-svc proxy', { method, path, userId: (req as any).user?.sub });
+    }
+
     const cookie = req.headers['cookie'];
     const upstream = await this.proxy.forward({ method, path, params, body, cookie });
 
@@ -93,6 +112,15 @@ export class EvalSvcProxyController {
   // ─── SSE stream pass-through ─────────────────────────────────────────
 
   private async handleSse(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
+    // M2: Connection cap — prevent a compromised admin token from pinning sockets.
+    if (this.sseActiveConnections >= this.sseMaxConnections) {
+      this.logger.warn('eval-svc SSE connection cap exceeded', { sseActiveConnections: this.sseActiveConnections, sseMaxConnections: this.sseMaxConnections });
+      res.status(429).json({ message: 'SSE connection limit exceeded. Try again later.' });
+      return;
+    }
+
+    this.sseActiveConnections++;
+
     const method = req.method.toUpperCase() as 'GET' | 'POST';
 
     // Set SSE headers before piping — the client's EventSource needs them
@@ -111,22 +139,41 @@ export class EvalSvcProxyController {
       this.logger.warn(`eval-svc SSE connect failed: ${upstream.status} ${path}`);
       res.write(`event: error\ndata: ${JSON.stringify({ status: upstream.status })}\n\n`);
       res.end();
+      this.sseActiveConnections--;
       return;
     }
 
     const stream = upstream.data;
 
+    // M2: Max-duration timer — force-close orphaned connections after sseMaxDurationMs.
+    const maxDurationTimer = setTimeout(() => {
+      this.logger.warn('eval-svc SSE max duration reached, closing connection', { path, sseMaxDurationMs: this.sseMaxDurationMs });
+      stream.destroy();
+      if (!res.writableEnded) res.end();
+    }, this.sseMaxDurationMs);
+
     // Pipe the Node Readable (eval-svc SSE body) directly into the Express Response.
     stream.pipe(res);
+
+    const cleanup = () => {
+      clearTimeout(maxDurationTimer);
+      this.sseActiveConnections--;
+    };
 
     // Clean up when the client disconnects so we don't leak the upstream socket.
     req.on('close', () => {
       stream.destroy();
+      cleanup();
     });
 
     stream.on('error', (err: Error) => {
       this.logger.warn('eval-svc SSE stream error', { path, message: err.message });
+      cleanup();
       if (!res.writableEnded) res.end();
+    });
+
+    stream.on('end', () => {
+      cleanup();
     });
   }
 }

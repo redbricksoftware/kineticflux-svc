@@ -2,8 +2,8 @@
  * Unit tests for EvalSvcProxyController.
  *
  * Strategy: mock EvalSvcProxyService, inject fake Request/Response objects,
- * and assert routing decisions (SSE vs JSON), header stripping, and
- * that the PLATFORM_ADMIN permission decorator is applied.
+ * and assert routing decisions (SSE vs JSON), header stripping, SSE cap/timeout,
+ * L2 audit logging, and that the PLATFORM_ADMIN permission decorator is applied.
  */
 import { Test, TestingModule } from '@nestjs/testing';
 import { Readable } from 'node:stream';
@@ -23,6 +23,7 @@ function makeReq(
     body: unknown;
     on: jest.Mock;
     headers: Record<string, string>;
+    user: { sub: string };
   }>,
 ): any {
   return {
@@ -32,6 +33,7 @@ function makeReq(
     body: undefined,
     headers: {},
     on: jest.fn(),
+    user: { sub: 'user-123' },
     ...overrides,
   };
 }
@@ -59,6 +61,12 @@ function makeRes(): any {
   return res;
 }
 
+function makeFakeStream(): Readable & { pipe: jest.Mock } {
+  const stream = new Readable({ read() {} }) as Readable & { pipe: jest.Mock };
+  stream.pipe = jest.fn();
+  return stream;
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('EvalSvcProxyController', () => {
@@ -66,6 +74,11 @@ describe('EvalSvcProxyController', () => {
   let proxyService: jest.Mocked<EvalSvcProxyService>;
 
   beforeEach(async () => {
+    // Use small env values so tests run quickly.
+    process.env.EVAL_SVC_SSE_MAX_CONNECTIONS = '3';
+    process.env.EVAL_SVC_SSE_MAX_DURATION_MS = '60000';
+    process.env.EVAL_INTERNAL_TOKEN = 'tok';
+
     const module: TestingModule = await Test.createTestingModule({
       controllers: [EvalSvcProxyController],
       providers: [
@@ -84,10 +97,16 @@ describe('EvalSvcProxyController', () => {
     proxyService = module.get(EvalSvcProxyService);
   });
 
+  afterEach(() => {
+    delete process.env.EVAL_SVC_SSE_MAX_CONNECTIONS;
+    delete process.env.EVAL_SVC_SSE_MAX_DURATION_MS;
+    delete process.env.EVAL_INTERNAL_TOKEN;
+    jest.useRealTimers();
+  });
+
   // ─── Decorator presence ────────────────────────────────────────────────
 
   it('has PLATFORM_ADMIN on the controller class', () => {
-    const reflector = new Reflector();
     const perms = Reflect.getMetadata(PERMISSIONS_KEY, EvalSvcProxyController);
     expect(perms).toContain(PermissionENUM.PLATFORM_ADMIN);
   });
@@ -143,11 +162,48 @@ describe('EvalSvcProxyController', () => {
     expect(res.json).not.toHaveBeenCalled();
   });
 
+  // ─── L2: audit log on mutating requests ──────────────────────────────
+
+  it('logs an audit line on POST', async () => {
+    proxyService.forward.mockResolvedValue({ status: 201, data: {}, headers: {} });
+    const logSpy = jest.spyOn((controller as any).logger, 'log');
+
+    const req = makeReq({ method: 'POST', path: '/admin/eval-svc/test-cases', user: { sub: 'admin-u1' } });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    expect(logSpy).toHaveBeenCalledWith('eval-svc proxy', expect.objectContaining({ method: 'POST', userId: 'admin-u1' }));
+  });
+
+  it('logs an audit line on PATCH', async () => {
+    proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
+    const logSpy = jest.spyOn((controller as any).logger, 'log');
+
+    const req = makeReq({ method: 'PATCH', path: '/admin/eval-svc/test-cases/tc-1', user: { sub: 'admin-u2' } });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    expect(logSpy).toHaveBeenCalledWith('eval-svc proxy', expect.objectContaining({ method: 'PATCH' }));
+  });
+
+  it('does NOT log an audit line on GET', async () => {
+    proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
+    const logSpy = jest.spyOn((controller as any).logger, 'log');
+
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/test-cases' });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    expect(logSpy).not.toHaveBeenCalledWith('eval-svc proxy', expect.anything());
+  });
+
   // ─── SSE branch ───────────────────────────────────────────────────────
 
   it('uses forwardStream for /runs/:id/events paths', async () => {
-    const fakeStream = new Readable({ read() {} });
-    fakeStream.pipe = jest.fn();
+    const fakeStream = makeFakeStream();
     proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream as any, headers: {} } as any);
 
     const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
@@ -185,12 +241,62 @@ describe('EvalSvcProxyController', () => {
     expect(res.end).toHaveBeenCalled();
   });
 
+  // ─── M2: SSE connection cap ───────────────────────────────────────────
+
+  it('returns 429 when SSE connection cap is exceeded', async () => {
+    // Cap is 3 (set via env in beforeEach). Exhaust it with successful SSE
+    // connections that stay open (stream never ends in this test).
+    const openStreams: Readable[] = [];
+    proxyService.forwardStream.mockImplementation(() => {
+      const fakeStream = new Readable({ read() {} }) as any;
+      fakeStream.pipe = jest.fn();
+      openStreams.push(fakeStream);
+      return Promise.resolve({ status: 200, data: fakeStream, headers: {} });
+    });
+
+    const makeSSEReq = () => makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
+
+    // Open 3 connections (up to cap).
+    for (let i = 0; i < 3; i++) {
+      await controller.proxyAll(makeSSEReq(), makeRes());
+    }
+
+    // 4th connection should be rejected.
+    const blockedRes = makeRes();
+    await controller.proxyAll(makeSSEReq(), blockedRes);
+
+    expect(blockedRes._status).toBe(429);
+    expect(blockedRes.json).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('limit') }));
+  });
+
+  // ─── M2: SSE max-duration timer ──────────────────────────────────────
+
+  it('destroys the stream and ends the response after max duration', async () => {
+    jest.useFakeTimers();
+
+    const fakeStream = new Readable({ read() {} }) as any;
+    fakeStream.pipe = jest.fn();
+    fakeStream.destroy = jest.fn();
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} } as any);
+
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    // Timer has not fired yet.
+    expect(fakeStream.destroy).not.toHaveBeenCalled();
+
+    // Advance past EVAL_SVC_SSE_MAX_DURATION_MS (60000ms in this test).
+    jest.advanceTimersByTime(60001);
+
+    expect(fakeStream.destroy).toHaveBeenCalled();
+    expect(res.end).toHaveBeenCalled();
+  });
+
   // ─── Cookie forwarding + Authorization contract ──────────────────────
 
   it('forwards the cookie header to the service but not the user Authorization header', async () => {
-    // Per spec §9: the Cookie header is forwarded so eval-svc can resolve
-    // runs.triggeredByUserId. The user's Authorization bearer is NOT forwarded —
-    // the service attaches the internal token in internalHeaders() instead.
     proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
 
     const req = makeReq({
@@ -205,9 +311,7 @@ describe('EvalSvcProxyController', () => {
     await controller.proxyAll(req, res);
 
     const callArg = proxyService.forward.mock.calls[0][0];
-    // Cookie is forwarded
     expect(callArg).toHaveProperty('cookie', 'kf_refresh=tok; kf_session=sess');
-    // The controller does not pass Authorization — the service owns that
     expect(callArg).not.toHaveProperty('authorization');
     expect(callArg).not.toHaveProperty('headers');
   });

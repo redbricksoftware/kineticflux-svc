@@ -106,17 +106,9 @@ describe('Eval-svc proxy (e2e)', () => {
       //   - Authorization header is the INTERNAL token (user JWT is not leaked via Authorization)
       //   - Cookie header is forwarded so eval-svc can resolve runs.triggeredByUserId
       const fakeCookie = `kf_refresh=some-refresh-token; kf_session=sess-abc`;
-      nock(EVAL_SVC_BASE_URL)
-        .matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`)
-        .matchHeader('cookie', fakeCookie)
-        .get('/test-cases')
-        .reply(200, { items: [], nextCursor: null });
+      nock(EVAL_SVC_BASE_URL).matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`).matchHeader('cookie', fakeCookie).get('/test-cases').reply(200, { items: [], nextCursor: null });
 
-      await request(app.getHttpServer())
-        .get('/admin/eval-svc/test-cases')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .set('Cookie', fakeCookie)
-        .expect(200);
+      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).set('Cookie', fakeCookie).expect(200);
 
       // No pending mocks = nock matched both headers = both conditions satisfied
       expect(nock.pendingMocks()).toHaveLength(0);

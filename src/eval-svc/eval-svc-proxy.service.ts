@@ -9,17 +9,24 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EvalSvcProxyService.name);
   private readonly baseURL: string;
   private readonly internalToken: string;
+  private readonly timeoutMs: number;
   private readonly client: AxiosInstance;
 
   constructor() {
     const cfg = evalSvcConfig();
     this.baseURL = cfg.baseURL;
     this.internalToken = cfg.internalToken;
+    this.timeoutMs = cfg.timeoutMs;
 
+    // No global timeout — SSE streams are long-lived. Per-call timeout is applied
+    // in forward() for JSON requests. forwardStream() explicitly sets timeout: 0.
+    //
+    // validateStatus is NOT set globally (axios default: throw on non-2xx).
+    // This means fromUpstream / toHttp actually run for all non-2xx responses,
+    // giving svc control over the error envelope shape returned to the frontend
+    // (Option B — see commit message for full rationale).
     this.client = axios.create({
       baseURL: this.baseURL,
-      // Intentionally no global timeout — SSE streams are long-lived.
-      validateStatus: () => true, // we forward all status codes
       httpAgent: new http.Agent({ keepAlive: true }),
     });
   }
@@ -37,6 +44,9 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * The user's JWT cookie is forwarded for user-identity context; eval-svc
    * additionally requires `Authorization: Bearer ${EVAL_INTERNAL_TOKEN}` for
    * cross-svc auth.
+   *
+   * A per-call timeout (EVAL_SVC_TIMEOUT_MS, default 15 s) is applied here.
+   * It is NOT set on axios.create() because that would close SSE streams.
    */
   async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string>; body?: unknown; cookie?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
     const { method, path, params, body, cookie } = opts;
@@ -47,6 +57,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         params,
         data: body,
         headers: this.internalHeaders(cookie),
+        timeout: this.timeoutMs,
       });
       return { status: res.status, data: res.data, headers: res.headers as Record<string, string> };
     } catch (err) {
@@ -71,6 +82,9 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         responseType: 'stream',
         // No timeout for streaming endpoints — connection lives for the run duration.
         timeout: 0,
+        // For streams we want axios to resolve regardless of status so the caller
+        // can inspect upstream.status and emit a well-formed SSE error frame.
+        validateStatus: () => true,
       });
     } catch (err) {
       throw this.toHttp(err, path);
@@ -104,6 +118,17 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
   private fromUpstream(res: AxiosResponse, path: string): HttpException {
     const body = (res.data ?? {}) as { code?: string; message?: string };
     const message = body.message ?? `eval-svc ${res.status} on ${path}`;
+
+    if (res.status >= 500) {
+      // L1: Do not surface eval-svc internal body on 5xx — it may contain stack
+      // traces or internal paths. Surface only the metadata callers need for
+      // diagnostics; keep the raw body server-side in logs.
+      this.logger.error('eval-svc 5xx', { upstreamStatus: res.status, upstreamPath: path, body });
+      const detail = { upstreamStatus: res.status, upstreamPath: path };
+      return new BadGatewayException(detail, message);
+    }
+
+    // 4xx: surface full body — these are legitimate validation errors the caller needs.
     const detail = { ...body, upstreamStatus: res.status, upstreamPath: path };
     switch (res.status) {
       case 400:

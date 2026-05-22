@@ -1,21 +1,15 @@
 /**
  * Unit tests for EvalSvcProxyService.
  *
- * - toHttp branches are tested by calling the private method directly, since the
- *   service uses `validateStatus: () => true` (all HTTP status codes resolve, not
- *   reject) and network-level errors are not easily reproduced with nock in a
- *   keep-alive agent context.
- * - forward/forwardStream happy paths use nock for HTTP interception.
+ * validateStatus contract (Option B):
+ *   The service does NOT set validateStatus: () => true on axios.create().
+ *   Axios throws AxiosError for non-2xx JSON responses, routing through toHttp
+ *   → fromUpstream. Tests for those branches use nock to trigger real HTTP errors.
+ *
+ *   forwardStream() sets validateStatus: () => true per-call so the controller
+ *   can inspect upstream.status and emit a well-formed SSE error frame.
  */
-import {
-  BadGatewayException,
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  GatewayTimeoutException,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import nock from 'nock';
 import { AxiosError, AxiosResponse } from 'axios';
 import { EvalSvcProxyService } from './eval-svc-proxy.service';
@@ -58,15 +52,12 @@ describe('EvalSvcProxyService', () => {
   afterEach(() => {
     delete process.env.EVAL_SVC_BASE_URL;
     delete process.env.EVAL_INTERNAL_TOKEN;
+    delete process.env.EVAL_SVC_TIMEOUT_MS;
     nock.cleanAll();
     jest.restoreAllMocks();
   });
 
   // ─── toHttp — private method branches ────────────────────────────────
-  //
-  // validateStatus: () => true means axios never rejects for HTTP errors.
-  // toHttp only fires on connection-level errors. We test it directly via
-  // (svc as any).toHttp(...) to cover all branches without network calls.
 
   describe('toHttp — ECONNABORTED (timeout)', () => {
     it('returns GatewayTimeoutException', () => {
@@ -130,7 +121,7 @@ describe('EvalSvcProxyService', () => {
   // ─── fromUpstream — full status routing matrix ────────────────────────
 
   describe('fromUpstream status routing', () => {
-    const cases: Array<[number, Function]> = [
+    const cases: Array<[number, new (...args: unknown[]) => HttpException]> = [
       [400, BadRequestException],
       [401, UnauthorizedException],
       [403, ForbiddenException],
@@ -156,15 +147,62 @@ describe('EvalSvcProxyService', () => {
     }
   });
 
+  // ─── L1: fromUpstream — 5xx body redaction ───────────────────────────
+
+  describe('fromUpstream — 5xx body redaction (L1)', () => {
+    it('does NOT include raw body fields in the 5xx exception detail', () => {
+      const fakeResponse = {
+        status: 500,
+        data: { message: 'internal error', stack: 'at line 42 /eval-svc/secret-path.ts', internalPath: '/secret' },
+        headers: {},
+        config: {},
+        statusText: '500',
+      } as AxiosResponse;
+
+      const result = (svc as any).fromUpstream(fakeResponse, '/judge') as BadGatewayException;
+      const response = result.getResponse() as Record<string, unknown>;
+      // detail should only contain upstreamStatus and upstreamPath
+      expect(response['upstreamStatus']).toBe(500);
+      expect(response['upstreamPath']).toBe('/judge');
+      expect(response['stack']).toBeUndefined();
+      expect(response['internalPath']).toBeUndefined();
+    });
+
+    it('includes full body for 4xx (validation errors)', () => {
+      const fakeResponse = {
+        status: 400,
+        data: { message: 'name is required', code: 'VALIDATION_FAILED' },
+        headers: {},
+        config: {},
+        statusText: '400',
+      } as AxiosResponse;
+
+      const result = (svc as any).fromUpstream(fakeResponse, '/test-cases') as BadRequestException;
+      const response = result.getResponse() as Record<string, unknown>;
+      expect(response['code']).toBe('VALIDATION_FAILED');
+      expect(response['upstreamStatus']).toBe(400);
+    });
+
+    it('server-side logs the raw body on 5xx', () => {
+      const loggerError = jest.spyOn((svc as any).logger, 'error');
+      const fakeResponse = {
+        status: 502,
+        data: { message: 'bad gateway', stack: 'secret stack' },
+        headers: {},
+        config: {},
+        statusText: '502',
+      } as AxiosResponse;
+
+      (svc as any).fromUpstream(fakeResponse, '/path');
+      expect(loggerError).toHaveBeenCalledWith('eval-svc 5xx', expect.objectContaining({ upstreamStatus: 502 }));
+    });
+  });
+
   // ─── forward — happy path via nock ───────────────────────────────────
 
   describe('forward', () => {
     it('sends Authorization Bearer and Cookie headers', async () => {
-      nock(baseUrl)
-        .get('/test-cases')
-        .matchHeader('Authorization', `Bearer ${internalToken}`)
-        .matchHeader('Cookie', 'kf_refresh=abc123')
-        .reply(200, { items: [] });
+      nock(baseUrl).get('/test-cases').matchHeader('Authorization', `Bearer ${internalToken}`).matchHeader('Cookie', 'kf_refresh=abc123').reply(200, { items: [] });
 
       const result = await svc.forward({
         method: 'GET',
@@ -177,20 +215,14 @@ describe('EvalSvcProxyService', () => {
     });
 
     it('omits Cookie header when not provided', async () => {
-      nock(baseUrl)
-        .get('/health')
-        .matchHeader('Authorization', `Bearer ${internalToken}`)
-        .reply(200, { ok: true });
+      nock(baseUrl).get('/health').matchHeader('Authorization', `Bearer ${internalToken}`).reply(200, { ok: true });
 
       const result = await svc.forward({ method: 'GET', path: '/health' });
       expect(result.data).toEqual({ ok: true });
     });
 
     it('passes body on POST and returns the response', async () => {
-      nock(baseUrl)
-        .post('/test-cases', { name: 'my test' })
-        .matchHeader('Authorization', `Bearer ${internalToken}`)
-        .reply(201, { id: 'tc-123' });
+      nock(baseUrl).post('/test-cases', { name: 'my test' }).matchHeader('Authorization', `Bearer ${internalToken}`).reply(201, { id: 'tc-123' });
 
       const result = await svc.forward({
         method: 'POST',
@@ -203,10 +235,7 @@ describe('EvalSvcProxyService', () => {
     });
 
     it('forwards query params', async () => {
-      nock(baseUrl)
-        .get('/test-cases')
-        .query({ limit: '10' })
-        .reply(200, []);
+      nock(baseUrl).get('/test-cases').query({ limit: '10' }).reply(200, []);
 
       const result = await svc.forward({
         method: 'GET',
@@ -218,12 +247,21 @@ describe('EvalSvcProxyService', () => {
       expect(result.data).toEqual([]);
     });
 
-    it('returns non-2xx status codes without throwing (validateStatus passthrough)', async () => {
+    it('throws (via toHttp) on non-2xx — axios default behaviour (Option B)', async () => {
       nock(baseUrl).get('/missing').reply(404, { message: 'not found' });
 
-      // The service uses validateStatus: () => true so 4xx resolves, not rejects.
-      const result = await svc.forward({ method: 'GET', path: '/missing' });
-      expect(result.status).toBe(404);
+      await expect(svc.forward({ method: 'GET', path: '/missing' })).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws GatewayTimeoutException when upstream exceeds EVAL_SVC_TIMEOUT_MS', async () => {
+      // Use a very short timeout so the test does not stall.
+      process.env.EVAL_SVC_TIMEOUT_MS = '1';
+      const fastSvc = new EvalSvcProxyService();
+
+      // nock delays the response by 50ms — longer than the 1ms timeout.
+      nock(baseUrl).get('/slow').delay(50).reply(200, { ok: true });
+
+      await expect(fastSvc.forward({ method: 'GET', path: '/slow' })).rejects.toBeInstanceOf(GatewayTimeoutException);
     });
   });
 });
