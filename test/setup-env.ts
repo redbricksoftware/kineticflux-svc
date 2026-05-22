@@ -30,3 +30,6 @@ process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);
 process.env.RUN_EVENTS_STREAM_KEY ??= 'kf:run-events:e2e-test';
 process.env.RUN_EVENTS_CONSUMER_GROUP ??= 'vertex-results-persistence:e2e-test';
 process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= 'kf:run-events:dlq:e2e-test';
+// eval-svc proxy module (svc/src/eval-svc/) — tests mock outbound calls with nock.
+process.env.EVAL_SVC_BASE_URL ??= 'http://eval-svc.test';
+process.env.EVAL_INTERNAL_TOKEN ??= 'eval-internal-test-token-with-enough-entropy';

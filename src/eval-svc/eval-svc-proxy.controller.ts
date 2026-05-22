@@ -1,0 +1,134 @@
+/**
+ * EvalSvcProxyController — wildcard pass-through proxy for eval-svc.
+ *
+ * Every request to /admin/eval-svc/* is:
+ *   1. Authenticated (AccessTokenGuard validates the JWT cookie / bearer).
+ *   2. Authorization-checked (PermissionsRESTGuard requires PLATFORM_ADMIN).
+ *   3. Forwarded to eval-svc:3002 with the prefix stripped.
+ *   4. The user's JWT is REPLACED by Authorization: Bearer ${EVAL_INTERNAL_TOKEN}
+ *      before forwarding — eval-svc never sees the user JWT.
+ *
+ * SSE pass-through: when the client requests /admin/eval-svc/runs/:id/events,
+ * the downstream response is `text/event-stream`. We detect this via the
+ * request URL and switch to stream-pipe mode, preserving the SSE headers.
+ */
+import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
+import { RequirePermissions } from '../auth/decorators/permissions.decorator';
+import { EvalSvcProxyService } from './eval-svc-proxy.service';
+
+/** Routes that should be proxied as SSE streams (keep-alive, no body buffering). */
+const SSE_PATH_PATTERN = /\/runs\/[^/]+\/events$/;
+
+@ApiTags('Eval-svc — Admin Proxy')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT.' })
+@ApiForbiddenResponse({ description: 'Authenticated user lacks PLATFORM_ADMIN.' })
+@Controller('admin/eval-svc')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+export class EvalSvcProxyController {
+  private readonly logger = new Logger(EvalSvcProxyController.name);
+
+  constructor(private readonly proxy: EvalSvcProxyService) {}
+
+  /**
+   * Wildcard catch-all: forward every method + sub-path to eval-svc.
+   *
+   * The :path* glob is expressed as a NestJS wildcard. Express passes the
+   * matched segment(s) in req.params[0].
+   */
+  @ApiOperation({ summary: 'Pass-through proxy to eval-svc (PLATFORM_ADMIN only)' })
+  @ApiResponse({ status: 200, description: 'Response from eval-svc (shape varies by route).' })
+  @ApiResponse({ status: 202, description: 'Accepted (e.g. POST /test-cases/:id/run).' })
+  @ApiResponse({ status: 204, description: 'No content (DELETE).' })
+  @All('*')
+  async proxyAll(@Req() req: Request, @Res() res: Response): Promise<void> {
+    // Strip the /admin/eval-svc prefix to get the downstream path.
+    // req.path on a catch-all includes the leading slash.
+    const stripped = req.path.replace(/^\/admin\/eval-svc/, '') || '/';
+
+    // Build query-string params to forward.
+    const params = req.query as Record<string, string>;
+
+    const isSSE = SSE_PATH_PATTERN.test(stripped);
+
+    if (isSSE) {
+      await this.handleSse(req, res, stripped, params);
+    } else {
+      await this.handleJson(req, res, stripped, params);
+    }
+  }
+
+  // ─── JSON/standard pass-through ─────────────────────────────────────
+
+  private async handleJson(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
+    const method = req.method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    const body = ['POST', 'PUT', 'PATCH'].includes(method) ? req.body : undefined;
+
+    const upstream = await this.proxy.forward({ method, path, params, body });
+
+    // Forward upstream response headers that are safe to re-expose.
+    const safeHeaders = ['content-type', 'location', 'x-request-id'];
+    for (const h of safeHeaders) {
+      const val = upstream.headers[h];
+      if (val) res.setHeader(h, val);
+    }
+
+    if (upstream.status === 204 || upstream.data === undefined || upstream.data === null || upstream.data === '') {
+      res.status(upstream.status).end();
+      return;
+    }
+
+    res.status(upstream.status).json(upstream.data);
+  }
+
+  // ─── SSE stream pass-through ─────────────────────────────────────────
+
+  private async handleSse(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
+    const method = req.method.toUpperCase() as 'GET' | 'POST';
+
+    // Set SSE headers before piping — the client's EventSource needs them
+    // immediately to recognise this as a text/event-stream.
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no'); // Nginx: disable proxy buffering for SSE.
+    res.flushHeaders(); // Flush headers before the first event arrives.
+
+    let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
+    try {
+      upstream = await this.proxy.forwardStream({ method, path, params });
+    } catch (err) {
+      // Service already threw an HttpException — let the global filter handle it.
+      throw err;
+    }
+
+    // If eval-svc returned a non-2xx for the SSE connect, surface it as an error frame.
+    if (upstream.status >= 400) {
+      this.logger.warn(`eval-svc SSE connect failed: ${upstream.status} ${path}`);
+      res.write(`event: error\ndata: ${JSON.stringify({ status: upstream.status })}\n\n`);
+      res.end();
+      return;
+    }
+
+    const stream = upstream.data;
+
+    // Pipe the Node Readable (eval-svc SSE body) directly into the Express Response.
+    stream.pipe(res);
+
+    // Clean up when the client disconnects so we don't leak the upstream socket.
+    req.on('close', () => {
+      stream.destroy();
+    });
+
+    stream.on('error', (err: Error) => {
+      this.logger.warn('eval-svc SSE stream error', { path, message: err.message });
+      if (!res.writableEnded) res.end();
+    });
+  }
+}

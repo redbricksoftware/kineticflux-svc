@@ -73,6 +73,7 @@ import { RunsModule } from './runs/runs.module';
 import { SecretRefsModule } from './secretRefs/secretRefs.module';
 import { TemplatesModule } from './templates/templates.module';
 import { TokenSvcModule } from './token-svc/token-svc.module';
+import { EvalSvcModule } from './eval-svc/eval-svc.module';
 import { TriggersModule } from './triggers/triggers.module';
 import { ArtifactsModule } from './artifacts/artifacts.module';
 import { OrgVaultModule } from './orgVault/orgVault.module';
@@ -215,6 +216,7 @@ export const ENTITIES = [
     SecretRefsModule,
     TemplatesModule,
     TokenSvcModule,
+    EvalSvcModule,
     TriggersModule,
     ArtifactsModule,
     KDerivedCacheModule,
