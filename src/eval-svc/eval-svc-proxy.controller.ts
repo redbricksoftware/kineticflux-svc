@@ -104,13 +104,7 @@ export class EvalSvcProxyController {
     res.flushHeaders(); // Flush headers before the first event arrives.
 
     const cookie = req.headers['cookie'];
-    let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
-    try {
-      upstream = await this.proxy.forwardStream({ method, path, params, cookie });
-    } catch (err) {
-      // Service already threw an HttpException — let the global filter handle it.
-      throw err;
-    }
+    const upstream = await this.proxy.forwardStream({ method, path, params, cookie });
 
     // If eval-svc returned a non-2xx for the SSE connect, surface it as an error frame.
     if (upstream.status >= 400) {

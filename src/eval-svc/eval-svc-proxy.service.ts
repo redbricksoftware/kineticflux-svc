@@ -50,7 +50,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
       });
       return { status: res.status, data: res.data, headers: res.headers as Record<string, string> };
     } catch (err) {
-      throw this.toHttp(err as Error, path);
+      throw this.toHttp(err, path);
     }
   }
 
@@ -73,7 +73,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         timeout: 0,
       });
     } catch (err) {
-      throw this.toHttp(err as Error, path);
+      throw this.toHttp(err, path);
     }
   }
 
@@ -87,7 +87,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     return headers;
   }
 
-  private toHttp(err: Error, path: string): HttpException {
+  private toHttp(err: unknown, path: string): HttpException {
     if (err instanceof AxiosError) {
       if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
         this.logger.warn(`eval-svc timeout on ${path}`);
