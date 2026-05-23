@@ -68,4 +68,16 @@ describe('FlowConnectorInstanceExtractor', () => {
     expect(edges).toHaveLength(2);
     expect(edges.map((e) => e.sourceLocation.vertexId).sort()).toEqual(['a', 'b']);
   });
+
+  it('falls back to vertexId for componentName when neither componentName nor label is set', async () => {
+    const v = makeVersion([
+      { id: 'naked-vertex', type: 'component', data: { componentId: 'x.y', connectorInstanceId: '44444444-4444-4444-4444-444444444444' } },
+    ]);
+    const edges = await subject.extract(
+      { id: 'flow-1', organizationId: 'org-1', currentVersion: v },
+      { flowSecretBindingRepo: undefined as never },
+    );
+    expect(edges).toHaveLength(1);
+    expect(edges[0].sourceLocation.componentName).toBe('naked-vertex');
+  });
 });

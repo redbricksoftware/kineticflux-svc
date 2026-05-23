@@ -21,7 +21,9 @@ export class FlowConnectorInstanceExtractor implements EdgeExtractor {
       const vertexId = typeof node?.id === 'string' && node.id.length > 0 ? node.id : null;
       if (!vertexId) continue;
       const data = (node.data ?? {}) as Record<string, unknown>;
-      const componentName = typeof data.componentName === 'string' ? data.componentName : typeof data.label === 'string' ? data.label : '';
+      const componentName = typeof data.componentName === 'string' ? data.componentName
+        : typeof data.label === 'string' ? data.label
+        : vertexId;
       const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
       for (const key of CONNECTOR_KEYS) {
         const v = data[key];
