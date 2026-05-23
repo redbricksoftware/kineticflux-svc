@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { DataSource, type EntityManager, type Repository } from 'typeorm';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
-import { EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, NodeTypeENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR } from '../extractors/extractor.contract';
 import { FlowConnectorInstanceExtractor } from '../extractors/flowConnectorInstanceExtractor';
 import { FlowSecretRefExtractor } from '../extractors/flowSecretRefExtractor';
@@ -53,6 +53,8 @@ describe('DependencyGraphService.extractEdgesForFlow', () => {
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: edgeRepo },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
         { provide: getDataSourceToken(), useValue: dataSource },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } },
@@ -110,6 +112,8 @@ describe('DependencyGraphService inbound/outbound', () => {
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } },
@@ -145,6 +149,8 @@ describe('DependencyGraphService.findInboundEdgesFresh', () => {
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } },
@@ -181,16 +187,24 @@ describe('DependencyGraphService.findInboundEdgesFresh', () => {
 describe('DependencyGraphService.buildOrgAtlas', () => {
   let service: DependencyGraphService;
   let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let flowRepoRead: jest.Mocked<Repository<Flow>>;
+  let ciRepoRead: jest.Mocked<Repository<ConnectorInstance>>;
+  let srRepoRead: jest.Mocked<Repository<SecretRef>>;
 
   beforeEach(async () => {
     edgeRepoRead = { find: jest.fn(), createQueryBuilder: jest.fn() } as never;
+    flowRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
+    ciRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
+    srRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
     const moduleRef = await Test.createTestingModule({
       providers: [
         DependencyGraphService,
         { provide: EDGE_EXTRACTOR, useValue: [] },
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
-        { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: ciRepoRead },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: srRepoRead },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } },
@@ -213,10 +227,24 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
       { flowDependencyEdgeId: 'e1', sourceId: 'flow-a', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE } as FlowDependencyEdge,
       { flowDependencyEdgeId: 'e2', sourceId: 'flow-b', sourceType: NodeTypeENUM.FLOW, targetId: 'sr-1', targetType: NodeTypeENUM.SECRET_REF, edgeKind: EdgeKindENUM.FLOW_USES_SECRET_REF } as FlowDependencyEdge,
     ]);
+    // Provide name resolution responses for all 4 distinct nodes
+    flowRepoRead.find.mockResolvedValue([
+      { flowId: 'flow-a', name: 'Flow A' } as Flow,
+      { flowId: 'flow-b', name: 'Flow B' } as Flow,
+    ]);
+    ciRepoRead.find.mockResolvedValue([{ connectorInstanceId: 'ci-1', name: 'My Connector' } as ConnectorInstance]);
+    srRepoRead.find.mockResolvedValue([{ secretRefId: 'sr-1', name: 'My Secret' } as SecretRef]);
+
     const out = await service.buildOrgAtlas({ organizationId: 'org-1', limit: 50 });
     expect(out.nodes.map((n) => n.id).sort()).toEqual(['ci-1', 'flow-a', 'flow-b', 'sr-1']);
     expect(out.edges).toHaveLength(2);
     expect(out.nextCursor).toBeNull();
+    // Verify names are populated
+    const nodeById = Object.fromEntries(out.nodes.map((n) => [n.id, n]));
+    expect(nodeById['flow-a'].name).toBe('Flow A');
+    expect(nodeById['flow-b'].name).toBe('Flow B');
+    expect(nodeById['ci-1'].name).toBe('My Connector');
+    expect(nodeById['sr-1'].name).toBe('My Secret');
   });
 });
 
@@ -255,6 +283,8 @@ describe('DependencyGraphService.reconcileOrg', () => {
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
         { provide: getDataSourceToken(), useValue: dataSource },
         { provide: KFEventEmitterV2, useValue: events },
@@ -337,6 +367,8 @@ describe('DependencyGraphService purges', () => {
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: edgeRepoWrite },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } },
@@ -398,6 +430,8 @@ describe('DependencyGraphService event emissions', () => {
         { provide: getRepositoryToken(FlowDependencyEdge), useValue: edgeRepoWrite },
         { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
         { provide: getDataSourceToken(), useValue: dataSource },
         { provide: KFEventEmitterV2, useValue: events },
@@ -443,5 +477,79 @@ describe('DependencyGraphService event emissions', () => {
       edgesAdded: 0,
       edgesRemoved: 1,
     });
+  });
+});
+
+describe('DependencyGraphService.resolveNodeNames', () => {
+  let service: DependencyGraphService;
+  let flowRepoRead: jest.Mocked<Repository<Flow>>;
+  let ciRepoRead: jest.Mocked<Repository<ConnectorInstance>>;
+  let srRepoRead: jest.Mocked<Repository<SecretRef>>;
+
+  beforeEach(async () => {
+    flowRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
+    ciRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
+    srRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        { provide: EDGE_EXTRACTOR, useValue: [] },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: { delete: jest.fn() } },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: ciRepoRead },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: srRepoRead },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } },
+      ],
+    }).compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('returns empty map for empty refs array', async () => {
+    const result = await service.resolveNodeNames('org-1', []);
+    expect(result.size).toBe(0);
+    expect(flowRepoRead.find).not.toHaveBeenCalled();
+    expect(ciRepoRead.find).not.toHaveBeenCalled();
+    expect(srRepoRead.find).not.toHaveBeenCalled();
+  });
+
+  it('batches queries by type and returns a map of id → name', async () => {
+    flowRepoRead.find.mockResolvedValue([
+      { flowId: 'flow-1', name: 'My Flow' } as Flow,
+      { flowId: 'flow-2', name: 'Another Flow' } as Flow,
+    ]);
+    ciRepoRead.find.mockResolvedValue([{ connectorInstanceId: 'ci-1', name: 'Slack Prod' } as ConnectorInstance]);
+    srRepoRead.find.mockResolvedValue([{ secretRefId: 'sr-1', name: 'API Key' } as SecretRef]);
+
+    const refs = [
+      { type: NodeTypeENUM.FLOW, id: 'flow-1' },
+      { type: NodeTypeENUM.FLOW, id: 'flow-2' },
+      { type: NodeTypeENUM.CONNECTOR_INSTANCE, id: 'ci-1' },
+      { type: NodeTypeENUM.SECRET_REF, id: 'sr-1' },
+    ];
+    const result = await service.resolveNodeNames('org-1', refs);
+
+    expect(flowRepoRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1' }) }));
+    expect(ciRepoRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1' }) }));
+    expect(srRepoRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1' }) }));
+
+    expect(result.get('flow-1')).toBe('My Flow');
+    expect(result.get('flow-2')).toBe('Another Flow');
+    expect(result.get('ci-1')).toBe('Slack Prod');
+    expect(result.get('sr-1')).toBe('API Key');
+  });
+
+  it('assigns null for ids not returned by the repo (deleted entities)', async () => {
+    flowRepoRead.find.mockResolvedValue([{ flowId: 'flow-1', name: 'Exists' } as Flow]);
+    // flow-deleted is requested but the repo returns nothing for it
+    const refs = [
+      { type: NodeTypeENUM.FLOW, id: 'flow-1' },
+      { type: NodeTypeENUM.FLOW, id: 'flow-deleted' },
+    ];
+    const result = await service.resolveNodeNames('org-1', refs);
+    expect(result.get('flow-1')).toBe('Exists');
+    expect(result.get('flow-deleted')).toBeNull();
   });
 });

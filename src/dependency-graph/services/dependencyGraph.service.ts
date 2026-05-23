@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager, Repository } from 'typeorm';
-import { EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extractors/extractor.contract';
 import type { GraphEdge, GraphNode } from './atlas.types';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
@@ -12,6 +12,8 @@ export class DependencyGraphService {
     @InjectRepository(FlowDependencyEdge) private readonly edgeWrite: Repository<FlowDependencyEdge>,
     @InjectRepository(FlowDependencyEdge, 'read') private readonly edgeRead: Repository<FlowDependencyEdge>,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
+    @InjectRepository(ConnectorInstance, 'read') private readonly ciRead: Repository<ConnectorInstance>,
+    @InjectRepository(SecretRef, 'read') private readonly srRead: Repository<SecretRef>,
     @InjectRepository(FlowSecretBinding) private readonly bindingRepo: Repository<FlowSecretBinding>,
     @InjectDataSource() private readonly dataSource: DataSource,
     @Inject(EDGE_EXTRACTOR) private readonly extractors: EdgeExtractor[],
@@ -92,6 +94,42 @@ export class DependencyGraphService {
     return this.findInboundEdges(params);
   }
 
+  async resolveNodeNames(
+    organizationId: string,
+    refs: Array<{ type: NodeTypeENUM; id: string }>,
+  ): Promise<Map<string, string | null>> {
+    if (refs.length === 0) return new Map();
+    const out = new Map<string, string | null>();
+    const flowIds = refs.filter((r) => r.type === NodeTypeENUM.FLOW).map((r) => r.id);
+    const ciIds = refs.filter((r) => r.type === NodeTypeENUM.CONNECTOR_INSTANCE).map((r) => r.id);
+    const srIds = refs.filter((r) => r.type === NodeTypeENUM.SECRET_REF).map((r) => r.id);
+
+    if (flowIds.length > 0) {
+      const flows = await this.flowRead.find({
+        where: { organizationId, flowId: In(flowIds) },
+        select: { flowId: true, name: true },
+      });
+      for (const f of flows) out.set(f.flowId, f.name ?? null);
+    }
+    if (ciIds.length > 0) {
+      const cis = await this.ciRead.find({
+        where: { organizationId, connectorInstanceId: In(ciIds) },
+        select: { connectorInstanceId: true, name: true },
+      });
+      for (const c of cis) out.set(c.connectorInstanceId, c.name ?? null);
+    }
+    if (srIds.length > 0) {
+      const srs = await this.srRead.find({
+        where: { organizationId, secretRefId: In(srIds) },
+        select: { secretRefId: true, name: true },
+      });
+      for (const s of srs) out.set(s.secretRefId, s.name ?? null);
+    }
+    // Any id not present (deleted entity but edge still exists) gets explicit null
+    for (const r of refs) if (!out.has(r.id)) out.set(r.id, null);
+    return out;
+  }
+
   async buildOrgAtlas(params: {
     organizationId: string;
     nodeTypeFilter?: NodeTypeENUM[];
@@ -119,10 +157,16 @@ export class DependencyGraphService {
     const nodeMap = new Map<string, GraphNode>();
     const graphEdges: GraphEdge[] = [];
     for (const e of edgeRows) {
-      nodeMap.set(e.sourceId, { id: e.sourceId, type: e.sourceType });
-      nodeMap.set(e.targetId, { id: e.targetId, type: e.targetType });
+      nodeMap.set(e.sourceId, { id: e.sourceId, type: e.sourceType, name: null });
+      nodeMap.set(e.targetId, { id: e.targetId, type: e.targetType, name: null });
       graphEdges.push({ id: e.flowDependencyEdgeId, source: e.sourceId, target: e.targetId, kind: e.edgeKind });
     }
+
+    const refs: Array<{ type: NodeTypeENUM; id: string }> = [];
+    for (const n of nodeMap.values()) refs.push({ type: n.type, id: n.id });
+    const names = await this.resolveNodeNames(params.organizationId, refs);
+    for (const [id, n] of nodeMap) nodeMap.set(id, { ...n, name: names.get(id) ?? null });
+
     if (params.nodeTypeFilter && params.nodeTypeFilter.length > 0) {
       const allow = new Set(params.nodeTypeFilter);
       for (const [k, v] of nodeMap) if (!allow.has(v.type)) nodeMap.delete(k);

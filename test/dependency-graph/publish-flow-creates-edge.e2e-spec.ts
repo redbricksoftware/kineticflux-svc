@@ -117,14 +117,18 @@ describe('Dependency Graph E2E — publish flow creates edge (I1)', () => {
       .set('Authorization', `Bearer ${owner.accessToken}`)
       .expect(200);
 
-    expect(Array.isArray(res.body)).toBe(true);
-    expect(res.body).toHaveLength(1);
+    expect(res.body).toHaveProperty('edges');
+    expect(res.body).toHaveProperty('nodeNames');
+    expect(res.body.edges).toHaveLength(1);
 
-    const edge = res.body[0];
+    const edge = res.body.edges[0];
     expect(edge.sourceId).toBe(fixture.seeded.flow.flowId);
     expect(edge.targetId).toBe(connectorInstanceId);
     expect(edge.edgeKind).toBe(EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE);
     expect(edge.targetType).toBe(NodeTypeENUM.CONNECTOR_INSTANCE);
     expect(edge.organizationId).toBe(orgId);
+    // nodeNames maps the connector instance id to its name
+    expect(typeof res.body.nodeNames).toBe('object');
+    expect(res.body.nodeNames[connectorInstanceId]).toBeDefined();
   });
 });

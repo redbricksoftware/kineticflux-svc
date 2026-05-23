@@ -169,7 +169,8 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
       .set('Authorization', `Bearer ${owner.accessToken}`)
       .expect(200);
 
-    expect(Array.isArray(res.body)).toBe(true);
-    expect(res.body).toHaveLength(0);
+    expect(res.body).toHaveProperty('edges');
+    expect(res.body).toHaveProperty('nodeNames');
+    expect(res.body.edges).toHaveLength(0);
   });
 });

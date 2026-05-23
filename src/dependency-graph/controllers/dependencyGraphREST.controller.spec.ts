@@ -12,6 +12,7 @@ describe('DependencyGraphRESTController', () => {
       buildOrgAtlas: jest.fn(),
       findInboundEdges: jest.fn(),
       findOutboundEdges: jest.fn(),
+      resolveNodeNames: jest.fn(),
       reconcileOrg: jest.fn(),
     } as never;
     const moduleRef = await Test.createTestingModule({
@@ -49,18 +50,28 @@ describe('DependencyGraphRESTController', () => {
   });
 
   describe('GET /inbound', () => {
-    it('calls findInboundEdges with the query params', async () => {
-      service.findInboundEdges.mockResolvedValue([]);
-      await controller.inbound('org-1', NodeTypeENUM.CONNECTOR_INSTANCE, 'ci-1');
+    it('calls findInboundEdges and resolveNodeNames, returns EdgesWithNamesDTO', async () => {
+      const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as never;
+      service.findInboundEdges.mockResolvedValue([edge]);
+      service.resolveNodeNames.mockResolvedValue(new Map([['ci-1', 'Slack Prod'], ['flow-1', 'My Flow']]));
+      const result = await controller.inbound('org-1', NodeTypeENUM.CONNECTOR_INSTANCE, 'ci-1');
       expect(service.findInboundEdges).toHaveBeenCalledWith({ organizationId: 'org-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: 'ci-1' });
+      expect(service.resolveNodeNames).toHaveBeenCalledWith('org-1', expect.arrayContaining([{ type: NodeTypeENUM.CONNECTOR_INSTANCE, id: 'ci-1' }]));
+      expect(result.edges).toEqual([edge]);
+      expect(result.nodeNames).toEqual({ 'ci-1': 'Slack Prod', 'flow-1': 'My Flow' });
     });
   });
 
   describe('GET /outbound', () => {
-    it('calls findOutboundEdges with the query params', async () => {
-      service.findOutboundEdges.mockResolvedValue([]);
-      await controller.outbound('org-1', NodeTypeENUM.FLOW, 'flow-1');
+    it('calls findOutboundEdges and resolveNodeNames, returns EdgesWithNamesDTO', async () => {
+      const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as never;
+      service.findOutboundEdges.mockResolvedValue([edge]);
+      service.resolveNodeNames.mockResolvedValue(new Map([['flow-1', 'My Flow'], ['ci-1', 'Slack Prod']]));
+      const result = await controller.outbound('org-1', NodeTypeENUM.FLOW, 'flow-1');
       expect(service.findOutboundEdges).toHaveBeenCalledWith({ organizationId: 'org-1', sourceType: NodeTypeENUM.FLOW, sourceId: 'flow-1' });
+      expect(service.resolveNodeNames).toHaveBeenCalledWith('org-1', expect.arrayContaining([{ type: NodeTypeENUM.FLOW, id: 'flow-1' }]));
+      expect(result.edges).toEqual([edge]);
+      expect(result.nodeNames).toEqual({ 'flow-1': 'My Flow', 'ci-1': 'Slack Prod' });
     });
   });
 

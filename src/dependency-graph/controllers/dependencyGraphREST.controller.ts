@@ -1,6 +1,6 @@
 import { Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AtlasPageDTO, NodeTypeENUM, PermissionENUM, ReconcileResultDTO } from '@kineticflux/shared-dto';
+import { AtlasPageDTO, EdgesWithNamesDTO, NodeTypeENUM, PermissionENUM, ReconcileResultDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -34,8 +34,15 @@ export class DependencyGraphRESTController {
     @Param('orgId', ParseUUIDPipe) orgId: string,
     @Query('targetType') targetType: NodeTypeENUM,
     @Query('targetId', ParseUUIDPipe) targetId: string,
-  ) {
-    return this.service.findInboundEdges({ organizationId: orgId, targetType, targetId });
+  ): Promise<EdgesWithNamesDTO> {
+    const edges = await this.service.findInboundEdges({ organizationId: orgId, targetType, targetId });
+    const refs: Array<{ type: NodeTypeENUM; id: string }> = [{ type: targetType, id: targetId }];
+    for (const e of edges) {
+      refs.push({ type: e.sourceType, id: e.sourceId });
+      refs.push({ type: e.targetType, id: e.targetId });
+    }
+    const names = await this.service.resolveNodeNames(orgId, refs);
+    return { edges, nodeNames: Object.fromEntries(names) };
   }
 
   @Get('outbound')
@@ -45,8 +52,15 @@ export class DependencyGraphRESTController {
     @Param('orgId', ParseUUIDPipe) orgId: string,
     @Query('sourceType') sourceType: NodeTypeENUM,
     @Query('sourceId', ParseUUIDPipe) sourceId: string,
-  ) {
-    return this.service.findOutboundEdges({ organizationId: orgId, sourceType, sourceId });
+  ): Promise<EdgesWithNamesDTO> {
+    const edges = await this.service.findOutboundEdges({ organizationId: orgId, sourceType, sourceId });
+    const refs: Array<{ type: NodeTypeENUM; id: string }> = [{ type: sourceType, id: sourceId }];
+    for (const e of edges) {
+      refs.push({ type: e.sourceType, id: e.sourceId });
+      refs.push({ type: e.targetType, id: e.targetId });
+    }
+    const names = await this.service.resolveNodeNames(orgId, refs);
+    return { edges, nodeNames: Object.fromEntries(names) };
   }
 
   @Post('reconcile')

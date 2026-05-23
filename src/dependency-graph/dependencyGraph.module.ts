@@ -1,7 +1,7 @@
 import { Module, Provider } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
-import { Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, Organization } from '@kineticflux/shared-dto';
+import { ConnectorInstance, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { EDGE_EXTRACTOR, type EdgeExtractor } from './extractors/extractor.contract';
@@ -12,7 +12,7 @@ import { DependencyGraphSyncService } from './eventControllers/dependencyGraphSy
 import { DependencyGraphReconcilerSchedule } from './eventControllers/dependencyGraphReconciler.schedule';
 import { DependencyGraphRESTController } from './controllers/dependencyGraphREST.controller';
 
-const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Organization];
+const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Organization, ConnectorInstance, SecretRef];
 
 // The `as Provider` casts on the EDGE_EXTRACTOR aliases work around NestJS's
 // ExistingProvider type omitting `multi`; runtime supports it, types don't yet.
