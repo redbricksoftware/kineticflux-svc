@@ -28,6 +28,7 @@ import {
   User,
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
+import { FlowDependencyEdge } from '@kineticflux/shared-dto/dist/dependency-graph/flowDependencyEdge.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 
 loadEnv();
@@ -49,6 +50,7 @@ export const AppDataSource = new DataSource({
     ConnectorInstance,
     ConnectorInstanceUsage,
     Flow,
+    FlowDependencyEdge,
     FlowRun,
     FlowRunVertexResult,
     FlowSecretBinding,
