@@ -6,6 +6,8 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RunsEnqueueService } from '../services/runsEnqueue.service';
 import { VertexRunService } from '../services/vertexRun.service';
 import { FlowExecutionController } from './flowExecution.controller';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
 
 describe('FlowExecutionController', () => {
   let controller: FlowExecutionController;
@@ -53,6 +55,28 @@ describe('FlowExecutionController', () => {
     enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-2' });
     await controller.runFlow('org-1', 'flow-1', { triggeredBy: RunTriggerENUM.MANUAL_UI }, { sub: 'user-1' } as never);
     expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ triggeredBy: RunTriggerENUM.MANUAL_UI }));
+  });
+
+  it('propagates BudgetExceededException (422) from RunsEnqueueService with correct body shape', async () => {
+    const exception = new BudgetExceededException({
+      code: 'BUDGET_EXCEEDED',
+      blockedBy: TokenBudgetBlockerENUM.MONTH,
+      remaining: { day: null, week: null, month: '0', year: '50000' },
+      cap: { day: null, week: null, month: '10000', year: '120000' },
+      currency: 'USD',
+      message: 'Monthly budget cap reached',
+    });
+    enqueue.enqueue.mockRejectedValueOnce(exception);
+
+    await expect(
+      controller.runFlow('org-1', 'flow-1', {}, { sub: 'user-1' } as never),
+    ).rejects.toThrow(BudgetExceededException);
+
+    const caughtException = exception.getResponse() as Record<string, unknown>;
+    expect(caughtException.statusCode).toBe(422);
+    expect(caughtException.code).toBe('BUDGET_EXCEEDED');
+    expect(caughtException.blockedBy).toBe(TokenBudgetBlockerENUM.MONTH);
+    expect(caughtException.blockedBy).toBe('MONTH');
   });
 
   it('POST /vertices/:vertexId/runs delegates to VertexRunService', async () => {

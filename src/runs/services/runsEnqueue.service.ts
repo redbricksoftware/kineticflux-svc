@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+import { BudgetGate } from '../../budget/services/budgetGate.service';
 
 const RECENT_RUN_LIMIT = 10;
 
@@ -117,9 +118,11 @@ export class RunsEnqueueService {
     private readonly events: KFEventEmitterV2,
     private readonly artifactValidation: ArtifactValidationService,
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly budgetGate: BudgetGate,
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
+    await this.budgetGate.assertCanProceed(input.organizationId);
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
     });
@@ -251,6 +254,7 @@ export class RunsEnqueueService {
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {
+    await this.budgetGate.assertCanProceed(input.organizationId);
     this.log.log(`enqueuePartial start org=${input.organizationId} flow=${input.flowId} target=${input.targetVertexId} reuse=${input.reuseStrategy ?? 'none'} actor=${input.actorUserId ?? '-'}`);
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },

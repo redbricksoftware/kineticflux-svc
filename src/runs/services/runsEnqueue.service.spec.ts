@@ -7,6 +7,9 @@ import { DataSource, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { RunsEnqueueService } from './runsEnqueue.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+import { BudgetGate } from '../../budget/services/budgetGate.service';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
 
 const DRAFT_VERSION_ID = 'draft-version-id';
 const PUB_VERSION_ID = 'pub-version-id';
@@ -127,6 +130,7 @@ describe('RunsEnqueueService', () => {
     'runs-low': { add: jest.fn() },
   };
   const events = { sendMessage: jest.fn() };
+  const budgetGateMock = { assertCanProceed: jest.fn() };
 
   // DataSource mock: transaction() just calls the callback with a minimal em.
   // Individual tests can override `mockTransactionEm` before calling enqueue().
@@ -141,6 +145,8 @@ describe('RunsEnqueueService', () => {
     queues['runs-low'].add.mockReset();
     events.sendMessage.mockReset();
     mockDataSource.transaction.mockReset();
+    budgetGateMock.assertCanProceed.mockReset();
+    budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
 
     // Default transaction em — proxies save/create with flowRunId='fr-1'.
     // The kickoffWithinTransaction tests override this with their own em.
@@ -186,6 +192,7 @@ describe('RunsEnqueueService', () => {
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
+        { provide: BudgetGate, useValue: budgetGateMock },
         {
           provide: ArtifactValidationService,
           useValue: {
@@ -563,6 +570,40 @@ describe('RunsEnqueueService', () => {
       expect(run.flowRunId).toBe('fr-1');
       expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
       expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1' }));
+    });
+  });
+
+  describe('BudgetGate integration', () => {
+    it('enqueue passes through when gate resolves (happy path)', async () => {
+      budgetGateMock.assertCanProceed.mockResolvedValueOnce(undefined);
+
+      const run = await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      });
+
+      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('enqueue propagates BudgetExceededException and creates no FlowRun row', async () => {
+      const exception = new BudgetExceededException({
+        code: 'BUDGET_EXCEEDED',
+        blockedBy: TokenBudgetBlockerENUM.MONTH,
+        remaining: { day: null, week: null, month: '0', year: '50000' },
+        cap: { day: null, week: null, month: '10000', year: '120000' },
+        currency: 'USD',
+        message: 'Monthly budget cap reached',
+      });
+      budgetGateMock.assertCanProceed.mockRejectedValueOnce(exception);
+
+      await expect(
+        service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
+      ).rejects.toThrow(BudgetExceededException);
+
+      // No FlowRun row should be created
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
     });
   });
 
