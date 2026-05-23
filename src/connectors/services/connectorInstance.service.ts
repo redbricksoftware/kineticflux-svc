@@ -30,6 +30,7 @@ import {
   SftpCredentialsDTO,
   SlackBotTokenCredentialsDTO,
   UpdateConnectorInstanceDTO,
+  ZendeskApiTokenCredentialsDTO,
   splitCredsByClassification,
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
@@ -955,6 +956,17 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN: {
+        const instance = plainToInstance(ZendeskApiTokenCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Zendesk credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1102,6 +1114,8 @@ export class ConnectorInstanceService {
         return SalesforceUserpassCredentialsDTO;
       case ConnectorAuthTypeENUM.GOOGLE_OAUTH2:
         return GoogleOAuth2CredentialsInputDTO;
+      case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN:
+        return ZendeskApiTokenCredentialsDTO;
       default:
         return null;
     }
