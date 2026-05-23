@@ -4,6 +4,7 @@ import { DataSource, In, type EntityManager, Repository } from 'typeorm';
 import { EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extractors/extractor.contract';
 import type { GraphEdge, GraphNode } from './atlas.types';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
 @Injectable()
 export class DependencyGraphService {
@@ -14,6 +15,7 @@ export class DependencyGraphService {
     @InjectRepository(FlowSecretBinding) private readonly bindingRepo: Repository<FlowSecretBinding>,
     @InjectDataSource() private readonly dataSource: DataSource,
     @Inject(EDGE_EXTRACTOR) private readonly extractors: EdgeExtractor[],
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async extractEdgesForFlow(flowId: string, organizationId: string): Promise<void> {
@@ -35,10 +37,17 @@ export class DependencyGraphService {
       produced.push(...out);
     }
 
+    let edgesAdded = 0;
+    let edgesRemoved = 0;
+    const edgeKey = (e: { targetId: string; edgeKind: EdgeKindENUM; sourceVertexId: string | null | undefined }) =>
+      `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
+
     await this.dataSource.transaction(async (em: EntityManager) => {
       // Serialize concurrent re-extracts for the same flow. Two-arg form
       // (key1, key2) is required so the lock value is deterministic per flow.
       await em.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [flowId]);
+      const before = await em.find(FlowDependencyEdge, { where: { sourceId: flowId, organizationId } });
+      const beforeKeys = new Set(before.map((e) => edgeKey(e)));
       await em.delete(FlowDependencyEdge, { sourceId: flowId, organizationId });
       if (produced.length > 0) {
         const rows = produced.map((e) => ({
@@ -53,8 +62,14 @@ export class DependencyGraphService {
           sourceLocation: e.sourceLocation,
         }));
         await em.insert(FlowDependencyEdge, rows);
+        const afterKeys = new Set(rows.map((r) => edgeKey({ targetId: r.targetId, edgeKind: r.edgeKind, sourceVertexId: r.sourceVertexId })));
+        edgesAdded = [...afterKeys].filter((k) => !beforeKeys.has(k)).length;
+        edgesRemoved = [...beforeKeys].filter((k) => !afterKeys.has(k)).length;
+      } else {
+        edgesRemoved = beforeKeys.size;
       }
     });
+    this.events.emit('dependency_graph.recomputed', { flowId, organizationId, edgesAdded, edgesRemoved });
   }
 
   async findInboundEdges(params: { organizationId: string; targetType: NodeTypeENUM; targetId: string }): Promise<FlowDependencyEdge[]> {
@@ -135,10 +150,14 @@ export class DependencyGraphService {
       const afterSet = new Set(after.map(beforeKey));
       const added = [...afterSet].filter((k) => !beforeSet.has(k)).length;
       const removed = [...beforeSet].filter((k) => !afterSet.has(k)).length;
-      if (added > 0 || removed > 0) driftDetected = true;
+      if (added > 0 || removed > 0) {
+        driftDetected = true;
+        this.events.emit('dependency_graph.drift_detected', { organizationId, flowId: flow.flowId, edgesAdded: added, edgesRemoved: removed });
+      }
       edgesAdded += added;
       edgesRemoved += removed;
     }
+    this.events.emit('dependency_graph.reconciled', { organizationId, flowsScanned, edgesAdded, edgesRemoved, driftDetected });
     return { flowsScanned, edgesAdded, edgesRemoved, driftDetected };
   }
 
