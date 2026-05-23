@@ -5,8 +5,8 @@ import { ZendeskInstallationsService, ZENDESK_OAUTH_CLIENT_ID, ZENDESK_OAUTH_CLI
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
 import { ZendeskController, OAUTH_STATE_HMAC_SECRET, SVC_PUBLIC_URL } from './zendesk.controller';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-// Controllers land in S6/S7
-// import { InternalZendeskController } from './internal-zendesk.controller';
+// S7 controller lands later
+import { InternalZendeskController } from './internal-zendesk.controller';
 // import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
 
 @Module({
@@ -17,7 +17,7 @@ import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
   ],
   controllers: [
     ZendeskController,
-    // InternalZendeskController,
+    InternalZendeskController,
     // ZendeskEventsTriggerController,
   ],
   providers: [
