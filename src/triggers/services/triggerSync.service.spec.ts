@@ -292,4 +292,41 @@ describe('TriggerSyncService', () => {
       pollingSecret: 'poll-plaintext-bbb',
     });
   });
+
+  it('skips manual trigger vertices — no DB row created', async () => {
+    const graph = graphWith([{ id: 'v1', componentId: 'generic.manual_trigger' }]);
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    expect(res).toEqual([]);
+    expect(crud.createForVertex).not.toHaveBeenCalled();
+  });
+
+  it('does not soft-delete manual trigger vertices as orphans', async () => {
+    existingRows.push(makeRow({ vertexId: 'v1' }));
+    em.save.mockClear();
+
+    const graph = graphWith([
+      { id: 'v2', componentId: 'generic.manual_trigger' },
+    ]);
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+    expect(res).toEqual([]);
+    expect(crud.createForVertex).not.toHaveBeenCalled();
+
+    expect(em.save).toHaveBeenCalledWith(
+      Trigger,
+      expect.objectContaining({ vertexId: 'v1', enabled: false }),
+    );
+  });
+
+  it('handles mixed webhook + manual vertices in one graph', async () => {
+    const graph = graphWith([
+      { id: 'wh1', componentId: 'generic.webhook_trigger' },
+      { id: 'man1', componentId: 'generic.manual_trigger' },
+    ]);
+    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+    expect(res).toHaveLength(1);
+    expect(res[0].vertexId).toBe('wh1');
+    expect(crud.createForVertex).toHaveBeenCalledTimes(1);
+  });
 });
