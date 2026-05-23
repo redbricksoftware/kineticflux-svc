@@ -353,11 +353,12 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     displayName: 'Zendesk',
     category: ConnectorCategoryENUM.SUPPORT,
     icon: 'zendesk-logo',
-    // ZENDESK_API_TOKEN is the primary auth type (email + API token + subdomain).
-    // ZENDESK_OAUTH2 is available for OAuth grant flows when the platform Slack-style
-    // OAuth controller ships. Both are listed so the web modal can offer the choice.
+    // v1 ships ZENDESK_API_TOKEN only (subdomain + email + API token).
+    // ZENDESK_OAUTH2 is a follow-up — the enum + worker resolver are in place,
+    // but the svc-side OAuth grant controller and web modal step are not.
+    // Add ZENDESK_OAUTH2 to allowedAuthTypes when that ships.
     authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN,
-    allowedAuthTypes: [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, ConnectorAuthTypeENUM.ZENDESK_OAUTH2],
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://developer.zendesk.com/api-reference/',
     deprecationNote: null,
