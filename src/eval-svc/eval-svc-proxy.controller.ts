@@ -112,7 +112,7 @@ export class EvalSvcProxyController {
   // ─── SSE stream pass-through ─────────────────────────────────────────
 
   private async handleSse(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
-    this.logger.log(`[SSE] proxy handler start path=${path}`);
+    this.logger.debug(`[SSE] proxy handler start path=${path}`);
 
     // M2: Connection cap — prevent a compromised admin token from pinning sockets.
     if (this.sseActiveConnections >= this.sseMaxConnections) {
@@ -135,7 +135,7 @@ export class EvalSvcProxyController {
 
     const cookie = req.headers['cookie'];
     const upstream = await this.proxy.forwardStream({ method, path, params, cookie });
-    this.logger.log(
+    this.logger.debug(
       `[SSE] proxy upstream connected path=${path} status=${upstream.status}`,
     );
 
@@ -167,7 +167,7 @@ export class EvalSvcProxyController {
 
     // Clean up when the client disconnects so we don't leak the upstream socket.
     req.on('close', () => {
-      this.logger.log(`[SSE] proxy req.close path=${path}`);
+      this.logger.debug(`[SSE] proxy req.close path=${path}`);
       stream.destroy();
       cleanup();
     });
@@ -179,7 +179,7 @@ export class EvalSvcProxyController {
     });
 
     stream.on('end', () => {
-      this.logger.log(`[SSE] proxy upstream stream.end path=${path}`);
+      this.logger.debug(`[SSE] proxy upstream stream.end path=${path}`);
       cleanup();
     });
   }
