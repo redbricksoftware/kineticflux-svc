@@ -42,7 +42,7 @@ export class ZendeskInstallationsService {
   }): Promise<ZendeskInstallation> {
     const entity = this.write.create(input);
     const row = await this.write.save(entity);
-    this.events.emit('connector.zendesk-installation.created', {
+    this.events.emit('connector.zendesk_installation.created', {
       installationId: row.zendeskInstallationId,
       organizationId: row.organizationId,
     });
@@ -85,7 +85,7 @@ export class ZendeskInstallationsService {
     const row = await this.write.findOne({ where: { zendeskInstallationId, organizationId } });
     if (!row) throw new NotFoundException('Zendesk installation not found');
     await this.write.softRemove(row);
-    this.events.emit('connector.zendesk-installation.deleted', {
+    this.events.emit('connector.zendesk_installation.deleted', {
       installationId: zendeskInstallationId,
       organizationId,
     });
@@ -189,7 +189,7 @@ export class ZendeskInstallationsService {
       },
     );
 
-    this.events.emit('connector.zendesk-installation.refreshed', {
+    this.events.emit('connector.zendesk_installation.refreshed', {
       installationId: zendeskInstallationId,
     });
 
