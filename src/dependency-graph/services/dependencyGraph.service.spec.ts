@@ -214,3 +214,88 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
     expect(out.nextCursor).toBeNull();
   });
 });
+
+describe('DependencyGraphService.reconcileOrg', () => {
+  let service: DependencyGraphService;
+  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let flowRepoRead: jest.Mocked<Repository<Flow>>;
+  let bindingRepo: jest.Mocked<Repository<FlowSecretBinding>>;
+  let dataSource: { transaction: jest.Mock; query: jest.Mock };
+  let em: { delete: jest.Mock; insert: jest.Mock; query: jest.Mock };
+
+  beforeEach(async () => {
+    em = { delete: jest.fn(), insert: jest.fn(), query: jest.fn() };
+    dataSource = {
+      transaction: jest.fn(async (cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)),
+      query: jest.fn(),
+    };
+    edgeRepoRead = { find: jest.fn(), createQueryBuilder: jest.fn() } as never;
+    flowRepoRead = {
+      find: jest.fn(),
+      findOne: jest.fn(),
+    } as never;
+    bindingRepo = { find: jest.fn().mockResolvedValue([]) } as never;
+
+    const connectorExtractor = new FlowConnectorInstanceExtractor();
+    const secretRefExtractor = new FlowSecretRefExtractor();
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        FlowConnectorInstanceExtractor,
+        FlowSecretRefExtractor,
+        { provide: EDGE_EXTRACTOR, useExisting: FlowConnectorInstanceExtractor, multi: true },
+        { provide: EDGE_EXTRACTOR, useExisting: FlowSecretRefExtractor, multi: true },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
+        { provide: getDataSourceToken(), useValue: dataSource },
+      ],
+    })
+      .overrideProvider(EDGE_EXTRACTOR)
+      .useValue([connectorExtractor, secretRefExtractor])
+      .compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('returns counts and reports driftDetected when a fresh extract disagrees with stored rows', async () => {
+    // One flow whose published version references ci-real (the truth)
+    flowRepoRead.find.mockResolvedValue([
+      {
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        publishedVersionId: 'pv-1',
+        draftVersionId: null,
+        publishedVersion: {
+          flowVersionId: 'pv-1',
+          data: { nodes: [{ id: 'v1', type: 'component', data: { componentId: 'x', componentName: 'A', componentVersion: 1, connectorInstanceId: '11111111-1111-1111-1111-111111111111' } }] },
+        },
+      },
+    ] as never);
+    // Before-extract: stored edge points at ci-stale (drift). After-extract: stored edge points at ci-real.
+    edgeRepoRead.find
+      .mockResolvedValueOnce([
+        { sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: '99999999-9999-9999-9999-999999999999', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 } } as FlowDependencyEdge,
+      ])
+      .mockResolvedValueOnce([
+        { sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: '11111111-1111-1111-1111-111111111111', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 } } as FlowDependencyEdge,
+      ]);
+    // The actual re-extract inside reconcileOrg goes through extractEdgesForFlow, which fetches flow via findOne:
+    flowRepoRead.findOne.mockResolvedValueOnce({
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      publishedVersionId: 'pv-1',
+      draftVersionId: null,
+      publishedVersion: {
+        flowVersionId: 'pv-1',
+        data: { nodes: [{ id: 'v1', type: 'component', data: { componentId: 'x', componentName: 'A', componentVersion: 1, connectorInstanceId: '11111111-1111-1111-1111-111111111111' } }] },
+      },
+    } as never);
+
+    const out = await service.reconcileOrg('org-1');
+    expect(out.driftDetected).toBe(true);
+    expect(out.flowsScanned).toBe(1);
+    expect(out.edgesAdded).toBeGreaterThanOrEqual(1);
+    expect(out.edgesRemoved).toBeGreaterThanOrEqual(1);
+  });
+});

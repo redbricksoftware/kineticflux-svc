@@ -118,4 +118,27 @@ export class DependencyGraphService {
       nextCursor: hasMore ? pageSourceIds[pageSourceIds.length - 1] : null,
     };
   }
+
+  async reconcileOrg(organizationId: string): Promise<{ flowsScanned: number; edgesAdded: number; edgesRemoved: number; driftDetected: boolean }> {
+    const flows = await this.flowRead.find({ where: { organizationId }, relations: ['publishedVersion', 'draftVersion'] });
+    let flowsScanned = 0;
+    let edgesAdded = 0;
+    let edgesRemoved = 0;
+    let driftDetected = false;
+    for (const flow of flows) {
+      flowsScanned++;
+      const before = await this.findOutboundEdges({ organizationId, sourceType: NodeTypeENUM.FLOW, sourceId: flow.flowId });
+      const beforeKey = (e: FlowDependencyEdge) => `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
+      const beforeSet = new Set(before.map(beforeKey));
+      await this.extractEdgesForFlow(flow.flowId, organizationId);
+      const after = await this.findOutboundEdges({ organizationId, sourceType: NodeTypeENUM.FLOW, sourceId: flow.flowId });
+      const afterSet = new Set(after.map(beforeKey));
+      const added = [...afterSet].filter((k) => !beforeSet.has(k)).length;
+      const removed = [...beforeSet].filter((k) => !afterSet.has(k)).length;
+      if (added > 0 || removed > 0) driftDetected = true;
+      edgesAdded += added;
+      edgesRemoved += removed;
+    }
+    return { flowsScanned, edgesAdded, edgesRemoved, driftDetected };
+  }
 }
