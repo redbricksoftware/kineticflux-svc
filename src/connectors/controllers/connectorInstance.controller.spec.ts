@@ -1,8 +1,9 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, NodeTypeENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller';
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const INSTANCE_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -51,9 +52,13 @@ function build() {
     testInstance: jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 10 }),
   } as unknown as ConnectorInstanceService;
 
-  const ctrl = new ConnectorInstanceController(instanceService);
+  const dependencyGraph = {
+    findInboundEdgesFresh: jest.fn().mockResolvedValue([]),
+  } as unknown as DependencyGraphService;
+
+  const ctrl = new ConnectorInstanceController(instanceService, dependencyGraph);
   const mockUser = { sub: USER_ID } as any;
-  return { ctrl, instanceService, mockUser };
+  return { ctrl, instanceService, dependencyGraph, mockUser };
 }
 
 describe('ConnectorInstanceController', () => {
@@ -181,6 +186,35 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService } = build();
       await ctrl.listUsage(ORG_A, `${INSTANCE_ID},`);
       expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, [INSTANCE_ID]);
+    });
+  });
+
+  // ─── dependents ──────────────────────────────────────────────────────────
+  describe('dependents', () => {
+    it('GET /:id/dependents maps edges to DependentFlowDTO[]', async () => {
+      const { ctrl, dependencyGraph } = build();
+      const edges = [
+        {
+          sourceId: 'flow-1',
+          sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack Send', componentVersion: 2 },
+        },
+      ];
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(edges as never);
+      const out = await ctrl.dependents('org-1', 'ci-1');
+      expect(dependencyGraph.findInboundEdgesFresh).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+        targetId: 'ci-1',
+        refreshIfOlderThanMs: 5 * 60 * 1000,
+      });
+      expect(out).toEqual([{ flowId: 'flow-1', vertexId: 'v1', componentName: 'Slack Send', inputName: 'connectorInstanceId' }]);
+    });
+
+    it('returns empty array when no inbound edges exist', async () => {
+      const { ctrl, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
+      const out = await ctrl.dependents(ORG_A, INSTANCE_ID);
+      expect(out).toEqual([]);
     });
   });
 

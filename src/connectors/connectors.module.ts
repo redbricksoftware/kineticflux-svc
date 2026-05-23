@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
 import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
+import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service';
@@ -24,7 +25,7 @@ import { ConnectorRegistryService } from './services/connectorRegistry.service';
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
 
 @Module({
-  imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,

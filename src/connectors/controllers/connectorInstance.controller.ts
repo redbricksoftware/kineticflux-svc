@@ -17,11 +17,12 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, PermissionENUM, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
 
 // Per-IP throttle for the preview-test probe. Caps interactive SSRF surface
@@ -40,7 +41,10 @@ const PREVIEW_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 export class ConnectorInstanceController {
   private readonly logger = new Logger(ConnectorInstanceController.name);
 
-  constructor(private readonly instanceService: ConnectorInstanceService) {}
+  constructor(
+    private readonly instanceService: ConnectorInstanceService,
+    private readonly dependencyGraph: DependencyGraphService,
+  ) {}
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
@@ -99,6 +103,31 @@ export class ConnectorInstanceController {
   async findOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string) {
     const row = await this.instanceService.findById(organizationId, connectorInstanceId);
     return toRowDTO(row);
+  }
+
+  @Get(':id/dependents')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @Version('1')
+  @ApiOperation({ summary: 'List flows that depend on this connector instance (vertex-level)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiOkResponse({ type: [DependentFlowDTO], description: 'Flows that reference this connector instance, with vertex-level detail.' })
+  async dependents(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<DependentFlowDTO[]> {
+    const edges = await this.dependencyGraph.findInboundEdgesFresh({
+      organizationId: orgId,
+      targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+      targetId: id,
+      refreshIfOlderThanMs: 5 * 60 * 1000,
+    });
+    return edges.map((e) => ({
+      flowId: e.sourceId,
+      vertexId: e.sourceLocation.vertexId,
+      componentName: e.sourceLocation.componentName,
+      inputName: e.sourceLocation.inputName,
+    }));
   }
 
   @Post('instances/preview-test')
