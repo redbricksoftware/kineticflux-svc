@@ -7,6 +7,7 @@ import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { EDGE_EXTRACTOR } from './extractors/extractor.contract';
 import { FlowConnectorInstanceExtractor } from './extractors/flowConnectorInstanceExtractor';
 import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';
+import { DependencyGraphService } from './services/dependencyGraph.service';
 
 const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding];
 
@@ -16,12 +17,13 @@ const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding];
   imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [],
   providers: [
+    DependencyGraphService,
     KFEventEmitterV2,
     FlowConnectorInstanceExtractor,
     FlowSecretRefExtractor,
     { provide: EDGE_EXTRACTOR, useExisting: FlowConnectorInstanceExtractor, multi: true } as Provider,
     { provide: EDGE_EXTRACTOR, useExisting: FlowSecretRefExtractor, multi: true } as Provider,
   ],
-  exports: [],
+  exports: [DependencyGraphService],
 })
 export class DependencyGraphModule {}
