@@ -63,4 +63,16 @@ export class DependencyGraphService {
   async findOutboundEdges(params: { organizationId: string; sourceType: NodeTypeENUM; sourceId: string }): Promise<FlowDependencyEdge[]> {
     return this.edgeRead.find({ where: { organizationId: params.organizationId, sourceType: params.sourceType, sourceId: params.sourceId } });
   }
+
+  async findInboundEdgesFresh(params: { organizationId: string; targetType: NodeTypeENUM; targetId: string; refreshIfOlderThanMs: number }): Promise<FlowDependencyEdge[]> {
+    const first = await this.findInboundEdges(params);
+    const cutoff = Date.now() - params.refreshIfOlderThanMs;
+    const stale = first.filter((e) => new Date(e.computedAt).getTime() < cutoff && e.sourceType === NodeTypeENUM.FLOW);
+    const staleFlowIds = Array.from(new Set(stale.map((e) => e.sourceId)));
+    for (const fid of staleFlowIds) {
+      await this.extractEdgesForFlow(fid, params.organizationId);
+    }
+    if (staleFlowIds.length === 0) return first;
+    return this.findInboundEdges(params);
+  }
 }

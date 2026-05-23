@@ -128,3 +128,48 @@ describe('DependencyGraphService inbound/outbound', () => {
     expect(edgeRepoRead.find).toHaveBeenCalledWith({ where: { organizationId: 'org-1', sourceType: NodeTypeENUM.FLOW, sourceId: 'flow-1' } });
   });
 });
+
+describe('DependencyGraphService.findInboundEdgesFresh', () => {
+  let service: DependencyGraphService;
+  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+
+  beforeEach(async () => {
+    edgeRepoRead = { find: jest.fn() } as never;
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        { provide: EDGE_EXTRACTOR, useValue: [] },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
+      ],
+    }).compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('re-extracts any source flow whose max(computedAt) is older than threshold, then returns fresh edges', async () => {
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    const fresh = new Date();
+    edgeRepoRead.find
+      .mockResolvedValueOnce([
+        { sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: stale } as FlowDependencyEdge,
+        { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge,
+      ])
+      .mockResolvedValueOnce([
+        { sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: new Date() } as FlowDependencyEdge,
+        { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge,
+      ]);
+    const spy = jest.spyOn(service, 'extractEdgesForFlow').mockResolvedValue();
+    const out = await service.findInboundEdgesFresh({
+      organizationId: 'org-1',
+      targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+      targetId: 'ci-1',
+      refreshIfOlderThanMs: 5 * 60 * 1000,
+    });
+    expect(spy).toHaveBeenCalledWith('flow-stale', 'org-1');
+    expect(spy).not.toHaveBeenCalledWith('flow-fresh', 'org-1');
+    expect(out).toHaveLength(2);
+  });
+});
