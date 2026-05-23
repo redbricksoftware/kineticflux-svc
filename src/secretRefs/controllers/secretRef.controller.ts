@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateSecretRefDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
@@ -128,7 +128,6 @@ export class SecretRefController {
 
   @Get(':secretRefId/dependents')
   @RequirePermissions(PermissionENUM.SECRET_MANAGE)
-  @Version('1')
   @ApiOperation({ summary: 'List flows that depend on this secret ref (vertex-level)' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id.' })
