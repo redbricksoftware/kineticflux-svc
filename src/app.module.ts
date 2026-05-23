@@ -82,6 +82,7 @@ import { OrgVaultModule } from './orgVault/orgVault.module';
 import { KDerivedCacheModule } from './orgVault/kDerivedCache.module';
 import { ProServiceQuoteModule } from './pro-service-quote/pro-service-quote.module';
 import { ComponentDriftModule } from './component-drift/component-drift.module';
+import { DependencyGraphModule } from './dependency-graph/dependencyGraph.module';
 import { PlatformModule } from './platform/platform.module';
 import { PlatformHealthModule } from './platform/health/platformHealth.module';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module';
@@ -213,6 +214,7 @@ export const ENTITIES = [
     ComponentAssistModule,
     ComponentsModule,
     DashboardModule,
+    DependencyGraphModule,
     FlowRunVertexResultsModule,
     FlowsModule,
     OrganizationModule,
