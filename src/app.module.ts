@@ -46,6 +46,7 @@ import { ConnectorRateLimit } from '@kineticflux/shared-dto/dist/rateLimits/Conn
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
+import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
@@ -82,6 +83,7 @@ import { ProServiceQuoteModule } from './pro-service-quote/pro-service-quote.mod
 import { ComponentDriftModule } from './component-drift/component-drift.module';
 import { PlatformModule } from './platform/platform.module';
 import { PlatformHealthModule } from './platform/health/platformHealth.module';
+import { ZendeskModule } from './connectors/zendesk/zendesk.module';
 import { runLevel } from './shared/config/runLevel';
 
 export const ENTITIES = [
@@ -127,6 +129,7 @@ export const ENTITIES = [
   RunArtifact,
   Runner,
   PlatformHealthTransition,
+  ZendeskInstallation,
 ];
 
 @Module({
@@ -225,6 +228,7 @@ export const ENTITIES = [
     ComponentDriftModule,
     PlatformModule,
     PlatformHealthModule,
+    ZendeskModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
