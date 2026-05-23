@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowVersion, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, IsNull } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
@@ -7,6 +7,23 @@ import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowVersionService } from './flowVersion.service';
 import { FlowService } from './flow.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+
+// Inject a fake manifest with a SECRET input so the unit test can exercise the
+// rebuildBindings event-emission path without depending on runner's real manifests.
+// NOTE: jest.mock is hoisted before variable declarations so we use string literals.
+jest.mock('@kineticflux/runner', () => ({
+  ALL_MANIFESTS: [
+    {
+      componentId: 'test-component.with-secret',
+      inputs: [
+        { name: 'apiKey', type: 'SECRET' },
+      ],
+    },
+  ],
+}));
+
+const FAKE_COMPONENT_ID = 'test-component.with-secret';
+const FAKE_SECRET_INPUT_NAME = 'apiKey';
 
 const mockArtifactValidation = {
   validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
@@ -64,6 +81,7 @@ function makeDataSource(savedEntity: Flow): {
   const em = {
     save: jest.fn().mockResolvedValue(savedEntity),
     findOne: jest.fn().mockResolvedValue(savedEntity),
+    find: jest.fn().mockResolvedValue([]),
     delete: jest.fn().mockResolvedValue(undefined),
     insert: jest.fn().mockResolvedValue(undefined),
     update: jest.fn().mockResolvedValue(undefined),
@@ -223,7 +241,7 @@ describe('FlowService.update with data patch', () => {
   });
 
   it('emits flow.draft.updated event (not flow.updated)', async () => {
-    const flow = buildFlow();
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
     const { sut, events } = build(flow);
 
     await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
@@ -234,6 +252,7 @@ describe('FlowService.update with data patch', () => {
       expect.objectContaining({
         flowId: FLOW_ID,
         actorUserId: ACTOR,
+        hasPublishedVersion: true,
       }),
     );
     expect(events.sendMessage).not.toHaveBeenCalledWith('flow.updated', expect.anything());
@@ -854,5 +873,113 @@ describe('read paths include deletedAt: IsNull() filter', () => {
         where: expect.objectContaining({ deletedAt: IsNull() }),
       }),
     );
+  });
+});
+
+// ─── FlowService.rebuildBindings — event emission ────────────────────────────
+
+const SECRET_REF_ID = '11111111-1111-1111-1111-111111111111';
+const NODE_ID = 'node-secret-1';
+
+describe('FlowService.rebuildBindings event emission', () => {
+  it('emits flow_secret_binding.created for each newly added binding', async () => {
+    const flow = buildFlow();
+    const { sut, em, events } = build(flow);
+
+    // No pre-existing bindings for this flow.
+    (em.find as jest.Mock).mockResolvedValue([]);
+
+    // Graph contains a node using the fake manifest component with a SECRET input
+    // wired to SECRET_REF_ID. rebuildBindings should detect this as a new binding
+    // (not present in the empty existing set) and emit the created event.
+    const graph: FlowGraph = {
+      nodes: [
+        {
+          id: NODE_ID,
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: {
+            componentId: FAKE_COMPONENT_ID,
+            [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID,
+          },
+        },
+      ] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+
+    expect(events.emit).toHaveBeenCalledWith(
+      'flow_secret_binding.created',
+      expect.objectContaining({
+        organizationId: ORG,
+        flowId: FLOW_ID,
+        nodeId: NODE_ID,
+        secretRefId: SECRET_REF_ID,
+        fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
+      }),
+    );
+  });
+
+  it('emits flow_secret_binding.deleted for each removed binding', async () => {
+    const flow = buildFlow();
+    const { sut, em, events } = build(flow);
+
+    // Pre-existing binding that will NOT appear in the new (empty) graph.
+    const existingBinding = {
+      nodeId: NODE_ID,
+      secretRefId: SECRET_REF_ID,
+      fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
+    } as FlowSecretBinding;
+    (em.find as jest.Mock).mockResolvedValue([existingBinding]);
+
+    // Empty graph — no SECRET nodes, so the existing binding becomes deleted.
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    expect(events.emit).toHaveBeenCalledWith(
+      'flow_secret_binding.deleted',
+      expect.objectContaining({
+        organizationId: ORG,
+        flowId: FLOW_ID,
+        nodeId: NODE_ID,
+        secretRefId: SECRET_REF_ID,
+        fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
+      }),
+    );
+  });
+
+  it('emits no binding events when the binding set is unchanged', async () => {
+    const flow = buildFlow();
+    const { sut, em, events } = build(flow);
+
+    // Pre-existing binding identical to what the graph will produce.
+    const existingBinding = {
+      nodeId: NODE_ID,
+      secretRefId: SECRET_REF_ID,
+      fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
+    } as FlowSecretBinding;
+    (em.find as jest.Mock).mockResolvedValue([existingBinding]);
+
+    const graph: FlowGraph = {
+      nodes: [
+        {
+          id: NODE_ID,
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: {
+            componentId: FAKE_COMPONENT_ID,
+            [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID,
+          },
+        },
+      ] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+
+    expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.created', expect.anything());
+    expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.deleted', expect.anything());
   });
 });

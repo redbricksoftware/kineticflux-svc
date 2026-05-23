@@ -264,12 +264,16 @@ export class FlowService {
 
         // Three-segment event vocabulary (<feature>.<subject>.<action>) —
         // KFEventEmitterV2.sendMessage() is strict 2-segment, so use emit().
+        // hasPublishedVersion: the dependency-graph sync service uses this field
+        // to decide whether re-extraction on draft updates is worthwhile — if a
+        // published version is authoritative, the sync layer can skip re-extract.
         this.events.emit('flow.draft.updated', {
           flowId: flow.flowId,
           organizationId,
           flowVersionId: newVersion.flowVersionId,
           versionNumber: newVersion.versionNumber,
           actorUserId: actorUserId ?? null,
+          hasPublishedVersion: Boolean(flow.publishedVersionId),
         });
       } else {
         await em.save(Flow, flow);
@@ -510,6 +514,10 @@ export class FlowService {
   }
 
   private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph) {
+    // Capture existing bindings BEFORE the delete so we can compute the diff
+    // and emit per-row created/deleted events for the dependency-graph sync layer.
+    const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
+
     await em.delete(FlowSecretBinding, { organizationId, flowId });
     const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
     const rows: {
@@ -540,8 +548,40 @@ export class FlowService {
         }
       }
     }
-    if (rows.length === 0) return;
-    await em.insert(FlowSecretBinding, rows);
+    if (rows.length > 0) {
+      await em.insert(FlowSecretBinding, rows);
+    }
+
+    // Compute diff by (nodeId, secretRefId, fieldPath) triple and emit events.
+    // Uses emit() (permissive 2-or-3-segment form) because the event name
+    // contains underscores in the first segment, which sendMessage() rejects.
+    const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
+    const existingKeys = new Set(existing.map(bindingKey));
+    const newKeys = new Set(rows.map(bindingKey));
+
+    for (const row of rows) {
+      if (!existingKeys.has(bindingKey(row))) {
+        this.events.emit('flow_secret_binding.created', {
+          organizationId,
+          flowId,
+          nodeId: row.nodeId,
+          secretRefId: row.secretRefId,
+          fieldPath: row.fieldPath,
+        });
+      }
+    }
+
+    for (const row of existing) {
+      if (!newKeys.has(bindingKey(row))) {
+        this.events.emit('flow_secret_binding.deleted', {
+          organizationId,
+          flowId,
+          nodeId: row.nodeId,
+          secretRefId: row.secretRefId,
+          fieldPath: row.fieldPath,
+        });
+      }
+    }
   }
 }
 
