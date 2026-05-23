@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Logger, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, HttpCode, Logger, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreatePartialRunDTO, FlowRun, FlowRunKindENUM, PartialRunPreviewRequestDTO, PartialRunPreviewResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator';
@@ -38,7 +38,7 @@ export class FlowPartialRunController {
   @ApiNotFoundResponse({ description: 'Organization, flow, or vertex not found.' })
   @ApiConflictResponse({ description: 'Flow is disabled.' })
   @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
-  @Version('1')
+
   @Post('partial')
   async createPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreatePartialRunDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; kind: string }> {
     this.log.log(`POST partial-run org=${orgId} flow=${flowId} target=${body.targetVertexId} reuse=${body.reuseStrategy ?? 'none'} user=${user?.sub ?? '-'}`);
@@ -63,7 +63,7 @@ export class FlowPartialRunController {
   @ApiNotFoundResponse({ description: 'Organization, flow, or vertex not found.' })
   @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
   @HttpCode(200)
-  @Version('1')
+
   @Post('partial/preview')
   async previewPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: PartialRunPreviewRequestDTO): Promise<PartialRunPreviewResponseDTO> {
     const r = await this.enqueue.previewReuse({

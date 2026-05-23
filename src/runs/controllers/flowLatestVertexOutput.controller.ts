@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards, Version } from '@nestjs/common';
+import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { LatestVertexOutputDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -40,7 +40,7 @@ export class FlowLatestVertexOutputController {
   @ApiOkResponse({ type: LatestVertexOutputDTO })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=10')
-  @Version('1')
+
   getLatestVertexOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('vertexId') vertexId: string): Promise<LatestVertexOutputDTO> {
     return this.inspector.getLatestVertexOutput(orgId, flowId, vertexId);
   }

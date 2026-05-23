@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, UseFilters, UseGuards, Version } from '@nestjs/common';
+import { Controller, Get, Header, Param, ParseUUIDPipe, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { FlowRunVertexResultDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -28,11 +28,11 @@ export class FlowRunVertexResultsController {
   constructor(private readonly svc: FlowRunVertexResultService) {}
 
   @ApiOperation({ summary: 'List durable per-vertex execution metadata for a run' })
-  @ApiResponse({ status: 200, description: 'Array of FlowRunVertexResultDTO ordered by eventSeq ASC.' })
+  @ApiResponse({ status: 200, type: [FlowRunVertexResultDTO], description: 'Array of FlowRunVertexResultDTO ordered by eventSeq ASC.' })
   @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=15')
-  @Version('1')
+
   @Get('vertex-results')
   list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
     return this.svc.findByRunId(orgId, flowRunId);

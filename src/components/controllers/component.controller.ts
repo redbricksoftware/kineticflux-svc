@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -39,7 +39,7 @@ export class ComponentController {
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=300')
-  @Version('1')
+
   list(@Param('orgId', ParseUUIDPipe) organizationId: string): ReadonlyArray<ComponentManifestDTO> {
     return this.componentService.list(organizationId);
   }
@@ -85,7 +85,7 @@ export class ComponentController {
   @ApiBadRequestResponse({ description: 'Unknown component / input, or activeWhen mismatch.' })
   @Post(':componentName/inputs/:inputName/options')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  @Version('1')
+
   async invokeLoadOptions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('componentName') componentName: string, @Param('inputName') inputName: string, @Body() body: InvokeLoadOptionsBody): Promise<{ options: LoadedOption[] }> {
     return this.loadOptionsService.invoke(organizationId, componentName, inputName, body.inputs ?? {});
   }

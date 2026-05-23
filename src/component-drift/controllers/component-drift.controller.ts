@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards, Version } from '@nestjs/common';
+import { Controller, Get, Header, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { type FlowComponentDriftDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -26,7 +26,7 @@ export class ComponentDriftController {
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=0')
-  @Version('1')
+
   computeDrift(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<FlowComponentDriftDTO> {
     return this.service.computeDrift(orgId, flowId);
   }

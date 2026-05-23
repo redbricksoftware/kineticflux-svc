@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards, Version } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -26,7 +26,7 @@ export class OrgTemplateController {
   @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })
   @ApiBadRequestResponse({ description: 'Validation failure, body scope mismatch, or org id mismatch.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_ORG)
-  @Version('1')
+
   @Post()
   async createOrg(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     if (body.scope !== TemplateScopeENUM.ORG) {

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Req, Res, UseGuards, Version } from '@nestjs/common';
+import { Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -15,7 +15,7 @@ export class McpController {
   @ApiOperation({ summary: 'MCP JSON-RPC over HTTP — tool calls and list' })
   @ApiResponse({ status: 200, description: 'MCP JSON-RPC response.' })
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
-  @Version('1')
+
   @Post()
   async post(@Req() req: Request, @Res() res: Response): Promise<void> {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -27,7 +27,7 @@ export class McpController {
   @ApiOperation({ summary: 'MCP SSE stream — long-poll or capability negotiation' })
   @ApiResponse({ status: 200, description: 'MCP SSE stream established.' })
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
-  @Version('1')
+
   @Get()
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });

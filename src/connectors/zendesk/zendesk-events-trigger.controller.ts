@@ -10,7 +10,6 @@ import {
   Post,
   Req,
   UnauthorizedException,
-  Version,
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -117,7 +116,7 @@ export class ZendeskEventsTriggerController {
   @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid or timestamp outside replay window.' })
   @ApiResponse({ status: 404, description: 'Unknown triggerId.' })
-  @Version('1')
+
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async ingress(

@@ -1,5 +1,5 @@
 // svc/src/cost/cost-estimator.controller.ts
-import { Body, Controller, Get, HttpException, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -30,7 +30,7 @@ export class CostEstimatorController {
   @ApiResponse({ status: 404, description: 'Flow not found in org.' })
   @ApiResponse({ status: 422, description: 'Sample data required for one or more vertices.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Version('1')
+
   @Post()
   async estimate(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
@@ -58,7 +58,7 @@ export class CostEstimatorController {
   @ApiResponse({ status: 200, type: CostEstimateSampleSizesDTO })
   @ApiResponse({ status: 404, description: 'Flow not found in org.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Version('1')
+
   @Get('sample-sizes')
   async getSampleSizes(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<CostEstimateSampleSizesDTO> {
     await this.assertFlowInOrg(orgId, flowId);

@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, Param, ParseUUIDPipe, Res, UseFilters, UseGuards, Version } from '@nestjs/common';
+import { Controller, Get, Headers, Param, ParseUUIDPipe, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -33,7 +33,7 @@ export class RunEventsController {
   @ApiOkResponse({ description: 'SSE stream of `RunEvent` items.' })
   @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Version('1')
+
   @Get('events')
   async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): Promise<void> {
     await this.svc.assertOwnership(orgId, flowRunId);

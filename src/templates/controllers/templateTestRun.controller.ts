@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Req, UseGuards, Version } from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM, TestRunRequestDTO, TestRunResponseDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -27,7 +27,7 @@ export class TemplateTestRunController {
   @ApiBadRequestResponse({ description: 'Validation failure.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequireAllPermissions([PermissionENUM.TEMPLATE_EDIT, PermissionENUM.FLOW_EXECUTE])
-  @Version('1')
+
   @HttpCode(201)
   @Post('test-run')
   async kickoff(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: TestRunRequestDTO, @Req() req: AuthedRequest): Promise<TestRunResponseDTO> {
@@ -45,7 +45,7 @@ export class TemplateTestRunController {
   @ApiNoContentResponse({ description: 'Ephemeral flow deleted.' })
   @ApiNotFoundResponse({ description: 'Flow not found or is not ephemeral.' })
   @RequireAllPermissions([PermissionENUM.TEMPLATE_EDIT, PermissionENUM.FLOW_EXECUTE])
-  @Version('1')
+
   @HttpCode(204)
   @Delete(':flowId/ephemeral')
   async deleteEphemeral(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<void> {

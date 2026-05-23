@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { CredentialTestResponseDTO } from '@kineticflux/shared-dto';
 import {
@@ -61,7 +61,7 @@ export class ConnectorInstanceController {
 
   @Get('instances/usage')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Version('1')
+
   @ApiOperation({
     summary: 'Connector instance usage — which flows reference each instance',
     description:
@@ -91,7 +91,7 @@ export class ConnectorInstanceController {
 
   @Get(':id')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Version('1')
+
   @ApiOperation({
     summary: 'Fetch a single connector instance',
     description: 'Returns one ConnectorInstance scoped to :orgId. 404 when the instance does not exist within the org. Requires FLOW_READ.',
@@ -107,7 +107,7 @@ export class ConnectorInstanceController {
 
   @Get(':id/dependents')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Version('1')
+
   @ApiOperation({ summary: 'List flows that depend on this connector instance (vertex-level)' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
@@ -134,7 +134,7 @@ export class ConnectorInstanceController {
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @Throttle(PREVIEW_TEST_THROTTLE)
-  @Version('1')
+
   @ApiOperation({
     summary: 'Probe a connector configuration without persisting',
     description:
@@ -215,7 +215,7 @@ export class ConnectorInstanceController {
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @Throttle({ default: { ttl: 60_000, limit: 5 } })
-  @Version('1')
+
   @ApiOperation({
     summary: "Test an existing connector instance's credentials (vault-merge path)",
     description:
