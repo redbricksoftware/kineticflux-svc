@@ -1,0 +1,301 @@
+import { createHmac } from 'node:crypto';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const SIGNING_SECRET = 'test-signing-secret-32-bytes-abc';
+const ORG_ID = 'org-uuid-0000-0000-0000-000000000001';
+const TRIGGER_ID = 'trig-uuid-0000-0000-0000-000000000001';
+const FLOW_ID = 'flow-uuid-0000-0000-0000-000000000001';
+const VERTEX_ID = 'vertex-zendesk-1';
+const SECRET_REF_ID = 'sref-uuid-0000-0000-0000-000000000001';
+
+const NOW_ISO = '2026-05-22T12:00:00.000Z';
+
+function makeSignature(timestamp: string, body: string, secret = SIGNING_SECRET): string {
+  return createHmac('sha256', secret).update(`${timestamp}:${body}`).digest('base64');
+}
+
+function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
+  return {
+    triggerId: TRIGGER_ID,
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    vertexId: VERTEX_ID,
+    kind: 'WEBHOOK' as never,
+    name: null,
+    enabled: true,
+    config: {
+      eventType: 'ticket.created',
+    },
+    signingSecretRefId: SECRET_REF_ID,
+    pollingSecretRefId: null,
+    lastTriggeredAt: null,
+    standardFields: {} as never,
+    organization: {} as never,
+    flow: {} as never,
+    signingSecretRef: null,
+    pollingSecretRef: null,
+    ...overrides,
+  } as Trigger;
+}
+
+function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
+  return { rawBody: Buffer.from(body, 'utf8'), headers: {} };
+}
+
+function ticketCreatedBody(ticketId = 42): string {
+  return JSON.stringify({
+    type: 'zen:event-type:ticket.created',
+    event_id: 'evt-001',
+    ticket_event: {
+      ticket: {
+        id: ticketId,
+        created_at: NOW_ISO,
+        updated_at: NOW_ISO,
+      },
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Module setup
+// ---------------------------------------------------------------------------
+
+describe('ZendeskEventsTriggerController', () => {
+  let controller: ZendeskEventsTriggerController;
+  let triggersRead: { findOne: jest.Mock };
+  let secrets: { resolve: jest.Mock };
+  let runs: { enqueue: jest.Mock };
+
+  beforeEach(async () => {
+    triggersRead = { findOne: jest.fn() };
+    secrets = { resolve: jest.fn() };
+    runs = { enqueue: jest.fn() };
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [ZendeskEventsTriggerController],
+      providers: [
+        {
+          provide: getRepositoryToken(Trigger, 'read'),
+          useValue: triggersRead,
+        },
+        {
+          provide: SecretRefService,
+          useValue: secrets,
+        },
+        {
+          provide: RunsEnqueueService,
+          useValue: runs,
+        },
+      ],
+    }).compile();
+
+    controller = module.get(ZendeskEventsTriggerController);
+  });
+
+  // -------------------------------------------------------------------------
+  // Happy path
+  // -------------------------------------------------------------------------
+
+  describe('valid delivery — matching event type', () => {
+    it('returns 204 and calls enqueue once with normalized payload', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      const body = ticketCreatedBody(42);
+      const timestamp = NOW_ISO;
+      const signature = makeSignature(timestamp, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({
+        flowRunId: 'run-001',
+        status: 'QUEUED',
+        enqueuedAt: new Date(),
+      });
+
+      const req = makeRawBodyRequest(body) as never;
+      // Controller returns void; 204 is set by @HttpCode.
+      await expect(
+        controller.ingress(TRIGGER_ID, req, signature, timestamp),
+      ).resolves.toBeUndefined();
+
+      jest.useRealTimers();
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      const call = runs.enqueue.mock.calls[0][0];
+      expect(call.triggerId).toBe(TRIGGER_ID);
+      expect(call.organizationId).toBe(ORG_ID);
+      expect(call.flowId).toBe(FLOW_ID);
+      expect(call.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
+
+      // Vertex inputs carry normalized payload as JSON string.
+      const vertexInput = call.inputs[VERTEX_ID];
+      const parsed = JSON.parse(vertexInput.data);
+      expect(parsed.eventType).toBe('ticket.created');
+      expect(parsed.ticketId).toBe(42);
+      expect(parsed.eventId).toBe('evt-001');
+      expect(parsed.subject).toBe('ticket:42');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Missing headers
+  // -------------------------------------------------------------------------
+
+  describe('missing auth headers', () => {
+    it('throws UnauthorizedException when signature header is absent', async () => {
+      const req = makeRawBodyRequest('{}') as never;
+      await expect(
+        controller.ingress(TRIGGER_ID, req, '', NOW_ISO),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws UnauthorizedException when timestamp header is absent', async () => {
+      const req = makeRawBodyRequest('{}') as never;
+      await expect(
+        controller.ingress(TRIGGER_ID, req, 'somesig', ''),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unknown trigger
+  // -------------------------------------------------------------------------
+
+  describe('unknown trigger', () => {
+    it('throws NotFoundException when trigger row does not exist', async () => {
+      triggersRead.findOne.mockResolvedValue(null);
+
+      const body = ticketCreatedBody();
+      const signature = makeSignature(NOW_ISO, body);
+      const req = makeRawBodyRequest(body) as never;
+
+      await expect(
+        controller.ingress(TRIGGER_ID, req, signature, NOW_ISO),
+      ).rejects.toThrow(NotFoundException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when trigger config has no eventType (wrong trigger kind)', async () => {
+      // A generic KF webhook trigger lacks the `eventType` config field.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: {} }));
+
+      const body = ticketCreatedBody();
+      const signature = makeSignature(NOW_ISO, body);
+      const req = makeRawBodyRequest(body) as never;
+
+      await expect(
+        controller.ingress(TRIGGER_ID, req, signature, NOW_ISO),
+      ).rejects.toThrow(NotFoundException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Signature failures
+  // -------------------------------------------------------------------------
+
+  describe('tampered body', () => {
+    it('throws UnauthorizedException when one byte is flipped in the body', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      const body = ticketCreatedBody();
+      const timestamp = NOW_ISO;
+      // Sign the original body, then send a tampered body.
+      const signature = makeSignature(timestamp, body);
+      const tamperedBody = body + 'X';
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(tamperedBody) as never;
+      await expect(
+        controller.ingress(TRIGGER_ID, req, signature, timestamp),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+  });
+
+  describe('expired timestamp', () => {
+    it('throws UnauthorizedException when timestamp is >60s in the past', async () => {
+      const oldTimestamp = '2026-05-22T11:58:00.000Z'; // 120s before NOW_ISO
+      const body = ticketCreatedBody();
+      const signature = makeSignature(oldTimestamp, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      // Simulate controller executing at NOW_ISO — but verifyZendeskWebhook uses `new Date()`
+      // internally. We fake the clock via jest.useFakeTimers or pass now= indirectly.
+      // Since the controller calls `new Date()` inline we use jest.setSystemTime.
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(
+        controller.ingress(TRIGGER_ID, req, signature, oldTimestamp),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Event-type mismatch
+  // -------------------------------------------------------------------------
+
+  describe('event-type mismatch', () => {
+    it('returns without enqueuing when payload event type differs from config', async () => {
+      // Trigger is configured for 'ticket.created' but payload is 'comment.created'.
+      const body = JSON.stringify({
+        type: 'zen:event-type:comment.created',
+        event_id: 'evt-002',
+        ticket_event: { ticket: { id: 5, created_at: NOW_ISO } },
+      });
+      const timestamp = NOW_ISO;
+      const signature = makeSignature(timestamp, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventType: 'ticket.created' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(
+        controller.ingress(TRIGGER_ID, req, signature, timestamp),
+      ).resolves.toBeUndefined();
+
+      // No run must be enqueued.
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Decorator assertions
+  // -------------------------------------------------------------------------
+
+  describe('route metadata', () => {
+    it('controller is defined', () => {
+      expect(controller).toBeDefined();
+    });
+  });
+});

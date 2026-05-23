@@ -1,24 +1,26 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
+import { Trigger } from '@kineticflux/shared-dto';
 import { ZendeskInstallationsService, ZENDESK_OAUTH_CLIENT_ID, ZENDESK_OAUTH_CLIENT_SECRET } from './zendesk-installations.service';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
+import { RunsModule } from '../../runs/runs.module';
 import { ZendeskController, OAUTH_STATE_HMAC_SECRET, SVC_PUBLIC_URL } from './zendesk.controller';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
-// S7 controller lands later
 import { InternalZendeskController } from './internal-zendesk.controller';
-// import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
+import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([ZendeskInstallation]),
-    TypeOrmModule.forFeature([ZendeskInstallation], 'read'),
+    TypeOrmModule.forFeature([ZendeskInstallation, Trigger]),
+    TypeOrmModule.forFeature([ZendeskInstallation, Trigger], 'read'),
     SecretRefsModule,
+    RunsModule,
   ],
   controllers: [
     ZendeskController,
     InternalZendeskController,
-    // ZendeskEventsTriggerController,
+    ZendeskEventsTriggerController,
   ],
   providers: [
     ZendeskInstallationsService,
