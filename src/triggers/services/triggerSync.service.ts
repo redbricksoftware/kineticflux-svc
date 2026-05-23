@@ -5,6 +5,7 @@ import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CO
 import { TriggerCrudService } from './triggerCrud.service';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
+const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas
@@ -48,6 +49,7 @@ export class TriggerSyncService {
 
   async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
     const webhookVertices = this.extractWebhookVertices(graph);
+    const manualVertexIds = this.extractManualVertexIds(graph);
 
     const existingRows = await em.find(Trigger, {
       where: { organizationId, flowId },
@@ -80,7 +82,10 @@ export class TriggerSyncService {
     }
 
     // Soft-delete rows whose vertex is gone from the graph.
-    const presentVertexIds = new Set(webhookVertices.map((v) => v.vertexId));
+    const presentVertexIds = new Set([
+      ...webhookVertices.map((v) => v.vertexId),
+      ...manualVertexIds,
+    ]);
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {
@@ -90,6 +95,18 @@ export class TriggerSyncService {
     }
 
     return result;
+  }
+
+  private extractManualVertexIds(graph: FlowGraph): string[] {
+    const ids: string[] = [];
+    for (const node of graph.nodes ?? []) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      const data = node.data as ComponentNodeData;
+      if (data?.componentId === MANUAL_TRIGGER_COMPONENT_ID) {
+        ids.push(node.id);
+      }
+    }
+    return ids;
   }
 
   private extractWebhookVertices(graph: FlowGraph): Array<{ vertexId: string; requireSignature: boolean }> {
