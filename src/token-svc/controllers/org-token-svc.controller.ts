@@ -4,7 +4,6 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, RequestUser } from '../../auth/decorators/user.decorator';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
@@ -93,8 +92,6 @@ export class OrgTokenSvcController {
   @ApiOkResponse({ type: OrgBudgetConfigDTO })
   async getBudgetConfig(
     @Param('orgId', ParseUUIDPipe) orgId: string,
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    @CurrentUser() _user: RequestUser,
   ): Promise<OrgBudgetConfigDTO> {
     await this.assertOrgKnown(orgId);
     return this.client.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`);
@@ -108,8 +105,6 @@ export class OrgTokenSvcController {
   async updateBudgetConfig(
     @Param('orgId', ParseUUIDPipe) orgId: string,
     @Body() body: UpdateOrgBudgetConfigDTO,
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    @CurrentUser() _user: RequestUser,
   ): Promise<OrgBudgetConfigDTO> {
     await this.assertOrgKnown(orgId);
     return this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`, body);

@@ -20,7 +20,6 @@ import { OrgKeyResolverService } from '../services/org-key-resolver.service';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-const USER = { sub: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' } as any;
 
 describe('OrgTokenSvcController', () => {
   let controller: OrgTokenSvcController;
@@ -66,7 +65,7 @@ describe('OrgTokenSvcController', () => {
       };
       clientMock.adminGet.mockResolvedValueOnce(config as any);
 
-      const result = await controller.getBudgetConfig(ORG, USER);
+      const result = await controller.getBudgetConfig(ORG);
 
       expect(result).toBe(config);
       expect(clientMock.adminGet).toHaveBeenCalledWith(
@@ -78,7 +77,7 @@ describe('OrgTokenSvcController', () => {
       const err = Object.assign(new Error('Not Found'), { response: { status: 404 } });
       clientMock.adminGet.mockRejectedValueOnce(err);
 
-      await expect(controller.getBudgetConfig(ORG, USER)).rejects.toThrow(err);
+      await expect(controller.getBudgetConfig(ORG)).rejects.toThrow(err);
     });
 
     it('is decorated with FLOW_READ permission', () => {
@@ -87,7 +86,7 @@ describe('OrgTokenSvcController', () => {
         PERMISSIONS_KEY,
         OrgTokenSvcController.prototype.getBudgetConfig,
       );
-      expect(perms).toContain(PermissionENUM.FLOW_READ);
+      expect(perms).toEqual([PermissionENUM.FLOW_READ]);
     });
   });
 
@@ -104,7 +103,7 @@ describe('OrgTokenSvcController', () => {
       };
       clientMock.adminPut.mockResolvedValueOnce(updated as any);
 
-      const result = await controller.updateBudgetConfig(ORG, body, USER);
+      const result = await controller.updateBudgetConfig(ORG, body);
 
       expect(result).toBe(updated);
       expect(clientMock.adminPut).toHaveBeenCalledWith(
@@ -119,7 +118,7 @@ describe('OrgTokenSvcController', () => {
         PERMISSIONS_KEY,
         OrgTokenSvcController.prototype.updateBudgetConfig,
       );
-      expect(perms).toContain(PermissionENUM.ORG_BUDGET_MANAGE);
+      expect(perms).toEqual([PermissionENUM.ORG_BUDGET_MANAGE]);
     });
   });
 
@@ -130,7 +129,7 @@ describe('OrgTokenSvcController', () => {
       resolverMock.verifyOrgKnown.mockResolvedValue(false);
       provisioningMock.provisionByOrgId.mockResolvedValue('org_not_found');
 
-      await expect(controller.getBudgetConfig(ORG, USER)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.getBudgetConfig(ORG)).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 });
