@@ -4,14 +4,11 @@ import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } 
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-// v1 known keys. Components are inconsistent — Input.connectorInstance emits
-// camelCase, but a handful of older connector components (ADP) declared their
-// input as snake_case. Match both spellings until the inputs are normalized.
+// v1 known keys. All connector components use the camelCase names emitted by
+// Input.connectorInstance.
 const CONNECTOR_KEYS = [
   'connectorInstanceId',
   'connectionInstanceId',
-  'connector_instance_id',
-  'connection_instance_id',
 ] as const;
 
 @Injectable()
