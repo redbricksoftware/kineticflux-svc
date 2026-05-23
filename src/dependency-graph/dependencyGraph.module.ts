@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, Provider } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion } from '@kineticflux/shared-dto';
@@ -10,22 +10,17 @@ import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';
 
 const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding];
 
+// The `as Provider` casts on the EDGE_EXTRACTOR aliases work around NestJS's
+// ExistingProvider type omitting `multi`; runtime supports it, types don't yet.
 @Module({
-  imports: [
-    AuthModule,
-    ScheduleModule.forRoot(),
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [],
   providers: [
     KFEventEmitterV2,
     FlowConnectorInstanceExtractor,
     FlowSecretRefExtractor,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { provide: EDGE_EXTRACTOR, useExisting: FlowConnectorInstanceExtractor, multi: true } as any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { provide: EDGE_EXTRACTOR, useExisting: FlowSecretRefExtractor, multi: true } as any,
+    { provide: EDGE_EXTRACTOR, useExisting: FlowConnectorInstanceExtractor, multi: true } as Provider,
+    { provide: EDGE_EXTRACTOR, useExisting: FlowSecretRefExtractor, multi: true } as Provider,
   ],
   exports: [],
 })
