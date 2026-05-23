@@ -48,8 +48,8 @@ describe('TopFlowsEnrichmentService', () => {
       from: 'F', to: 'T', limit: 20,
     }, 5);
     expect(r.items).toEqual([
-      expect.objectContaining({ flowId: 'flowA', flowName: 'Lead enrichment', totalCostCents: '4000', runCount: '10' }),
-      expect.objectContaining({ flowId: 'flowB', flowName: 'Slack digest', totalCostCents: '1000', runCount: '5' }),
+      expect.objectContaining({ flowId: 'flowA', flowName: 'Lead enrichment', totalCostCents: '4000', runCount: '1' }),
+      expect.objectContaining({ flowId: 'flowB', flowName: 'Slack digest', totalCostCents: '1000', runCount: '1' }),
     ]);
   });
 
@@ -80,7 +80,7 @@ describe('TopFlowsEnrichmentService', () => {
       from: 'F', to: 'T', limit: 20,
     }, 5);
     expect(r.items).toHaveLength(1);
-    expect(r.items[0]).toEqual(expect.objectContaining({ flowId: 'flowA', totalCostCents: '1000', runCount: '7' }));
+    expect(r.items[0]).toEqual(expect.objectContaining({ flowId: 'flowA', totalCostCents: '1000', runCount: '2' }));
   });
 
   // Case 5

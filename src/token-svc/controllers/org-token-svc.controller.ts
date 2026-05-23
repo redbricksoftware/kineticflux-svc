@@ -14,6 +14,15 @@ import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service';
 import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO, UsageBalancesDTO } from '../dto';
 
+/** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
+ *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
+const OVER_FETCH = 20;
+
+/** Friendly alias map: web sends short tokens (e.g. 'flow') that map to the ENUM token-svc expects. */
+const BY_ALIAS: Record<string, UsageBreakdownDimensionENUM> = {
+  flow: UsageBreakdownDimensionENUM.FLOW_RUN_ID,
+};
+
 /**
  * Org-self proxy routes — gated by per-org membership scoped via :orgId.
  * Routes added by Plan 3 batch B.
@@ -145,9 +154,7 @@ export class OrgTokenSvcController {
     @Query('to') to: string,
     @Query('by') by: UsageBreakdownDimensionENUM,
   ): Promise<UsageBreakdownResponseDTO> {
-    // web sends 'flow' as a friendly alias for FLOW_RUN_ID; map it here so the wire-level value matches the ENUM token-svc uses.
-    const mappedBy =
-      (by as unknown) === 'flow' ? UsageBreakdownDimensionENUM.FLOW_RUN_ID : by;
+    const mappedBy = BY_ALIAS[by as string] ?? by;
     return this.client.adminGet<UsageBreakdownResponseDTO>(
       `/v1/admin/usage/${orgId}/breakdown?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&by=${encodeURIComponent(mappedBy)}`,
     );
@@ -167,7 +174,6 @@ export class OrgTokenSvcController {
     @Query('limit') limit?: string,
   ): Promise<TopFlowsResponseDTO> {
     const topN = Math.max(1, Math.min(50, Number(limit) || 5));
-    const OVER_FETCH = 20;
     const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(
       `/v1/admin/usage/${orgId}/top-flow-runs?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=${OVER_FETCH}`,
     );
