@@ -3,8 +3,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
 import { ZendeskInstallationsService, ZENDESK_OAUTH_CLIENT_ID, ZENDESK_OAUTH_CLIENT_SECRET } from './zendesk-installations.service';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
-// Controllers land in S5/S6/S7
-// import { ZendeskController } from './zendesk.controller';
+import { ZendeskController, OAUTH_STATE_HMAC_SECRET, SVC_PUBLIC_URL } from './zendesk.controller';
+// Controllers land in S6/S7
 // import { InternalZendeskController } from './internal-zendesk.controller';
 // import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
 
@@ -15,7 +15,7 @@ import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
     SecretRefsModule,
   ],
   controllers: [
-    // ZendeskController,
+    ZendeskController,
     // InternalZendeskController,
     // ZendeskEventsTriggerController,
   ],
@@ -28,6 +28,14 @@ import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
     {
       provide: ZENDESK_OAUTH_CLIENT_SECRET,
       useFactory: () => process.env.ZENDESK_CLIENT_SECRET ?? '',
+    },
+    {
+      provide: OAUTH_STATE_HMAC_SECRET,
+      useFactory: () => process.env.OAUTH_STATE_HMAC_SECRET ?? '',
+    },
+    {
+      provide: SVC_PUBLIC_URL,
+      useFactory: () => process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000',
     },
   ],
   exports: [ZendeskInstallationsService],
