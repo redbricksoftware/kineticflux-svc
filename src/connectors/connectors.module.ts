@@ -20,6 +20,7 @@ import { ConnectorInstanceInternalService } from './internal/connectorInstanceIn
 import { ConnectorSeedService } from './services/connectorSeed.service';
 import { SlackOauthService } from './services/slackOauth.service';
 import { GoogleOauthService } from './services/googleOauth.service';
+import { ZendeskOauthService } from './services/zendeskOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
@@ -34,6 +35,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     ConnectorInstanceInternalService,
     SlackOauthService,
     GoogleOauthService,
+    ZendeskOauthService,
     ConnectorRegistryService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
@@ -48,6 +50,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ConnectorRegistryService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, ConnectorRegistryService],
 })
 export class ConnectorsModule {}
