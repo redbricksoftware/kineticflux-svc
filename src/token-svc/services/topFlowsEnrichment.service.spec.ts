@@ -1,0 +1,121 @@
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { FlowRun, Flow } from '@kineticflux/shared-dto';
+import { TopFlowsEnrichmentService } from './topFlowsEnrichment.service';
+
+describe('TopFlowsEnrichmentService', () => {
+  let svc: TopFlowsEnrichmentService;
+  const flowRunRepo = { findBy: jest.fn() };
+  const flowRepo = { findBy: jest.fn() };
+
+  const orgA = '11111111-1111-1111-1111-111111111111';
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module = await Test.createTestingModule({
+      providers: [
+        TopFlowsEnrichmentService,
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRepo },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
+      ],
+    }).compile();
+    svc = module.get(TopFlowsEnrichmentService);
+  });
+
+  // Case 1
+  it('empty token-svc response → empty enriched response', async () => {
+    const r = await svc.enrich(orgA, { items: [], from: 'F', to: 'T', limit: 5 }, 5);
+    expect(r.items).toEqual([]);
+    expect(flowRunRepo.findBy).not.toHaveBeenCalled();
+    expect(flowRepo.findBy).not.toHaveBeenCalled();
+  });
+
+  // Case 2
+  it('all flowRunIds resolve → enriched with names, sorted by cost', async () => {
+    flowRunRepo.findBy.mockResolvedValueOnce([
+      { id: 'run1', flowId: 'flowA', organizationId: orgA },
+      { id: 'run2', flowId: 'flowB', organizationId: orgA },
+    ]);
+    flowRepo.findBy.mockResolvedValueOnce([
+      { id: 'flowA', name: 'Lead enrichment' },
+      { id: 'flowB', name: 'Slack digest' },
+    ]);
+    const r = await svc.enrich(orgA, {
+      items: [
+        { key: 'run1', totalCostCents: '4000', eventCount: '10' },
+        { key: 'run2', totalCostCents: '1000', eventCount: '5' },
+      ],
+      from: 'F', to: 'T', limit: 20,
+    }, 5);
+    expect(r.items).toEqual([
+      expect.objectContaining({ flowId: 'flowA', flowName: 'Lead enrichment', totalCostCents: '4000', runCount: '10' }),
+      expect.objectContaining({ flowId: 'flowB', flowName: 'Slack digest', totalCostCents: '1000', runCount: '5' }),
+    ]);
+  });
+
+  // Case 3
+  it('one parent Flow row was deleted → flowName: null, run still included', async () => {
+    flowRunRepo.findBy.mockResolvedValueOnce([{ id: 'run1', flowId: 'flowA', organizationId: orgA }]);
+    flowRepo.findBy.mockResolvedValueOnce([]);                                                       // flowA deleted
+    const r = await svc.enrich(orgA, {
+      items: [{ key: 'run1', totalCostCents: '500', eventCount: '3' }],
+      from: 'F', to: 'T', limit: 20,
+    }, 5);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toEqual(expect.objectContaining({ flowId: 'flowA', flowName: null }));
+  });
+
+  // Case 4
+  it('two flowRunIds sharing one flowId are re-aggregated', async () => {
+    flowRunRepo.findBy.mockResolvedValueOnce([
+      { id: 'run1', flowId: 'flowA', organizationId: orgA },
+      { id: 'run2', flowId: 'flowA', organizationId: orgA },
+    ]);
+    flowRepo.findBy.mockResolvedValueOnce([{ id: 'flowA', name: 'Lead enrichment' }]);
+    const r = await svc.enrich(orgA, {
+      items: [
+        { key: 'run1', totalCostCents: '300', eventCount: '2' },
+        { key: 'run2', totalCostCents: '700', eventCount: '5' },
+      ],
+      from: 'F', to: 'T', limit: 20,
+    }, 5);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toEqual(expect.objectContaining({ flowId: 'flowA', totalCostCents: '1000', runCount: '7' }));
+  });
+
+  // Case 5
+  it('cross-org flowRunId filtered out by org-scoped findBy', async () => {
+    flowRunRepo.findBy.mockResolvedValueOnce([]);                                                    // org filter excludes it
+    flowRepo.findBy.mockResolvedValueOnce([]);
+    const r = await svc.enrich(orgA, {
+      items: [{ key: 'leakedRunFromOrgB', totalCostCents: '999', eventCount: '1' }],
+      from: 'F', to: 'T', limit: 20,
+    }, 5);
+    expect(r.items).toEqual([]);
+    // Verify the findBy call carried organizationId
+    expect(flowRunRepo.findBy).toHaveBeenCalledWith(expect.objectContaining({ organizationId: orgA }));
+  });
+
+  // Case 6
+  it('respects topN after re-aggregation', async () => {
+    flowRunRepo.findBy.mockResolvedValueOnce([
+      { id: 'r1', flowId: 'flowA', organizationId: orgA },
+      { id: 'r2', flowId: 'flowB', organizationId: orgA },
+      { id: 'r3', flowId: 'flowC', organizationId: orgA },
+    ]);
+    flowRepo.findBy.mockResolvedValueOnce([
+      { id: 'flowA', name: 'A' }, { id: 'flowB', name: 'B' }, { id: 'flowC', name: 'C' },
+    ]);
+    const r = await svc.enrich(orgA, {
+      items: [
+        { key: 'r1', totalCostCents: '100', eventCount: '1' },
+        { key: 'r2', totalCostCents: '500', eventCount: '2' },
+        { key: 'r3', totalCostCents: '300', eventCount: '1' },
+      ],
+      from: 'F', to: 'T', limit: 20,
+    }, 2);
+    expect(r.items).toHaveLength(2);
+    expect(r.items[0].flowId).toBe('flowB');                                                          // highest
+    expect(r.items[1].flowId).toBe('flowC');
+  });
+});

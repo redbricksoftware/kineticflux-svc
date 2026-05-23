@@ -1,12 +1,17 @@
 import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/dist/cost/usageRollup.dto';
+import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/dist/cost/usageBreakdown.dto';
+import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/dist/cost/topFlows.dto';
+import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/dist/shared/enums/usageBreakdownDimension.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
+import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service';
 import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO, UsageBalancesDTO } from '../dto';
 
 /**
@@ -26,6 +31,7 @@ export class OrgTokenSvcController {
     protected readonly client: TokenSvcClientService,
     protected readonly resolver: OrgKeyResolverService,
     protected readonly provisioning: TokenSvcProvisioningService,
+    protected readonly enrichment: TopFlowsEnrichmentService,
   ) {}
 
   private async assertOrgKnown(orgId: string): Promise<void> {
@@ -108,5 +114,63 @@ export class OrgTokenSvcController {
   ): Promise<OrgBudgetConfigDTO> {
     await this.assertOrgKnown(orgId);
     return this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`, body);
+  }
+
+  @Get('usage/rollups')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Daily usage rollups for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  async getRollups(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+  ): Promise<DailyUsageRollupResponseDTO> {
+    return this.client.adminGet<DailyUsageRollupResponseDTO>(
+      `/v1/admin/usage/${orgId}/rollups?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    );
+  }
+
+  @Get('usage/breakdown')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Cost breakdown by vendor / model / flow' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'by', required: true, enum: UsageBreakdownDimensionENUM })
+  async getBreakdown(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('by') by: UsageBreakdownDimensionENUM,
+  ): Promise<UsageBreakdownResponseDTO> {
+    // web sends 'flow' as a friendly alias for FLOW_RUN_ID; map it here so the wire-level value matches the ENUM token-svc uses.
+    const mappedBy =
+      (by as unknown) === 'flow' ? UsageBreakdownDimensionENUM.FLOW_RUN_ID : by;
+    return this.client.adminGet<UsageBreakdownResponseDTO>(
+      `/v1/admin/usage/${orgId}/breakdown?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&by=${encodeURIComponent(mappedBy)}`,
+    );
+  }
+
+  @Get('usage/top-flows')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Top-N flows by spend, enriched with flow names' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  async getTopFlows(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('limit') limit?: string,
+  ): Promise<TopFlowsResponseDTO> {
+    const topN = Math.max(1, Math.min(50, Number(limit) || 5));
+    const OVER_FETCH = 20;
+    const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(
+      `/v1/admin/usage/${orgId}/top-flow-runs?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=${OVER_FETCH}`,
+    );
+    return this.enrichment.enrich(orgId, raw, topN);
   }
 }

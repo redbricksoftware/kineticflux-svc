@@ -18,6 +18,7 @@ import { OrgTokenSvcController } from './org-token-svc.controller';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
+import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.service';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
@@ -26,6 +27,7 @@ describe('OrgTokenSvcController', () => {
   let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut'>>;
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   let provisioningMock: jest.Mocked<Pick<TokenSvcProvisioningService, 'provisionByOrgId'>>;
+  const enrichmentMock = { enrich: jest.fn() };
 
   beforeEach(async () => {
     clientMock = {
@@ -35,6 +37,7 @@ describe('OrgTokenSvcController', () => {
     };
     resolverMock = { verifyOrgKnown: jest.fn().mockResolvedValue(true) };
     provisioningMock = { provisionByOrgId: jest.fn() };
+    enrichmentMock.enrich.mockReset();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [OrgTokenSvcController],
@@ -42,6 +45,7 @@ describe('OrgTokenSvcController', () => {
         { provide: TokenSvcClientService, useValue: clientMock },
         { provide: OrgKeyResolverService, useValue: resolverMock },
         { provide: TokenSvcProvisioningService, useValue: provisioningMock },
+        { provide: TopFlowsEnrichmentService, useValue: enrichmentMock },
       ],
     })
       .overrideGuard(AccessTokenGuard)
@@ -130,6 +134,43 @@ describe('OrgTokenSvcController', () => {
       provisioningMock.provisionByOrgId.mockResolvedValue('org_not_found');
 
       await expect(controller.getBudgetConfig(ORG)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  // ─── forecasting endpoints ──────────────────────────────────────────────────
+
+  describe('GET usage/rollups', () => {
+    it('forwards from/to to the correct upstream path', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01' } as any);
+      await controller.getRollups(ORG, '2026-05-01', '2026-06-01');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(
+        expect.stringContaining(`/v1/admin/usage/${ORG}/rollups?from=2026-05-01&to=2026-06-01`),
+      );
+    });
+  });
+
+  describe('GET usage/breakdown', () => {
+    it('maps "flow" alias to flow_run_id in the upstream path', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', by: 'flow_run_id' } as any);
+      await controller.getBreakdown(ORG, 'F', 'T', 'flow' as any);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining('by=flow_run_id'));
+    });
+  });
+
+  describe('GET usage/top-flows', () => {
+    it('over-fetches 20 then delegates to enrichment with topN=5 default', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 } as any);
+      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 5 });
+      await controller.getTopFlows(ORG, 'F', 'T', undefined);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining('limit=20'));
+      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ limit: 20 }), 5);
+    });
+
+    it('clamps user-supplied limit to [1, 50]', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 } as any);
+      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 50 });
+      await controller.getTopFlows(ORG, 'F', 'T', '999');
+      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.anything(), 50);
     });
   });
 });
