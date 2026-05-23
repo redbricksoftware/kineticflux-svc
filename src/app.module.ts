@@ -47,7 +47,6 @@ import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artif
 import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dist/dependency-graph/flowDependencyEdge.entity';
-import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
@@ -132,7 +131,6 @@ export const ENTITIES = [
   RunArtifact,
   Runner,
   PlatformHealthTransition,
-  ZendeskInstallation,
 ];
 
 @Module({
