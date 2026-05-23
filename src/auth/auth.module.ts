@@ -8,8 +8,6 @@ import { Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, 
 import { MailModule } from '../mail/mail.module';
 import { AdminUserController } from './controllers/adminUser.controller';
 import { AuthController } from './controllers/auth.controller';
-import { PermissionController } from './controllers/permission.controller';
-import { RoleController } from './controllers/role.controller';
 import { AccessTokenGuard } from './guards/accessToken.guard';
 import { PermissionsRESTGuard } from './guards/permissionsREST.guard';
 import { RefreshTokenGuard } from './guards/refreshToken.guard';
@@ -67,6 +65,6 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
     },
   ],
   exports: [RolesAndPermissionService, UserService, JwtModule, AccessTokenGuard, RefreshTokenGuard, PermissionsRESTGuard, ACCESS_TOKEN_SECRET_INJECT],
-  controllers: [AuthController, AdminUserController, RoleController, PermissionController],
+  controllers: [AuthController, AdminUserController],
 })
 export class AuthModule {}
