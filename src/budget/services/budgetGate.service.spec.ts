@@ -79,44 +79,21 @@ describe('BudgetGate', () => {
       currency: CURRENCY,
     });
 
-    await expect(gate.assertCanProceed('org-1')).rejects.toThrow(BudgetExceededException);
-
-    try {
-      await gate.assertCanProceed('org-1');
-    } catch (err) {
-      // Re-throw to check shape — need a fresh call for the mocks to work again
-    }
-
-    // Verify the exception shape from the first call
-    let thrown: BudgetExceededException | undefined;
-    tokenSvc.adminPost.mockResolvedValueOnce(
-      makeVerdict({ configured: true, canProceed: false, blockedBy: TokenBudgetBlockerENUM.DAY }),
-    );
-    tokenSvc.adminGet.mockResolvedValueOnce({
-      orgId: 'org-1',
-      yearlyCutoffCents: '120000',
-      monthlyCutoffCents: '10000',
-      weeklyCutoffCents: null,
-      dailyCutoffCents: '500',
-      yearlyWarningCents: '100000',
-      monthlyWarningCents: null,
-      weeklyWarningCents: null,
-      dailyWarningCents: '400',
-      currency: CURRENCY,
-    });
-
+    let thrown: unknown;
     try {
       await gate.assertCanProceed('org-1');
     } catch (e) {
-      thrown = e as BudgetExceededException;
+      thrown = e;
     }
 
     expect(thrown).toBeInstanceOf(BudgetExceededException);
-    const body = thrown!.getResponse() as Record<string, unknown>;
+    const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
     expect(body.code).toBe('BUDGET_EXCEEDED');
     expect(body.blockedBy).toBe(TokenBudgetBlockerENUM.DAY);
     expect(body.cap).toMatchObject({ day: '500', year: '120000' });
     expect(body.message).toBe('Daily budget cap reached');
+    expect(tokenSvc.adminPost).toHaveBeenCalledTimes(1);
+    expect(tokenSvc.adminGet).toHaveBeenCalledTimes(1);
   });
 
   it('case 4: token-svc adminPost throws → fail-open (resolves silently)', async () => {

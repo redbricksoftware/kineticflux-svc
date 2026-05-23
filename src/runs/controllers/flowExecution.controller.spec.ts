@@ -76,7 +76,6 @@ describe('FlowExecutionController', () => {
     expect(caughtException.statusCode).toBe(422);
     expect(caughtException.code).toBe('BUDGET_EXCEEDED');
     expect(caughtException.blockedBy).toBe(TokenBudgetBlockerENUM.MONTH);
-    expect(caughtException.blockedBy).toBe('MONTH');
   });
 
   it('POST /vertices/:vertexId/runs delegates to VertexRunService', async () => {

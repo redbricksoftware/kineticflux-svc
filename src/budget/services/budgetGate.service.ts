@@ -1,23 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
-import type { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
 
-/**
- * token-svc returns `configured` on the verdict but shared-dto BudgetVerdictDTO
- * doesn't include it yet (Task 1 only added the svc-side DTO). Cast to this
- * extended interface to read it.
- */
-interface BudgetVerdictWithConfigured extends BudgetVerdictDTO {
-  configured: boolean;
-}
-
 function periodLabel(p: TokenBudgetBlockerENUM): string {
-  const map: Record<string, string> = { DAY: 'Daily', WEEK: 'Weekly', MONTH: 'Monthly', YEAR: 'Yearly' };
-  return map[p] ?? p;
+  const map: Record<TokenBudgetBlockerENUM, string> = {
+    [TokenBudgetBlockerENUM.DAY]: 'Daily',
+    [TokenBudgetBlockerENUM.WEEK]: 'Weekly',
+    [TokenBudgetBlockerENUM.MONTH]: 'Monthly',
+    [TokenBudgetBlockerENUM.YEAR]: 'Yearly',
+  };
+  return map[p];
 }
 
 function extractCaps(cfg: OrgBudgetConfigDTO): BudgetExceededErrorDTO['cap'] {
@@ -36,10 +32,10 @@ export class BudgetGate {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
   async assertCanProceed(orgId: string): Promise<void> {
-    let verdict: BudgetVerdictWithConfigured;
+    let verdict: BudgetVerdictDTO;
     try {
       verdict = await this.race(
-        this.tokenSvc.adminPost<BudgetVerdictWithConfigured>(
+        this.tokenSvc.adminPost<BudgetVerdictDTO>(
           `/v1/admin/organizations/${orgId}/budget/check`,
           {},
         ),
