@@ -26,7 +26,4 @@ export class SystemEnvDTO {
 
   @ApiProperty({ description: 'Configured outbound timeout in milliseconds.', example: 10000, type: Number })
   timeoutMs!: number;
-
-  @ApiProperty({ description: 'When true, per-org keys are looked up server-side (v1: false).', example: false, type: Boolean })
-  perOrgKeysEnabled!: boolean;
 }

@@ -1,30 +1,17 @@
 import { BadGatewayException, NotFoundException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { TokenSvcClientService } from './token-svc-client.service';
 import { OrgKeyResolverService } from './org-key-resolver.service';
 
 describe('OrgKeyResolverService', () => {
-  const config = {
-    get: (k: string) => (k === 'TOKEN_SVC_USE_PER_ORG_KEYS' ? 'false' : undefined),
-  } as unknown as ConfigService;
-
   let client: jest.Mocked<TokenSvcClientService>;
   let resolver: OrgKeyResolverService;
 
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date('2026-05-09T00:00:00Z') });
     client = { adminGet: jest.fn() };
-    resolver = new OrgKeyResolverService(config, client);
+    resolver = new OrgKeyResolverService(client);
   });
   afterEach(() => jest.useRealTimers());
-
-  describe('resolveOutboundAuth', () => {
-    it('returns mode=admin in v1 (perOrgKeys=false)', async () => {
-      const auth = await resolver.resolveOutboundAuth('org-a');
-      expect(auth).toEqual({ mode: 'admin' });
-      expect(client.adminGet).not.toHaveBeenCalled();
-    });
-  });
 
   describe('verifyOrgKnown', () => {
     it('calls upstream once on first verify', async () => {

@@ -227,7 +227,6 @@ export class AdminTokenSvcController {
     return {
       baseUrl: this.config.get<string>('TOKEN_SVC_BASE_URL') ?? '',
       timeoutMs: Number(this.config.get<string>('TOKEN_SVC_TIMEOUT_MS') ?? '10000'),
-      perOrgKeysEnabled: (this.config.get<string>('TOKEN_SVC_USE_PER_ORG_KEYS') ?? 'false') === 'true',
     };
   }
 
