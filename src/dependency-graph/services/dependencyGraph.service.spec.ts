@@ -1,0 +1,96 @@
+import { Test } from '@nestjs/testing';
+import { DataSource, type EntityManager, type Repository } from 'typeorm';
+import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
+import { EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, NodeTypeENUM } from '@kineticflux/shared-dto';
+import { EDGE_EXTRACTOR } from '../extractors/extractor.contract';
+import { FlowConnectorInstanceExtractor } from '../extractors/flowConnectorInstanceExtractor';
+import { FlowSecretRefExtractor } from '../extractors/flowSecretRefExtractor';
+import { DependencyGraphService } from './dependencyGraph.service';
+
+describe('DependencyGraphService.extractEdgesForFlow', () => {
+  let service: DependencyGraphService;
+  let edgeRepo: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let flowRepoRead: jest.Mocked<Repository<Flow>>;
+  let bindingRepo: jest.Mocked<Repository<FlowSecretBinding>>;
+  let dataSource: { transaction: jest.Mock; query: jest.Mock };
+  let em: { delete: jest.Mock; insert: jest.Mock; query: jest.Mock };
+
+  beforeEach(async () => {
+    em = { delete: jest.fn(), insert: jest.fn(), query: jest.fn() };
+    dataSource = {
+      transaction: jest.fn(async (cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)),
+      query: jest.fn(),
+    };
+    edgeRepo = { find: jest.fn() } as never;
+    edgeRepoRead = { find: jest.fn(), createQueryBuilder: jest.fn() } as never;
+    flowRepoRead = {
+      findOne: jest.fn().mockResolvedValue({
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        publishedVersionId: 'pv-1',
+        draftVersionId: 'dv-1',
+        publishedVersion: { flowVersionId: 'pv-1', data: { nodes: [{ id: 'v1', type: 'component', data: { componentId: 'x', componentName: 'A', componentVersion: 1, connectorInstanceId: '11111111-1111-1111-1111-111111111111' } }] } },
+      }),
+    } as never;
+    bindingRepo = { find: jest.fn().mockResolvedValue([]) } as never;
+
+    // NestJS Test.createTestingModule does not support multi:true + useExisting
+    // for Symbol tokens — the container resolves to the last provider rather than
+    // aggregating into an array.  We wire the two real extractors as instances and
+    // supply the EDGE_EXTRACTOR token as a useValue array so the service receives
+    // [FlowConnectorInstanceExtractor, FlowSecretRefExtractor] as expected.
+    const connectorExtractor = new FlowConnectorInstanceExtractor();
+    const secretRefExtractor = new FlowSecretRefExtractor();
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        FlowConnectorInstanceExtractor,
+        FlowSecretRefExtractor,
+        { provide: EDGE_EXTRACTOR, useExisting: FlowConnectorInstanceExtractor, multi: true },
+        { provide: EDGE_EXTRACTOR, useExisting: FlowSecretRefExtractor, multi: true },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: edgeRepo },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepoRead },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
+        { provide: getDataSourceToken(), useValue: dataSource },
+      ],
+    })
+      .overrideProvider(EDGE_EXTRACTOR)
+      .useValue([connectorExtractor, secretRefExtractor])
+      .compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('acquires advisory lock, deletes existing edges, then inserts new ones in one txn', async () => {
+    await service.extractEdgesForFlow('flow-1', 'org-1');
+    expect(em.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['flow-1']);
+    expect(em.delete).toHaveBeenCalledWith(FlowDependencyEdge, { sourceId: 'flow-1', organizationId: 'org-1' });
+    expect(em.insert).toHaveBeenCalledTimes(1);
+    const insertedRows = em.insert.mock.calls[0][1] as Array<Partial<FlowDependencyEdge>>;
+    expect(insertedRows).toHaveLength(1);
+    expect(insertedRows[0]).toMatchObject({
+      organizationId: 'org-1',
+      sourceType: NodeTypeENUM.FLOW,
+      sourceId: 'flow-1',
+      sourceFlowVersionId: 'pv-1',
+      targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+      targetId: '11111111-1111-1111-1111-111111111111',
+      edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE,
+      sourceVertexId: 'v1',
+    });
+  });
+
+  it('skips insert when extraction returns zero edges', async () => {
+    flowRepoRead.findOne.mockResolvedValueOnce({
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      publishedVersionId: 'pv-1',
+      draftVersionId: 'dv-1',
+      publishedVersion: { flowVersionId: 'pv-1', data: { nodes: [] } },
+    } as never);
+    await service.extractEdgesForFlow('flow-1', 'org-1');
+    expect(em.delete).toHaveBeenCalled();
+    expect(em.insert).not.toHaveBeenCalled();
+  });
+});
