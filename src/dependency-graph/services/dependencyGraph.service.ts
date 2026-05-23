@@ -1,8 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, type EntityManager, Repository } from 'typeorm';
+import { DataSource, In, type EntityManager, Repository } from 'typeorm';
 import { EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extractors/extractor.contract';
+import type { GraphEdge, GraphNode } from './atlas.types';
 
 @Injectable()
 export class DependencyGraphService {
@@ -74,5 +75,47 @@ export class DependencyGraphService {
     }
     if (staleFlowIds.length === 0) return first;
     return this.findInboundEdges(params);
+  }
+
+  async buildOrgAtlas(params: {
+    organizationId: string;
+    nodeTypeFilter?: NodeTypeENUM[];
+    cursor?: string;
+    limit: number;
+  }): Promise<{ nodes: GraphNode[]; edges: GraphEdge[]; nextCursor: string | null }> {
+    const limit = Math.min(Math.max(params.limit, 1), 500);
+    const qb = this.edgeRead
+      .createQueryBuilder('e')
+      .select('e.sourceId', 'sourceId')
+      .distinct(true)
+      .where('e.organizationId = :orgId', { orgId: params.organizationId })
+      .orderBy('e.sourceId', 'ASC')
+      .limit(limit + 1);
+    if (params.cursor) qb.andWhere('e.sourceId > :cursor', { cursor: params.cursor });
+    const rows = (await qb.getRawMany()) as Array<{ sourceId: string }>;
+    const hasMore = rows.length > limit;
+    const pageSourceIds = rows.slice(0, limit).map((r) => r.sourceId);
+    if (pageSourceIds.length === 0) return { nodes: [], edges: [], nextCursor: null };
+
+    const edgeRows = await this.edgeRead.find({
+      where: { organizationId: params.organizationId, sourceId: In(pageSourceIds) },
+    });
+
+    const nodeMap = new Map<string, GraphNode>();
+    const graphEdges: GraphEdge[] = [];
+    for (const e of edgeRows) {
+      nodeMap.set(e.sourceId, { id: e.sourceId, type: e.sourceType });
+      nodeMap.set(e.targetId, { id: e.targetId, type: e.targetType });
+      graphEdges.push({ id: e.flowDependencyEdgeId, source: e.sourceId, target: e.targetId, kind: e.edgeKind });
+    }
+    if (params.nodeTypeFilter && params.nodeTypeFilter.length > 0) {
+      const allow = new Set(params.nodeTypeFilter);
+      for (const [k, v] of nodeMap) if (!allow.has(v.type)) nodeMap.delete(k);
+    }
+    return {
+      nodes: Array.from(nodeMap.values()),
+      edges: graphEdges,
+      nextCursor: hasMore ? pageSourceIds[pageSourceIds.length - 1] : null,
+    };
   }
 }

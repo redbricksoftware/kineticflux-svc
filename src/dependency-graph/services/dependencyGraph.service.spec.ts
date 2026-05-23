@@ -173,3 +173,44 @@ describe('DependencyGraphService.findInboundEdgesFresh', () => {
     expect(out).toHaveLength(2);
   });
 });
+
+describe('DependencyGraphService.buildOrgAtlas', () => {
+  let service: DependencyGraphService;
+  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+
+  beforeEach(async () => {
+    edgeRepoRead = { find: jest.fn(), createQueryBuilder: jest.fn() } as never;
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        { provide: EDGE_EXTRACTOR, useValue: [] },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
+      ],
+    }).compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('returns a complete subgraph per page — nodes for every source flow and every distinct target referenced by the page', async () => {
+    edgeRepoRead.createQueryBuilder = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnThis(),
+      distinct: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([{ sourceId: 'flow-a' }, { sourceId: 'flow-b' }]),
+    }) as never;
+    edgeRepoRead.find.mockResolvedValue([
+      { flowDependencyEdgeId: 'e1', sourceId: 'flow-a', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE } as FlowDependencyEdge,
+      { flowDependencyEdgeId: 'e2', sourceId: 'flow-b', sourceType: NodeTypeENUM.FLOW, targetId: 'sr-1', targetType: NodeTypeENUM.SECRET_REF, edgeKind: EdgeKindENUM.FLOW_USES_SECRET_REF } as FlowDependencyEdge,
+    ]);
+    const out = await service.buildOrgAtlas({ organizationId: 'org-1', limit: 50 });
+    expect(out.nodes.map((n) => n.id).sort()).toEqual(['ci-1', 'flow-a', 'flow-b', 'sr-1']);
+    expect(out.edges).toHaveLength(2);
+    expect(out.nextCursor).toBeNull();
+  });
+});
