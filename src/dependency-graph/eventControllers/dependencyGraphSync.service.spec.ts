@@ -1,13 +1,18 @@
 import { Test } from '@nestjs/testing';
+import { NodeTypeENUM } from '@kineticflux/shared-dto';
 import { DependencyGraphService } from '../services/dependencyGraph.service';
 import { DependencyGraphSyncService } from './dependencyGraphSync.service';
 
 describe('DependencyGraphSyncService', () => {
   let sync: DependencyGraphSyncService;
-  let graph: { extractEdgesForFlow: jest.Mock };
+  let graph: { extractEdgesForFlow: jest.Mock; purgeBySource: jest.Mock; purgeByTarget: jest.Mock };
 
   beforeEach(async () => {
-    graph = { extractEdgesForFlow: jest.fn().mockResolvedValue(undefined) };
+    graph = {
+      extractEdgesForFlow: jest.fn().mockResolvedValue(undefined),
+      purgeBySource: jest.fn().mockResolvedValue(undefined),
+      purgeByTarget: jest.fn().mockResolvedValue(undefined),
+    };
     const moduleRef = await Test.createTestingModule({
       providers: [DependencyGraphSyncService, { provide: DependencyGraphService, useValue: graph }],
     }).compile();
@@ -31,5 +36,21 @@ describe('DependencyGraphSyncService', () => {
     await sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
     await sync.onBindingDeleted({ flowId: 'f1', organizationId: 'o1' });
     expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
+  });
+
+  it('purges both sides on flow.deleted', async () => {
+    await sync.onFlowDeleted({ flowId: 'f1', organizationId: 'o1' });
+    expect(graph.purgeBySource).toHaveBeenCalledWith({ organizationId: 'o1', sourceId: 'f1' });
+    expect(graph.purgeByTarget).toHaveBeenCalledWith({ organizationId: 'o1', targetId: 'f1' });
+  });
+
+  it('purges by CONNECTOR_INSTANCE target on connector_instance.deleted', async () => {
+    await sync.onConnectorInstanceDeleted({ connectorInstanceId: 'ci-1', organizationId: 'o1' });
+    expect(graph.purgeByTarget).toHaveBeenCalledWith({ organizationId: 'o1', targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE });
+  });
+
+  it('purges by SECRET_REF target on secretref.deleted', async () => {
+    await sync.onSecretRefDeleted({ secretRefId: 'sr-1', organizationId: 'o1' });
+    expect(graph.purgeByTarget).toHaveBeenCalledWith({ organizationId: 'o1', targetId: 'sr-1', targetType: NodeTypeENUM.SECRET_REF });
   });
 });

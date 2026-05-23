@@ -299,3 +299,39 @@ describe('DependencyGraphService.reconcileOrg', () => {
     expect(out.edgesRemoved).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe('DependencyGraphService purges', () => {
+  let service: DependencyGraphService;
+  let edgeRepoWrite: jest.Mocked<Repository<FlowDependencyEdge>>;
+
+  beforeEach(async () => {
+    edgeRepoWrite = { delete: jest.fn() } as never;
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        { provide: EDGE_EXTRACTOR, useValue: [] },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: edgeRepoWrite },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
+      ],
+    }).compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('purgeBySource deletes all edges with the given (org, sourceId)', async () => {
+    await service.purgeBySource({ organizationId: 'o1', sourceId: 'flow-1' });
+    expect(edgeRepoWrite.delete).toHaveBeenCalledWith({ organizationId: 'o1', sourceId: 'flow-1' });
+  });
+
+  it('purgeByTarget without targetType deletes all edges with the given (org, targetId)', async () => {
+    await service.purgeByTarget({ organizationId: 'o1', targetId: 'ci-1' });
+    expect(edgeRepoWrite.delete).toHaveBeenCalledWith({ organizationId: 'o1', targetId: 'ci-1' });
+  });
+
+  it('purgeByTarget with targetType narrows the delete by targetType too', async () => {
+    await service.purgeByTarget({ organizationId: 'o1', targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE });
+    expect(edgeRepoWrite.delete).toHaveBeenCalledWith({ organizationId: 'o1', targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE });
+  });
+});

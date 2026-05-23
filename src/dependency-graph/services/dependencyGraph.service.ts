@@ -141,4 +141,14 @@ export class DependencyGraphService {
     }
     return { flowsScanned, edgesAdded, edgesRemoved, driftDetected };
   }
+
+  async purgeBySource(params: { organizationId: string; sourceId: string }): Promise<void> {
+    await this.edgeWrite.delete({ organizationId: params.organizationId, sourceId: params.sourceId });
+  }
+
+  async purgeByTarget(params: { organizationId: string; targetId: string; targetType?: NodeTypeENUM }): Promise<void> {
+    const where: Record<string, unknown> = { organizationId: params.organizationId, targetId: params.targetId };
+    if (params.targetType) where.targetType = params.targetType;
+    await this.edgeWrite.delete(where);
+  }
 }
