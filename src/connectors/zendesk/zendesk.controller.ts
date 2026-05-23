@@ -94,11 +94,17 @@ export class ZendeskController {
       );
     }
 
+    // SF-1: reject absolute URLs and protocol-relative paths (//evil.com).
+    // Only accept paths that start with "/" followed by a non-"/" character,
+    // or exactly "/" alone. Everything else collapses to the safe default "/".
+    const safeReturnTo =
+      typeof returnTo === 'string' && /^\/(?!\/)/.test(returnTo) ? returnTo : '/';
+
     const state = signState(
       {
         organizationId: orgId,
         subdomain,
-        returnTo,
+        returnTo: safeReturnTo,
         nonce: randomUUID(),
         iat: Math.floor(Date.now() / 1000),
       },

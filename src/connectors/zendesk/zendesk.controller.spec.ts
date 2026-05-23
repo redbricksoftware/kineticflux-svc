@@ -107,6 +107,64 @@ describe('ZendeskController', () => {
         BadRequestException,
       );
     });
+
+    it('SF-1: sanitizes absolute returnTo (https://evil.com) → state carries "/"', async () => {
+      const { ctrl } = build();
+      const res = mockRes();
+      await ctrl.install(ORG, 'acme', 'https://evil.com', USER, res);
+      expect(res.redirect).toHaveBeenCalledTimes(1);
+      const url = (res.redirect as jest.Mock).mock.calls[0][0] as string;
+      const parsed = new URL(url);
+      const stateToken = parsed.searchParams.get('state')!;
+      const claims = verifyState(stateToken, HMAC_SECRET, { maxAgeSec: 600, now: Math.floor(Date.now() / 1000) });
+      expect(claims.returnTo).toBe('/');
+    });
+
+    it('SF-1: sanitizes protocol-relative returnTo (//evil.com) → state carries "/"', async () => {
+      const { ctrl } = build();
+      const res = mockRes();
+      await ctrl.install(ORG, 'acme', '//evil.com', USER, res);
+      expect(res.redirect).toHaveBeenCalledTimes(1);
+      const url = (res.redirect as jest.Mock).mock.calls[0][0] as string;
+      const parsed = new URL(url);
+      const stateToken = parsed.searchParams.get('state')!;
+      const claims = verifyState(stateToken, HMAC_SECRET, { maxAgeSec: 600, now: Math.floor(Date.now() / 1000) });
+      expect(claims.returnTo).toBe('/');
+    });
+
+    it('SF-1: allows legitimate relative path returnTo (/settings) unchanged', async () => {
+      const { ctrl } = build();
+      const res = mockRes();
+      await ctrl.install(ORG, 'acme', '/settings', USER, res);
+      expect(res.redirect).toHaveBeenCalledTimes(1);
+      const url = (res.redirect as jest.Mock).mock.calls[0][0] as string;
+      const parsed = new URL(url);
+      const stateToken = parsed.searchParams.get('state')!;
+      const claims = verifyState(stateToken, HMAC_SECRET, { maxAgeSec: 600, now: Math.floor(Date.now() / 1000) });
+      expect(claims.returnTo).toBe('/settings');
+    });
+
+    it('SF-1: empty returnTo → state carries "/"', async () => {
+      const { ctrl } = build();
+      const res = mockRes();
+      await ctrl.install(ORG, 'acme', '', USER, res);
+      expect(res.redirect).toHaveBeenCalledTimes(1);
+      const url = (res.redirect as jest.Mock).mock.calls[0][0] as string;
+      const parsed = new URL(url);
+      const stateToken = parsed.searchParams.get('state')!;
+      const claims = verifyState(stateToken, HMAC_SECRET, { maxAgeSec: 600, now: Math.floor(Date.now() / 1000) });
+      expect(claims.returnTo).toBe('/');
+    });
+
+    it('SF-1: all four cases respond with 302 redirect', async () => {
+      const cases = ['https://evil.com', '//evil.com', '/settings', ''];
+      for (const returnTo of cases) {
+        const { ctrl } = build();
+        const res = mockRes();
+        await ctrl.install(ORG, 'acme', returnTo, USER, res);
+        expect(res.redirect).toHaveBeenCalledTimes(1);
+      }
+    });
   });
 
   describe('callback — GET /connectors/zendesk/callback', () => {
