@@ -14,6 +14,7 @@ import {
   Version,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import type Redis from 'ioredis';
 import {
   ApiOkResponse,
   ApiOperation,
@@ -32,6 +33,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ZendeskInstallationsService } from './zendesk-installations.service';
 import { ZENDESK_OAUTH_CLIENT_ID, ZENDESK_OAUTH_CLIENT_SECRET } from './zendesk-installations.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
 import {
   signState,
   verifyState,
@@ -41,6 +43,10 @@ import {
 
 export const OAUTH_STATE_HMAC_SECRET = 'OAUTH_STATE_HMAC_SECRET';
 export const SVC_PUBLIC_URL = 'SVC_PUBLIC_URL';
+
+// Nonce TTL matches the state max age — once the state expires the Redis slot
+// can be reclaimed; a replayed state would also fail HMAC expiry anyway.
+const NONCE_TTL_SEC = 600;
 
 /** Validates a Zendesk subdomain: lowercase alphanumeric + hyphens, 2–63 chars, no leading/trailing hyphen. */
 const SUBDOMAIN_REGEX = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -59,6 +65,7 @@ export class ZendeskController {
     @Inject(ZENDESK_OAUTH_CLIENT_SECRET) private readonly clientSecret: string,
     @Inject(OAUTH_STATE_HMAC_SECRET) private readonly hmacSecret: string,
     @Inject(SVC_PUBLIC_URL) private readonly svcPublicUrl: string,
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   /**
@@ -164,6 +171,20 @@ export class ZendeskController {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Invalid state.';
       res.status(HttpStatus.BAD_REQUEST).json({ message });
+      return;
+    }
+
+    // SF-3: Atomically claim the nonce (SET NX). If the key already exists the
+    // state token has already been redeemed — reject to prevent replay attacks.
+    const claimed = await this.redis.set(
+      `zendesk:oauth:state-nonce:${claims.nonce}`,
+      '1',
+      'EX',
+      NONCE_TTL_SEC,
+      'NX',
+    );
+    if (claimed !== 'OK') {
+      res.status(HttpStatus.BAD_REQUEST).json({ message: 'state already consumed' });
       return;
     }
 

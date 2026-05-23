@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
 import { Trigger } from '@kineticflux/shared-dto';
 import { ZendeskInstallationsService, ZENDESK_OAUTH_CLIENT_ID, ZENDESK_OAUTH_CLIENT_SECRET } from './zendesk-installations.service';
@@ -9,6 +10,7 @@ import { ZendeskController, OAUTH_STATE_HMAC_SECRET, SVC_PUBLIC_URL } from './ze
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { InternalZendeskController } from './internal-zendesk.controller';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
 
 @Module({
   imports: [
@@ -40,6 +42,16 @@ import { ZendeskEventsTriggerController } from './zendesk-events-trigger.control
     {
       provide: SVC_PUBLIC_URL,
       useFactory: () => process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000',
+    },
+    // SF-3: Redis for single-use OAuth state nonce enforcement.
+    // Same per-module Redis-factory pattern used by connectors.module.ts and triggers.module.ts.
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
     },
   ],
   exports: [ZendeskInstallationsService],

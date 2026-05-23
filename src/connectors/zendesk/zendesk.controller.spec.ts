@@ -5,6 +5,7 @@ import { ZendeskInstallationsService } from './zendesk-installations.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 import { signState, verifyState } from './zendesk-oauth-helpers';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
+import type Redis from 'ioredis';
 
 const HMAC_SECRET = 'test-hmac-secret-32-chars-at-least!!';
 const CLIENT_ID = 'zendesk-client-id';
@@ -38,6 +39,23 @@ function makeFreshState(overrides: Partial<{ organizationId: string; subdomain: 
   );
 }
 
+/** Map-backed Redis test double — supports SET NX EX semantics. */
+function makeRedisDouble() {
+  const store = new Map<string, string>();
+  return {
+    set: jest.fn(async (key: string, value: string, ex: string, ttl: number, nx: string) => {
+      if (nx === 'NX') {
+        if (store.has(key)) return null;
+        store.set(key, value);
+        return 'OK';
+      }
+      store.set(key, value);
+      return 'OK';
+    }),
+    _store: store,
+  } as unknown as Redis & { _store: Map<string, string> };
+}
+
 function build() {
   const installations = {
     create: jest.fn().mockResolvedValue({ zendeskInstallationId: 'inst-1' }),
@@ -51,6 +69,8 @@ function build() {
       .mockResolvedValueOnce({ secretRefId: 'refresh-ref-id' }),
   } as unknown as SecretRefService;
 
+  const redis = makeRedisDouble();
+
   const ctrl = new ZendeskController(
     installations,
     secretRefs,
@@ -58,9 +78,10 @@ function build() {
     CLIENT_SECRET,
     HMAC_SECRET,
     SVC_PUBLIC_URL,
+    redis,
   );
 
-  return { ctrl, installations, secretRefs };
+  return { ctrl, installations, secretRefs, redis };
 }
 
 describe('ZendeskController', () => {
@@ -254,7 +275,7 @@ describe('ZendeskController', () => {
   describe('RBAC metadata', () => {
     it('install has CONNECTOR_MANAGE permission metadata', () => {
       const proto = Object.getPrototypeOf(new ZendeskController(
-        {} as never, {} as never, '', '', '', '',
+        {} as never, {} as never, '', '', '', '', {} as never,
       ));
       const perms = Reflect.getMetadata('permissions', proto.install);
       expect(perms).toContain('CONNECTOR_MANAGE');
@@ -262,7 +283,7 @@ describe('ZendeskController', () => {
 
     it('listInstallations has CONNECTOR_MANAGE permission metadata', () => {
       const proto = Object.getPrototypeOf(new ZendeskController(
-        {} as never, {} as never, '', '', '', '',
+        {} as never, {} as never, '', '', '', '', {} as never,
       ));
       const perms = Reflect.getMetadata('permissions', proto.listInstallations);
       expect(perms).toContain('CONNECTOR_MANAGE');
@@ -270,10 +291,72 @@ describe('ZendeskController', () => {
 
     it('deleteInstallation has CONNECTOR_MANAGE permission metadata', () => {
       const proto = Object.getPrototypeOf(new ZendeskController(
-        {} as never, {} as never, '', '', '', '',
+        {} as never, {} as never, '', '', '', '', {} as never,
       ));
       const perms = Reflect.getMetadata('permissions', proto.deleteInstallation);
       expect(perms).toContain('CONNECTOR_MANAGE');
+    });
+  });
+
+  describe('SF-3: single-use OAuth state nonce', () => {
+    function makeFreshStateSF3() {
+      const now = Math.floor(Date.now() / 1000);
+      return signState(
+        { organizationId: ORG, subdomain: 'acme', returnTo: '/settings', nonce: 'unique-nonce-sf3', iat: now },
+        HMAC_SECRET,
+      );
+    }
+
+    const happyFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', token_type: 'bearer', scope: 'read write' }),
+    });
+
+    it('SF-3: first callback call with a valid state succeeds (302)', async () => {
+      const { ctrl } = build();
+      const res = mockRes();
+      const state = makeFreshStateSF3();
+      await ctrl.callback('code', state, happyFetch, res);
+      expect(res.redirect).toHaveBeenCalledTimes(1);
+    });
+
+    it('SF-3: second callback call with the same state returns 400 (already consumed)', async () => {
+      const { ctrl, secretRefs } = build();
+      const state = makeFreshStateSF3();
+
+      // Reset mock so second call has fresh create mocks
+      (secretRefs.create as jest.Mock)
+        .mockResolvedValueOnce({ secretRefId: 'a1' })
+        .mockResolvedValueOnce({ secretRefId: 'r1' })
+        .mockResolvedValueOnce({ secretRefId: 'a2' })
+        .mockResolvedValueOnce({ secretRefId: 'r2' });
+
+      const res1 = mockRes();
+      await ctrl.callback('code', state, happyFetch, res1);
+      expect(res1.redirect).toHaveBeenCalledTimes(1);
+
+      const res2 = mockRes();
+      await ctrl.callback('code', state, happyFetch, res2);
+      expect(res2.status).toHaveBeenCalledWith(400);
+    });
+
+    it('SF-3: two distinct state tokens are independently consumable', async () => {
+      const { ctrl, secretRefs } = build();
+      const now = Math.floor(Date.now() / 1000);
+      const state1 = signState({ organizationId: ORG, subdomain: 'acme', returnTo: '/', nonce: 'nonce-A', iat: now }, HMAC_SECRET);
+      const state2 = signState({ organizationId: ORG, subdomain: 'acme', returnTo: '/', nonce: 'nonce-B', iat: now }, HMAC_SECRET);
+
+      (secretRefs.create as jest.Mock)
+        .mockResolvedValueOnce({ secretRefId: 'a1' }).mockResolvedValueOnce({ secretRefId: 'r1' })
+        .mockResolvedValueOnce({ secretRefId: 'a2' }).mockResolvedValueOnce({ secretRefId: 'r2' });
+
+      const res1 = mockRes();
+      await ctrl.callback('code', state1, happyFetch, res1);
+      expect(res1.redirect).toHaveBeenCalledTimes(1);
+
+      const res2 = mockRes();
+      await ctrl.callback('code', state2, happyFetch, res2);
+      expect(res2.redirect).toHaveBeenCalledTimes(1);
     });
   });
 });
