@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, Version } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { CreateSecretRefDTO, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
 import { SecretRefService } from '../services/secretRef.service';
 
 @ApiTags('SecretRefs')
@@ -14,7 +15,10 @@ import { SecretRefService } from '../services/secretRef.service';
 @Controller('organizations/:orgId/secret-refs')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class SecretRefController {
-  constructor(private readonly service: SecretRefService) {}
+  constructor(
+    private readonly service: SecretRefService,
+    private readonly dependencyGraph: DependencyGraphService,
+  ) {}
 
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
@@ -120,5 +124,30 @@ export class SecretRefController {
   async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.service.softDelete(organizationId, secretRefId, userId, req.ip);
+  }
+
+  @Get(':secretRefId/dependents')
+  @RequirePermissions(PermissionENUM.SECRET_MANAGE)
+  @Version('1')
+  @ApiOperation({ summary: 'List flows that depend on this secret ref (vertex-level)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id.' })
+  @ApiOkResponse({ type: [DependentFlowDTO], description: 'Flows that reference this secret ref, with vertex-level detail.' })
+  async dependents(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
+  ): Promise<DependentFlowDTO[]> {
+    const edges = await this.dependencyGraph.findInboundEdgesFresh({
+      organizationId: orgId,
+      targetType: NodeTypeENUM.SECRET_REF,
+      targetId: secretRefId,
+      refreshIfOlderThanMs: 5 * 60 * 1000,
+    });
+    return edges.map((e) => ({
+      flowId: e.sourceId,
+      vertexId: e.sourceLocation.vertexId,
+      componentName: e.sourceLocation.componentName,
+      inputName: e.sourceLocation.inputName,
+    }));
   }
 }

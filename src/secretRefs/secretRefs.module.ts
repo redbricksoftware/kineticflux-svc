@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FlowSecretBinding, OrganizationVault, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
+import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { SecretRefController } from './controllers/secretRef.controller';
 import { SecretRefService } from './services/secretRef.service';
@@ -14,7 +15,7 @@ const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
 
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault]), TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault], 'read')],
+  imports: [AuthModule, DependencyGraphModule, TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault]), TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault], 'read')],
   controllers: [SecretRefController],
   providers: [
     {
