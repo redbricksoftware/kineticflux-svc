@@ -175,6 +175,23 @@ describe('ConnectorInstanceController', () => {
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
+
+    it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
+      const { ctrl, instanceService, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
+        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
+      ]);
+      const user = {
+        sub: 'u1',
+        userPermissions: [
+          { organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] },
+          // Admin permission is for a DIFFERENT org — must NOT satisfy the org-scoped check
+          { organizationId: 'org-other', permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] },
+        ],
+      } as never;
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', user)).rejects.toThrow(ConflictException);
+      expect(instanceService.delete).not.toHaveBeenCalled();
+    });
   });
 
   describe('PATCH :vendor/instances/:instanceId', () => {

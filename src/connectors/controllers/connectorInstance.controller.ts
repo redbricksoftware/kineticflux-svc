@@ -271,7 +271,11 @@ export class ConnectorInstanceController {
     });
 
     if (inbound.length > 0) {
-      const hasAdminPermission = user.userPermissions?.some((entry) => entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN));
+      const hasAdminPermission = user.userPermissions?.some(
+        (entry) =>
+          (entry.organizationId === null || entry.organizationId === organizationId) &&
+          entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN),
+      );
       const canForce = force === 'true' && hasAdminPermission;
       if (!canForce) {
         throw new ConflictException({
