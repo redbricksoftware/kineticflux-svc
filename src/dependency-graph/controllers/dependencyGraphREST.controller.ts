@@ -1,0 +1,58 @@
+import { Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AtlasPageDTO, NodeTypeENUM, PermissionENUM, ReconcileResultDTO } from '@kineticflux/shared-dto';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { DependencyGraphService } from '../services/dependencyGraph.service';
+
+@ApiTags('Dependency Graph')
+@ApiBearerAuth()
+@Controller('organizations/:orgId/dependency-graph')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+export class DependencyGraphRESTController {
+  constructor(private readonly service: DependencyGraphService) {}
+
+  @Get('atlas')
+  @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)
+  @ApiOperation({ summary: 'Paginated org dependency graph (nodes + edges)' })
+  async atlas(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('nodeType') nodeType?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ): Promise<AtlasPageDTO> {
+    const nf = nodeType ? (nodeType.split(',').map((s) => s.trim()).filter(Boolean) as NodeTypeENUM[]) : undefined;
+    const lim = Math.min(Math.max(parseInt(limit ?? '100', 10), 1), 500);
+    return this.service.buildOrgAtlas({ organizationId: orgId, nodeTypeFilter: nf, cursor, limit: lim });
+  }
+
+  @Get('inbound')
+  @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)
+  @ApiOperation({ summary: 'List edges pointing AT the given target' })
+  async inbound(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('targetType') targetType: NodeTypeENUM,
+    @Query('targetId', ParseUUIDPipe) targetId: string,
+  ) {
+    return this.service.findInboundEdges({ organizationId: orgId, targetType, targetId });
+  }
+
+  @Get('outbound')
+  @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)
+  @ApiOperation({ summary: 'List edges originating FROM the given source' })
+  async outbound(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('sourceType') sourceType: NodeTypeENUM,
+    @Query('sourceId', ParseUUIDPipe) sourceId: string,
+  ) {
+    return this.service.findOutboundEdges({ organizationId: orgId, sourceType, sourceId });
+  }
+
+  @Post('reconcile')
+  @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN)
+  @ApiOperation({ summary: "Force-reconcile this org's dependency graph (manual)" })
+  async reconcile(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<ReconcileResultDTO> {
+    return this.service.reconcileOrg(orgId);
+  }
+}

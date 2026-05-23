@@ -10,6 +10,7 @@ import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';
 import { DependencyGraphService } from './services/dependencyGraph.service';
 import { DependencyGraphSyncService } from './eventControllers/dependencyGraphSync.service';
 import { DependencyGraphReconcilerSchedule } from './eventControllers/dependencyGraphReconciler.schedule';
+import { DependencyGraphRESTController } from './controllers/dependencyGraphREST.controller';
 
 const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Organization];
 
@@ -17,7 +18,7 @@ const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Orga
 // ExistingProvider type omitting `multi`; runtime supports it, types don't yet.
 @Module({
   imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [],
+  controllers: [DependencyGraphRESTController],
   providers: [
     DependencyGraphService,
     DependencyGraphSyncService,
