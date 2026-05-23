@@ -4,6 +4,7 @@ import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zen
 import { ZendeskInstallationsService, ZENDESK_OAUTH_CLIENT_ID, ZENDESK_OAUTH_CLIENT_SECRET } from './zendesk-installations.service';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
 import { ZendeskController, OAUTH_STATE_HMAC_SECRET, SVC_PUBLIC_URL } from './zendesk.controller';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 // Controllers land in S6/S7
 // import { InternalZendeskController } from './internal-zendesk.controller';
 // import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
@@ -21,6 +22,7 @@ import { ZendeskController, OAUTH_STATE_HMAC_SECRET, SVC_PUBLIC_URL } from './ze
   ],
   providers: [
     ZendeskInstallationsService,
+    KFEventEmitterV2,
     {
       provide: ZENDESK_OAUTH_CLIENT_ID,
       useFactory: () => process.env.ZENDESK_CLIENT_ID ?? '',
