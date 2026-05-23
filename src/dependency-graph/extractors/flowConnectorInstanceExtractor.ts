@@ -4,10 +4,15 @@ import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } 
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-// v1 known keys. The spec calls out connectorInstanceId + connectionInstanceId
-// as the two shapes existing components emit today. Future connectors should
-// standardize on connectorInstanceId (open question 2 in the spec).
-const CONNECTOR_KEYS = ['connectorInstanceId', 'connectionInstanceId'] as const;
+// v1 known keys. Components are inconsistent — Input.connectorInstance emits
+// camelCase, but a handful of older connector components (ADP) declared their
+// input as snake_case. Match both spellings until the inputs are normalized.
+const CONNECTOR_KEYS = [
+  'connectorInstanceId',
+  'connectionInstanceId',
+  'connector_instance_id',
+  'connection_instance_id',
+] as const;
 
 @Injectable()
 export class FlowConnectorInstanceExtractor implements EdgeExtractor {

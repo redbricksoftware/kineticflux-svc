@@ -23,11 +23,17 @@ export class DependencyGraphService {
   async extractEdgesForFlow(flowId: string, organizationId: string): Promise<void> {
     const flow = await this.flowRead.findOne({
       where: { flowId, organizationId },
-      relations: ['publishedVersion', 'draftVersion'],
+      relations: ['publishedVersion'],
     });
     if (!flow) return;
-    const versionAny = (flow.publishedVersion ?? flow.draftVersion) as { flowVersionId: string } | null;
-    if (!versionAny) return;
+    // Published-only: drafts are scratch space. Unpublished flows produce no
+    // edges; previously-published-then-unpublished flows have their edges
+    // cleared below (produced[] is empty, falls through to delete + skip insert).
+    const versionAny = flow.publishedVersion as { flowVersionId: string } | null;
+    if (!versionAny) {
+      await this.edgeWrite.delete({ sourceId: flowId, organizationId });
+      return;
+    }
     const flowVersionId = versionAny.flowVersionId;
 
     const produced: ExtractedEdge[] = [];
@@ -179,7 +185,7 @@ export class DependencyGraphService {
   }
 
   async reconcileOrg(organizationId: string): Promise<{ flowsScanned: number; edgesAdded: number; edgesRemoved: number; driftDetected: boolean }> {
-    const flows = await this.flowRead.find({ where: { organizationId }, relations: ['publishedVersion', 'draftVersion'] });
+    const flows = await this.flowRead.find({ where: { organizationId }, relations: ['publishedVersion'] });
     let flowsScanned = 0;
     let edgesAdded = 0;
     let edgesRemoved = 0;
