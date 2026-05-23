@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { BullModule } from '@nestjs/bullmq';
 import { Redis } from 'ioredis';
 import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
@@ -28,7 +29,7 @@ import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.cons
 const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
 
 @Module({
-  imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
   controllers: [TriggersAdminController, WebhooksController, WebhookRunsController],
   providers: [
     ApiKeyStrategy,

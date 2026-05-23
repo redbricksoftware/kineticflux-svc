@@ -2,7 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { FlowRun, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
 /**
@@ -44,6 +46,21 @@ export interface FlowDeletedPayload {
  * trigger schema does not. Tracked separately under §6.3 follow-ups.
  *
  * Tracker: `meta/todo_and_plans/TODO_TRACKER.md` §6.3.
+ *
+ * Queue-drain behaviour (Tier-2 follow-up §11.a):
+ *
+ *   After trigger teardown, every FlowRun for the deleted flow that is still
+ *   in `waiting`, `delayed`, or `prioritized` state is removed from all three
+ *   run-execution queues. Jobs currently `active` (i.e. already picked up by a
+ *   worker) are left untouched — the deferred-cancellation watcher will close
+ *   that gap additively.
+ *
+ *   The strategy is DB-first: query FlowRun rows by (flowId, status=QUEUED)
+ *   on the read replica, then call `queue.remove(flowRunId)` across all three
+ *   queues. This avoids loading all BullMQ job payloads into memory. By
+ *   convention `jobId === flowRunId` (set in RunsEnqueueService.enqueueRun).
+ *   Per-job remove() failures are caught and warned — one bad job must not
+ *   block the rest.
  */
 @Injectable()
 export class FlowDeletedTriggerConsumer {
@@ -52,6 +69,10 @@ export class FlowDeletedTriggerConsumer {
   constructor(
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
+    @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
+    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
+    @InjectQueue('runs-high') private readonly highQueue: Queue,
+    @InjectQueue('runs-low') private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -66,54 +87,104 @@ export class FlowDeletedTriggerConsumer {
       where: { flowId: payload.flowId, organizationId: payload.organizationId, enabled: true },
     });
 
-    if (affected.length === 0) {
+    if (affected.length > 0) {
+      await this.triggers
+        .createQueryBuilder()
+        .update(Trigger)
+        .set({ enabled: false })
+        .where('flowId = :flowId AND organizationId = :orgId AND enabled = true', {
+          flowId: payload.flowId,
+          orgId: payload.organizationId,
+        })
+        .execute();
+
+      for (const trigger of affected) {
+        const vendor = trigger.kind === TriggerKindENUM.WEBHOOK ? ((trigger.config as unknown as WebhookTriggerConfig | undefined)?.vendor ?? 'generic') : 'n/a';
+        const ingressPath = trigger.kind === TriggerKindENUM.WEBHOOK ? `/webhooks/${trigger.flowId}/${trigger.triggerId}` : null;
+
+        this.log.log({
+          event: 'trigger.disabled',
+          reason: 'flow_deleted',
+          trigger_id: trigger.triggerId,
+          flow_id: trigger.flowId,
+          org_id: trigger.organizationId,
+          vendor,
+          kind: trigger.kind,
+          trigger_name: trigger.name,
+          ingress_path: ingressPath,
+          operator_note: vendor !== 'generic' && vendor !== 'n/a' ? `Manual revoke needed at vendor "${vendor}" — external subscriptions still point here.` : null,
+        });
+
+        try {
+          await this.events.sendMessage('trigger.disabled', {
+            triggerId: trigger.triggerId,
+            flowId: trigger.flowId,
+            organizationId: trigger.organizationId,
+            reason: 'flow_deleted',
+            vendor,
+            kind: trigger.kind,
+            ingressPath,
+          });
+        } catch (err) {
+          this.log.warn({
+            event: 'trigger.disabled.emit_failed',
+            trigger_id: trigger.triggerId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    await this.drainQueuedRunsForFlow(payload.flowId, payload.organizationId);
+  }
+
+  /**
+   * Removes all BullMQ jobs for the deleted flow that are still in a
+   * drain-eligible state (waiting / delayed / prioritized). Active jobs are
+   * intentionally skipped — those are already being executed by a worker.
+   *
+   * Queries the FlowRun read-replica for QUEUED rows, then removes by
+   * flowRunId across all three run-priority queues. Per-job failures are
+   * warned but do not abort the remaining removals.
+   */
+  private async drainQueuedRunsForFlow(flowId: string, organizationId: string): Promise<void> {
+    const queuedRuns = await this.flowRunsRead.find({
+      where: { flowId, organizationId, status: RunStatusENUM.QUEUED },
+      select: ['flowRunId'],
+    });
+
+    if (queuedRuns.length === 0) {
       return;
     }
 
-    await this.triggers
-      .createQueryBuilder()
-      .update(Trigger)
-      .set({ enabled: false })
-      .where('flowId = :flowId AND organizationId = :orgId AND enabled = true', {
-        flowId: payload.flowId,
-        orgId: payload.organizationId,
-      })
-      .execute();
+    this.log.log('flow.deleted queue drain started', {
+      flow_id: flowId,
+      org_id: organizationId,
+      queued_run_count: queuedRuns.length,
+    });
 
-    for (const trigger of affected) {
-      const vendor = trigger.kind === TriggerKindENUM.WEBHOOK ? ((trigger.config as unknown as WebhookTriggerConfig | undefined)?.vendor ?? 'generic') : 'n/a';
-      const ingressPath = trigger.kind === TriggerKindENUM.WEBHOOK ? `/webhooks/${trigger.flowId}/${trigger.triggerId}` : null;
+    const queues = [this.defaultQueue, this.highQueue, this.lowQueue];
 
-      this.log.log({
-        event: 'trigger.disabled',
-        reason: 'flow_deleted',
-        trigger_id: trigger.triggerId,
-        flow_id: trigger.flowId,
-        org_id: trigger.organizationId,
-        vendor,
-        kind: trigger.kind,
-        trigger_name: trigger.name,
-        ingress_path: ingressPath,
-        operator_note: vendor !== 'generic' && vendor !== 'n/a' ? `Manual revoke needed at vendor "${vendor}" — external subscriptions still point here.` : null,
-      });
-
-      try {
-        await this.events.sendMessage('trigger.disabled', {
-          triggerId: trigger.triggerId,
-          flowId: trigger.flowId,
-          organizationId: trigger.organizationId,
-          reason: 'flow_deleted',
-          vendor,
-          kind: trigger.kind,
-          ingressPath,
-        });
-      } catch (err) {
-        this.log.warn({
-          event: 'trigger.disabled.emit_failed',
-          trigger_id: trigger.triggerId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+    for (const { flowRunId } of queuedRuns) {
+      for (const queue of queues) {
+        try {
+          await queue.remove(flowRunId);
+        } catch (err) {
+          this.log.warn('flow.deleted queue drain remove failed', {
+            flow_id: flowId,
+            org_id: organizationId,
+            flow_run_id: flowRunId,
+            queue_name: queue.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
     }
+
+    this.log.log('flow.deleted queue drain complete', {
+      flow_id: flowId,
+      org_id: organizationId,
+      drained_run_count: queuedRuns.length,
+    });
   }
 }
