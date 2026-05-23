@@ -92,6 +92,25 @@ export class ZendeskInstallationsService {
   }
 
   /**
+   * Resolve the current Zendesk OAuth access token + subdomain for a given installation.
+   *
+   * Cross-org lookup by PK is intentional — this is called exclusively via an
+   * InternalRunnerGuard-gated endpoint. The `zendeskInstallationId` UUID is
+   * unguessable. The dev-only MissingOrgFilterError guard will fire in dev; that
+   * is accepted and documented because the runner has no org context at lookup time.
+   *
+   * See: memory feedback_org-filter-guard-pk-lookup-anti-pattern
+   */
+  async resolveAccessToken(
+    zendeskInstallationId: string,
+  ): Promise<{ subdomain: string; accessToken: string }> {
+    const row = await this.write.findOne({ where: { zendeskInstallationId } });
+    if (!row) throw new NotFoundException('Zendesk installation not found');
+    const accessToken = await this.secrets.resolve(row.organizationId, row.accessTokenRefId);
+    return { subdomain: row.subdomain, accessToken };
+  }
+
+  /**
    * Refresh the Zendesk OAuth access token for a given installation.
    *
    * Cross-org lookup by PK is intentional here — this method is called

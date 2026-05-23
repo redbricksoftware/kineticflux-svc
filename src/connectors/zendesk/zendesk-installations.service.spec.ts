@@ -369,3 +369,46 @@ describe('ZendeskInstallationsService.refresh', () => {
     expect(result).toEqual({ accessToken: 'fresh-token-xyz' });
   });
 });
+
+// ─── resolveAccessToken ───────────────────────────────────────────────────────
+
+describe('ZendeskInstallationsService.resolveAccessToken', () => {
+  it('throws NotFoundException when installation does not exist', async () => {
+    const { svc, write } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(null);
+
+    await expect(svc.resolveAccessToken(INSTALL_ID)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('uses the writer repo for the PK lookup (bypasses dev org-filter guard)', async () => {
+    const { svc, write, secrets } = build();
+    const row = makeRow();
+    (write.findOne as jest.Mock).mockResolvedValue(row);
+    (secrets.resolve as jest.Mock).mockResolvedValue('live-token');
+
+    await svc.resolveAccessToken(INSTALL_ID);
+
+    expect(write.findOne).toHaveBeenCalledWith({ where: { zendeskInstallationId: INSTALL_ID } });
+  });
+
+  it('resolves the access token via SecretRefService using the row orgId + ref', async () => {
+    const { svc, write, secrets } = build();
+    const row = makeRow();
+    (write.findOne as jest.Mock).mockResolvedValue(row);
+    (secrets.resolve as jest.Mock).mockResolvedValue('live-access-token');
+
+    await svc.resolveAccessToken(INSTALL_ID);
+
+    expect(secrets.resolve).toHaveBeenCalledWith(ORG_A, ACCESS_REF_ID);
+  });
+
+  it('returns { subdomain, accessToken } with the plaintext token', async () => {
+    const { svc, write, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    (secrets.resolve as jest.Mock).mockResolvedValue('plaintext-access-tok');
+
+    const result = await svc.resolveAccessToken(INSTALL_ID);
+
+    expect(result).toEqual({ subdomain: 'acme', accessToken: 'plaintext-access-tok' });
+  });
+});

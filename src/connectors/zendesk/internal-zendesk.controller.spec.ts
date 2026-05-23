@@ -18,10 +18,13 @@ const VALID_UUID = '11111111-1111-4111-8111-111111111111';
 
 describe('InternalZendeskController', () => {
   let controller: InternalZendeskController;
-  let installations: { refresh: jest.MockedFunction<ZendeskInstallationsService['refresh']> };
+  let installations: {
+    refresh: jest.MockedFunction<ZendeskInstallationsService['refresh']>;
+    resolveAccessToken: jest.MockedFunction<ZendeskInstallationsService['resolveAccessToken']>;
+  };
 
   beforeEach(async () => {
-    installations = { refresh: jest.fn() };
+    installations = { refresh: jest.fn(), resolveAccessToken: jest.fn() };
 
     const mod: TestingModule = await Test.createTestingModule({
       controllers: [InternalZendeskController],
@@ -76,5 +79,33 @@ describe('InternalZendeskController', () => {
     await expect(controller.refresh({ installationId: VALID_UUID })).rejects.toThrow(
       'Zendesk token refresh failed: HTTP 401',
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. resolve — happy path
+  // -------------------------------------------------------------------------
+  it('resolve delegates to service and returns { subdomain, accessToken }', async () => {
+    installations.resolveAccessToken.mockResolvedValue({
+      subdomain: 'acme',
+      accessToken: 'live-tok',
+    });
+
+    const result = await controller.resolve({ installationId: VALID_UUID });
+
+    expect(installations.resolveAccessToken).toHaveBeenCalledWith(VALID_UUID);
+    expect(result).toEqual({ subdomain: 'acme', accessToken: 'live-tok' });
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. resolve — service throws NotFoundException → propagates 404
+  // -------------------------------------------------------------------------
+  it('resolve propagates NotFoundException from service', async () => {
+    installations.resolveAccessToken.mockRejectedValue(
+      new NotFoundException('Zendesk installation not found'),
+    );
+
+    await expect(controller.resolve({ installationId: VALID_UUID })).rejects.toMatchObject({
+      status: 404,
+    });
   });
 });

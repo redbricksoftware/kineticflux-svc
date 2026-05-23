@@ -14,8 +14,6 @@ class RefreshZendeskInstallationDTO {
  *
  * Mounted at /internal/connectors/zendesk/... (NOT under /organizations/:orgId/).
  * Auth: InternalRunnerGuard (bearer token from SVC_INTERNAL_TOKEN env var).
- *
- * S8 will extend this controller with a /resolve endpoint for installation lookup.
  */
 @ApiTags('connectors-zendesk-internal')
 @ApiBearerAuth()
@@ -31,5 +29,15 @@ export class InternalZendeskController {
   @Post('refresh')
   async refresh(@Body() body: RefreshZendeskInstallationDTO): Promise<{ accessToken: string }> {
     return this.installations.refresh(body.installationId);
+  }
+
+  @ApiOperation({ summary: 'Resolve Zendesk installation subdomain + access token (runner only)' })
+  @ApiResponse({ status: 201, description: 'Returns subdomain and current access token.' })
+  @ApiResponse({ status: 404, description: 'Installation not found.' })
+  @Post('resolve')
+  async resolve(
+    @Body() body: RefreshZendeskInstallationDTO,
+  ): Promise<{ subdomain: string; accessToken: string }> {
+    return this.installations.resolveAccessToken(body.installationId);
   }
 }
