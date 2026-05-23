@@ -4,7 +4,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
-import { EDGE_EXTRACTOR } from './extractors/extractor.contract';
+import { EDGE_EXTRACTOR, type EdgeExtractor } from './extractors/extractor.contract';
 import { FlowConnectorInstanceExtractor } from './extractors/flowConnectorInstanceExtractor';
 import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';
 import { DependencyGraphService } from './services/dependencyGraph.service';
@@ -26,8 +26,14 @@ const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Orga
     KFEventEmitterV2,
     FlowConnectorInstanceExtractor,
     FlowSecretRefExtractor,
-    { provide: EDGE_EXTRACTOR, useExisting: FlowConnectorInstanceExtractor, multi: true } as Provider,
-    { provide: EDGE_EXTRACTOR, useExisting: FlowSecretRefExtractor, multi: true } as Provider,
+    // Multi-provider injection via `useExisting` + `multi: true` silently delivers
+    // a single (non-array) value in NestJS, making `this.extractors` non-iterable.
+    // Use a factory instead to produce the array directly from the two singleton instances.
+    {
+      provide: EDGE_EXTRACTOR,
+      useFactory: (a: FlowConnectorInstanceExtractor, b: FlowSecretRefExtractor): EdgeExtractor[] => [a, b],
+      inject: [FlowConnectorInstanceExtractor, FlowSecretRefExtractor],
+    } as Provider,
   ],
   exports: [DependencyGraphService],
 })
