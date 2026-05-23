@@ -42,7 +42,7 @@ import {
   User,
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
-import { ConnectorRateLimit } from '@kineticflux/shared-dto/dist/rateLimits/ConnectorRateLimit.entity';
+
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
@@ -52,7 +52,7 @@ import { AssistConversation } from './assist/entities/assist-conversation.entity
 import { AssistMessage } from './assist/entities/assist-message.entity';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity';
 import { AlertsModule } from './alerts/alerts.module';
-import { RateLimitsModule } from './rateLimits/rateLimits.module';
+
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AssistConfigModule } from './assist-config/assist-config.module';
@@ -99,7 +99,6 @@ export const ENTITIES = [
   Connector,
   ConnectorInstance,
   ConnectorInstanceUsage,
-  ConnectorRateLimit,
   Flow,
   FlowDependencyEdge,
   FlowRun,
@@ -201,7 +200,6 @@ export const ENTITIES = [
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
     AlertsModule,
     AssistConfigModule,
-    RateLimitsModule,
     AssistModule,
     McpModule,
     AuthModule,
