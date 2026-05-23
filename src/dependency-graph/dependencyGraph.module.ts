@@ -8,6 +8,7 @@ import { EDGE_EXTRACTOR } from './extractors/extractor.contract';
 import { FlowConnectorInstanceExtractor } from './extractors/flowConnectorInstanceExtractor';
 import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';
 import { DependencyGraphService } from './services/dependencyGraph.service';
+import { DependencyGraphSyncService } from './eventControllers/dependencyGraphSync.service';
 
 const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding];
 
@@ -18,6 +19,7 @@ const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding];
   controllers: [],
   providers: [
     DependencyGraphService,
+    DependencyGraphSyncService,
     KFEventEmitterV2,
     FlowConnectorInstanceExtractor,
     FlowSecretRefExtractor,
