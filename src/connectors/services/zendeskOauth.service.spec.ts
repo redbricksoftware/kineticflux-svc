@@ -146,7 +146,7 @@ describe('ZendeskOauthService', () => {
       const { svc } = build();
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
       const goodState = url.searchParams.get('state')!;
-      const tampered = goodState.replace(/[a-f0-9]$/, '0'); // flip last hex char
+      const tampered = goodState.slice(0, -1) + (goodState.endsWith('0') ? '1' : '0'); // deterministic flip
       await expect(svc.completeCallback('code', tampered)).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -188,6 +188,14 @@ describe('ZendeskOauthService', () => {
     it('rejects when payload is missing subdomain', async () => {
       const { svc } = build();
       const badPayload = { organizationId: ORG, userId: USER, nonce: 'abc', expiresAt: Date.now() + 60000 };
+      const body = Buffer.from(JSON.stringify(badPayload)).toString('base64url');
+      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(body).digest('hex');
+      await expect(svc.completeCallback('code', `${body}.${sig}`)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects when payload is missing nonce (prevents undefined Redis key)', async () => {
+      const { svc } = build();
+      const badPayload = { organizationId: ORG, userId: USER, subdomain: SUBDOMAIN, expiresAt: Date.now() + 60000 };
       const body = Buffer.from(JSON.stringify(badPayload)).toString('base64url');
       const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(body).digest('hex');
       await expect(svc.completeCallback('code', `${body}.${sig}`)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });

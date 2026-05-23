@@ -209,7 +209,7 @@ export class ZendeskOauthService {
     } catch {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
-    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number') {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (typeof payload.subdomain !== 'string' || !payload.subdomain) {
