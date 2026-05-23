@@ -12,6 +12,7 @@ import { ConnectorInstanceController } from './controllers/connectorInstance.con
 import { ConnectorInstanceInternalController } from './internal/connectorInstanceInternal.controller';
 import { SlackOauthController } from './controllers/slackOauth.controller';
 import { GoogleOauthController } from './controllers/googleOauth.controller';
+import { ZendeskOauthController } from './controllers/zendeskOauth.controller';
 import { CredentialSchemaController } from './controllers/credentialSchema.controller';
 import { CredentialTestController } from './controllers/credentialTest.controller';
 import { ConnectorCatalogService } from './services/connectorCatalog.service';
@@ -27,7 +28,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, CredentialSchemaController, CredentialTestController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,
     ConnectorInstanceService,
