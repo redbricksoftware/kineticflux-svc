@@ -1,13 +1,14 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { CurrentUser, RequestUser } from '../../auth/decorators/user.decorator';
 import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
-import { BudgetCheckDTO, BudgetVerdictDTO, UsageBalancesDTO } from '../dto';
+import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO, UsageBalancesDTO } from '../dto';
 
 /**
  * Org-self proxy routes — gated by per-org membership scoped via :orgId.
@@ -83,5 +84,34 @@ export class OrgTokenSvcController {
   async usage(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from?: string, @Query('to') to?: string, @Query('cursor') cursor?: string): Promise<unknown> {
     await this.assertOrgKnown(orgId);
     return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor });
+  }
+
+  @Get('budget-config')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Get budget caps for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgBudgetConfigDTO })
+  async getBudgetConfig(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    @CurrentUser() _user: RequestUser,
+  ): Promise<OrgBudgetConfigDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`);
+  }
+
+  @Put('budget-config')
+  @RequirePermissions(PermissionENUM.ORG_BUDGET_MANAGE)
+  @ApiOperation({ summary: 'Update budget caps for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgBudgetConfigDTO })
+  async updateBudgetConfig(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() body: UpdateOrgBudgetConfigDTO,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    @CurrentUser() _user: RequestUser,
+  ): Promise<OrgBudgetConfigDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`, body);
   }
 }
