@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowVersion } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowSecretBinding, FlowVersion, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import { seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
 
@@ -134,4 +134,121 @@ export async function seedFlowWithConnectorInstanceVertex(ds: DataSource): Promi
  */
 export async function deleteConnectorInstance(ds: DataSource, connectorInstance: ConnectorInstance): Promise<void> {
   await ds.getRepository(ConnectorInstance).delete({ connectorInstanceId: connectorInstance.connectorInstanceId });
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Secret-ref fixtures (I6)
+// ──────────────────────────────────────────────────────────────────────────────
+
+export interface SecretRefFixture {
+  seeded: SeededFixture;
+  secretRef: SecretRef;
+  /** UUID used as the xyflow node id (also stored in sourceVertexId). */
+  vertexId: string;
+}
+
+/**
+ * Seeds an org + flow + SecretRef + FlowSecretBinding so the
+ * FlowSecretRefExtractor can build a FLOW_USES_SECRET_REF edge when
+ * DependencyGraphService.extractEdgesForFlow is called.
+ *
+ * Design: avoids the HTTP publish path entirely.  The FlowSecretRefExtractor
+ * reads FlowSecretBinding rows — it does not require a specific component to be
+ * in the installed @kineticflux/runner manifest.  We:
+ *   1. Seed org + flow (seedOrgAndFlow already sets publishedVersionId = v1).
+ *   2. Create SecretRef directly in DB (no VaultClient call needed).
+ *   3. Insert a FlowSecretBinding row pointing from the published flow's
+ *      vertexId to the SecretRef.
+ *
+ * The test then calls DependencyGraphService.extractEdgesForFlow(flowId, orgId)
+ * directly via the NestJS DI (moduleRef.get) to create the edge synchronously,
+ * avoiding the async @OnEvent path.  This mirrors the extractor unit tests.
+ *
+ * Component note: the FlowSecretRefExtractor reads componentName from
+ * node.data.componentName (or node.data.label, or the nodeId as fallback).
+ * We set componentName in the published version's graph so the edge carries a
+ * human-readable name in the DEPENDENT_FLOWS_EXIST detail list.
+ */
+export async function seedFlowWithSecretRefVertex(ds: DataSource): Promise<SecretRefFixture> {
+  const seeded = await seedOrgAndFlow(ds);
+  const { org, flow } = seeded;
+
+  // 1. Insert a SecretRef directly (no Vault write needed for dep-graph tests).
+  const secretRefRepo = ds.getRepository(SecretRef);
+  const secretRef = await secretRefRepo.save(
+    secretRefRepo.create({
+      organizationId: org.organizationId,
+      name: `e2e-dep-graph-secret-${Date.now()}`,
+      kind: SecretKindENUM.API_KEY,
+      vaultPath: `orgs/${org.organizationId}/e2e-dep-graph-placeholder`,
+      isActive: true,
+    }),
+  );
+
+  // 2. Create a new published version whose graph contains one node with a
+  //    valid UUID as its id (the flow_dependency_edges.sourceVertexId column is
+  //    a UUID column and rejects non-UUID strings like 'v1').
+  //    seedOrgAndFlow sets publishedVersionId = draftVersionId = v1; we insert
+  //    a new version and update both pointers so the flow is "published" on v2.
+  const vertexId = randomUUID();
+  const versionRepo = ds.getRepository(FlowVersion);
+  const flowRepo = ds.getRepository(Flow);
+  const latestFlow = await flowRepo.findOneOrFail({ where: { flowId: flow.flowId } });
+  const existingVersion = await versionRepo.findOneOrFail({
+    where: { flowVersionId: latestFlow.publishedVersionId! },
+  });
+
+  const newGraph = {
+    nodes: [
+      {
+        id: vertexId,
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: 'echo', componentName: 'e2e-secret-ref-test-component' },
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+
+  const v2 = await versionRepo.save(
+    versionRepo.create({
+      organizationId: org.organizationId,
+      flowId: flow.flowId,
+      versionNumber: (existingVersion.versionNumber ?? 1) + 1,
+      data: newGraph,
+      publishedAt: new Date(),
+      createdByUserId: seeded.seedUserId,
+    }),
+  );
+
+  // Update both pointers so the flow is published on v2.
+  await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: v2.flowVersionId, draftVersionId: v2.flowVersionId });
+
+  // 3. Insert the FlowSecretBinding row directly.  The FlowSecretRefExtractor
+  //    reads bindings by (flowId, organizationId) — no manifest lookup needed.
+  const bindingRepo = ds.getRepository(FlowSecretBinding);
+  await bindingRepo.save(
+    bindingRepo.create({
+      organizationId: org.organizationId,
+      flowId: flow.flowId,
+      nodeId: vertexId,
+      secretRefId: secretRef.secretRefId,
+      fieldPath: 'data.apiToken',
+    }),
+  );
+
+  return { seeded, secretRef, vertexId };
+}
+
+/**
+ * Removes the FlowSecretBinding rows created by seedFlowWithSecretRefVertex.
+ * The SecretRef itself is cascade-deleted by deleteSeededOrg.
+ * Must be called before deleteSeededOrg only when the FlowSecretBinding's
+ * ON DELETE RESTRICT on secretRefId would block the SecretRef deletion.
+ * In practice deleteSeededOrg deletes FlowSecretBindings first, so this
+ * helper is a no-op placeholder provided for symmetry.
+ */
+export async function deleteSecretRefFixtureBindings(ds: DataSource, secretRef: SecretRef): Promise<void> {
+  await ds.getRepository(FlowSecretBinding).delete({ secretRefId: secretRef.secretRefId });
 }
