@@ -27,8 +27,7 @@ import { mssqlCredentialSchema, mssqlTestCredentials } from '@kineticflux/runner
 import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google';
 import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack';
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
-// TODO(rework-B): uncomment once runner ships zendeskCredentialSchema + zendeskTestCredentials
-// import { zendeskCredentialSchema, zendeskTestCredentials } from '@kineticflux/runner/dist/connectors/zendesk';
+import { zendeskCredentialSchema, zendeskTestCredentials } from '@kineticflux/runner/dist/connectors/zendesk';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -93,8 +92,7 @@ export class ConnectorRegistryService {
     ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
     ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
-    // TODO(rework-B): uncomment once runner ships zendeskCredentialSchema + zendeskTestCredentials
-    // ['zendesk', { schema: zendeskCredentialSchema, testAdapter: zendeskTestCredentials as unknown as TestAdapter }],
+    ['zendesk', { schema: zendeskCredentialSchema, testAdapter: zendeskTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

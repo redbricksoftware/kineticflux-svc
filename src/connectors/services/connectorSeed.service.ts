@@ -351,7 +351,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'zendesk',
     displayName: 'Zendesk',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.SUPPORT,
     icon: 'zendesk-logo',
     // ZENDESK_API_TOKEN is the primary auth type (email + API token + subdomain).
     // ZENDESK_OAUTH2 is available for OAuth grant flows when the platform Slack-style
