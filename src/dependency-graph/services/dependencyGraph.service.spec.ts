@@ -94,3 +94,37 @@ describe('DependencyGraphService.extractEdgesForFlow', () => {
     expect(em.insert).not.toHaveBeenCalled();
   });
 });
+
+describe('DependencyGraphService inbound/outbound', () => {
+  let service: DependencyGraphService;
+  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+
+  beforeEach(async () => {
+    edgeRepoRead = { find: jest.fn() } as never;
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DependencyGraphService,
+        { provide: EDGE_EXTRACTOR, useValue: [] },
+        { provide: getRepositoryToken(FlowDependencyEdge), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(FlowDependencyEdge, 'read'), useValue: edgeRepoRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(FlowSecretBinding), useValue: { find: jest.fn() } },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn(), query: jest.fn() } },
+      ],
+    }).compile();
+    service = moduleRef.get(DependencyGraphService);
+  });
+
+  it('findInboundEdges filters by (org, targetType, targetId) on the read replica', async () => {
+    edgeRepoRead.find.mockResolvedValue([{ flowDependencyEdgeId: 'e1', sourceId: 'flow-1' } as FlowDependencyEdge]);
+    const out = await service.findInboundEdges({ organizationId: 'org-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: 'ci-1' });
+    expect(edgeRepoRead.find).toHaveBeenCalledWith({ where: { organizationId: 'org-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: 'ci-1' } });
+    expect(out).toHaveLength(1);
+  });
+
+  it('findOutboundEdges filters by (org, sourceType, sourceId) on the read replica', async () => {
+    edgeRepoRead.find.mockResolvedValue([]);
+    await service.findOutboundEdges({ organizationId: 'org-1', sourceType: NodeTypeENUM.FLOW, sourceId: 'flow-1' });
+    expect(edgeRepoRead.find).toHaveBeenCalledWith({ where: { organizationId: 'org-1', sourceType: NodeTypeENUM.FLOW, sourceId: 'flow-1' } });
+  });
+});

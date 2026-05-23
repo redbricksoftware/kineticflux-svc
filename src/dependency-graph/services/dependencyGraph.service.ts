@@ -55,4 +55,12 @@ export class DependencyGraphService {
       }
     });
   }
+
+  async findInboundEdges(params: { organizationId: string; targetType: NodeTypeENUM; targetId: string }): Promise<FlowDependencyEdge[]> {
+    return this.edgeRead.find({ where: { organizationId: params.organizationId, targetType: params.targetType, targetId: params.targetId } });
+  }
+
+  async findOutboundEdges(params: { organizationId: string; sourceType: NodeTypeENUM; sourceId: string }): Promise<FlowDependencyEdge[]> {
+    return this.edgeRead.find({ where: { organizationId: params.organizationId, sourceType: params.sourceType, sourceId: params.sourceId } });
+  }
 }
