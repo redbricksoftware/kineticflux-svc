@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, NodeTypeENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, NodeTypeENUM, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller';
 import { ConnectorInstanceService } from '../services/connectorInstance.service';
@@ -57,7 +57,7 @@ function build() {
   } as unknown as DependencyGraphService;
 
   const ctrl = new ConnectorInstanceController(instanceService, dependencyGraph);
-  const mockUser = { sub: USER_ID } as any;
+  const mockUser = { sub: USER_ID, userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] }] } as any;
   return { ctrl, instanceService, dependencyGraph, mockUser };
 }
 
@@ -130,16 +130,50 @@ describe('ConnectorInstanceController', () => {
   });
 
   describe('delete', () => {
-    it('delegates to instanceService.delete', async () => {
-      const { ctrl, instanceService, mockUser } = build();
-      await ctrl.delete(ORG_A, INSTANCE_ID, mockUser);
+    it('delegates to instanceService.delete when no inbound edges', async () => {
+      const { ctrl, instanceService, dependencyGraph, mockUser } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
+      await ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID);
     });
 
     it('propagates ConflictException from instanceService.delete (task 1.4 usage safety)', async () => {
-      const { ctrl, instanceService, mockUser } = build();
+      const { ctrl, instanceService, dependencyGraph, mockUser } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
       (instanceService.delete as jest.Mock).mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }));
-      await expect(ctrl.delete(ORG_A, INSTANCE_ID, mockUser)).rejects.toBeInstanceOf(ConflictException);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('throws ConflictException with DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
+      const { ctrl, instanceService, dependencyGraph, mockUser } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
+        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
+      ]);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toThrow(ConflictException);
+      expect(instanceService.delete).not.toHaveBeenCalled();
+    });
+
+    it('bypasses the guard with ?force=true if user has ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
+      const { ctrl, instanceService, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
+        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
+      ]);
+      const adminUser = {
+        sub: USER_ID,
+        userPermissions: [{ organizationId: null, permissions: [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
+      } as any;
+      (instanceService.delete as jest.Mock) = jest.fn().mockResolvedValue(undefined);
+      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', adminUser);
+      expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, true);
+    });
+
+    it('does NOT bypass the guard with ?force=true if user lacks ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
+      const { ctrl, instanceService, dependencyGraph, mockUser } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
+        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
+      ]);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', mockUser)).rejects.toThrow(ConflictException);
+      expect(instanceService.delete).not.toHaveBeenCalled();
     });
   });
 

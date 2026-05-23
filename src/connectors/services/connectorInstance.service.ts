@@ -607,18 +607,22 @@ export class ConnectorInstanceService {
     });
   }
 
-  async delete(organizationId: string, connectorInstanceId: string, actorUserId: string): Promise<void> {
+  async delete(organizationId: string, connectorInstanceId: string, actorUserId: string, bypassUsageCheck: boolean = false): Promise<void> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
 
-    // Task 1.4: Reject deletion when the instance is still referenced by flows
-    const [usage] = await this.listUsage(organizationId, [connectorInstanceId]);
-    if (usage && usage.flowCount > 0) {
-      throw new ConflictException({
-        code: 'CONNECTOR_INSTANCE_IN_USE',
-        message: `Connector instance is still referenced by ${usage.flowCount} flow(s); disable it or remove the references first.`,
-        flows: usage.flows,
-      });
+    // Task 1.4: Reject deletion when the instance is still referenced by flows.
+    // bypassUsageCheck=true is set by the controller after the graph-based dependency guard
+    // has already cleared the check (force-delete path with ORG_DEPENDENCY_GRAPH_ADMIN).
+    if (!bypassUsageCheck) {
+      const [usage] = await this.listUsage(organizationId, [connectorInstanceId]);
+      if (usage && usage.flowCount > 0) {
+        throw new ConflictException({
+          code: 'CONNECTOR_INSTANCE_IN_USE',
+          message: `Connector instance is still referenced by ${usage.flowCount} flow(s); disable it or remove the references first.`,
+          flows: usage.flows,
+        });
+      }
     }
 
     await this.instanceWrite.remove(instance);

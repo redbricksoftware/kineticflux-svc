@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, Version } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { CredentialTestResponseDTO } from '@kineticflux/shared-dto';
 import {
@@ -245,15 +245,51 @@ export class ConnectorInstanceController {
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @ApiOperation({
     summary: 'Delete a connector instance',
-    description: 'Hard-deletes the ConnectorInstance after verifying it is not referenced by any active flow. Emits connectorInstance.deleted. Requires CONNECTOR_MANAGE.',
+    description:
+      'Hard-deletes the ConnectorInstance after verifying it is not referenced by any active flow (graph-based dependency check). ' +
+      'If dependent flows exist, returns 409 DEPENDENT_FLOWS_EXIST with vertex-level detail. ' +
+      'Pass ?force=true with ORG_DEPENDENCY_GRAPH_ADMIN permission to bypass the graph guard. ' +
+      'Emits connectorInstance.deleted. Requires CONNECTOR_MANAGE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
+  @ApiQuery({ name: 'force', required: false, type: String, description: 'Pass "true" with ORG_DEPENDENCY_GRAPH_ADMIN to bypass the dependency guard.' })
   @ApiNoContentResponse({ description: 'Connector instance deleted.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
-  @ApiConflictResponse({ description: 'Instance is still referenced by one or more flows and cannot be deleted.' })
-  async delete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @CurrentUser() user: RequestUser) {
-    await this.instanceService.delete(organizationId, connectorInstanceId, user.sub);
+  @ApiConflictResponse({ description: 'Instance is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST) or its usage check failed (CONNECTOR_INSTANCE_IN_USE).' })
+  async delete(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
+    @Query('force') force: string | undefined,
+    @CurrentUser() user: RequestUser,
+  ) {
+    const inbound = await this.dependencyGraph.findInboundEdgesFresh({
+      organizationId,
+      targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+      targetId: connectorInstanceId,
+      refreshIfOlderThanMs: 5 * 60 * 1000,
+    });
+
+    if (inbound.length > 0) {
+      const hasAdminPermission = user.userPermissions?.some((entry) => entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN));
+      const canForce = force === 'true' && hasAdminPermission;
+      if (!canForce) {
+        throw new ConflictException({
+          code: 'DEPENDENT_FLOWS_EXIST',
+          dependentFlows: inbound.map((e) => ({
+            flowId: e.sourceId,
+            vertexId: e.sourceLocation.vertexId,
+            componentName: e.sourceLocation.componentName,
+            inputName: e.sourceLocation.inputName,
+          })),
+        });
+      }
+      // Force-delete path: graph guard cleared by admin. Pass bypassUsageCheck=true
+      // because the graph-based check is more authoritative than the junction-table check.
+      await this.instanceService.delete(organizationId, connectorInstanceId, user.sub, true);
+    } else {
+      await this.instanceService.delete(organizationId, connectorInstanceId, user.sub);
+    }
   }
 }
 

@@ -2414,6 +2414,14 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeDefined();
       expect(events.emit).not.toHaveBeenCalledWith('connector_instance.deleted', expect.anything());
     });
+
+    it('skips the usage check when bypassUsageCheck=true even when flows reference the instance', async () => {
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' }];
+      const { svc, instanceWrite } = build([buildInstance()], [buildConnector()], rawRows);
+      // Should NOT throw even though flows reference the instance
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR, true)).resolves.toBeUndefined();
+      expect(instanceWrite.remove).toHaveBeenCalled();
+    });
   });
 
   // ─── create — Google OAuth2 JSON-paste fallback ───────────────────────────
