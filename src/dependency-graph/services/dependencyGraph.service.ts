@@ -12,12 +12,8 @@ export class DependencyGraphService {
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
     @InjectRepository(FlowSecretBinding) private readonly bindingRepo: Repository<FlowSecretBinding>,
     @InjectDataSource() private readonly dataSource: DataSource,
-    @Inject(EDGE_EXTRACTOR) private readonly extractorsRaw: EdgeExtractor | EdgeExtractor[],
+    @Inject(EDGE_EXTRACTOR) private readonly extractors: EdgeExtractor[],
   ) {}
-
-  private get extractors(): EdgeExtractor[] {
-    return Array.isArray(this.extractorsRaw) ? this.extractorsRaw : [this.extractorsRaw];
-  }
 
   async extractEdgesForFlow(flowId: string, organizationId: string): Promise<void> {
     const flow = await this.flowRead.findOne({
