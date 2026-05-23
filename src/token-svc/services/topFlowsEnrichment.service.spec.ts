@@ -33,12 +33,12 @@ describe('TopFlowsEnrichmentService', () => {
   // Case 2
   it('all flowRunIds resolve → enriched with names, sorted by cost', async () => {
     flowRunRepo.findBy.mockResolvedValueOnce([
-      { id: 'run1', flowId: 'flowA', organizationId: orgA },
-      { id: 'run2', flowId: 'flowB', organizationId: orgA },
+      { flowRunId: 'run1', flowId: 'flowA', organizationId: orgA },
+      { flowRunId: 'run2', flowId: 'flowB', organizationId: orgA },
     ]);
     flowRepo.findBy.mockResolvedValueOnce([
-      { id: 'flowA', name: 'Lead enrichment' },
-      { id: 'flowB', name: 'Slack digest' },
+      { flowId: 'flowA', name: 'Lead enrichment' },
+      { flowId: 'flowB', name: 'Slack digest' },
     ]);
     const r = await svc.enrich(orgA, {
       items: [
@@ -55,7 +55,7 @@ describe('TopFlowsEnrichmentService', () => {
 
   // Case 3
   it('one parent Flow row was deleted → flowName: null, run still included', async () => {
-    flowRunRepo.findBy.mockResolvedValueOnce([{ id: 'run1', flowId: 'flowA', organizationId: orgA }]);
+    flowRunRepo.findBy.mockResolvedValueOnce([{ flowRunId: 'run1', flowId: 'flowA', organizationId: orgA }]);
     flowRepo.findBy.mockResolvedValueOnce([]);                                                       // flowA deleted
     const r = await svc.enrich(orgA, {
       items: [{ key: 'run1', totalCostCents: '500', eventCount: '3' }],
@@ -68,10 +68,10 @@ describe('TopFlowsEnrichmentService', () => {
   // Case 4
   it('two flowRunIds sharing one flowId are re-aggregated', async () => {
     flowRunRepo.findBy.mockResolvedValueOnce([
-      { id: 'run1', flowId: 'flowA', organizationId: orgA },
-      { id: 'run2', flowId: 'flowA', organizationId: orgA },
+      { flowRunId: 'run1', flowId: 'flowA', organizationId: orgA },
+      { flowRunId: 'run2', flowId: 'flowA', organizationId: orgA },
     ]);
-    flowRepo.findBy.mockResolvedValueOnce([{ id: 'flowA', name: 'Lead enrichment' }]);
+    flowRepo.findBy.mockResolvedValueOnce([{ flowId: 'flowA', name: 'Lead enrichment' }]);
     const r = await svc.enrich(orgA, {
       items: [
         { key: 'run1', totalCostCents: '300', eventCount: '2' },
@@ -99,12 +99,12 @@ describe('TopFlowsEnrichmentService', () => {
   // Case 6
   it('respects topN after re-aggregation', async () => {
     flowRunRepo.findBy.mockResolvedValueOnce([
-      { id: 'r1', flowId: 'flowA', organizationId: orgA },
-      { id: 'r2', flowId: 'flowB', organizationId: orgA },
-      { id: 'r3', flowId: 'flowC', organizationId: orgA },
+      { flowRunId: 'r1', flowId: 'flowA', organizationId: orgA },
+      { flowRunId: 'r2', flowId: 'flowB', organizationId: orgA },
+      { flowRunId: 'r3', flowId: 'flowC', organizationId: orgA },
     ]);
     flowRepo.findBy.mockResolvedValueOnce([
-      { id: 'flowA', name: 'A' }, { id: 'flowB', name: 'B' }, { id: 'flowC', name: 'C' },
+      { flowId: 'flowA', name: 'A' }, { flowId: 'flowB', name: 'B' }, { flowId: 'flowC', name: 'C' },
     ]);
     const r = await svc.enrich(orgA, {
       items: [
