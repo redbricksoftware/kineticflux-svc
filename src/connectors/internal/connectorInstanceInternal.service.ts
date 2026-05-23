@@ -276,6 +276,17 @@ export interface ResolvedMssqlCredentials {
 }
 
 /**
+ * Zendesk credentials (authType=ZENDESK_OAUTH2). Two-field envelope:
+ * subdomain is non-secret (lives on instance.metadata); accessToken is the
+ * OAuth2 access token minted by the handshake (lives in Vault via SecretRef).
+ * Mirrors ZendeskOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedZendeskOAuth2Credentials {
+  readonly subdomain: string;
+  readonly accessToken: string;
+}
+
+/**
  * Zendesk credentials (authType=ZENDESK_API_TOKEN). Three-field envelope:
  * subdomain + email are non-secret in principle but live in the Vault payload
  * alongside apiToken so the entire envelope rotates atomically when an admin
@@ -374,6 +385,9 @@ export type ResolvedConnectorCredentialsEnvelope =
   // id to track separately because Zendesk issues a brand-new token on every
   // re-issue.
   | { authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN; creds: ResolvedZendeskApiTokenCredentials }
+  // Zendesk OAuth2: two-field envelope — subdomain lives on instance.metadata
+  // (non-secret text) and accessToken lives in Vault (OAuth2 handshake-minted).
+  | { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2; creds: ResolvedZendeskOAuth2Credentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -425,6 +439,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.MYSQL_USERPASS,
   ConnectorAuthTypeENUM.MSSQL_USERPASS,
   ConnectorAuthTypeENUM.ZENDESK_API_TOKEN,
+  ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -665,6 +680,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.ZENDESK_OAUTH2) {
+      const creds = this.materialiseZendeskOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -750,6 +770,25 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Zendesk vault secret for ConnectorInstance ${connectorInstanceId} is missing apiToken`);
     }
     return { subdomain: merged.subdomain, email: merged.email, apiToken: merged.apiToken };
+  }
+
+  private materialiseZendeskOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedZendeskOAuth2Credentials {
+    // subdomain is type=text in the credential schema → instance.metadata.
+    // accessToken is type=password (handshake-minted) → Vault payload (parsed).
+    // Merge defensively; Vault wins on collision so a regression that double-stores
+    // the token can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.subdomain !== 'string' || !merged.subdomain) {
+      throw new BadRequestException(
+        `ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Zendesk OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    return { subdomain: merged.subdomain, accessToken: merged.accessToken };
   }
 
   private materialiseApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedApiKeyCredentials {

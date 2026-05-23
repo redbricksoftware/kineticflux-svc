@@ -493,6 +493,99 @@ describe('ConnectorInstanceService', () => {
       });
     });
 
+    describe('ZENDESK_OAUTH2 credsJson validation', () => {
+      const ZENDESK_OAUTH2_CONNECTOR_ID = 'zendesk-oauth2-connector-0000000000';
+
+      function buildZendeskOAuth2Connector(overrides: Partial<Connector> = {}): Connector {
+        return {
+          connectorId: ZENDESK_OAUTH2_CONNECTOR_ID,
+          vendor: 'zendesk',
+          displayName: 'Zendesk',
+          category: ConnectorCategoryENUM.SUPPORT,
+          icon: 'zendesk-logo',
+          authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+          allowedAuthTypes: [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, ConnectorAuthTypeENUM.ZENDESK_OAUTH2],
+          docsUrl: 'https://developer.zendesk.com/api-reference/',
+          status: ConnectorStatusENUM.GA,
+          deprecationNote: null,
+          standardFields: {} as any,
+          ...overrides,
+        };
+      }
+
+      const VALID_ZENDESK_OAUTH2_CREDS = {
+        subdomain: 'acmedev',
+        accessToken: 'a'.repeat(20),
+      };
+
+      it('accepts a well-formed ZendeskOAuth2CredentialsDTO envelope', async () => {
+        const { svc, instanceWrite } = build([], [buildZendeskOAuth2Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const res = await svc.create(
+          ORG_A,
+          {
+            connectorId: ZENDESK_OAUTH2_CONNECTOR_ID,
+            name: 'Acme Zendesk OAuth2',
+            credsJson: VALID_ZENDESK_OAUTH2_CREDS,
+            authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+          },
+          ACTOR,
+        );
+        expect(res).toBeDefined();
+      });
+
+      it('rejects credsJson with a subdomain that starts with a hyphen', async () => {
+        const { svc, instanceWrite } = build([], [buildZendeskOAuth2Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(
+          svc.create(
+            ORG_A,
+            {
+              connectorId: ZENDESK_OAUTH2_CONNECTOR_ID,
+              name: 'Bad Zendesk',
+              credsJson: { subdomain: '-badstart', accessToken: 'a'.repeat(20) },
+              authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+            },
+            ACTOR,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('rejects credsJson with accessToken shorter than 20 chars', async () => {
+        const { svc, instanceWrite } = build([], [buildZendeskOAuth2Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(
+          svc.create(
+            ORG_A,
+            {
+              connectorId: ZENDESK_OAUTH2_CONNECTOR_ID,
+              name: 'Bad Zendesk',
+              credsJson: { subdomain: 'acmedev', accessToken: 'short' },
+              authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+            },
+            ACTOR,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('rejects credsJson missing accessToken', async () => {
+        const { svc, instanceWrite } = build([], [buildZendeskOAuth2Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(
+          svc.create(
+            ORG_A,
+            {
+              connectorId: ZENDESK_OAUTH2_CONNECTOR_ID,
+              name: 'Bad Zendesk',
+              credsJson: { subdomain: 'acmedev' },
+              authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+            },
+            ACTOR,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+    });
+
     describe('create — env + lastTest fields', () => {
       it('persists environment + lastTestStatus + lastTestedAt when provided', async () => {
         const { svc, instanceWrite } = build([], [buildConnector()]);

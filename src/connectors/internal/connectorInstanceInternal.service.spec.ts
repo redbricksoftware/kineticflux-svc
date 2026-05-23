@@ -821,4 +821,62 @@ describe('ConnectorInstanceInternalService', () => {
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
+
+  describe('resolveCredentialsEnvelope (ZENDESK_OAUTH2)', () => {
+    function buildZendeskOAuth2Instance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'aaaabbbb-cccc-dddd-eeee-ffffffffffff',
+        name: 'Acme Zendesk OAuth2',
+        secretRefId: SECRET_REF_ID,
+        authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+        enabled: true,
+        lastUsedAt: null,
+        // subdomain is type=text → metadata; accessToken is type=password → Vault
+        metadata: { subdomain: 'acmedev' },
+        connector: { vendor: 'zendesk', authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN } as any,
+        standardFields: {} as any,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    const ZENDESK_OAUTH2_VAULT = JSON.stringify({ accessToken: 'a'.repeat(20) });
+
+    it('ZENDESK_OAUTH2 is in SUPPORTED_AUTH_TYPES (resolves without throwing BadRequest)', async () => {
+      const instance = buildZendeskOAuth2Instance();
+      const { svc } = build({ instance, vaultValue: ZENDESK_OAUTH2_VAULT });
+      // If ZENDESK_OAUTH2 were not in SUPPORTED_AUTH_TYPES the gate throws BadRequest.
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).resolves.toBeDefined();
+    });
+
+    it('returns a ZENDESK_OAUTH2 envelope with subdomain from metadata and accessToken from Vault', async () => {
+      const instance = buildZendeskOAuth2Instance();
+      const { svc } = build({ instance, vaultValue: ZENDESK_OAUTH2_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+        creds: { subdomain: 'acmedev', accessToken: 'a'.repeat(20) },
+      });
+    });
+
+    it('throws BadRequestException when subdomain is missing from metadata', async () => {
+      const instance = buildZendeskOAuth2Instance({ metadata: {} });
+      const { svc } = build({ instance, vaultValue: ZENDESK_OAUTH2_VAULT });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when accessToken is missing from Vault', async () => {
+      const instance = buildZendeskOAuth2Instance();
+      const { svc } = build({ instance, vaultValue: JSON.stringify({}) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when accessToken is an empty string in Vault', async () => {
+      const instance = buildZendeskOAuth2Instance();
+      const { svc } = build({ instance, vaultValue: JSON.stringify({ accessToken: '' }) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
 });

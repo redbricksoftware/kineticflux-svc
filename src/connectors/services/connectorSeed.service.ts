@@ -353,12 +353,11 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     displayName: 'Zendesk',
     category: ConnectorCategoryENUM.SUPPORT,
     icon: 'zendesk-logo',
-    // v1 ships ZENDESK_API_TOKEN only (subdomain + email + API token).
-    // ZENDESK_OAUTH2 is a follow-up — the enum + worker resolver are in place,
-    // but the svc-side OAuth grant controller and web modal step are not.
-    // Add ZENDESK_OAUTH2 to allowedAuthTypes when that ships.
+    // defaultAuthType stays ZENDESK_API_TOKEN for v1 (single-auth back-compat).
+    // ZENDESK_OAUTH2 is available as a second option via the Connect with Zendesk
+    // OAuth flow (T3 controller ships the grant endpoint).
     authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN,
-    allowedAuthTypes: [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN],
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, ConnectorAuthTypeENUM.ZENDESK_OAUTH2],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://developer.zendesk.com/api-reference/',
     deprecationNote: null,
