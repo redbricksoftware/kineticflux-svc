@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
@@ -21,6 +21,8 @@ export const ZENDESK_OAUTH_CLIENT_SECRET = 'ZENDESK_OAUTH_CLIENT_SECRET';
 
 @Injectable()
 export class ZendeskInstallationsService {
+  private readonly logger = new Logger(ZendeskInstallationsService.name);
+
   constructor(
     @InjectRepository(ZendeskInstallation)
     private readonly write: Repository<ZendeskInstallation>,
@@ -81,10 +83,39 @@ export class ZendeskInstallationsService {
     return this.read.findOne({ where: { zendeskInstallationId, organizationId } });
   }
 
-  async deleteScoped(zendeskInstallationId: string, organizationId: string): Promise<void> {
+  async deleteScoped(
+    zendeskInstallationId: string,
+    organizationId: string,
+    actorUserId: string = 'system',
+  ): Promise<void> {
     const row = await this.write.findOne({ where: { zendeskInstallationId, organizationId } });
     if (!row) throw new NotFoundException('Zendesk installation not found');
+
+    // SF-2: Best-effort token revocation at Zendesk before invalidating the local secret.
+    try {
+      const accessToken = await this.secrets.resolve(row.organizationId, row.accessTokenRefId);
+      await fetch(`https://${row.subdomain}.zendesk.com/oauth/tokens/${accessToken}`, {
+        method: 'DELETE',
+      });
+    } catch (e) {
+      this.logger.warn(
+        `Zendesk vendor token revocation failed (continuing): ${(e as Error).message}`,
+      );
+    }
+
     await this.write.softRemove(row);
+
+    // SF-2: Invalidate local SecretRefs — non-fatal if vault is unreachable.
+    for (const refId of [row.accessTokenRefId, row.refreshTokenRefId]) {
+      try {
+        await this.secrets.softDelete(row.organizationId, refId, actorUserId);
+      } catch (e) {
+        this.logger.warn(
+          `SecretRef softDelete failed for ${refId} (continuing): ${(e as Error).message}`,
+        );
+      }
+    }
+
     this.events.emit('connector.zendesk_installation.deleted', {
       installationId: zendeskInstallationId,
       organizationId,
@@ -165,6 +196,10 @@ export class ZendeskInstallationsService {
       'system',
     );
 
+    // Capture old ref IDs before we overwrite them — needed for SF-2 invalidation.
+    const oldAccessTokenRefId = row.accessTokenRefId;
+    const oldRefreshTokenRefId = row.refreshTokenRefId;
+
     // Optionally rotate the refresh token if Zendesk issued a new one.
     let newRefreshTokenRefId: string | undefined;
     if (body.refresh_token) {
@@ -188,6 +223,23 @@ export class ZendeskInstallationsService {
         lastRefreshedAt: new Date(),
       },
     );
+
+    // SF-2: Invalidate the old SecretRefs now that the row points at the new ones.
+    // Always invalidate the old access token. Only invalidate old refresh token
+    // if Zendesk rotated it (i.e. a new refresh token was issued).
+    const refsToInvalidate = [oldAccessTokenRefId];
+    if (newRefreshTokenRefId) {
+      refsToInvalidate.push(oldRefreshTokenRefId);
+    }
+    for (const refId of refsToInvalidate) {
+      try {
+        await this.secrets.softDelete(row.organizationId, refId, 'system');
+      } catch (e) {
+        this.logger.warn(
+          `SecretRef softDelete failed for ${refId} after refresh (continuing): ${(e as Error).message}`,
+        );
+      }
+    }
 
     this.events.emit('connector.zendesk_installation.refreshed', {
       installationId: zendeskInstallationId,

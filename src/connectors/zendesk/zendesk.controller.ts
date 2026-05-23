@@ -265,7 +265,8 @@ export class ZendeskController {
   async deleteInstallation(
     @Param('orgId', ParseUUIDPipe) orgId: string,
     @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: RequestUser,
   ): Promise<void> {
-    await this.installations.deleteScoped(id, orgId);
+    await this.installations.deleteScoped(id, orgId, user.sub);
   }
 }

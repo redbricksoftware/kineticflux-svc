@@ -55,6 +55,7 @@ function build() {
   const secrets = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-ref-id' }),
     resolve: jest.fn().mockResolvedValue('plaintext-token'),
+    softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
   } as unknown as SecretRefService;
 
   const svc = new ZendeskInstallationsService(
@@ -247,12 +248,76 @@ describe('ZendeskInstallationsService.deleteScoped', () => {
     const { svc, write, events } = build();
     (write.findOne as jest.Mock).mockResolvedValue(makeRow());
 
-    await svc.deleteScoped(INSTALL_ID, ORG_A);
+    await svc.deleteScoped(INSTALL_ID, ORG_A, 'actor-user-id');
 
     expect(events.emit).toHaveBeenCalledWith(
       'connector.zendesk-installation.deleted',
       expect.objectContaining({ installationId: INSTALL_ID, organizationId: ORG_A }),
     );
+  });
+
+  it('SF-2: calls secrets.softDelete for both accessTokenRefId and refreshTokenRefId after softRemove', async () => {
+    const { svc, write, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+
+    await svc.deleteScoped(INSTALL_ID, ORG_A, 'actor-user-id');
+
+    expect(secrets.softDelete).toHaveBeenCalledWith(ORG_A, ACCESS_REF_ID, 'actor-user-id');
+    expect(secrets.softDelete).toHaveBeenCalledWith(ORG_A, REFRESH_REF_ID, 'actor-user-id');
+    expect(secrets.softDelete).toHaveBeenCalledTimes(2);
+  });
+
+  it('SF-2: softRemove happens before secret invalidation', async () => {
+    const { svc, write, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    const callOrder: string[] = [];
+    (write.softRemove as jest.Mock).mockImplementationOnce(() => { callOrder.push('softRemove'); return Promise.resolve(); });
+    (secrets.softDelete as jest.Mock).mockImplementationOnce(() => { callOrder.push('softDelete'); return Promise.resolve({ hardDeleted: false }); });
+
+    await svc.deleteScoped(INSTALL_ID, ORG_A, 'actor-user-id');
+
+    expect(callOrder[0]).toBe('softRemove');
+    expect(callOrder[1]).toBe('softDelete');
+  });
+
+  it('SF-2: secret revocation failure does not block the install delete', async () => {
+    const { svc, write, events, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    (secrets.softDelete as jest.Mock).mockRejectedValue(new Error('vault unreachable'));
+
+    // Should not throw
+    await expect(svc.deleteScoped(INSTALL_ID, ORG_A, 'actor-user-id')).resolves.toBeUndefined();
+    // Row was still soft-removed
+    expect(write.softRemove).toHaveBeenCalledWith(makeRow());
+    // Event was still emitted
+    expect(events.emit).toHaveBeenCalled();
+  });
+
+  it('SF-2: Zendesk token revocation is attempted before soft-remove (best-effort)', async () => {
+    const { svc, write } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    const mockFetch = jest.fn().mockResolvedValue({ ok: true });
+    const origFetch = global.fetch;
+    global.fetch = mockFetch;
+
+    await svc.deleteScoped(INSTALL_ID, ORG_A, 'actor-user-id');
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('acme.zendesk.com/oauth/tokens'),
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    global.fetch = origFetch;
+  });
+
+  it('SF-2: Zendesk token revocation failure does not block the install delete', async () => {
+    const { svc, write } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    const origFetch = global.fetch;
+    global.fetch = jest.fn().mockRejectedValue(new Error('network error'));
+
+    await expect(svc.deleteScoped(INSTALL_ID, ORG_A, 'actor-user-id')).resolves.toBeUndefined();
+    expect(write.softRemove).toHaveBeenCalled();
+    global.fetch = origFetch;
   });
 });
 
@@ -367,6 +432,45 @@ describe('ZendeskInstallationsService.refresh', () => {
     const result = await svc.refresh(INSTALL_ID);
 
     expect(result).toEqual({ accessToken: 'fresh-token-xyz' });
+  });
+
+  it('SF-2: softDeletes the old accessTokenRefId after updating to the new ref', async () => {
+    const { svc, write, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    mockFetch(true, { access_token: 'new-access-token' });
+    (secrets.create as jest.Mock).mockResolvedValue({ secretRefId: 'new-access-ref' });
+
+    await svc.refresh(INSTALL_ID);
+
+    expect(secrets.softDelete).toHaveBeenCalledWith(ORG_A, ACCESS_REF_ID, 'system');
+  });
+
+  it('SF-2: softDeletes the old refreshTokenRefId only when Zendesk issues a new refresh_token', async () => {
+    const { svc, write, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    mockFetch(true, { access_token: 'new-access', refresh_token: 'new-refresh' });
+    (secrets.create as jest.Mock)
+      .mockResolvedValueOnce({ secretRefId: 'new-access-ref' })
+      .mockResolvedValueOnce({ secretRefId: 'new-refresh-ref' });
+
+    await svc.refresh(INSTALL_ID);
+
+    expect(secrets.softDelete).toHaveBeenCalledWith(ORG_A, ACCESS_REF_ID, 'system');
+    expect(secrets.softDelete).toHaveBeenCalledWith(ORG_A, REFRESH_REF_ID, 'system');
+    expect(secrets.softDelete).toHaveBeenCalledTimes(2);
+  });
+
+  it('SF-2: does NOT softDelete the old refreshTokenRefId when no new refresh token was issued', async () => {
+    const { svc, write, secrets } = build();
+    (write.findOne as jest.Mock).mockResolvedValue(makeRow());
+    mockFetch(true, { access_token: 'new-access' });
+    (secrets.create as jest.Mock).mockResolvedValue({ secretRefId: 'new-access-ref' });
+
+    await svc.refresh(INSTALL_ID);
+
+    const softDeleteCalls = (secrets.softDelete as jest.Mock).mock.calls;
+    const refreshRefCalls = softDeleteCalls.filter(([, refId]: [string, string]) => refId === REFRESH_REF_ID);
+    expect(refreshRefCalls).toHaveLength(0);
   });
 });
 

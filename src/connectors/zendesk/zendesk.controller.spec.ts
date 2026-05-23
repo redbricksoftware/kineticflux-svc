@@ -244,10 +244,10 @@ describe('ZendeskController', () => {
   });
 
   describe('deleteInstallation — DELETE /organizations/:orgId/connectors/zendesk/installations/:id', () => {
-    it('calls service.deleteScoped with (id, orgId) and returns 204', async () => {
+    it('calls service.deleteScoped with (id, orgId, user.sub) and returns 204', async () => {
       const { ctrl, installations } = build();
-      await ctrl.deleteInstallation(ORG, 'inst-1');
-      expect(installations.deleteScoped).toHaveBeenCalledWith('inst-1', ORG);
+      await ctrl.deleteInstallation(ORG, 'inst-1', USER);
+      expect(installations.deleteScoped).toHaveBeenCalledWith('inst-1', ORG, USER.sub);
     });
   });
 
