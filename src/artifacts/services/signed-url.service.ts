@@ -82,18 +82,6 @@ export class SignedUrlService {
   }
 
   /**
-   * Resolve S3Client + bucket + key for a DeleteObject call (used by the
-   * retention sweep and the DELETE endpoint). Returns null if creds can't be
-   * resolved.
-   */
-  async resolveForDelete(orgId: string, artifact: RunArtifact): Promise<S3ClientContext | null> {
-    if (artifact.destinationKind !== DestinationKindENUM.S3) {
-      return null;
-    }
-    return this.resolveS3Context(orgId, artifact);
-  }
-
-  /**
    * Issue a DeleteObject against S3 for the given artifact. Resolves creds
    * internally. Throws on unrecoverable errors; returns 'not_found' when the
    * object is already gone (404 is safe to ignore in sweeps).

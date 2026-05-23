@@ -56,7 +56,7 @@ export class FlowVersionController {
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiQuery({ name: 'limit', type: Number, required: false, description: 'Max rows to return (default 50)' })
   @ApiQuery({ name: 'before', type: String, required: false, description: 'Return rows older than this ISO 8601 timestamp (cursor)' })
-  @ApiOkResponse({ type: [FlowVersionRowDTO], description: 'List of flow-version rows.' })
+  @ApiOkResponse({ description: 'Paginated envelope: { items: FlowVersionRowDTO[], hasMore: boolean }.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   async listVersions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number, @Query('before') before?: string) {

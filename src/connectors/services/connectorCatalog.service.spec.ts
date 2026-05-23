@@ -40,7 +40,6 @@ function build(rows: Connector[] = [buildConnector()]) {
     findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
       const match = rows.find((r) => {
         if (where.connectorId) return r.connectorId === where.connectorId;
-        if (where.vendor) return r.vendor === where.vendor;
         return false;
       });
       return Promise.resolve(match ?? null);
@@ -49,14 +48,8 @@ function build(rows: Connector[] = [buildConnector()]) {
     createQueryBuilder: jest.fn().mockReturnValue(qb),
   } as any;
 
-  const writeRepo = {
-    findOne: jest.fn().mockResolvedValue(null),
-    save: jest.fn().mockImplementation((e: Connector) => Promise.resolve(e)),
-    create: jest.fn().mockImplementation((d: Partial<Connector>) => d),
-  } as any;
-
-  const svc = new ConnectorCatalogService(readRepo, writeRepo);
-  return { svc, readRepo, writeRepo, qb };
+  const svc = new ConnectorCatalogService(readRepo);
+  return { svc, readRepo, qb };
 }
 
 describe('ConnectorCatalogService', () => {
@@ -88,44 +81,6 @@ describe('ConnectorCatalogService', () => {
     it('throws NotFoundException for an unknown id', async () => {
       const { svc } = build([]);
       await expect(svc.findOne('unknown-id')).rejects.toBeInstanceOf(NotFoundException);
-    });
-  });
-
-  describe('findByVendor', () => {
-    it('returns a connector matching the vendor slug', async () => {
-      const { svc } = build();
-      const result = await svc.findByVendor('adp');
-      expect(result?.vendor).toBe('adp');
-    });
-
-    it('returns null for an unknown vendor', async () => {
-      const { svc } = build([]);
-      const result = await svc.findByVendor('nonexistent');
-      expect(result).toBeNull();
-    });
-  });
-
-  describe('upsertByVendor', () => {
-    it('creates a new row when no existing row is found', async () => {
-      const { svc, writeRepo } = build();
-      writeRepo.findOne.mockResolvedValue(null);
-      const data = buildConnector() as any;
-      delete data.connectorId;
-      delete data.standardFields;
-      await svc.upsertByVendor(data);
-      expect(writeRepo.save).toHaveBeenCalled();
-    });
-
-    it('updates an existing row when vendor already exists', async () => {
-      const existing = buildConnector();
-      const { svc, writeRepo } = build([existing]);
-      writeRepo.findOne.mockResolvedValue(existing);
-      const data = buildConnector({ displayName: 'ADP Updated' }) as any;
-      delete data.connectorId;
-      delete data.standardFields;
-      const result = await svc.upsertByVendor(data);
-      expect(writeRepo.save).toHaveBeenCalled();
-      expect(result.displayName).toBe('ADP Updated');
     });
   });
 });

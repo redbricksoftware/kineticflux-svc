@@ -750,29 +750,6 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
-  describe('resolveS3Credentials (legacy)', () => {
-    it('returns S3 creds for an S3 instance', async () => {
-      const { svc } = build();
-      const result = await svc.resolveS3Credentials(INSTANCE_ID);
-
-      expect(result).toMatchObject({
-        accessKeyId: 'AKIA123',
-        secretAccessKey: 'secret456',
-        region: 'us-east-1',
-        bucket: 'my-kf-artifacts',
-      });
-    });
-
-    it('throws BadRequestException for a non-S3 instance', async () => {
-      // Post-Task-3: SFTP non-secret fields ship in metadata (default from
-      // buildSftpInstance); only the password lives in vault.
-      const instance = buildSftpInstance();
-      const vaultValue = JSON.stringify({ password: 'pw' });
-      const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveS3Credentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
-    });
-  });
-
   describe('resolveCredentialsEnvelope (ollama — Phase 1 standalone-component credential migration)', () => {
     function buildOllamaInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
       return {

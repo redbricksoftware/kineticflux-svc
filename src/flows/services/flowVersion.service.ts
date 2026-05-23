@@ -111,16 +111,6 @@ export class FlowVersionService {
   }
 
   /**
-   * Returns a single version, scoped to org+flow. Returns null if not found.
-   * Use this for any read that must verify org membership.
-   */
-  async findOneScoped(organizationId: string, flowId: string, flowVersionId: string): Promise<FlowVersion | null> {
-    return this.versionRead.findOne({
-      where: { flowVersionId, flowId, organizationId },
-    });
-  }
-
-  /**
    * Lists versions for a flow in descending versionNumber order.
    * Uses keyset pagination via `before` (a flowVersionId cursor).
    */

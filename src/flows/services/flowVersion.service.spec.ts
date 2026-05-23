@@ -96,34 +96,6 @@ describe('FlowVersionService.createNewVersion', () => {
   });
 });
 
-describe('FlowVersionService.findOneScoped', () => {
-  it('returns the version when found for the correct org+flow', async () => {
-    const v = buildVersion();
-    const { sut, versionReadRepo } = buildSut({
-      findOne: jest.fn().mockResolvedValue(v),
-    });
-
-    const result = await sut.findOneScoped(ORG, FLOW_ID, VERSION_ID);
-
-    expect(versionReadRepo.findOne).toHaveBeenCalledWith({
-      where: { flowVersionId: VERSION_ID, flowId: FLOW_ID, organizationId: ORG },
-    });
-    expect(result).toBe(v);
-  });
-
-  it('returns null for cross-org IDs (no NotFoundException leak)', async () => {
-    const { sut, versionReadRepo } = buildSut({
-      findOne: jest.fn().mockResolvedValue(null),
-    });
-
-    const result = await sut.findOneScoped('other-org', FLOW_ID, VERSION_ID);
-
-    expect(result).toBeNull();
-    // Org-scoping is enforced by the where clause
-    expect(versionReadRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'other-org' }) }));
-  });
-});
-
 describe('FlowVersionService.findDetailScoped', () => {
   it('throws NotFoundException for unknown versionId', async () => {
     const { sut } = buildSut({

@@ -173,13 +173,6 @@ export class RunArtifactService {
   }
 
   /**
-   * Mint (or re-mint) a signed URL for an artifact. Returns null for non-S3.
-   */
-  async mintSignedUrl(orgId: string, artifact: RunArtifact): Promise<string | null> {
-    return this.signedUrl.mint(orgId, artifact);
-  }
-
-  /**
    * Daily retention sweep (§9):
    *   - S3 rows with expiresAt < now(): DeleteObject + delete row.
    *     On 404: delete row. On creds failure: log warn + emit sweep_failed.

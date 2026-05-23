@@ -192,39 +192,6 @@ describe('RunArtifactService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // mintSignedUrl
-  // -------------------------------------------------------------------------
-  describe('mintSignedUrl', () => {
-    it('returns null for SFTP artifact', async () => {
-      const sftp = makeArtifact({ destinationKind: DestinationKindENUM.SFTP });
-      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
-      const url = await service.mintSignedUrl(ORG_A, sftp);
-      expect(url).toBeNull();
-    });
-
-    it('returns null for LOCAL_FS artifact', async () => {
-      const local = makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS });
-      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
-      const url = await service.mintSignedUrl(ORG_A, local);
-      expect(url).toBeNull();
-    });
-
-    it('returns string for fresh S3 artifact', async () => {
-      const s3 = makeArtifact();
-      (signedUrlService.mint as jest.Mock).mockResolvedValue('https://presigned.url');
-      const url = await service.mintSignedUrl(ORG_A, s3);
-      expect(url).toBe('https://presigned.url');
-    });
-
-    it('returns null for expired S3 artifact', async () => {
-      const expired = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
-      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
-      const url = await service.mintSignedUrl(ORG_A, expired);
-      expect(url).toBeNull();
-    });
-  });
-
-  // -------------------------------------------------------------------------
   // deleteOne
   // -------------------------------------------------------------------------
   describe('deleteOne', () => {

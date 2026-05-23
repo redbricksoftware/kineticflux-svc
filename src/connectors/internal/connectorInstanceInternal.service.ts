@@ -689,19 +689,6 @@ export class ConnectorInstanceInternalService {
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
 
-  /**
-   * @deprecated Use `resolveCredentialsEnvelope`. Retained for callers that
-   * still want the S3-only return shape. Throws BadRequest if the instance
-   * isn't S3.
-   */
-  async resolveS3Credentials(connectorInstanceId: string): Promise<ResolvedS3Credentials> {
-    const envelope = await this.resolveCredentialsEnvelope(connectorInstanceId);
-    if (envelope.authType !== 'S3_ACCESS_KEY') {
-      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} authType='${envelope.authType}', not S3_ACCESS_KEY`);
-    }
-    return envelope.creds;
-  }
-
   private materialiseS3(connectorInstanceId: string, instance: ConnectorInstance, parsed: S3VaultSecret): ResolvedS3Credentials {
     // Post-Task-3: schema-driven `splitCredsByClassification` puts secret-typed
     // fields (password/file/pem) in vault and everything else in metadata. The
