@@ -1,10 +1,32 @@
-import { NodeTypeENUM } from '@kineticflux/shared-dto';
+import { ConflictException } from '@nestjs/common';
+import { NodeTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { SecretRefController } from './secretRef.controller';
 import { SecretRefService } from '../services/secretRef.service';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
+import type { RequestUser } from '../../auth/decorators/user.decorator';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const ORG_B = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const SECRET_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+const MOCK_REQ = { ip: '127.0.0.1' } as never;
+
+function makeUser(overrides: Partial<RequestUser> = {}): RequestUser {
+  return {
+    sub: 'user-1',
+    username: 'test@example.com',
+    tokenVersion: 1,
+    userPermissions: [],
+    ...overrides,
+  };
+}
+
+const INBOUND_EDGES = [
+  {
+    sourceId: 'flow-1',
+    sourceLocation: { vertexId: 'v1', componentName: 'HTTP Request', componentVersion: 1, inputName: 'secretRefId' },
+  },
+];
 
 function build() {
   const service = {
@@ -22,6 +44,75 @@ function build() {
 }
 
 describe('SecretRefController', () => {
+  // ─── delete ──────────────────────────────────────────────────────────────
+  describe('DELETE /:secretRefId', () => {
+    it('throws DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
+      const { ctrl, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES as never);
+
+      const user = makeUser({
+        userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.SECRET_MANAGE] }],
+      });
+
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ)).rejects.toThrow(ConflictException);
+
+      let thrown: ConflictException | undefined;
+      try {
+        await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ);
+      } catch (err) {
+        thrown = err as ConflictException;
+      }
+      expect(thrown?.getResponse()).toMatchObject({
+        code: 'DEPENDENT_FLOWS_EXIST',
+        dependentFlows: [{ flowId: 'flow-1', vertexId: 'v1', componentName: 'HTTP Request', inputName: 'secretRefId' }],
+      });
+    });
+
+    it('bypasses the guard with ?force=true if user has ORG_DEPENDENCY_GRAPH_ADMIN (platform-level OR same-org)', async () => {
+      const { ctrl, service, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES as never);
+      jest.spyOn(service, 'softDelete').mockResolvedValue({ hardDeleted: false });
+
+      // Platform-level (organizationId: null)
+      const platformAdmin = makeUser({
+        userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
+      });
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', platformAdmin, MOCK_REQ)).resolves.toEqual({ hardDeleted: false });
+
+      // Same-org scoped admin
+      const sameOrgAdmin = makeUser({
+        userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
+      });
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', sameOrgAdmin, MOCK_REQ)).resolves.toEqual({ hardDeleted: false });
+    });
+
+    it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
+      const { ctrl, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES as never);
+
+      const wrongOrgAdmin = makeUser({
+        userPermissions: [{ organizationId: ORG_B, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
+      });
+
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', wrongOrgAdmin, MOCK_REQ)).rejects.toThrow(ConflictException);
+    });
+
+    it('proceeds normally when no inbound edges', async () => {
+      const { ctrl, service, dependencyGraph } = build();
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
+      jest.spyOn(service, 'softDelete').mockResolvedValue({ hardDeleted: true });
+
+      const user = makeUser({
+        userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.SECRET_MANAGE] }],
+      });
+
+      const result = await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ);
+
+      expect(service.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'user-1', '127.0.0.1');
+      expect(result).toEqual({ hardDeleted: true });
+    });
+  });
+
   // ─── dependents ──────────────────────────────────────────────────────────
   describe('GET /:secretRefId/dependents', () => {
     it('maps inbound edges to DependentFlowDTO[]', async () => {

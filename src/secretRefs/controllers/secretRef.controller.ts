@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateSecretRefDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
 import { SecretRefService } from '../services/secretRef.service';
 
@@ -106,10 +107,15 @@ export class SecretRefController {
   @RequirePermissions(PermissionENUM.SECRET_MANAGE)
   @ApiOperation({
     summary: 'Soft-delete a secret ref',
-    description: 'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. Audit-logged via SecretAccessLog. Requires SECRET_MANAGE.',
+    description:
+      'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. ' +
+      'If dependent flows exist (via the org dependency graph), returns 409 DEPENDENT_FLOWS_EXIST with vertex-level detail. ' +
+      'Pass ?force=true with ORG_DEPENDENCY_GRAPH_ADMIN permission to bypass the graph guard. ' +
+      'Audit-logged via SecretAccessLog. Requires SECRET_MANAGE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id to delete.' })
+  @ApiQuery({ name: 'force', required: false, type: String, description: 'Pass "true" with ORG_DEPENDENCY_GRAPH_ADMIN to bypass the dependency guard.' })
   @ApiOkResponse({
     description: 'Soft-delete result. hardDeleted = true when the row + Vault path were also removed.',
     schema: {
@@ -121,8 +127,42 @@ export class SecretRefController {
     },
   })
   @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
-  async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+  @ApiConflictResponse({ description: 'Secret ref is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST).' })
+  async remove(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
+    @Query('force') force: string | undefined,
+    @CurrentUser() user: RequestUser,
+    @Req() req: Request,
+  ) {
+    const inbound = await this.dependencyGraph.findInboundEdgesFresh({
+      organizationId,
+      targetType: NodeTypeENUM.SECRET_REF,
+      targetId: secretRefId,
+      refreshIfOlderThanMs: 5 * 60 * 1000,
+    });
+
+    if (inbound.length > 0) {
+      const hasAdminPermission = user.userPermissions?.some(
+        (entry) =>
+          (entry.organizationId === null || entry.organizationId === organizationId) &&
+          entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN),
+      );
+      const canForce = force === 'true' && hasAdminPermission;
+      if (!canForce) {
+        throw new ConflictException({
+          code: 'DEPENDENT_FLOWS_EXIST',
+          dependentFlows: inbound.map((e) => ({
+            flowId: e.sourceId,
+            vertexId: e.sourceLocation.vertexId,
+            componentName: e.sourceLocation.componentName,
+            inputName: e.sourceLocation.inputName,
+          })),
+        });
+      }
+    }
+
+    const userId = user.sub;
     return this.service.softDelete(organizationId, secretRefId, userId, req.ip);
   }
 
