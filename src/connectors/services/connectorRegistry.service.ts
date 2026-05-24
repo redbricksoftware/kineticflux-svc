@@ -39,6 +39,7 @@ import { kafkaCredentialSchema, kafkaTestCredentials } from '@kineticflux/runner
 import { pubsubCredentialSchema, pubsubTestCredentials } from '@kineticflux/runner/dist/connectors/pubsub';
 import { airtableCredentialSchema, airtableTestCredentials } from '@kineticflux/runner/dist/connectors/airtable';
 import { notionCredentialSchema, notionTestCredentials } from '@kineticflux/runner/dist/connectors/notion';
+import { mcpCredentialSchema, mcpTestCredentials } from '@kineticflux/runner/dist/connectors/mcp';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -115,6 +116,7 @@ export class ConnectorRegistryService {
     ['pubsub', { schema: pubsubCredentialSchema, testAdapter: pubsubTestCredentials as unknown as TestAdapter }],
     ['airtable', { schema: airtableCredentialSchema, testAdapter: airtableTestCredentials as unknown as TestAdapter }],
     ['notion', { schema: notionCredentialSchema, testAdapter: notionTestCredentials as unknown as TestAdapter }],
+    ['mcp', { schema: mcpCredentialSchema, testAdapter: mcpTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

@@ -595,7 +595,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.BEARER; creds: ResolvedGenericHttpBearerCredentials }
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.BASIC; creds: ResolvedGenericHttpBasicCredentials }
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedGenericHttpApiKeyCredentials }
-  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials };
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials }
+  // MCP server: Bearer or unauthenticated. serverUrl lives on metadata;
+  // optional token lives in Vault.
+  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.BEARER; creds: { serverUrl: string; token: string } }
+  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.NONE; creds: { serverUrl: string } };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -734,6 +738,15 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION, creds };
     }
 
+    // MCP server NONE: serverUrl lives on metadata, no Vault needed.
+    if (vendor === 'mcp' && authType === ConnectorAuthTypeENUM.NONE) {
+      const serverUrl = (instance.metadata as Record<string, unknown>)?.serverUrl as string;
+      if (!serverUrl) {
+        throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
+      }
+      return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.NONE, creds: { serverUrl } };
+    }
+
     if (!instance.secretRefId) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve credentials`);
     }
@@ -804,6 +817,21 @@ export class ConnectorInstanceInternalService {
         default:
           throw new BadRequestException(`generic_http does not support authType='${authType}'`);
       }
+    }
+
+    if (vendor === 'mcp') {
+      const serverUrl = (instance.metadata as Record<string, unknown>)?.serverUrl as string;
+      if (!serverUrl) {
+        throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
+      }
+      if (authType === ConnectorAuthTypeENUM.BEARER) {
+        const token = parsed.token as string;
+        if (!token) {
+          throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId}: Vault secret missing 'token' field`);
+        }
+        return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.BEARER, creds: { serverUrl, token } };
+      }
+      throw new BadRequestException(`MCP connector does not support authType='${authType}'`);
     }
 
     if (authType === 'S3_ACCESS_KEY') {
