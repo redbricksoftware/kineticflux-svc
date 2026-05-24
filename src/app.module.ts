@@ -84,6 +84,7 @@ import { ComponentDriftModule } from './component-drift/component-drift.module';
 import { DependencyGraphModule } from './dependency-graph/dependencyGraph.module';
 import { PlatformModule } from './platform/platform.module';
 import { PlatformHealthModule } from './platform/health/platformHealth.module';
+import { PlatformQueueHealthModule } from './platform/queue-health/platformQueueHealth.module';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module';
 import { runLevel } from './shared/config/runLevel';
 
@@ -228,6 +229,7 @@ export const ENTITIES = [
     ComponentDriftModule,
     PlatformModule,
     PlatformHealthModule,
+    PlatformQueueHealthModule,
     ZendeskModule,
   ],
   controllers: [AppController],
