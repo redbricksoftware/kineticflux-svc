@@ -1,5 +1,6 @@
 import { LoadOptionsService, LoadOptionsServiceOptions } from './loadOptions.service';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
 
 const llmManifest: ComponentManifestDTO = {
   componentId: 'kineticflux.llm',
@@ -41,6 +42,26 @@ class FakeLlmComponentClass {
   });
 }
 
+// Component that exercises fetchFromConnectorInstance
+class OllamaAwareLlmClass {
+  static loadOptions = jest.fn(
+    async (
+      inputName: string,
+      inputs: Record<string, unknown>,
+      ctx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> },
+    ) => {
+      if (inputName !== 'model') return [];
+      if (inputs.provider !== 'ollama') return [];
+      const res = await ctx.fetchFromConnectorInstance?.('conn-abc', '/api/tags');
+      if (res && res.ok) {
+        const data = (await res.json()) as { models?: Array<{ name: string }> };
+        return (data.models ?? []).map((m: { name: string }) => ({ value: m.name }));
+      }
+      return [{ value: 'fallback-model' }];
+    },
+  );
+}
+
 const componentClassRegistry = new Map<string, typeof FakeLlmComponentClass>([['kineticflux.llm', FakeLlmComponentClass]]);
 
 const manifestsByName = new Map<string, ComponentManifestDTO>([['llm', llmManifest]]);
@@ -50,7 +71,23 @@ const opts: LoadOptionsServiceOptions = {
   componentClassRegistry,
 };
 
+// ─── Ollama connector instance mock ─────────────────────────────────────────
+
+function makeOllamaMockSvc(baseUrl: string): Partial<ConnectorInstanceInternalService> {
+  return {
+    resolveCredentialsEnvelope: jest.fn().mockResolvedValue({
+      authType: 'OLLAMA_CONNECTION',
+      creds: { baseUrl },
+    }),
+  } as unknown as Partial<ConnectorInstanceInternalService>;
+}
+
 describe('LoadOptionsService', () => {
+  beforeEach(() => {
+    FakeLlmComponentClass.loadOptions.mockClear();
+    OllamaAwareLlmClass.loadOptions.mockClear();
+  });
+
   it('invokes the component class loadOptions when activeWhen matches', async () => {
     const svc = new LoadOptionsService(opts);
     const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama', baseUrl: 'http://localhost:11434' });
@@ -92,5 +129,113 @@ describe('LoadOptionsService', () => {
       expect((e as Error).message).toContain('<redacted>');
       expect((e as Error).message).toContain('apiKey');
     }
+  });
+
+  // ─── fetchFromConnectorInstance path ──────────────────────────────────────
+
+  describe('fetchFromConnectorInstance (Ollama connector-instance-aware loadOptions)', () => {
+    it('passes fetchFromConnectorInstance to the component loadOptions context when the service is injected', async () => {
+      const mockSvc = makeOllamaMockSvc('http://localhost:11434');
+      const ollamaManifest: ComponentManifestDTO = {
+        ...llmManifest,
+        componentId: 'kineticflux.llm-ollama',
+        name: 'llm-ollama',
+        inputs: [
+          ...llmManifest.inputs,
+        ],
+      };
+      const localOpts: LoadOptionsServiceOptions = {
+        manifestsByName: new Map([['llm-ollama', ollamaManifest]]),
+        componentClassRegistry: new Map([['kineticflux.llm-ollama', OllamaAwareLlmClass as never]]),
+        connectorInstanceInternalService: mockSvc as ConnectorInstanceInternalService,
+      };
+      const svc = new LoadOptionsService(localOpts);
+
+      // Intercept ssrfFetch by having the component class consume fetchFromConnectorInstance
+      // directly — but we need a real HTTP response. Stub out the internal fetch via jest.spyOn
+      // on global fetch to return our mock Ollama payload.
+      const mockTagsPayload = { models: [{ name: 'llama3.2:latest' }, { name: 'qwen2.5-coder:7b' }] };
+      const mockResponse = new Response(JSON.stringify(mockTagsPayload), { status: 200 });
+      jest.spyOn(global, 'fetch').mockResolvedValueOnce(mockResponse);
+
+      const out = await svc.invoke('org-1', 'llm-ollama', 'model', { provider: 'ollama' });
+      expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith(
+        'model',
+        { provider: 'ollama' },
+        expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) }),
+      );
+      // The component got models from the mock Ollama response
+      expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
+
+      jest.spyOn(global, 'fetch').mockRestore();
+    });
+
+    it('returns undefined fetchFromConnectorInstance when no connectorInstanceInternalService is injected', async () => {
+      const capturedCtx: Record<string, unknown> = {};
+      class CtxCapturingClass {
+        static loadOptions = jest.fn(async (_n: string, _i: Record<string, unknown>, ctx: Record<string, unknown>) => {
+          Object.assign(capturedCtx, ctx);
+          return [{ value: 'dummy' }];
+        });
+      }
+      const localOpts: LoadOptionsServiceOptions = {
+        manifestsByName: new Map([['llm', llmManifest]]),
+        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass as never]]),
+        // no connectorInstanceInternalService
+      };
+      const svc = new LoadOptionsService(localOpts);
+      await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama' });
+      expect(capturedCtx.fetchFromConnectorInstance).toBeUndefined();
+    });
+
+    it('buildFetchFromConnectorInstance returns null when the resolved instance is not OLLAMA_CONNECTION', async () => {
+      const mockSvc = {
+        resolveCredentialsEnvelope: jest.fn().mockResolvedValue({
+          authType: 'API_KEY',
+          creds: { apiKey: 'sk-somekey' },
+        }),
+      } as unknown as ConnectorInstanceInternalService;
+
+      const capturedCtx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> } = {};
+      class CtxCapturingClass {
+        static loadOptions = jest.fn(async (_n: string, _i: Record<string, unknown>, ctx: typeof capturedCtx) => {
+          Object.assign(capturedCtx, ctx);
+          const result = await ctx.fetchFromConnectorInstance?.('conn-abc', '/api/tags');
+          return result ? [{ value: 'ok' }] : [{ value: 'null-returned' }];
+        });
+      }
+      const localOpts: LoadOptionsServiceOptions = {
+        manifestsByName: new Map([['llm', llmManifest]]),
+        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass as never]]),
+        connectorInstanceInternalService: mockSvc,
+      };
+      const svc = new LoadOptionsService(localOpts);
+      const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama' });
+      // fetchFromConnectorInstance returned null because authType was API_KEY
+      expect(out.options[0].value).toBe('null-returned');
+    });
+
+    it('buildFetchFromConnectorInstance returns null when resolveCredentialsEnvelope throws', async () => {
+      const mockSvc = {
+        resolveCredentialsEnvelope: jest.fn().mockRejectedValue(new Error('not found')),
+      } as unknown as ConnectorInstanceInternalService;
+
+      class CtxCapturingClass {
+        static loadOptions = jest.fn(
+          async (_n: string, _i: Record<string, unknown>, ctx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> }) => {
+            const result = await ctx.fetchFromConnectorInstance?.('conn-missing', '/api/tags');
+            return result ? [{ value: 'ok' }] : [{ value: 'null-returned' }];
+          },
+        );
+      }
+      const localOpts: LoadOptionsServiceOptions = {
+        manifestsByName: new Map([['llm', llmManifest]]),
+        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass as never]]),
+        connectorInstanceInternalService: mockSvc,
+      };
+      const svc = new LoadOptionsService(localOpts);
+      const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama' });
+      expect(out.options[0].value).toBe('null-returned');
+    });
   });
 });

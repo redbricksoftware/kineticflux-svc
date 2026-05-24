@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ALL_MANIFESTS, CORE_COMPONENTS } from '@kineticflux/runner';
 import { AuthModule } from '../auth/auth.module';
+import { ConnectorsModule } from '../connectors/connectors.module';
+import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service';
 import { ComponentController } from './controllers/component.controller';
 import { ComponentService } from './services/component.service';
 import { LoadOptionsService } from './services/loadOptions.service';
@@ -28,16 +30,21 @@ const ClassRegistryProvider = {
 
 const LoadOptionsServiceProvider = {
   provide: LoadOptionsService,
-  useFactory: (manifests: ReadonlyArray<{ name: string }>, classRegistry: Map<string, unknown>) =>
+  useFactory: (
+    manifests: ReadonlyArray<{ name: string }>,
+    classRegistry: Map<string, unknown>,
+    connectorInstanceInternalService: ConnectorInstanceInternalService,
+  ) =>
     new LoadOptionsService({
       manifestsByName: new Map(manifests.map((m) => [m.name, m as never])),
       componentClassRegistry: classRegistry as never,
+      connectorInstanceInternalService,
     }),
-  inject: [COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN],
+  inject: [COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN, ConnectorInstanceInternalService],
 };
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, ConnectorsModule],
   controllers: [ComponentController],
   providers: [ComponentService, ManifestsProvider, ClassRegistryProvider, LoadOptionsServiceProvider],
   exports: [ComponentService, LoadOptionsService, ManifestsProvider, ClassRegistryProvider],

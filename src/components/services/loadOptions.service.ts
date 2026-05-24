@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { ComponentManifestDTO, DropdownInputDTO, LoadOptionsDeclaration } from '@kineticflux/shared-dto';
-import { InputTypeENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, InputTypeENUM } from '@kineticflux/shared-dto';
+import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
 import { ssrfFetch } from './ssrfGuard';
 
 export interface LoadedOption {
@@ -15,6 +16,7 @@ export interface ComponentClassWithLoadOptions {
     ctx: {
       organizationId: string;
       fetch: (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => Promise<Response>;
+      fetchFromConnectorInstance?: (instanceId: string, path: string) => Promise<Response | null>;
     },
   ): Promise<LoadedOption[]>;
 }
@@ -22,18 +24,84 @@ export interface ComponentClassWithLoadOptions {
 export interface LoadOptionsServiceOptions {
   manifestsByName: Map<string, ComponentManifestDTO>;
   componentClassRegistry: Map<string, ComponentClassWithLoadOptions>;
+  /** Optional: injected by svc to support connector-instance-aware loadOptions (e.g. Ollama /api/tags). */
+  connectorInstanceInternalService?: ConnectorInstanceInternalService;
 }
 
 const SECRET_KEY_REGEX = /secret|key|token|password/i;
 
 @Injectable()
 export class LoadOptionsService {
+  private readonly logger = new Logger(LoadOptionsService.name);
   private readonly manifestsByName: Map<string, ComponentManifestDTO>;
   private readonly componentClassRegistry: Map<string, ComponentClassWithLoadOptions>;
+  private readonly connectorInstanceInternalService?: ConnectorInstanceInternalService;
 
   constructor(opts: LoadOptionsServiceOptions) {
     this.manifestsByName = opts.manifestsByName;
     this.componentClassRegistry = opts.componentClassRegistry;
+    this.connectorInstanceInternalService = opts.connectorInstanceInternalService;
+  }
+
+  /**
+   * Build a `fetchFromConnectorInstance` function for use in the loadOptions
+   * context. Resolves the Ollama connector instance's `baseUrl` from metadata,
+   * applies the SSRF guard, and proxies the request.
+   *
+   * Returns `null` (not throws) on any soft failure so component `loadOptions`
+   * implementations can fall back to their curated lists without error noise.
+   * Hard auth / injection errors are logged as warnings.
+   *
+   * Currently only supports OLLAMA_CONNECTION instances (the only authType
+   * whose baseUrl is needed for loadOptions). Other authTypes return null.
+   */
+  private buildFetchFromConnectorInstance(): ((instanceId: string, path: string) => Promise<Response | null>) | undefined {
+    if (!this.connectorInstanceInternalService) return undefined;
+
+    const svc = this.connectorInstanceInternalService;
+    const logger = this.logger;
+
+    return async (instanceId: string, path: string): Promise<Response | null> => {
+      try {
+        const envelope = await svc.resolveCredentialsEnvelope(instanceId);
+        if (envelope.authType !== ConnectorAuthTypeENUM.OLLAMA_CONNECTION) {
+          logger.warn(`LoadOptionsService.fetchFromConnectorInstance: unsupported authType '${envelope.authType}' for instance ${instanceId}`);
+          return null;
+        }
+        const baseUrl = (envelope.creds as { baseUrl: string }).baseUrl;
+        if (!baseUrl) {
+          logger.warn(`LoadOptionsService.fetchFromConnectorInstance: Ollama instance ${instanceId} has no baseUrl`);
+          return null;
+        }
+
+        // Build full URL. Resolve path relative to baseUrl so trailing slashes are handled correctly.
+        const fullUrl = new URL(path, baseUrl.endsWith('/') ? baseUrl : baseUrl + '/').toString();
+
+        // In dev (NODE_ENV !== 'production') allow localhost/127.x so the local
+        // Ollama workflow is preserved. In production, loopback/private IPs are
+        // blocked by ssrfFetch's IP denylist (same policy as listOllamaModels in
+        // assist-config.service.ts).
+        const isDev = process.env.NODE_ENV !== 'production';
+        const allowedHosts = isDev ? ['localhost', '127.0.0.1'] : [];
+
+        // Extract hostname and add it to allowedHosts so the SSRF allowlist
+        // check passes for user-configured remote Ollama servers.
+        const parsed = new URL(fullUrl);
+        const hostname = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
+          ? parsed.hostname.slice(1, -1)
+          : parsed.hostname;
+        if (!allowedHosts.includes(hostname)) {
+          allowedHosts.push(hostname);
+        }
+
+        return await ssrfFetch(fullUrl, { allowedHosts, method: 'GET' });
+      } catch (err) {
+        logger.warn(
+          `LoadOptionsService.fetchFromConnectorInstance: failed for instance ${instanceId} path ${path} — ${(err as Error).message}`,
+        );
+        return null;
+      }
+    };
   }
 
   async invoke(organizationId: string, componentName: string, inputName: string, inputs: Record<string, unknown>): Promise<{ options: LoadedOption[] }> {
@@ -60,9 +128,10 @@ export class LoadOptionsService {
     if (!klass) throw new Error(`Component class not registered: ${manifest.componentId}`);
 
     const fetchFn = (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => ssrfFetch(url, { allowedHosts: decl.allowedHosts, ...init });
+    const fetchFromConnectorInstance = this.buildFetchFromConnectorInstance();
 
     try {
-      const options = await klass.loadOptions(inputName, inputs, { organizationId, fetch: fetchFn });
+      const options = await klass.loadOptions(inputName, inputs, { organizationId, fetch: fetchFn, fetchFromConnectorInstance });
       if (!Array.isArray(options)) throw new Error('loadOptions returned non-array');
       return { options };
     } catch (e) {
