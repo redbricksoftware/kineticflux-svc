@@ -1,0 +1,34 @@
+import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { ApiExcludeController } from '@nestjs/swagger';
+import { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
+import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service';
+
+/**
+ * POST /internal/runs/:flowRunId/vertex-payloads
+ *
+ * Runner-only endpoint. Called after each vertex completes to persist the
+ * resolved inputPayload and outputPayload columns on the vertex-result row.
+ *
+ * Auth: SVC_INTERNAL_TOKEN bearer (InternalRunnerGuard). Same guard pattern
+ * as the artifact upload endpoint at /internal/artifacts.
+ *
+ * organizationId is never accepted from the request — it is derived
+ * server-side from the FlowRun FK so a compromised runner cannot escalate to
+ * a different org's data.
+ */
+@ApiExcludeController()
+@UseGuards(InternalRunnerGuard)
+@Controller('internal/runs/:flowRunId/vertex-payloads')
+export class VertexPayloadsInternalController {
+  constructor(private readonly svc: FlowRunVertexResultService) {}
+
+  @Post()
+  @HttpCode(204)
+  async create(
+    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
+    @Body() dto: CreateVertexPayloadDTO,
+  ): Promise<void> {
+    await this.svc.upsertPayload(flowRunId, dto);
+  }
+}

@@ -1,0 +1,100 @@
+/**
+ * Controller-level unit test for VertexPayloadsInternalController.
+ *
+ * FlowRunVertexResultService is fully mocked. Verifies:
+ *   - POST :flowRunId/vertex-payloads calls upsertPayload with correct args.
+ *   - Returns void (204) on success.
+ *   - Propagates NotFoundException when service throws (flow run not found).
+ */
+
+import { Test, TestingModule } from '@nestjs/testing';
+import { NotFoundException } from '@nestjs/common';
+import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller';
+import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service';
+
+describe('VertexPayloadsInternalController', () => {
+  let controller: VertexPayloadsInternalController;
+  let svc: { upsertPayload: jest.MockedFunction<FlowRunVertexResultService['upsertPayload']> };
+
+  const FLOW_RUN_ID = 'a1b2c3d4-0000-0000-0000-000000000001';
+  const ORG_ID = 'org-0000-0000-0000-000000000001';
+
+  beforeEach(async () => {
+    svc = {
+      upsertPayload: jest.fn(),
+    };
+
+    const mod: TestingModule = await Test.createTestingModule({
+      controllers: [VertexPayloadsInternalController],
+      providers: [{ provide: FlowRunVertexResultService, useValue: svc }],
+    }).compile();
+
+    controller = mod.get(VertexPayloadsInternalController);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 1. Calls upsertPayload with correct flowRunId and DTO fields
+  // ---------------------------------------------------------------------------
+  it('calls upsertPayload with flowRunId and full DTO', async () => {
+    svc.upsertPayload.mockResolvedValue({ organizationId: ORG_ID });
+
+    const dto = {
+      vertexId: 'slack-post-1',
+      iterationIndex: 0,
+      inputPayload: { channel: '#general', text: 'hello' },
+      outputPayload: { messageId: 'msg-123' },
+    };
+
+    await controller.create(FLOW_RUN_ID, dto as any);
+
+    expect(svc.upsertPayload).toHaveBeenCalledTimes(1);
+    expect(svc.upsertPayload).toHaveBeenCalledWith(FLOW_RUN_ID, dto);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Returns void (undefined) on success — HTTP layer maps this to 204
+  // ---------------------------------------------------------------------------
+  it('returns void on success', async () => {
+    svc.upsertPayload.mockResolvedValue({ organizationId: ORG_ID });
+
+    const result = await controller.create(FLOW_RUN_ID, {
+      vertexId: 'http-request-1',
+      iterationIndex: 0,
+    } as any);
+
+    expect(result).toBeUndefined();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Optional payload fields — null inputs/outputs still pass through
+  // ---------------------------------------------------------------------------
+  it('passes null inputPayload and outputPayload to service', async () => {
+    svc.upsertPayload.mockResolvedValue({ organizationId: ORG_ID });
+
+    const dto = {
+      vertexId: 'transform-1',
+      iterationIndex: 2,
+      inputPayload: null,
+      outputPayload: null,
+    };
+
+    await controller.create(FLOW_RUN_ID, dto as any);
+
+    expect(svc.upsertPayload).toHaveBeenCalledWith(FLOW_RUN_ID, dto);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. Propagates NotFoundException from service (flow run not found → 404)
+  // ---------------------------------------------------------------------------
+  it('propagates NotFoundException when service cannot find the flow run', async () => {
+    svc.upsertPayload.mockRejectedValue(new NotFoundException('flow run not found'));
+
+    await expect(
+      controller.create('non-existent-run-id', { vertexId: 'v1', iterationIndex: 0 } as any),
+    ).rejects.toMatchObject({ status: 404, message: 'flow run not found' });
+  });
+});
