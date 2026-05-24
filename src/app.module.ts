@@ -85,6 +85,7 @@ import { DependencyGraphModule } from './dependency-graph/dependencyGraph.module
 import { PlatformModule } from './platform/platform.module';
 import { PlatformHealthModule } from './platform/health/platformHealth.module';
 import { PlatformQueueHealthModule } from './platform/queue-health/platformQueueHealth.module';
+import { WebhookOutboundModule } from './webhookOutbound/webhookOutbound.module';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module';
 import { GitHubModule } from './connectors/github/github.module';
 import { runLevel } from './shared/config/runLevel';
@@ -231,6 +232,7 @@ export const ENTITIES = [
     PlatformModule,
     PlatformHealthModule,
     PlatformQueueHealthModule,
+    WebhookOutboundModule,
     ZendeskModule,
     GitHubModule,
   ],
