@@ -59,7 +59,7 @@ export class UsageRetryProcessor extends WorkerHost {
   onFailed(job: Job<UsageRetryJobData> | undefined, err: Error): void {
     const data = job?.data;
     if (job && job.attemptsMade >= (job.opts?.attempts ?? 5)) {
-      this.meteringFailuresCounter.add(1, { reason: 'exhausted_retries', type: data?.type ?? 'unknown', org_id: data?.orgId ?? '' });
+      this.meteringFailuresCounter.add(1, { reason: 'retry_exhausted', type: data?.type ?? 'unknown', org_id: data?.orgId ?? '' });
       this.logger.error(`usage-retry job exhausted after ${job.attemptsMade} attempts`, { flowRunId: data?.flowRunId, vertexId: data?.vertexId, error: err.message });
     }
   }

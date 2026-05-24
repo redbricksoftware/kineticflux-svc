@@ -41,6 +41,7 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
     const orphans = await this.readRepo.find({
       where: {
         usageEventId: IsNull(),
+        costMicros: MoreThan(0),
         createdAt: MoreThan(cutoff),
       },
       select: {
@@ -59,7 +60,6 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
       },
     });
 
-    // Filter in-memory: rows with costMicros > 0 are LLM-usage rows needing retry.
     const llmOrphans = orphans.filter((r) => BigInt(r.costMicros ?? '0') > 0n);
 
     if (llmOrphans.length === 0) return;
