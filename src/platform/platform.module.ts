@@ -32,6 +32,7 @@ import { PlatformImpersonationSweeperService } from './services/platformImperson
 import { PlatformLookupService } from './services/platformLookup.service';
 import { PlatformRunsService } from './services/platformRuns.service';
 import { PlatformSearchService } from './services/platformSearch.service';
+import { MutationAuditConsumer } from './eventControllers/mutation-audit.consumer';
 
 const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
 
@@ -52,6 +53,7 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformSearchService,
     PlatformImpersonationService,
     PlatformImpersonationSweeperService,
+    MutationAuditConsumer,
     { provide: APP_GUARD, useClass: PlatformImpersonationReadOnlyGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditPlatformAccessInterceptor },
   ],
