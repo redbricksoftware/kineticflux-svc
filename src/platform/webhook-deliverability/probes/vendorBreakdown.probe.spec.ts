@@ -1,0 +1,55 @@
+import { WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { VendorBreakdownProbe } from './vendorBreakdown.probe';
+
+describe('VendorBreakdownProbe', () => {
+  function makeRepo(rows: Array<{ userAgent: string | null; result: string; n: string }>) {
+    return { query: jest.fn().mockResolvedValue(rows) } as any;
+  }
+
+  it('folds UA into vendor buckets with topRejectReason and Unknown last', async () => {
+    const probe = new VendorBreakdownProbe(
+      makeRepo([
+        { userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '6' },
+        { userAgent: 'Stripe/1.0', result: 'SIGNATURE_INVALID', n: '2' },
+        { userAgent: 'Slack-Webhook/1.0', result: 'NOT_FOUND', n: '1' },
+        { userAgent: 'curl/7.84', result: 'BAD_REQUEST', n: '1' },
+        { userAgent: null, result: 'NOT_FOUND', n: '1' },
+      ]),
+    );
+    const result = await probe.probe();
+
+    expect(result).toHaveLength(3);
+    expect(result[0]).toEqual({
+      vendor: 'Stripe',
+      total: 8,
+      accepted: 6,
+      rejected: 2,
+      topRejectReason: WebhookDeliveryResultENUM.SIGNATURE_INVALID,
+    });
+    expect(result[1].vendor).toBe('Slack');
+    expect(result[1].total).toBe(1);
+    expect(result[1].topRejectReason).toBe(WebhookDeliveryResultENUM.NOT_FOUND);
+    expect(result[2].vendor).toBe('Unknown');
+    expect(result[2].total).toBe(2);
+  });
+
+  it('breaks topRejectReason ties by enum-string ascending order', async () => {
+    const probe = new VendorBreakdownProbe(
+      makeRepo([
+        { userAgent: 'Stripe/1.0', result: 'SIGNATURE_INVALID', n: '1' },
+        { userAgent: 'Stripe/1.0', result: 'NOT_FOUND', n: '1' },
+      ]),
+    );
+    const result = await probe.probe();
+    // NOT_FOUND < SIGNATURE_INVALID alphabetically
+    expect(result[0].topRejectReason).toBe(WebhookDeliveryResultENUM.NOT_FOUND);
+  });
+
+  it('returns null topRejectReason when no rejects', async () => {
+    const probe = new VendorBreakdownProbe(
+      makeRepo([{ userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '3' }]),
+    );
+    const result = await probe.probe();
+    expect(result[0].topRejectReason).toBeNull();
+  });
+});
