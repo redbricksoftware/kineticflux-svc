@@ -13,6 +13,7 @@ import { ConnectorInstanceInternalController } from './internal/connectorInstanc
 import { SlackOauthController } from './controllers/slackOauth.controller';
 import { GoogleOauthController } from './controllers/googleOauth.controller';
 import { ZendeskOauthController } from './controllers/zendeskOauth.controller';
+import { AirtableOauthController } from './controllers/airtableOauth.controller';
 import { MicrosoftOauthController } from './m365/microsoft-oauth.controller';
 import { CredentialSchemaController } from './controllers/credentialSchema.controller';
 import { CredentialTestController } from './controllers/credentialTest.controller';
@@ -23,6 +24,7 @@ import { ConnectorSeedService } from './services/connectorSeed.service';
 import { SlackOauthService } from './services/slackOauth.service';
 import { GoogleOauthService } from './services/googleOauth.service';
 import { ZendeskOauthService } from './services/zendeskOauth.service';
+import { AirtableOauthService } from './services/airtableOauth.service';
 import { MicrosoftOauthService } from './services/microsoftOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 
@@ -30,7 +32,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, MicrosoftOauthController, CredentialSchemaController, CredentialTestController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, MicrosoftOauthController, AirtableOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,
     ConnectorInstanceService,
@@ -40,6 +42,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     GoogleOauthService,
     ZendeskOauthService,
     MicrosoftOauthService,
+    AirtableOauthService,
     ConnectorRegistryService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
@@ -54,6 +57,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, MicrosoftOauthService, ConnectorRegistryService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, MicrosoftOauthService, AirtableOauthService, ConnectorRegistryService],
 })
 export class ConnectorsModule {}

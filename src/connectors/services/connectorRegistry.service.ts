@@ -37,6 +37,8 @@ import { databricksCredentialSchema, databricksTestCredentials } from '@kineticf
 import { sqsCredentialSchema, sqsTestCredentials } from '@kineticflux/runner/dist/connectors/sqs';
 import { kafkaCredentialSchema, kafkaTestCredentials } from '@kineticflux/runner/dist/connectors/kafka';
 import { pubsubCredentialSchema, pubsubTestCredentials } from '@kineticflux/runner/dist/connectors/pubsub';
+import { airtableCredentialSchema, airtableTestCredentials } from '@kineticflux/runner/dist/connectors/airtable';
+import { notionCredentialSchema, notionTestCredentials } from '@kineticflux/runner/dist/connectors/notion';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -111,6 +113,8 @@ export class ConnectorRegistryService {
     ['sqs', { schema: sqsCredentialSchema, testAdapter: sqsTestCredentials as unknown as TestAdapter }],
     ['kafka', { schema: kafkaCredentialSchema, testAdapter: kafkaTestCredentials as unknown as TestAdapter }],
     ['pubsub', { schema: pubsubCredentialSchema, testAdapter: pubsubTestCredentials as unknown as TestAdapter }],
+    ['airtable', { schema: airtableCredentialSchema, testAdapter: airtableTestCredentials as unknown as TestAdapter }],
+    ['notion', { schema: notionCredentialSchema, testAdapter: notionTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

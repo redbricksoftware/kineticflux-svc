@@ -416,6 +416,47 @@ export interface ResolvedZendeskApiTokenCredentials {
 }
 
 /**
+ * Airtable personal access token credentials (authType=AIRTABLE_PAT).
+ * Single-field envelope — the token starts with "pat" and lives entirely in
+ * Vault. No metadata split needed. Mirrors AirtablePatCredentialsDTO in
+ * shared-dto.
+ */
+export interface ResolvedAirtablePatCredentials {
+  readonly token: string;
+}
+
+/**
+ * Airtable OAuth2 credentials (authType=AIRTABLE_OAUTH2). Two-field Vault
+ * shape — both accessToken and refreshToken are produced by the PKCE OAuth2
+ * handshake and stored encrypted via SecretRef. Airtable rotates the refresh
+ * token on each use. Mirrors AirtableOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedAirtableOAuth2Credentials {
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
+ * Notion internal integration token credentials (authType=NOTION_INTERNAL).
+ * Single-field envelope — the token (secret_* or ntn_*) lives entirely in
+ * Vault. No metadata split needed because the only non-secret context is the
+ * token prefix, which is implicit in the token string itself.
+ */
+export interface ResolvedNotionInternalCredentials {
+  readonly token: string;
+}
+
+/**
+ * Notion OAuth2 credentials (authType=NOTION_OAUTH2). Single-field Vault
+ * envelope — the access token is produced by the Notion OAuth2 handshake and
+ * is PERMANENT until revoked. There is NO refresh token. Mirrors
+ * NotionOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedNotionOAuth2Credentials {
+  readonly accessToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -510,6 +551,18 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Zendesk OAuth2: two-field envelope — subdomain lives on instance.metadata
   // (non-secret text) and accessToken lives in Vault (OAuth2 handshake-minted).
   | { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2; creds: ResolvedZendeskOAuth2Credentials }
+  // Airtable PAT: single-field envelope — the personal access token lives
+  // entirely in Vault. No metadata split.
+  | { authType: ConnectorAuthTypeENUM.AIRTABLE_PAT; creds: ResolvedAirtablePatCredentials }
+  // Airtable OAuth2: two-field Vault envelope — accessToken + refreshToken
+  // produced by PKCE handshake. Refresh token is rotated on each use.
+  | { authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2; creds: ResolvedAirtableOAuth2Credentials }
+  // Notion internal: single-field Vault envelope (token — secret_* or ntn_*).
+  // No metadata split; the prefix is implicit in the token string.
+  | { authType: ConnectorAuthTypeENUM.NOTION_INTERNAL; creds: ResolvedNotionInternalCredentials }
+  // Notion OAuth2: single-field Vault envelope (accessToken). Notion tokens are
+  // permanent — there is no refresh token in the envelope.
+  | { authType: ConnectorAuthTypeENUM.NOTION_OAUTH2; creds: ResolvedNotionOAuth2Credentials }
   // GitHub PAT: single-field envelope — the personal access token lives entirely
   // in Vault. No metadata split.
   | { authType: ConnectorAuthTypeENUM.GITHUB_PAT; creds: ResolvedGitHubPatCredentials }
@@ -586,6 +639,10 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.MSSQL_USERPASS,
   ConnectorAuthTypeENUM.ZENDESK_API_TOKEN,
   ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+  ConnectorAuthTypeENUM.AIRTABLE_PAT,
+  ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
+  ConnectorAuthTypeENUM.NOTION_INTERNAL,
+  ConnectorAuthTypeENUM.NOTION_OAUTH2,
   ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
   ConnectorAuthTypeENUM.GITHUB_PAT,
   ConnectorAuthTypeENUM.GITHUB_APP,
@@ -845,6 +902,26 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.AIRTABLE_PAT) {
+      const creds = this.materialiseAirtablePat(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.AIRTABLE_PAT, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.AIRTABLE_OAUTH2) {
+      const creds = this.materialiseAirtableOAuth2(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.NOTION_INTERNAL) {
+      const creds = this.materialiseNotionInternal(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.NOTION_INTERNAL, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.NOTION_OAUTH2) {
+      const creds = this.materialiseNotionOAuth2(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.NOTION_OAUTH2, creds };
+    }
+
     if (authType === ConnectorAuthTypeENUM.GITHUB_PAT) {
       const creds = this.materialiseGitHubPat(connectorInstanceId, parsed);
       return { authType: ConnectorAuthTypeENUM.GITHUB_PAT, creds };
@@ -991,6 +1068,45 @@ export class ConnectorInstanceInternalService {
       );
     }
     return { subdomain: merged.subdomain, accessToken: merged.accessToken };
+  }
+
+  private materialiseAirtablePat(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedAirtablePatCredentials {
+    // The token is type=password → lives entirely in Vault payload (parsed).
+    // No metadata split for AIRTABLE_PAT — single-field pure-Vault envelope.
+    if (typeof parsed.token !== 'string' || !parsed.token) {
+      throw new BadRequestException(`Airtable PAT vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
+    }
+    return { token: parsed.token };
+  }
+
+  private materialiseAirtableOAuth2(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedAirtableOAuth2Credentials {
+    // Both accessToken and refreshToken are type=password → Vault payload (parsed).
+    // Airtable PKCE OAuth2 handshake stores both tokens in the SecretRef Vault payload.
+    if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      throw new BadRequestException(`Airtable OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    if (typeof parsed.refreshToken !== 'string' || !parsed.refreshToken) {
+      throw new BadRequestException(`Airtable OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
+    }
+    return { accessToken: parsed.accessToken, refreshToken: parsed.refreshToken };
+  }
+
+  private materialiseNotionInternal(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedNotionInternalCredentials {
+    // The token (secret_* or ntn_*) lives entirely in Vault — single-field
+    // pure-Vault envelope. No metadata split needed.
+    if (typeof parsed.token !== 'string' || !parsed.token) {
+      throw new BadRequestException(`Notion internal token vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
+    }
+    return { token: parsed.token };
+  }
+
+  private materialiseNotionOAuth2(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedNotionOAuth2Credentials {
+    // The accessToken lives entirely in Vault — produced by the Notion OAuth2
+    // handshake. No refresh token — Notion tokens are permanent until revoked.
+    if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      throw new BadRequestException(`Notion OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    return { accessToken: parsed.accessToken };
   }
 
   private materialiseApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedApiKeyCredentials {

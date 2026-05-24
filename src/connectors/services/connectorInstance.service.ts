@@ -41,6 +41,10 @@ import {
   DatabricksPatCredentialsDTO,
   AwsAccessKeyCredentialsDTO,
   KafkaSaslCredentialsDTO,
+  AirtablePatCredentialsDTO,
+  AirtableOAuth2CredentialsDTO,
+  NotionInternalCredentialsDTO,
+  NotionOAuth2CredentialsDTO,
   splitCredsByClassification,
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
@@ -1087,6 +1091,50 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.AIRTABLE_PAT: {
+        const instance = plainToInstance(AirtablePatCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Airtable credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2: {
+        const instance = plainToInstance(AirtableOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Airtable OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.NOTION_INTERNAL: {
+        const instance = plainToInstance(NotionInternalCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Notion credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.NOTION_OAUTH2: {
+        const instance = plainToInstance(NotionOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Notion OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1252,6 +1300,14 @@ export class ConnectorInstanceService {
         return SnowflakePasswordCredentialsDTO;
       case ConnectorAuthTypeENUM.DATABRICKS_PAT:
         return DatabricksPatCredentialsDTO;
+      case ConnectorAuthTypeENUM.AIRTABLE_PAT:
+        return AirtablePatCredentialsDTO;
+      case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2:
+        return AirtableOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.NOTION_INTERNAL:
+        return NotionInternalCredentialsDTO;
+      case ConnectorAuthTypeENUM.NOTION_OAUTH2:
+        return NotionOAuth2CredentialsDTO;
       default:
         return null;
     }

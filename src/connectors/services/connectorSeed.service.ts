@@ -520,6 +520,35 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://learn.microsoft.com/en-us/graph/overview',
     deprecationNote: null,
   },
+  {
+    vendor: 'airtable',
+    displayName: 'Airtable',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'airtable-logo',
+    // defaultAuthType is AIRTABLE_PAT (personal access token) for v1.
+    // AIRTABLE_OAUTH2 is available as a second option via the Connect with
+    // Airtable OAuth flow (PKCE-mandatory server-side handshake).
+    authType: ConnectorAuthTypeENUM.AIRTABLE_PAT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.AIRTABLE_PAT, ConnectorAuthTypeENUM.AIRTABLE_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://airtable.com/developers/web/api/introduction',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'notion',
+    displayName: 'Notion',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'notion-logo',
+    // defaultAuthType is NOTION_INTERNAL for canvas-form-based connections.
+    // NOTION_OAUTH2 is available as a second option via the OAuth popup flow
+    // (NotionOauthController) — the canvas modal shows the "Connect with Notion"
+    // button when the deployment has NOTION_OAUTH_CLIENT_ID/SECRET configured.
+    authType: ConnectorAuthTypeENUM.NOTION_INTERNAL,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.NOTION_INTERNAL, ConnectorAuthTypeENUM.NOTION_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.notion.com/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
