@@ -12,6 +12,7 @@ import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 import { BudgetGate } from '../../budget/services/budgetGate.service';
+import { KFMetrics } from '../../shared/metrics/kfMetrics';
 
 const RECENT_RUN_LIMIT = 10;
 
@@ -201,6 +202,8 @@ export class RunsEnqueueService {
       flowVersionId: targetVersionId,
       mode,
     });
+
+    KFMetrics.runEnqueued.add(1, { org_id: input.organizationId, trigger_type: input.triggeredBy });
 
     return run;
   }

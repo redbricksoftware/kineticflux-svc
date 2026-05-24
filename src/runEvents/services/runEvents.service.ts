@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import type Redis from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
+import { KFMetrics } from '../../shared/metrics/kfMetrics';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
 
@@ -55,6 +56,7 @@ export class RunEventsService {
       return;
     }
     this.orgConnections.set(orgId, current + 1);
+    KFMetrics.sseConnections.add(1, { org_id: orgId });
 
     // Write SSE headers here (moved from controller so cap-rejection can
     // return JSON instead of partially-committed text/event-stream headers).
@@ -116,6 +118,7 @@ export class RunEventsService {
       const next = (this.orgConnections.get(orgId) ?? 1) - 1;
       if (next <= 0) this.orgConnections.delete(orgId);
       else this.orgConnections.set(orgId, next);
+      KFMetrics.sseConnections.add(-1, { org_id: orgId });
     }
   }
 }
