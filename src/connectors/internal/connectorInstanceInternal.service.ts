@@ -457,6 +457,74 @@ export interface ResolvedNotionOAuth2Credentials {
 }
 
 /**
+ * Intercom personal access token credentials (authType=INTERCOM_ACCESS_TOKEN).
+ * Single-field Vault envelope — the token lives entirely in Vault. Intercom
+ * access tokens are permanent until revoked; there is no expiry or refresh.
+ * Mirrors IntercomAccessTokenCredentialsDTO in shared-dto.
+ */
+export interface ResolvedIntercomAccessTokenCredentials {
+  readonly accessToken: string;
+}
+
+/**
+ * Intercom OAuth2 credentials (authType=INTERCOM_OAUTH2). Single-field Vault
+ * envelope — the access token is produced by the Intercom OAuth2 handshake and
+ * is PERMANENT until revoked. There is NO refresh token. Mirrors
+ * IntercomOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedIntercomOAuth2Credentials {
+  readonly accessToken: string;
+}
+
+/**
+ * Shopify custom-app access token credentials (authType=SHOPIFY_ACCESS_TOKEN).
+ * Two-field envelope: shop is non-secret (lives on instance.metadata); accessToken
+ * is the Admin API token (lives in Vault via SecretRef).
+ * Mirrors ShopifyAccessTokenCredentialsDTO in shared-dto.
+ */
+export interface ResolvedShopifyAccessTokenCredentials {
+  readonly shop: string;
+  readonly accessToken: string;
+}
+
+/**
+ * Shopify OAuth2 credentials (authType=SHOPIFY_OAUTH2). Two-field envelope:
+ * shop is non-secret (lives on instance.metadata, written at OAuth callback);
+ * accessToken is the OAuth-minted permanent token (lives in Vault via SecretRef).
+ * No refresh token — Shopify OAuth2 tokens are permanent until revoked.
+ * Mirrors ShopifyOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedShopifyOAuth2Credentials {
+  readonly shop: string;
+  readonly accessToken: string;
+}
+
+/**
+ * Jira API Token credentials (authType=JIRA_API_TOKEN). Three-field envelope:
+ * domain (e.g. mycompany.atlassian.net) is non-secret (lives on instance.metadata);
+ * email is non-secret (lives on instance.metadata); apiToken is the Vault-backed
+ * secret. Mirrors JiraApiTokenCredentialsDTO in shared-dto.
+ */
+export interface ResolvedJiraApiTokenCredentials {
+  readonly domain: string;
+  readonly email: string;
+  readonly apiToken: string;
+}
+
+/**
+ * Jira OAuth2 credentials (authType=JIRA_OAUTH2). Three-field envelope:
+ * cloudId is non-secret (UUID, lives on instance.metadata from the
+ * accessible-resources endpoint); accessToken and refreshToken are the
+ * OAuth2 handshake tokens (live in Vault via SecretRef).
+ * Mirrors JiraOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedJiraOAuth2Credentials {
+  readonly cloudId: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -599,7 +667,21 @@ export type ResolvedConnectorCredentialsEnvelope =
   // MCP server: Bearer or unauthenticated. serverUrl lives on metadata;
   // optional token lives in Vault.
   | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.BEARER; creds: { serverUrl: string; token: string } }
-  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.NONE; creds: { serverUrl: string } };
+  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.NONE; creds: { serverUrl: string } }
+  // Intercom: two auth modes, both single-field pure-Vault envelopes.
+  // Access tokens are permanent — no refresh token, no expiry.
+  | { authType: ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN; creds: ResolvedIntercomAccessTokenCredentials }
+  | { authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2; creds: ResolvedIntercomOAuth2Credentials }
+  // Shopify: two auth modes. Both have a two-field shape (shop on metadata,
+  // accessToken in Vault). Tokens are permanent — no refresh token, no expiry.
+  | { authType: ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN; creds: ResolvedShopifyAccessTokenCredentials }
+  | { authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2; creds: ResolvedShopifyOAuth2Credentials }
+  // Jira API Token: three-field envelope — domain + email live on instance.metadata
+  // (non-secret text fields); apiToken is type=password and lives in Vault.
+  | { authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN; creds: ResolvedJiraApiTokenCredentials }
+  // Jira OAuth2: three-field envelope — cloudId lives on instance.metadata (UUID);
+  // accessToken and refreshToken live in Vault (OAuth2 handshake-minted).
+  | { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2; creds: ResolvedJiraOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -656,6 +738,12 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.DATABRICKS_PAT,
   ConnectorAuthTypeENUM.AWS_ACCESS_KEY,
   ConnectorAuthTypeENUM.KAFKA_SASL,
+  ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN,
+  ConnectorAuthTypeENUM.INTERCOM_OAUTH2,
+  ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN,
+  ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
+  ConnectorAuthTypeENUM.JIRA_API_TOKEN,
+  ConnectorAuthTypeENUM.JIRA_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -990,6 +1078,36 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.KAFKA_SASL, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN) {
+      const creds = this.materialiseIntercomAccessToken(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.INTERCOM_OAUTH2) {
+      const creds = this.materialiseIntercomOAuth2(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN) {
+      const creds = this.materialiseShopifyAccessToken(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SHOPIFY_OAUTH2) {
+      const creds = this.materialiseShopifyOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.JIRA_API_TOKEN) {
+      const creds = this.materialiseJiraApiToken(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.JIRA_OAUTH2) {
+      const creds = this.materialiseJiraOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -1135,6 +1253,106 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Notion OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     return { accessToken: parsed.accessToken };
+  }
+
+  private materialiseIntercomAccessToken(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedIntercomAccessTokenCredentials {
+    // The accessToken is type=password → lives entirely in Vault.
+    // Single-field pure-Vault envelope — no metadata split needed for Intercom
+    // personal access tokens. Tokens are permanent until revoked from the
+    // Intercom Developer Hub.
+    if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      throw new BadRequestException(`Intercom access token vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    return { accessToken: parsed.accessToken };
+  }
+
+  private materialiseIntercomOAuth2(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedIntercomOAuth2Credentials {
+    // The accessToken lives entirely in Vault — produced by the Intercom OAuth2
+    // handshake. No refresh token — Intercom OAuth2 tokens are permanent until
+    // revoked. Single-field pure-Vault envelope; no metadata split needed.
+    if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      throw new BadRequestException(`Intercom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    return { accessToken: parsed.accessToken };
+  }
+
+  private materialiseShopifyAccessToken(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedShopifyAccessTokenCredentials {
+    // shop is type=text → lives on instance.metadata (written at canvas form save).
+    // accessToken is type=password → lives in Vault (parsed).
+    // Merge defensively; Vault wins on any collision so a regression that
+    // double-stores the token can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.shop !== 'string' || !merged.shop) {
+      throw new BadRequestException(
+        `Shopify ConnectorInstance ${connectorInstanceId} is missing shop on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Shopify access token vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    return { shop: merged.shop, accessToken: merged.accessToken };
+  }
+
+  private materialiseShopifyOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedShopifyOAuth2Credentials {
+    // shop is non-secret → lives on instance.metadata (written at OAuth callback).
+    // accessToken is the OAuth-minted permanent token → Vault payload (parsed).
+    // No refresh token — Shopify OAuth2 tokens are permanent until revoked.
+    // Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.shop !== 'string' || !merged.shop) {
+      throw new BadRequestException(
+        `Shopify OAuth2 ConnectorInstance ${connectorInstanceId} is missing shop on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Shopify OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    return { shop: merged.shop, accessToken: merged.accessToken };
+  }
+
+  private materialiseJiraApiToken(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedJiraApiTokenCredentials {
+    // domain (type=text) and email (type=text) land on instance.metadata (non-secret).
+    // apiToken (type=password) lives in Vault. Merge defensively; Vault wins on
+    // any collision so a regression that double-stores the token can't leak the
+    // metadata copy.
+    const schema = this.connectorRegistry.tryGetSchema('jira');
+    if (!schema) {
+      throw new BadRequestException('No credential schema registered for vendor "jira"');
+    }
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    const require = (key: string) => requireFieldFromMerged(connectorInstanceId, schema, merged, key);
+    return {
+      domain: require('domain'),
+      email: require('email'),
+      apiToken: require('apiToken'),
+    };
+  }
+
+  private materialiseJiraOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedJiraOAuth2Credentials {
+    // cloudId is non-secret → lives on instance.metadata (written by the OAuth callback
+    // after fetching accessible-resources). accessToken and refreshToken (type=password)
+    // live in Vault. Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.cloudId !== 'string' || !merged.cloudId) {
+      throw new BadRequestException(
+        `Jira OAuth2 ConnectorInstance ${connectorInstanceId} is missing cloudId on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+    return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
   }
 
   private materialiseApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedApiKeyCredentials {

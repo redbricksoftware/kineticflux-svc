@@ -40,6 +40,9 @@ import { pubsubCredentialSchema, pubsubTestCredentials } from '@kineticflux/runn
 import { airtableCredentialSchema, airtableTestCredentials } from '@kineticflux/runner/dist/connectors/airtable';
 import { notionCredentialSchema, notionTestCredentials } from '@kineticflux/runner/dist/connectors/notion';
 import { mcpCredentialSchema, mcpTestCredentials } from '@kineticflux/runner/dist/connectors/mcp';
+import { intercomCredentialSchema, intercomTestCredentials } from '@kineticflux/runner/dist/connectors/intercom';
+import { shopifyCredentialSchema, shopifyTestCredentials } from '@kineticflux/runner/dist/connectors/shopify';
+import { jiraCredentialSchema, jiraTestCredentials } from '@kineticflux/runner/dist/connectors/jira';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -117,6 +120,9 @@ export class ConnectorRegistryService {
     ['airtable', { schema: airtableCredentialSchema, testAdapter: airtableTestCredentials as unknown as TestAdapter }],
     ['notion', { schema: notionCredentialSchema, testAdapter: notionTestCredentials as unknown as TestAdapter }],
     ['mcp', { schema: mcpCredentialSchema, testAdapter: mcpTestCredentials as unknown as TestAdapter }],
+    ['intercom', { schema: intercomCredentialSchema, testAdapter: intercomTestCredentials as unknown as TestAdapter }],
+    ['shopify', { schema: shopifyCredentialSchema, testAdapter: shopifyTestCredentials as unknown as TestAdapter }],
+    ['jira', { schema: jiraCredentialSchema, testAdapter: jiraTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

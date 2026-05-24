@@ -549,6 +549,50 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.notion.com/',
     deprecationNote: null,
   },
+  {
+    vendor: 'intercom',
+    displayName: 'Intercom',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'intercom-logo',
+    // defaultAuthType is INTERCOM_ACCESS_TOKEN for canvas-form-based connections.
+    // INTERCOM_OAUTH2 is available as a second option via the OAuth popup flow
+    // (IntercomOauthController) — the canvas modal shows the "Connect with Intercom"
+    // button when the deployment has INTERCOM_OAUTH_CLIENT_ID/SECRET configured.
+    authType: ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN, ConnectorAuthTypeENUM.INTERCOM_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.intercom.com/docs/build-an-integration/learn-more/rest-apis/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'shopify',
+    displayName: 'Shopify',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'shopify-logo',
+    // defaultAuthType is SHOPIFY_ACCESS_TOKEN for custom-app connections.
+    // SHOPIFY_OAUTH2 is available via the OAuth popup flow (ShopifyOauthController)
+    // when SHOPIFY_OAUTH_CLIENT_ID/SECRET are configured.
+    authType: ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN, ConnectorAuthTypeENUM.SHOPIFY_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://shopify.dev/docs/api/admin-rest',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'jira',
+    displayName: 'Jira',
+    category: ConnectorCategoryENUM.DEVTOOLS,
+    icon: 'jira-logo',
+    // defaultAuthType is JIRA_API_TOKEN for canvas-form-based connections.
+    // JIRA_OAUTH2 is available as a second option via the OAuth popup flow
+    // (JiraOauthController) — the canvas modal shows the "Connect with Jira"
+    // button when the deployment has JIRA_OAUTH_CLIENT_ID/SECRET configured.
+    authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.JIRA_API_TOKEN, ConnectorAuthTypeENUM.JIRA_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.atlassian.com/cloud/jira/platform/rest/v3/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

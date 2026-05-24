@@ -45,8 +45,12 @@ import {
   AirtableOAuth2CredentialsDTO,
   NotionInternalCredentialsDTO,
   NotionOAuth2CredentialsDTO,
+  IntercomAccessTokenCredentialsDTO,
+  IntercomOAuth2CredentialsDTO,
   splitCredsByClassification,
 } from '@kineticflux/shared-dto';
+import { ShopifyAccessTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-access-token-credentials.dto';
+import { ShopifyOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-oauth2-credentials.dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -1135,6 +1139,50 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN: {
+        const instance = plainToInstance(IntercomAccessTokenCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Intercom credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.INTERCOM_OAUTH2: {
+        const instance = plainToInstance(IntercomOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Intercom OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN: {
+        const instance = plainToInstance(ShopifyAccessTokenCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Shopify credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2: {
+        const instance = plainToInstance(ShopifyOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Shopify OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1308,6 +1356,14 @@ export class ConnectorInstanceService {
         return NotionInternalCredentialsDTO;
       case ConnectorAuthTypeENUM.NOTION_OAUTH2:
         return NotionOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN:
+        return IntercomAccessTokenCredentialsDTO;
+      case ConnectorAuthTypeENUM.INTERCOM_OAUTH2:
+        return IntercomOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN:
+        return ShopifyAccessTokenCredentialsDTO;
+      case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2:
+        return ShopifyOAuth2CredentialsDTO;
       default:
         return null;
     }
