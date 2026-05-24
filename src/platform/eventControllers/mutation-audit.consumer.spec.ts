@@ -181,29 +181,55 @@ describe('MutationAuditConsumer', () => {
   // ─── trigger.* ──────────────────────────────────────────────────────────────
 
   describe('trigger.created', () => {
-    it('maps triggerId and org', async () => {
+    it('maps triggerId, org, and actorUserId from payload', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTriggerCreated({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID });
+      await consumer.onTriggerCreated({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID });
       const row = saved(auditWrite);
       expect(row.action).toBe('trigger.created');
       expect(row.targetResourceId).toBe(TRIGGER_ID);
-      expect(row.actorUserId).toBe(SYSTEM_USER); // no actorUserId in payload
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.actorUserId).toBe(ACTOR_ID);
+    });
+
+    it('falls back to SYSTEM sentinel when actorUserId is absent', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTriggerCreated({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID });
+      const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(SYSTEM_USER);
     });
   });
 
   describe('trigger.updated', () => {
-    it('writes trigger.updated', async () => {
+    it('writes trigger.updated with actorUserId from payload', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTriggerUpdated({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('trigger.updated');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+    });
+
+    it('falls back to SYSTEM sentinel when actorUserId is absent', async () => {
       const { consumer, auditWrite } = build();
       await consumer.onTriggerUpdated({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID });
-      expect(saved(auditWrite).action).toBe('trigger.updated');
+      const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(SYSTEM_USER);
     });
   });
 
   describe('trigger.deleted', () => {
-    it('writes trigger.deleted', async () => {
+    it('writes trigger.deleted with actorUserId from payload', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTriggerDeleted({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('trigger.deleted');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+    });
+
+    it('falls back to SYSTEM sentinel when actorUserId is absent', async () => {
       const { consumer, auditWrite } = build();
       await consumer.onTriggerDeleted({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID });
-      expect(saved(auditWrite).action).toBe('trigger.deleted');
+      const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(SYSTEM_USER);
     });
   });
 

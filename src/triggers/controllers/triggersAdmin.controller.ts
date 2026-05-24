@@ -151,7 +151,7 @@ export class TriggersAdminController {
   @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
   @ApiNoContentResponse({ description: 'Trigger soft-deleted.' })
   @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
-  async softDelete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string): Promise<void> {
-    return this.crud.softDelete(organizationId, flowId, triggerId);
+  async softDelete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    return this.crud.softDelete(organizationId, flowId, triggerId, user.sub);
   }
 }

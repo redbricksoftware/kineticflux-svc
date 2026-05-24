@@ -101,6 +101,7 @@ export class TriggerCrudService {
       triggerId: saved.triggerId,
       organizationId,
       flowId,
+      actorUserId,
     });
 
     return { row: saved, signingSecret: signingPlaintext, pollingSecret: pollingPlaintext };
@@ -271,11 +272,12 @@ export class TriggerCrudService {
       triggerId: saved.triggerId,
       organizationId,
       flowId,
+      actorUserId,
     });
     return this.toResponse(saved, signingPlaintextOut, pollingPlaintextOut);
   }
 
-  async softDelete(organizationId: string, flowId: string, triggerId: string): Promise<void> {
+  async softDelete(organizationId: string, flowId: string, triggerId: string, actorUserId: string): Promise<void> {
     const row = await this.triggers.findOne({
       where: { triggerId, organizationId, flowId },
     });
@@ -286,6 +288,7 @@ export class TriggerCrudService {
       triggerId,
       organizationId,
       flowId,
+      actorUserId,
     });
   }
 

@@ -93,6 +93,17 @@ describe('TriggerCrudService', () => {
       expect(result.pollingSecret).toBeNull();
       expect(secretRefsService.create).not.toHaveBeenCalled();
     });
+
+    it('emits trigger.created with actorUserId in payload', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' } as any).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' } as any);
+
+      await service.createForVertex(em as any, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.objectContaining({
+        actorUserId: ACTOR_ID,
+        organizationId: ORG_ID,
+      }));
+    });
   });
 
   describe('update', () => {
@@ -176,6 +187,35 @@ describe('TriggerCrudService', () => {
 
       await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
       await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
+    });
+
+    it('emits trigger.updated with actorUserId in payload', async () => {
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
+
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.updated', expect.objectContaining({
+        actorUserId: ACTOR_ID,
+        organizationId: ORG_ID,
+        triggerId: TRIGGER_ID,
+      }));
+    });
+  });
+
+  describe('softDelete', () => {
+    it('emits trigger.deleted with actorUserId in payload', async () => {
+      await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
+
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.deleted', expect.objectContaining({
+        actorUserId: ACTOR_ID,
+        organizationId: ORG_ID,
+        triggerId: TRIGGER_ID,
+      }));
+    });
+
+    it('throws NotFoundException when trigger is not found', async () => {
+      triggers.findOne.mockResolvedValue(null as any);
+
+      await expect(service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID)).rejects.toThrow(NotFoundException);
+      expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });
 });
