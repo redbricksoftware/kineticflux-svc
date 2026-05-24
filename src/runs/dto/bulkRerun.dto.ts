@@ -1,0 +1,30 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ArrayMaxSize, IsArray, IsDateString, IsOptional, IsUUID } from 'class-validator';
+
+export class BulkRerunRequestDTO {
+  @ApiProperty({ description: 'IDs of FlowRuns to rerun', type: [String], maxItems: 100 })
+  @IsArray()
+  @IsUUID('all', { each: true })
+  @ArrayMaxSize(100)
+  flowRunIds: string[];
+}
+
+export class RerunFailedRequestDTO {
+  @ApiPropertyOptional({ description: 'Start of time window (ISO8601). Default: 24h ago.', type: String })
+  @IsOptional()
+  @IsDateString()
+  since?: string;
+
+  @ApiPropertyOptional({ description: 'End of time window (ISO8601). Default: now.', type: String })
+  @IsOptional()
+  @IsDateString()
+  until?: string;
+}
+
+export class BulkRerunResponseDTO {
+  @ApiProperty({ description: 'IDs of newly created FlowRuns', type: [String] })
+  accepted: string[];
+
+  @ApiProperty({ description: 'Runs that could not be rerun', type: 'array' })
+  rejected: Array<{ flowRunId: string; reason: string }>;
+}

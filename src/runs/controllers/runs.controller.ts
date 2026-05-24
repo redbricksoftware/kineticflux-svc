@@ -6,9 +6,11 @@ import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { BulkRerunRequestDTO, BulkRerunResponseDTO, RerunFailedRequestDTO } from '../dto/bulkRerun.dto';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto';
 import { RerunRunRequestDTO } from '../dto/rerunRun.dto';
+import { RunsBulkRerunService } from '../services/runsBulkRerun.service';
 import { RunsCancelService } from '../services/runsCancel.service';
 import { RunsQueryService } from '../services/runsQuery.service';
 import { RunsRerunService } from '../services/runsRerun.service';
@@ -36,6 +38,7 @@ class CancelResponseDTO {
 export class RunsController {
   constructor(
     private readonly rerun: RunsRerunService,
+    private readonly bulkRerun: RunsBulkRerunService,
     private readonly cancel: RunsCancelService,
     private readonly query: RunsQueryService,
   ) {}
@@ -54,6 +57,46 @@ export class RunsController {
   async rerunRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: RerunRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run = await this.rerun.rerun(orgId, flowRunId, body, user?.sub);
     return { flowRunId: run.flowRunId };
+  }
+
+  @Post('rerun-bulk')
+  @HttpCode(202)
+  @ApiOperation({
+    summary: 'Bulk rerun multiple flow runs',
+    description: 'Enqueues reruns for the specified flow runs. Only runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) can be rerun. Returns accepted (new run IDs) and rejected (with reasons). Max 100 IDs per call. Requires FLOW_EXECUTE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Bulk rerun results.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
+  rerunBulk(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() body: BulkRerunRequestDTO,
+    @CurrentUser() user: RequestUser,
+  ): Promise<BulkRerunResponseDTO> {
+    return this.bulkRerun.rerunBulk(orgId, body.flowRunIds, user?.sub);
+  }
+
+  @Post('flows/:flowId/rerun-failed')
+  @HttpCode(202)
+  @ApiOperation({
+    summary: 'Rerun all failed runs for a flow within a time window',
+    description: 'Finds all runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) for the given flow within the time window and re-enqueues them. Defaults to last 24 hours. Max 500 runs per call. Requires FLOW_EXECUTE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id to rerun failed runs for' })
+  @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Rerun-failed results.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
+  rerunFailed(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Body() body: RerunFailedRequestDTO,
+    @CurrentUser() user: RequestUser,
+  ): Promise<BulkRerunResponseDTO> {
+    const since = body.since ? new Date(body.since) : new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const until = body.until ? new Date(body.until) : new Date();
+    return this.bulkRerun.rerunFailed(orgId, flowId, since, until, user?.sub);
   }
 
   @Post(':flowRunId/cancel')

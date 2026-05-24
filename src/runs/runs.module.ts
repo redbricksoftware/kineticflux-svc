@@ -14,6 +14,7 @@ import { InternalRunTerminalController } from './controllers/internalRunTerminal
 import { RunInspectorController } from './controllers/runInspector.controller';
 import { RunsController } from './controllers/runs.controller';
 import { RunInspectorService } from './services/runInspector.service';
+import { RunsBulkRerunService } from './services/runsBulkRerun.service';
 import { RunsCancelService } from './services/runsCancel.service';
 import { RunsEnqueueService } from './services/runsEnqueue.service';
 import { RunsQueryService } from './services/runsQuery.service';
@@ -24,8 +25,8 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
 
 @Module({
   imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
-  providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
-  exports: [RunsEnqueueService, RunsRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
+  providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
+  exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
   controllers: [FlowExecutionController, FlowPartialRunController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
 })
 export class RunsModule {}
