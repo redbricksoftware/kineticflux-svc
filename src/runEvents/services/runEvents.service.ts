@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import type Redis from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
+import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor';
 import { KFMetrics } from '../../shared/metrics/kfMetrics';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
@@ -102,7 +103,9 @@ export class RunEventsService {
           }
           // Shared-stream filter: drop events for other runs.
           if (parsed.runId !== flowRunId) continue;
-          res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${payload}\n\n`);
+          // §9.3 layer 3: defense-in-depth secret redaction backstop at the HTTP boundary.
+          const safePayload = redactSecrets(payload);
+          res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
           if (parsed.type === 'run-finished') {
             res.end();
             done = true;

@@ -200,6 +200,101 @@ describe('RunEventsService', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // §9.3 layer 3: secret redaction backstop at HTTP boundary
+  // ---------------------------------------------------------------------------
+
+  describe('secret redaction backstop (§9.3 layer 3)', () => {
+    it('redacts Bearer tokens from SSE payload before writing', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-redact-1';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId: 'v1',
+        ts: '',
+        outputs: { response: 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret' },
+      });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      // End stream on next call
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
+
+      const written = (res.writes as string[]).find((w) => w.includes('vertex-built'));
+      expect(written).toBeDefined();
+      expect(written).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+      expect(written).toContain('[REDACTED]');
+    });
+
+    it('redacts OpenAI sk- keys from SSE payload', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-redact-2';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId: 'v1',
+        ts: '',
+        outputs: { key: 'sk-proj-abc123xyz789longkey' },
+      });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
+
+      const written = (res.writes as string[]).find((w) => w.includes('vertex-built'));
+      expect(written).not.toContain('sk-proj-abc123xyz789longkey');
+      expect(written).toContain('[REDACTED]');
+    });
+
+    it('redacts AWS access key IDs from SSE payload', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-redact-3';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId: 'v1',
+        ts: '',
+        outputs: { creds: 'AKIAIOSFODNN7EXAMPLE' },
+      });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
+
+      const written = (res.writes as string[]).find((w) => w.includes('vertex-built'));
+      expect(written).not.toContain('AKIAIOSFODNN7EXAMPLE');
+      expect(written).toContain('[REDACTED]');
+    });
+
+    it('does not mutate payloads without secret patterns', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-redact-clean';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId: 'v1',
+        ts: '',
+        outputs: { message: 'Hello world' },
+      });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as never);
+
+      const written = (res.writes as string[]).find((w) => w.includes('vertex-built'));
+      expect(written).toContain(payload);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // per-org concurrent SSE cap
   // ---------------------------------------------------------------------------
 
