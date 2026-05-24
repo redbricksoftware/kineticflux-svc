@@ -1,0 +1,162 @@
+import { Repository } from 'typeorm';
+import { PlatformSetting } from '@kineticflux/shared-dto';
+import { PlatformSettingsService } from './platform-settings.service';
+
+type MockWriteRepo = jest.Mocked<Pick<Repository<PlatformSetting>, 'createQueryBuilder'>>;
+type MockReadRepo = jest.Mocked<Pick<Repository<PlatformSetting>, 'findOne' | 'find'>>;
+
+function buildQueryBuilderChain(executeResult: unknown) {
+  const qb = {
+    insert: jest.fn().mockReturnThis(),
+    into: jest.fn().mockReturnThis(),
+    values: jest.fn().mockReturnThis(),
+    orUpdate: jest.fn().mockReturnThis(),
+    execute: jest.fn().mockResolvedValue(executeResult),
+  };
+  return qb;
+}
+
+describe('PlatformSettingsService', () => {
+  let svc: PlatformSettingsService;
+  let writeRepo: MockWriteRepo;
+  let readRepo: MockReadRepo;
+
+  beforeEach(() => {
+    writeRepo = { createQueryBuilder: jest.fn() };
+    readRepo = {
+      findOne: jest.fn(),
+      find: jest.fn(),
+    };
+    // Cast to full Repository<PlatformSetting> — only the mocked methods are exercised.
+    svc = new PlatformSettingsService(
+      writeRepo as unknown as Repository<PlatformSetting>,
+      readRepo as unknown as Repository<PlatformSetting>,
+    );
+  });
+
+  describe('get()', () => {
+    it('returns the value when the key exists', async () => {
+      const row: Partial<PlatformSetting> = { key: 'vertex_payload_retention_days', value: '30' };
+      (readRepo.findOne as jest.Mock).mockResolvedValue(row);
+
+      const result = await svc.get('vertex_payload_retention_days');
+
+      expect(readRepo.findOne).toHaveBeenCalledWith({ where: { key: 'vertex_payload_retention_days' } });
+      expect(result).toBe('30');
+    });
+
+    it('returns null when key is missing', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue(null);
+
+      const result = await svc.get('nonexistent_key');
+
+      expect(result).toBeNull();
+    });
+
+    it('uses the read replica repo, not the write repo', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue(null);
+
+      await svc.get('some_key');
+
+      expect(readRepo.findOne).toHaveBeenCalledTimes(1);
+      expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getInt()', () => {
+    it('parses a valid integer value', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue({ key: 'k', value: '42' });
+
+      const result = await svc.getInt('k', 10);
+
+      expect(result).toBe(42);
+    });
+
+    it('truncates a float value', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue({ key: 'k', value: '7.9' });
+
+      const result = await svc.getInt('k', 0);
+
+      expect(result).toBe(7);
+    });
+
+    it('falls back to fallback when value is non-numeric', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue({ key: 'k', value: 'banana' });
+
+      const result = await svc.getInt('k', 99);
+
+      expect(result).toBe(99);
+    });
+
+    it('falls back to fallback when key is missing', async () => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue(null);
+
+      const result = await svc.getInt('missing', 5);
+
+      expect(result).toBe(5);
+    });
+  });
+
+  describe('set()', () => {
+    it('calls createQueryBuilder with upsert chain', async () => {
+      const qb = buildQueryBuilderChain({ raw: [] });
+      (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+
+      await svc.set('vertex_payload_retention_days', '60', 'user-123');
+
+      expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+      expect(qb.insert).toHaveBeenCalled();
+      expect(qb.into).toHaveBeenCalledWith(PlatformSetting);
+      expect(qb.values).toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'vertex_payload_retention_days', value: '60', updatedBy: 'user-123' }),
+      );
+      expect(qb.orUpdate).toHaveBeenCalledWith(['value', 'updatedBy', 'updatedAt'], ['key']);
+      expect(qb.execute).toHaveBeenCalled();
+    });
+
+    it('passes null updatedBy when actor is null', async () => {
+      const qb = buildQueryBuilderChain({ raw: [] });
+      (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+
+      await svc.set('some_key', 'value', null);
+
+      expect(qb.values).toHaveBeenCalledWith(
+        expect.objectContaining({ updatedBy: null }),
+      );
+    });
+
+    it('uses the write repo, not the read repo', async () => {
+      const qb = buildQueryBuilderChain({ raw: [] });
+      (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+
+      await svc.set('k', 'v', null);
+
+      expect(writeRepo.createQueryBuilder).toHaveBeenCalled();
+      expect(readRepo.findOne).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('list()', () => {
+    it('returns all settings ordered by key ascending', async () => {
+      const rows: Partial<PlatformSetting>[] = [
+        { key: 'aaa', value: '1' },
+        { key: 'bbb', value: '2' },
+      ];
+      (readRepo.find as jest.Mock).mockResolvedValue(rows);
+
+      const result = await svc.list();
+
+      expect(readRepo.find).toHaveBeenCalledWith({ order: { key: 'ASC' } });
+      expect(result).toEqual(rows);
+    });
+
+    it('uses the read replica repo, not the write repo', async () => {
+      (readRepo.find as jest.Mock).mockResolvedValue([]);
+
+      await svc.list();
+
+      expect(readRepo.find).toHaveBeenCalledTimes(1);
+      expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+  });
+});

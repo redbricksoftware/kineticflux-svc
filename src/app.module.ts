@@ -38,7 +38,9 @@ import {
   SecretAccessLog,
   SecretRef,
   Template,
+  PlatformSetting,
   Trigger,
+  TriggerPollCursor,
   User,
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
@@ -89,6 +91,7 @@ import { WebhookOutboundModule } from './webhookOutbound/webhookOutbound.module'
 import { PayloadOffloadModule } from './payloadOffload/payloadOffload.module';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module';
 import { GitHubModule } from './connectors/github/github.module';
+import { PlatformSettingsModule } from './platform-settings/platform-settings.module';
 import { runLevel } from './shared/config/runLevel';
 
 export const ENTITIES = [
@@ -129,11 +132,13 @@ export const ENTITIES = [
   Template,
   TokenWebhookConfig,
   Trigger,
+  TriggerPollCursor,
   User,
   WebhookDelivery,
   RunArtifact,
   Runner,
   PlatformHealthTransition,
+  PlatformSetting,
 ];
 
 @Module({
@@ -237,6 +242,7 @@ export const ENTITIES = [
     WebhookOutboundModule,
     ZendeskModule,
     GitHubModule,
+    PlatformSettingsModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],

@@ -24,6 +24,7 @@ import {
   SecretAccessLog,
   SecretRef,
   Template,
+  PlatformSetting,
   Trigger,
   User,
   WebhookDelivery,
@@ -64,6 +65,7 @@ export const AppDataSource = new DataSource({
     RoleMembership,
     RolePermission,
     SecretAccessLog,
+    PlatformSetting,
     SecretRef,
     Template,
     Trigger,
@@ -71,6 +73,7 @@ export const AppDataSource = new DataSource({
     WebhookDelivery,
   ],
   migrations: ['src/migrations/*.ts'],
+  migrationsTransactionMode: 'each',
   synchronize: false,
   logging: false,
 });
