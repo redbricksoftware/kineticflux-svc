@@ -97,6 +97,17 @@ export interface RotateCommitResult {
   rotatedAt: Date;
 }
 
+/**
+ * Accepted result for async rotate-commit. Returned immediately (202)
+ * while the rewrap task runs in the background. Clients subscribe to the
+ * vault SSE stream (`/vault/events`) to track progress via
+ * `rotation.started`, `rotation.progress`, and `rotation.completed`
+ * (or `rotation.failed`) events keyed by `operationId`.
+ */
+export interface RotateCommitAcceptedResult {
+  operationId: string;
+}
+
 export interface VerifyOrgTokenResult {
   valid: boolean;
 }
@@ -557,13 +568,14 @@ export class OrgVaultService {
    * already-rewrapped refs filter out via `LessThan(targetKekVersion)`) or
    * fall back to `/resume-rotation` because they hold both tokens.
    */
-  async rotateCommit(orgId: string, dto: RotateCommitDTO, userId: string): Promise<RotateCommitResult> {
+  async rotateCommit(orgId: string, dto: RotateCommitDTO, userId: string): Promise<RotateCommitAcceptedResult> {
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
     const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
 
+    let releaseLockOnError = true;
     try {
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
@@ -602,24 +614,124 @@ export class OrgVaultService {
         populatedBy: 'rotate-commit',
       });
 
-      // Rewrap every PHASE2 ref still on an older KEK version. Bug #34's
-      // failure point — if this throws, the user can /resume-rotation
-      // because they hold both tokens.
-      await this.rewrapPhase2Refs(orgId, orgVault, kOld, kNew, pendingKekVersion);
+      // Generate operationId for SSE tracking.
+      const operationId = crypto.randomUUID();
 
-      // Promote pending → current, bump kekVersion, set rotatedAt.
-      const rotatedAt = await this.finalizeRotation(orgId, orgVault, pendingKekVersion);
+      // Transfer lock ownership to the async task — do NOT release in
+      // this finally block on the happy path.
+      releaseLockOnError = false;
+      this.runRotationTask(orgId, orgVault, kOld, kNew, pendingKekVersion, userId, operationId, lockKey).catch(() => {});
+
+      return { operationId };
+    } finally {
+      if (releaseLockOnError) {
+        await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+      }
+    }
+  }
+
+  /**
+   * Async rotation task spawned by `rotateCommit()`. Runs the rewrap loop
+   * with progress events, finalizes the rotation, replaces recovery share
+   * metadata, writes the audit log, and releases the advisory lock.
+   *
+   * Progress is published via VaultEventBusService so SSE subscribers can
+   * track the operation in real time.
+   */
+  private async runRotationTask(
+    orgId: string,
+    orgVault: OrganizationVault,
+    kOld: Buffer,
+    kNew: Buffer,
+    pendingKekVersion: number,
+    userId: string,
+    operationId: string,
+    lockKey: string,
+  ): Promise<void> {
+    const startMs = Date.now();
+    let rewrapped = 0;
+    let total = 0;
+
+    try {
+      // Count total PHASE2 refs that need rewrapping.
+      total = await this.secretRefRead.count({
+        where: {
+          organizationId: orgId,
+          migrationState: SecretRefMigrationStateENUM.PHASE2,
+          kekVersion: LessThan(pendingKekVersion),
+        },
+      });
+
+      // Publish rotation.started.
+      this.vaultEventBus.publish(orgId, 'rotation.started', { operationId, total });
+
+      // Load all refs to rewrap.
+      const refs = await this.secretRefRead.find({
+        where: {
+          organizationId: orgId,
+          migrationState: SecretRefMigrationStateENUM.PHASE2,
+          kekVersion: LessThan(pendingKekVersion),
+        },
+      });
+
+      // Rewrap in batches of 50 with progress events and vault-status checks.
+      for (const batch of this.chunks(refs, 50)) {
+        // Before each batch: re-check vault status — if LOCKED, abort (spec §5.5).
+        const freshVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+        if (!freshVault || freshVault.status === OrgVaultStatusENUM.LOCKED) {
+          throw new Error('VAULT_LOCKED_DURING_ROTATION');
+        }
+
+        await Promise.all(
+          batch.map(async (ref) => {
+            // Create a short-lived child token for entity-templated Transit decrypt.
+            const childTokenResult = await this.vaultClient.tokenCreate({
+              policies: ['svc-org-vault-decrypt'],
+              metadata: { org_id: orgId },
+              ttlSeconds: 60,
+            });
+            // Transit-decrypt wrappedDek → innerBlob.
+            const innerBlobRaw = await this.vaultClient.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childTokenResult.clientToken });
+            const innerBlobOldB64 = innerBlobRaw.toString('utf8');
+            const innerBlobOld = unpackAesGcm(innerBlobOldB64);
+            // AES-GCM-decrypt DEK with K_derived_old.
+            const dek = aesGcmDecrypt(innerBlobOld, kOld);
+            // AES-GCM-encrypt DEK with K_derived_new.
+            const innerBlobNew = aesGcmEncrypt(dek, kNew);
+            const innerBlobNewB64 = packAesGcm(innerBlobNew);
+            // Transit-encrypt inner blob with the new Transit key version.
+            const wrappedDekNew = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobNewB64, 'utf8'));
+            // Update SecretRef row.
+            await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: orgId }, { wrappedDek: wrappedDekNew, kekVersion: pendingKekVersion });
+          }),
+        );
+
+        rewrapped += batch.length;
+
+        // Publish rotation.progress after each batch.
+        this.vaultEventBus.publish(orgId, 'rotation.progress', { operationId, rewrapped, total });
+      }
+
+      // Finalize: promote pending → current, bump kekVersion, set rotatedAt.
+      await this.finalizeRotation(orgId, orgVault, pendingKekVersion);
 
       // Bug #36 fix: atomically replace recovery_shares metadata so future
       // Recover calls match the shares the user just saved. Done in a
       // single transaction so no observer ever sees "0 shares" mid-swap.
+      // Include share metadata in the completed event if shares existed.
       const oldShareRows = await this.recoveryShareWrite.find({
         where: { organizationId: orgId },
         order: { shareIndex: 'ASC' },
       });
+      let sharesPayload: Record<string, unknown> = {};
       if (oldShareRows.length > 0) {
         const { totalShares, threshold } = oldShareRows[0];
         const holderHints = oldShareRows.map((r) => r.holderHint ?? undefined);
+
+        // Shamir-split K_derived_new for the new share set.
+        const rawShares: Uint8Array[] = await split(new Uint8Array(kNew.buffer, kNew.byteOffset, kNew.byteLength), totalShares, threshold);
+        const shares = rawShares.map((s) => Buffer.from(s).toString('base64'));
+
         await this.dataSource.transaction(async (m) => {
           await m.delete(this.recoveryShareWrite.target, { organizationId: orgId });
           for (let i = 0; i < totalShares; i++) {
@@ -632,8 +744,11 @@ export class OrgVaultService {
             });
           }
         });
+
+        sharesPayload = { shares, threshold, totalShares };
       }
 
+      // Audit log.
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
         secretRefId: undefined,
@@ -645,13 +760,26 @@ export class OrgVaultService {
         errorReason: 'commit',
       });
 
-      return {
-        orgVaultId: orgVault.orgVaultId,
-        organizationId: orgId,
-        kekVersion: pendingKekVersion,
-        rotatedAt,
-      };
+      const durationMs = Date.now() - startMs;
+
+      // Publish rotation.completed.
+      this.vaultEventBus.publish(orgId, 'rotation.completed', {
+        operationId,
+        rewrapped,
+        total,
+        durationMs,
+        ...sharesPayload,
+      });
+    } catch (err) {
+      // Publish rotation.failed.
+      this.vaultEventBus.publish(orgId, 'rotation.failed', {
+        operationId,
+        rewrapped,
+        total,
+        error: err instanceof Error ? err.message : 'unknown',
+      });
     } finally {
+      // Always release the advisory lock — the async task owns it now.
       await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
     }
   }

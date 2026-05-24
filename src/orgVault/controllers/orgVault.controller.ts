@@ -80,19 +80,21 @@ export class OrgVaultController {
   }
 
   @Post('rotate/commit')
-  @HttpCode(200)
+  @HttpCode(202)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Commit a Rotate (phase 2 of the two-phase Rotate)',
     description:
-      'Verifies the user holds BOTH the currentToken and the newToken returned by /rotate/preview, then runs the ' +
-      'PHASE2 rewrap loop, finalizes the rotation (bumps kekVersion, promotes the pending canary, sets Transit ' +
-      'min_decryption_version), and atomically replaces the recovery_shares metadata with rows matching the ' +
-      'new share set. If rewrap fails the user can re-call commit or /resume-rotation since they hold the token. ' +
+      'Verifies the user holds BOTH the currentToken and the newToken returned by /rotate/preview, then spawns ' +
+      'an async rewrap task and returns 202 Accepted with an operationId. The rewrap loop, finalization (bumps ' +
+      'kekVersion, promotes the pending canary, sets Transit min_decryption_version), and recovery_shares metadata ' +
+      'replacement run asynchronously. Subscribe to the vault SSE stream (/vault/events) to track progress via ' +
+      'rotation.started, rotation.progress, and rotation.completed (or rotation.failed) events keyed by operationId. ' +
+      'If rewrap fails the user can re-call commit or /resume-rotation since they hold the token. ' +
       'Closes bug #34 + #36. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: 'Rotation finalized.' })
+  @ApiOkResponse({ description: '202 Accepted — { operationId }. Subscribe to vault SSE stream for progress.' })
   async rotateCommit(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateCommitDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.rotateCommit(orgId, dto, userId);
