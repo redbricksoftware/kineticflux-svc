@@ -7,6 +7,7 @@ import { MigrationSweeperService } from './services/migrationSweeper.service';
 import { VaultPolicyProvisionerService } from './services/vaultPolicyProvisioner.service';
 import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service';
 import { VaultAutoUnsealerService } from './services/vaultAutoUnsealer.service';
+import { VaultEventBusService } from './services/vaultEventBus.service';
 import { OrgVaultController } from './controllers/orgVault.controller';
 import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller';
 
@@ -27,7 +28,8 @@ import { InternalResolveSecretsController } from './controllers/internalResolveS
     MigrationSweeperService,
     VaultPolicyProvisionerService,
     OrgVaultReconcilerService,
+    VaultEventBusService,
   ],
-  exports: [OrgVaultService],
+  exports: [OrgVaultService, VaultEventBusService],
 })
 export class OrgVaultModule {}
