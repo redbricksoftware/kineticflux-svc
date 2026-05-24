@@ -147,6 +147,10 @@ export interface AddRecoverySharesResult {
   totalShares: number;
 }
 
+export interface MigrateAcceptedResult {
+  operationId: string;
+}
+
 @Injectable()
 export class OrgVaultService {
   constructor(
@@ -1304,7 +1308,7 @@ export class OrgVaultService {
    *
    * Spec §4.8 + §8.3 + §8.4.
    */
-  async migrate(orgId: string, userId: string): Promise<{ migratedCount: number; skippedCount: number; failedCount: number }> {
+  async migrate(orgId: string, userId: string): Promise<MigrateAcceptedResult> {
     // Step 1 — Load org vault, verify ACTIVE.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     this.assertNotStranded(orgVault);
@@ -1318,109 +1322,158 @@ export class OrgVaultService {
       throw new ConflictException('VAULT_LOCKED — call /verify-token first');
     }
 
-    // Step 3 — Load all PHASE1 refs for this org.
+    // Step 3 — Capture K_derived in a new Buffer so the closure holds a stable
+    // copy even if the cache entry is later evicted or replaced.
+    const kDerivedSnapshot = Buffer.from(kDerived);
+
+    // Step 4 — Generate operationId and spawn async task (fire-and-forget).
+    const operationId = crypto.randomUUID();
+    this.runMigrationTask(orgId, orgVault, kDerivedSnapshot, userId, operationId).catch(() => {});
+
+    // Step 5 — Return 202 Accepted immediately.
+    return { operationId };
+  }
+
+  /**
+   * Async migration task spawned by `migrate()`. Loads all PHASE1 SecretRefs,
+   * processes them in batches of 10, and publishes SSE progress events keyed by
+   * operationId so subscribers can track the operation in real time.
+   */
+  private async runMigrationTask(
+    orgId: string,
+    orgVault: OrganizationVault,
+    kDerived: Buffer,
+    userId: string,
+    operationId: string,
+  ): Promise<void> {
+    const startedAt = Date.now();
+
+    // Step 1 — Load all PHASE1 refs for this org.
     const refs = await this.secretRefRead.find({
       where: { organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
     });
 
+    const total = refs.length;
     let migratedCount = 0;
     let failedCount = 0;
 
-    // Step 4 — Process in batches of 10 (parallel within each batch).
-    for (const batch of this.chunks(refs, 10)) {
-      await Promise.all(
-        batch.map(async (ref) => {
-          // Step 4a — Claim this ref atomically: PHASE1 → MIGRATING.
-          // If affected=0, another process already claimed it; skip silently.
-          // organizationId predicate is required for org-scoped writes — even
-          // though secretRefId is unique, missing-org-filter-guard rejects PK-only
-          // mutations on tenant-scoped tables (see CLAUDE.md → "Org-filter guard").
-          const claim = await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 }, { migrationState: SecretRefMigrationStateENUM.MIGRATING });
-          if (!claim.affected) return;
+    // Step 2 — Publish migration.started.
+    this.vaultEventBus.publish(orgId, 'migration.started', { operationId, total });
 
-          let prevVersion: number | null = null;
-          try {
-            // Step 4b — Read plaintext from Vault KV (latest version).
-            const { value: plaintext, version } = await this.vaultClient.kvReadVersion(ref.vaultPath);
-            prevVersion = version;
+    try {
+      // Step 3 — Process in batches of 10 (parallel within each batch).
+      for (const batch of this.chunks(refs, 10)) {
+        await Promise.all(
+          batch.map(async (ref) => {
+            // Step 3a — Claim this ref atomically: PHASE1 → MIGRATING.
+            // If affected=0, another process already claimed it; skip silently.
+            // organizationId predicate is required for org-scoped writes — even
+            // though secretRefId is unique, missing-org-filter-guard rejects PK-only
+            // mutations on tenant-scoped tables (see CLAUDE.md → "Org-filter guard").
+            const claim = await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 }, { migrationState: SecretRefMigrationStateENUM.MIGRATING });
+            if (!claim.affected) return;
 
-            // Step 4c — Generate a fresh DEK and encrypt the plaintext under it.
-            const dek = crypto.randomBytes(32);
-            const valueCt = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek);
-            const valueCtPacked = packAesGcm(valueCt);
+            let prevVersion: number | null = null;
+            try {
+              // Step 3b — Read plaintext from Vault KV (latest version).
+              const { value: plaintext, version } = await this.vaultClient.kvReadVersion(ref.vaultPath);
+              prevVersion = version;
 
-            // Step 4d — Wrap the DEK under K_derived, then Transit-encrypt the inner blob.
-            const innerBlob = aesGcmEncrypt(dek, kDerived);
-            const innerBlobPacked = packAesGcm(innerBlob);
-            const wrappedDek = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+              // Step 3c — Generate a fresh DEK and encrypt the plaintext under it.
+              const dek = crypto.randomBytes(32);
+              const valueCt = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek);
+              const valueCtPacked = packAesGcm(valueCt);
 
-            // Step 4e — Write ciphertext to Vault KV (creates a new version).
-            await this.vaultClient.kvWriteVersion(ref.vaultPath, valueCtPacked);
+              // Step 3d — Wrap the DEK under K_derived, then Transit-encrypt the inner blob.
+              const innerBlob = aesGcmEncrypt(dek, kDerived);
+              const innerBlobPacked = packAesGcm(innerBlob);
+              const wrappedDek = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
-            // Step 4f — Persist PHASE2 + wrappedDek + kekVersion to DB.
-            await this.secretRefWrite.update(
-              { secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.MIGRATING },
-              {
-                migrationState: SecretRefMigrationStateENUM.PHASE2,
-                wrappedDek,
-                kekVersion: orgVault.kekVersion,
-              },
-            );
+              // Step 3e — Write ciphertext to Vault KV (creates a new version).
+              await this.vaultClient.kvWriteVersion(ref.vaultPath, valueCtPacked);
 
-            // Step 4g — Best-effort destroy of the prior plaintext version (sweeper retries on failure).
-            if (prevVersion != null) {
-              this.vaultClient.kvDestroyVersions(ref.vaultPath, [prevVersion]).catch(() => {
-                /* sweeper handles */
+              // Step 3f — Persist PHASE2 + wrappedDek + kekVersion to DB.
+              await this.secretRefWrite.update(
+                { secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.MIGRATING },
+                {
+                  migrationState: SecretRefMigrationStateENUM.PHASE2,
+                  wrappedDek,
+                  kekVersion: orgVault.kekVersion,
+                },
+              );
+
+              // Step 3g — Best-effort destroy of the prior plaintext version (sweeper retries on failure).
+              if (prevVersion != null) {
+                this.vaultClient.kvDestroyVersions(ref.vaultPath, [prevVersion]).catch(() => {
+                  /* sweeper handles */
+                });
+              }
+
+              // Step 3h — Audit log success.
+              await this.secretAccessLogWrite.save({
+                organizationId: orgId,
+                secretRefId: ref.secretRefId,
+                actorType: SecretAccessActorTypeENUM.USER,
+                actorId: userId,
+                action: SecretAccessActionENUM.MIGRATION_WRAP,
+                source: SecretAccessSourceENUM.SVC,
+                succeeded: true,
               });
-            }
 
-            // Step 4h — Audit log success.
-            await this.secretAccessLogWrite.save({
-              organizationId: orgId,
-              secretRefId: ref.secretRefId,
-              actorType: SecretAccessActorTypeENUM.USER,
-              actorId: userId,
-              action: SecretAccessActionENUM.MIGRATION_WRAP,
-              source: SecretAccessSourceENUM.SVC,
-              succeeded: true,
-            });
+              migratedCount++;
+            } catch (err) {
+              // Step 3i — Rollback: restore plaintext at prevVersion, reset ref to PHASE1.
+              if (prevVersion != null) {
+                await this.vaultClient.kvRollback(ref.vaultPath, prevVersion).catch(() => {
+                  /* sweeper handles if this also fails */
+                });
+              }
+              await this.secretRefWrite.update(
+                { secretRefId: ref.secretRefId, organizationId: orgId },
+                {
+                  migrationState: SecretRefMigrationStateENUM.PHASE1,
+                  wrappedDek: () => 'NULL',
+                  kekVersion: () => 'NULL',
+                },
+              );
 
-            migratedCount++;
-          } catch (err) {
-            // Step 4i — Rollback: restore plaintext at prevVersion, reset ref to PHASE1.
-            if (prevVersion != null) {
-              await this.vaultClient.kvRollback(ref.vaultPath, prevVersion).catch(() => {
-                /* sweeper handles if this also fails */
+              // Step 3j — Audit log failure.
+              await this.secretAccessLogWrite.save({
+                organizationId: orgId,
+                secretRefId: ref.secretRefId,
+                actorType: SecretAccessActorTypeENUM.USER,
+                actorId: userId,
+                action: SecretAccessActionENUM.MIGRATION_WRAP,
+                source: SecretAccessSourceENUM.SVC,
+                succeeded: false,
+                errorReason: err instanceof Error ? err.message : 'unknown',
               });
+
+              failedCount++;
             }
-            await this.secretRefWrite.update(
-              { secretRefId: ref.secretRefId, organizationId: orgId },
-              {
-                migrationState: SecretRefMigrationStateENUM.PHASE1,
-                wrappedDek: () => 'NULL',
-                kekVersion: () => 'NULL',
-              },
-            );
+          }),
+        );
 
-            // Step 4j — Audit log failure.
-            await this.secretAccessLogWrite.save({
-              organizationId: orgId,
-              secretRefId: ref.secretRefId,
-              actorType: SecretAccessActorTypeENUM.USER,
-              actorId: userId,
-              action: SecretAccessActionENUM.MIGRATION_WRAP,
-              source: SecretAccessSourceENUM.SVC,
-              succeeded: false,
-              errorReason: err instanceof Error ? err.message : 'unknown',
-            });
+        // Publish progress after each batch.
+        this.vaultEventBus.publish(orgId, 'migration.progress', { operationId, migrated: migratedCount, total });
+      }
 
-            failedCount++;
-          }
-        }),
-      );
+      // Step 4 — Publish migration.completed.
+      this.vaultEventBus.publish(orgId, 'migration.completed', {
+        operationId,
+        migrated: migratedCount,
+        total,
+        durationMs: Date.now() - startedAt,
+      });
+    } catch (err) {
+      // Step 5 — Publish migration.failed on unexpected outer error.
+      this.vaultEventBus.publish(orgId, 'migration.failed', {
+        operationId,
+        migrated: migratedCount,
+        total,
+        error: err instanceof Error ? err.message : 'unknown',
+      });
     }
-
-    return { migratedCount, skippedCount: 0, failedCount };
   }
 
   /**

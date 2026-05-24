@@ -190,14 +190,19 @@ export class OrgVaultController {
   }
 
   @Post('migrate')
-  @HttpCode(200)
+  @HttpCode(202)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Trigger vault migration for the org',
-    description: 'Queues re-encryption of all SecretRefs that pre-date per-org vault isolation. Idempotent — ' + 'safe to call multiple times. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Validates that the vault is ACTIVE and K_derived is cached, then spawns an async migration task that ' +
+      're-encrypts all PHASE1 SecretRefs under the org-scoped KEK. Returns 202 Accepted with an operationId ' +
+      'immediately. Subscribe to the vault SSE stream (/vault/events) to track progress via ' +
+      'migration.started, migration.progress, and migration.completed (or migration.failed) events keyed by ' +
+      'operationId. Idempotent — safe to call multiple times. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: '{ queued: boolean }' })
+  @ApiOkResponse({ description: '202 Accepted — { operationId }. Subscribe to vault SSE stream for progress.' })
   async migrate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() _dto: MigrateOrgVaultDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.migrate(orgId, userId);
