@@ -13,6 +13,9 @@ export interface VertexResultUpsertInput {
   organizationId: string;
   flowRunId: string;
   vertexId: string;
+  loopVertexId: string | null;
+  iterationIndex: number | null;
+  iterationTotal: number | null;
   componentId: string;
   vendor: string | null;
   status: VertexResultStatusENUM;
@@ -59,6 +62,9 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, organizat
     organizationId,
     flowRunId: event.runId,
     vertexId: event.vertexId,
+    loopVertexId: (event as { loopVertexId?: string }).loopVertexId ?? null,
+    iterationIndex: (event as { iterationIndex?: number }).iterationIndex ?? null,
+    iterationTotal: (event as { iterationTotal?: number }).iterationTotal ?? null,
     componentId,
     vendor,
     eventSeq,
@@ -278,17 +284,19 @@ export class FlowRunVertexResultService {
     await this.repo.query(
       `
       INSERT INTO "flow_run_vertex_results" (
-        "organizationId", "flowRunId", "vertexId", "componentId", "vendor",
+        "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
+        "componentId", "vendor",
         "status", "startedAt", "finishedAt", "durationMs",
         "inputSummary", "outputSummary", "error",
         "skipReason", "reusedFromRunId", "eventSeq"
       ) VALUES (
-        $1, $2, $3, $4, $5,
-        $6, $7, $8, $9,
-        $10, $11, $12,
-        $13, $14, $15
+        $1, $2, $3, $4, $5, $6,
+        $7, $8,
+        $9, $10, $11, $12,
+        $13, $14, $15,
+        $16, $17, $18
       )
-      ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex" DO UPDATE SET
+      ON CONFLICT ("flowRunId", "vertexId", "iterationIndex") DO UPDATE SET
         "status"          = EXCLUDED."status",
         "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
         "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
@@ -301,6 +309,8 @@ export class FlowRunVertexResultService {
         "eventSeq"        = GREATEST("flow_run_vertex_results"."eventSeq", EXCLUDED."eventSeq"::bigint),
         "vendor"          = COALESCE(EXCLUDED."vendor", "flow_run_vertex_results"."vendor"),
         "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
+        "loopVertexId"    = COALESCE(EXCLUDED."loopVertexId", "flow_run_vertex_results"."loopVertexId"),
+        "iterationTotal"  = COALESCE(EXCLUDED."iterationTotal", "flow_run_vertex_results"."iterationTotal"),
         "updatedAt"       = NOW()
       WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
       `,
@@ -308,6 +318,9 @@ export class FlowRunVertexResultService {
         input.organizationId,
         input.flowRunId,
         input.vertexId,
+        input.loopVertexId,
+        input.iterationIndex,
+        input.iterationTotal,
         input.componentId,
         input.vendor,
         input.status,
@@ -365,8 +378,9 @@ export class FlowRunVertexResultService {
           `SELECT ($1::bigint = ANY("appliedEventSeqs")) AS "seqApplied"
            FROM "flow_run_vertex_results"
            WHERE "flowRunId" = $2 AND "vertexId" = $3
+             AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
            FOR UPDATE`,
-          [eventSeqText, input.flowRunId, input.vertexId],
+          [eventSeqText, input.flowRunId, input.vertexId, input.iterationIndex],
         );
         seqAlreadyApplied = existing.length > 0 && existing[0].seqApplied === true;
       }
@@ -375,7 +389,8 @@ export class FlowRunVertexResultService {
       await mgr.query(
         `
         INSERT INTO "flow_run_vertex_results" (
-          "organizationId", "flowRunId", "vertexId", "componentId", "vendor",
+          "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
+          "componentId", "vendor",
           "status", "startedAt", "finishedAt", "durationMs",
           "inputSummary", "outputSummary", "error",
           "skipReason", "reusedFromRunId", "eventSeq",
@@ -383,15 +398,16 @@ export class FlowRunVertexResultService {
           "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
           "appliedEventSeqs"
         ) VALUES (
-          $1, $2, $3, $4, $5,
-          $6, $7, $8, $9,
-          $10, $11, $12,
+          $1, $2, $3, $4, $5, $6,
+          $7, $8,
+          $9, $10, $11, $12,
           $13, $14, $15,
-          $16, $17, $18, $19,
-          $20, $21, $22, $23, $24,
-          CASE WHEN $20::bigint > 0 THEN ARRAY[$25::bigint]::bigint[] ELSE ARRAY[]::bigint[] END
+          $16, $17, $18,
+          $19, $20, $21, $22,
+          $23, $24, $25, $26, $27,
+          CASE WHEN $23::bigint > 0 THEN ARRAY[$28::bigint]::bigint[] ELSE ARRAY[]::bigint[] END
         )
-        ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex" DO UPDATE SET
+        ON CONFLICT ("flowRunId", "vertexId", "iterationIndex") DO UPDATE SET
           "status"          = EXCLUDED."status",
           "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
           "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
@@ -404,29 +420,31 @@ export class FlowRunVertexResultService {
           "eventSeq"        = GREATEST("flow_run_vertex_results"."eventSeq", EXCLUDED."eventSeq"::bigint),
           "vendor"          = COALESCE(EXCLUDED."vendor", "flow_run_vertex_results"."vendor"),
           "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
+          "loopVertexId"    = COALESCE(EXCLUDED."loopVertexId", "flow_run_vertex_results"."loopVertexId"),
+          "iterationTotal"  = COALESCE(EXCLUDED."iterationTotal", "flow_run_vertex_results"."iterationTotal"),
           "updatedAt"       = NOW(),
           "inputTokens"     = CASE
-            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."inputTokens" + EXCLUDED."inputTokens"
             ELSE "flow_run_vertex_results"."inputTokens"
           END,
           "outputTokens"    = CASE
-            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."outputTokens" + EXCLUDED."outputTokens"
             ELSE "flow_run_vertex_results"."outputTokens"
           END,
           "cacheCreationTokens" = CASE
-            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."cacheCreationTokens" + EXCLUDED."cacheCreationTokens"
             ELSE "flow_run_vertex_results"."cacheCreationTokens"
           END,
           "cacheReadTokens" = CASE
-            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."cacheReadTokens" + EXCLUDED."cacheReadTokens"
             ELSE "flow_run_vertex_results"."cacheReadTokens"
           END,
           "costMicros"      = CASE
-            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
             THEN "flow_run_vertex_results"."costMicros" + EXCLUDED."costMicros"
             ELSE "flow_run_vertex_results"."costMicros"
           END,
@@ -435,8 +453,8 @@ export class FlowRunVertexResultService {
           "providerSlug"    = COALESCE(EXCLUDED."providerSlug", "flow_run_vertex_results"."providerSlug"),
           "usageOccurredAt" = COALESCE("flow_run_vertex_results"."usageOccurredAt", EXCLUDED."usageOccurredAt"),
           "appliedEventSeqs" = CASE
-            WHEN $20::bigint > 0 AND NOT ($25::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN array_append("flow_run_vertex_results"."appliedEventSeqs", $25::bigint)
+            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
+            THEN array_append("flow_run_vertex_results"."appliedEventSeqs", $28::bigint)
             ELSE "flow_run_vertex_results"."appliedEventSeqs"
           END
         WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
@@ -446,6 +464,9 @@ export class FlowRunVertexResultService {
           input.organizationId,
           input.flowRunId,
           input.vertexId,
+          input.loopVertexId,
+          input.iterationIndex,
+          input.iterationTotal,
           input.componentId,
           input.vendor,
           input.status,
@@ -468,8 +489,8 @@ export class FlowRunVertexResultService {
           usage?.modelSlug ?? null,
           usage?.providerSlug ?? null,
           usage?.usageOccurredAt ?? null,
-          // $25: text copy of eventSeq for appliedEventSeqs array ops
-          // (kept separate from $15 to avoid Postgres bigint/text inference conflict)
+          // $28: text copy of eventSeq for appliedEventSeqs array ops
+          // (kept separate from $18 to avoid Postgres bigint/text inference conflict)
           eventSeqText,
         ],
       );
@@ -620,6 +641,9 @@ export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
     organizationId: row.organizationId,
     flowRunId: row.flowRunId,
     vertexId: row.vertexId,
+    loopVertexId: row.loopVertexId,
+    iterationIndex: row.iterationIndex,
+    iterationTotal: row.iterationTotal,
     componentId: row.componentId,
     vendor: row.vendor,
     status: row.status,

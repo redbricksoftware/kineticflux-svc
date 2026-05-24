@@ -67,11 +67,15 @@ const CREATE_SCHEMA_SQL = `
     "modelSlug"             text,
     "providerSlug"          text,
     "usageOccurredAt"       timestamptz,
+    "loopVertexId"          text,
+    "iterationIndex"        integer,
+    "iterationTotal"        integer,
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
-    "updatedAt"             timestamptz NOT NULL DEFAULT NOW(),
-    CONSTRAINT "uq_flow_run_vertex_result_run_vertex" UNIQUE ("flowRunId", "vertexId")
+    "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
   );
+  CREATE UNIQUE INDEX "uq_flow_run_vertex_result_run_vertex_iter"
+    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex") NULLS NOT DISTINCT;
 `;
 
 // ---------------------------------------------------------------------------
@@ -152,6 +156,9 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
     organizationId,
     flowRunId,
     vertexId,
+    loopVertexId: null,
+    iterationIndex: null,
+    iterationTotal: null,
     componentId: 'anthropic.agent',
     vendor: 'anthropic',
     status: VertexResultStatusENUM.BUILT,

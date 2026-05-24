@@ -246,6 +246,9 @@ describe('FlowRunVertexResultService', () => {
         organizationId: 'org-1',
         flowRunId: 'r',
         vertexId: 'v',
+        loopVertexId: null,
+        iterationIndex: null,
+        iterationTotal: null,
         componentId: 'a.b',
         vendor: 'a',
         status: VertexResultStatusENUM.BUILDING,
@@ -262,10 +265,10 @@ describe('FlowRunVertexResultService', () => {
       expect(writeRepo.query).toHaveBeenCalledTimes(1);
       const [sql, params] = writeRepo.query.mock.calls[0];
       expect(sql).toContain('INSERT INTO "flow_run_vertex_results"');
-      expect(sql).toContain('ON CONFLICT ON CONSTRAINT "uq_flow_run_vertex_result_run_vertex"');
+      expect(sql).toContain('ON CONFLICT ("flowRunId", "vertexId", "iterationIndex")');
       expect(sql).toContain('WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint');
       expect(params[0]).toBe('org-1');
-      expect(params[14]).toBe('100');
+      expect(params[17]).toBe('100');
     });
   });
 
