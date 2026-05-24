@@ -122,6 +122,12 @@ The webhook-deliverability board (`/platform/webhook-deliverability`) reads from
 
 Adding a new vendor to the User-Agent breakdown without a code release requires touching `svc/src/platform/webhook-deliverability/vendorMap.const.ts` — append one prefix → name pair and redeploy svc.
 
+### Platform Admin — Connector vendor health
+
+The connector vendor-health board (`/platform/connector-vendor-health`) reads from the existing `flow_run_vertex_results` table and the `read` replica. No new env vars, no new Redis keys, no new domain events. Snapshot is built per-request; the client polls every 30 seconds.
+
+The `vendor` identifier on each row is derived from the manifest `componentId` at vertex execution time (e.g. `slack.postMessage` → `slack`). New connectors automatically appear in the rollup as soon as their first vertex completes — no code change needed.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
