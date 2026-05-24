@@ -1,0 +1,85 @@
+import { RecentVendorFailuresProbe } from './recentVendorFailures.probe';
+
+describe('RecentVendorFailuresProbe', () => {
+  function makeRepo(rows: any[]) {
+    return { query: jest.fn().mockResolvedValue(rows) } as any;
+  }
+
+  it('shapes rows for the DTO with ISO createdAt', async () => {
+    const repo = makeRepo([
+      {
+        flowRunVertexResultId: 'r1',
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        flowId: 'f1',
+        flowName: 'My flow',
+        flowRunId: 'fr1',
+        vendor: 'slack',
+        componentId: 'slack.postMessage',
+        status: 'FAILED',
+        errorCode: 'RATE_LIMIT',
+        errorType: 'ComponentExecutionError',
+        errorMessage: 'too many requests',
+        createdAt: new Date('2026-05-24T10:00:00Z'),
+      },
+    ]);
+    const probe = new RecentVendorFailuresProbe(repo);
+    const result = await probe.probe();
+    expect(result).toHaveLength(1);
+    expect(result[0]).toEqual({
+      flowRunVertexResultId: 'r1',
+      organizationId: 'o1',
+      organizationName: 'Acme',
+      flowId: 'f1',
+      flowName: 'My flow',
+      flowRunId: 'fr1',
+      vendor: 'slack',
+      componentId: 'slack.postMessage',
+      status: 'FAILED',
+      errorCode: 'RATE_LIMIT',
+      errorType: 'ComponentExecutionError',
+      errorMessage: 'too many requests',
+      createdAt: '2026-05-24T10:00:00.000Z',
+    });
+  });
+
+  it('passes null joins through unchanged', async () => {
+    const repo = makeRepo([
+      {
+        flowRunVertexResultId: 'r2',
+        organizationId: 'o2',
+        organizationName: null,
+        flowId: null,
+        flowName: null,
+        flowRunId: null,
+        vendor: 'stripe',
+        componentId: 'stripe.charges.create',
+        status: 'TIMED_OUT',
+        errorCode: null,
+        errorType: 'TimeoutError',
+        errorMessage: null,
+        createdAt: new Date('2026-05-24T11:00:00Z'),
+      },
+    ]);
+    const probe = new RecentVendorFailuresProbe(repo);
+    const result = await probe.probe();
+    expect(result[0].organizationName).toBeNull();
+    expect(result[0].flowName).toBeNull();
+    expect(result[0].flowRunId).toBeNull();
+    expect(result[0].errorCode).toBeNull();
+  });
+
+  it('sends the right SQL with 7d filter, failed-set predicate, ORDER + LIMIT 50', async () => {
+    const repo = makeRepo([]);
+    await new RecentVendorFailuresProbe(repo).probe();
+    const sql = (repo.query as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toMatch(/r\."vendor" IS NOT NULL/);
+    expect(sql).toMatch(/r\."status" IN \('FAILED', 'FAILED_HANDLED', 'TIMED_OUT'\)/);
+    expect(sql).toMatch(/interval\s*'7 days'/);
+    expect(sql).toMatch(/ORDER BY r\."createdAt" DESC/);
+    expect(sql).toMatch(/LIMIT 50/);
+    expect(sql).toMatch(/LEFT JOIN flow_runs fr/);
+    expect(sql).toMatch(/LEFT JOIN flows f/);
+    expect(sql).toMatch(/LEFT JOIN organizations o/);
+  });
+});
