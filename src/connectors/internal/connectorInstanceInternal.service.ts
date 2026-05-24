@@ -330,6 +330,17 @@ export interface ResolvedSnowflakePasswordCredentials {
 }
 
 /**
+ * Databricks PAT credentials (authType=DATABRICKS_PAT). Three-field envelope:
+ * host and httpPath are non-sensitive text fields that live on instance.metadata.
+ * token is the personal access token (type=password) and lives in Vault via SecretRef.
+ */
+export interface ResolvedDatabricksCredentials {
+  readonly host: string;
+  readonly token: string;
+  readonly httpPath: string;
+}
+
+/**
  * GitHub PAT credentials (authType=GITHUB_PAT). Single field: the personal
  * access token (classic ghp_* or fine-grained github_pat_*). Stored entirely
  * in Vault — no metadata split needed.
@@ -487,6 +498,9 @@ export type ResolvedConnectorCredentialsEnvelope =
   // the single secret (privateKey or password) to Vault.
   | { authType: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR; creds: ResolvedSnowflakeKeypairCredentials }
   | { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD; creds: ResolvedSnowflakePasswordCredentials }
+  // Databricks PAT: three-field envelope. host and httpPath are non-sensitive
+  // (live on instance.metadata); token is type=password and lives in Vault.
+  | { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT; creds: ResolvedDatabricksCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -545,6 +559,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
   ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR,
   ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD,
+  ConnectorAuthTypeENUM.DATABRICKS_PAT,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -818,6 +833,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD) {
       const creds = this.materialiseSnowflakePassword(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.DATABRICKS_PAT) {
+      const creds = this.materialiseDatabricks(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -1426,6 +1446,22 @@ export class ConnectorInstanceInternalService {
     }
 
     return result;
+  }
+
+  private materialiseDatabricks(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedDatabricksCredentials {
+    // host and httpPath are type='text' → instance.metadata.
+    // token is type='password' → Vault payload (parsed).
+    // Merge defensively; Vault wins on any overlap.
+    const schema = this.connectorRegistry.tryGetSchema('databricks');
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const requireField = (key: string) => requireFieldFromMerged(connectorInstanceId, schema!, merged, key);
+
+    return {
+      host: requireField('host'),
+      token: requireField('token'),
+      httpPath: requireField('httpPath'),
+    };
   }
 
   // ─── Phase 4: generic_http materialisers ─────────────────────────────────

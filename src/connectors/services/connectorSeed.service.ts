@@ -426,6 +426,21 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'databricks',
+    displayName: 'Databricks',
+    // DATA category — Databricks is a data lakehouse platform, alongside
+    // PostgreSQL, MySQL, MSSQL, BigQuery, and Snowflake.
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'database-logo',
+    // Single auth mode: personal access token (PAT). DATABRICKS_PAT covers
+    // both classic workspaces and Unity Catalog-enabled workspaces.
+    authType: ConnectorAuthTypeENUM.DATABRICKS_PAT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.DATABRICKS_PAT],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.databricks.com/en/dev-tools/python-sql-connector.html',
+    deprecationNote: null,
+  },
+  {
     vendor: 'snowflake',
     displayName: 'Snowflake',
     // DATA category — Snowflake is a data warehouse, alongside PostgreSQL,
