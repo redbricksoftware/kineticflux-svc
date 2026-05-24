@@ -1,0 +1,72 @@
+// svc/src/platform/queue-health/services/queueHealthPoller.service.spec.ts
+import { QueueHealthPollerService } from './queueHealthPoller.service';
+import { QueueHealthStateService } from './queueHealthState.service';
+import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service';
+import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
+import type { KFEventEmitterV2 } from '../../../shared/events/ibEventEmitterV2.service';
+import type Redis from 'ioredis';
+import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+
+const w = (id: string): WorkerRowDTO => ({ workerId: id, queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null });
+const snap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({ queues: [], workers, wedgedCount: 0, recentFailures: [], generatedAt: '2026-05-23T00:00:00.000Z' });
+
+function makeRedis(acquireResults: Array<'OK' | null>): Redis {
+  const calls = [...acquireResults];
+  return { set: jest.fn().mockImplementation(() => Promise.resolve(calls.shift() ?? null)) } as unknown as Redis;
+}
+
+describe('QueueHealthPollerService', () => {
+  it('skips the tick when the leader lock is not acquired', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn() };
+    const state = new QueueHealthStateService();
+    const sse = new QueueHealthSseBroadcasterService();
+    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeRedis([null]), 'pod-x');
+    await poller.runOnce();
+    expect(snapshotSvc.build).not.toHaveBeenCalled();
+  });
+
+  it('emits workerOnline + platform.worker.transition on a new worker appearing across ticks', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = {
+      build: jest.fn().mockResolvedValueOnce(snap([w('a')])).mockResolvedValueOnce(snap([w('a'), w('b')])),
+    };
+    const state = new QueueHealthStateService();
+    const sse = new QueueHealthSseBroadcasterService();
+    const sseSpy = jest.fn();
+    sse.subject$.subscribe(sseSpy);
+    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeRedis(['OK', 'OK']), 'pod-x');
+
+    await poller.runOnce();
+    await poller.runOnce();
+
+    expect(sseSpy.mock.calls.some(([e]) => e.type === 'snapshot')).toBe(true);
+    expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOnline' && e.worker?.workerId === 'b')).toBe(true);
+    const emitCalls = (events.emit as jest.Mock).mock.calls;
+    const transitionCall = emitCalls.find(([name]) => name === 'platform.worker.transition');
+    expect(transitionCall).toBeDefined();
+    expect(transitionCall![1].workerId).toBe('b');
+    expect(transitionCall![1].next).toBe('online');
+  });
+
+  it('emits workerOffline + platform.worker.transition when a worker disappears', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = {
+      build: jest.fn().mockResolvedValueOnce(snap([w('a'), w('b')])).mockResolvedValueOnce(snap([w('a')])),
+    };
+    const state = new QueueHealthStateService();
+    const sse = new QueueHealthSseBroadcasterService();
+    const sseSpy = jest.fn();
+    sse.subject$.subscribe(sseSpy);
+    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeRedis(['OK', 'OK']), 'pod-x');
+
+    await poller.runOnce();
+    await poller.runOnce();
+
+    expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOffline')).toBe(true);
+    const emitCalls = (events.emit as jest.Mock).mock.calls;
+    const offlineCall = emitCalls.find(([name, payload]) => name === 'platform.worker.transition' && payload.next === 'offline');
+    expect(offlineCall).toBeDefined();
+    expect(offlineCall![1].workerId).toBe('b');
+  });
+});
