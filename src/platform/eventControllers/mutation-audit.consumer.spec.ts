@@ -308,6 +308,37 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  // ─── step_trace.* ───────────────────────────────────────────────────────────
+
+  describe('step_trace.flushed', () => {
+    it('writes SYSTEM actorUserId, resourceType run_artifact, resourceId = runId', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onStepTraceFlushed({
+        runId: RUN_ID,
+        organizationId: ORG_A,
+        flowId: FLOW_ID,
+        blockCount: 12,
+        sizeBytes: 4096,
+      });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('step_trace.flushed');
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.actorRole).toBe('SUPER_ADMIN');
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.targetResourceType).toBe('run_artifact');
+      expect(row.targetResourceId).toBe(RUN_ID);
+      expect(row.metadata).toMatchObject({ blockCount: 12, sizeBytes: 4096, flowId: FLOW_ID });
+    });
+
+    it('swallows DB errors without throwing', async () => {
+      const { consumer, auditWrite } = build();
+      auditWrite.save.mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        consumer.onStepTraceFlushed({ runId: RUN_ID, organizationId: ORG_A, flowId: FLOW_ID, blockCount: 1, sizeBytes: 100 }),
+      ).resolves.toBeUndefined();
+    });
+  });
+
   // ─── alert.* ────────────────────────────────────────────────────────────────
 
   describe('alert.created', () => {

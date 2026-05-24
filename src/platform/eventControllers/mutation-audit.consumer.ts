@@ -447,6 +447,31 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── step_trace.* ───────────────────────────────────────────────────────────
+
+  /**
+   * Emitted by StepTraceFlushService after a step-trace artifact is persisted
+   * to S3 and the run_artifacts row is written.  No interactive user actor —
+   * uses SYSTEM_ACTOR_USER_ID sentinel.  targetResourceId is the runId because
+   * the artifact can be found via the runId + kind='step_trace' index.
+   */
+  @OnEvent('step_trace.flushed')
+  async onStepTraceFlushed(p: Record<string, unknown>): Promise<void> {
+    await this.write({
+      actorUserId: SYSTEM_ACTOR_USER_ID,
+      actorRole: SYSTEM_ACTOR_ROLE,
+      action: 'step_trace.flushed',
+      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetResourceType: 'run_artifact',
+      targetResourceId: (p['runId'] as string | null) ?? null,
+      metadata: {
+        blockCount: p['blockCount'] ?? null,
+        sizeBytes: p['sizeBytes'] ?? null,
+        flowId: p['flowId'] ?? null,
+      },
+    });
+  }
+
   // ─── alert.* ────────────────────────────────────────────────────────────────
 
   @OnEvent('alert.created')

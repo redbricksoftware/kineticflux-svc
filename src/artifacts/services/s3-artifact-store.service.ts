@@ -70,9 +70,7 @@ export class S3ArtifactStore {
     this.client = new S3Client({
       region,
       ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
-      ...(accessKeyId && secretAccessKey
-        ? { credentials: { accessKeyId, secretAccessKey } }
-        : {}),
+      ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
     });
   }
 
@@ -87,9 +85,7 @@ export class S3ArtifactStore {
    */
   async upload(input: S3UploadInput): Promise<S3UploadResult> {
     if (!this.client || !this.bucket) {
-      throw new Error(
-        'S3ArtifactStore is not configured — set KF_S3_BUCKET + KF_S3_REGION env vars',
-      );
+      throw new Error('S3ArtifactStore is not configured — set KF_S3_BUCKET + KF_S3_REGION env vars');
     }
 
     const command = new PutObjectCommand({
@@ -102,9 +98,7 @@ export class S3ArtifactStore {
     try {
       await this.client.send(command);
     } catch (err) {
-      this.logger.error(
-        `S3 PutObject failed for key=${input.key} flowRunId=${input.flowRunId}: ${(err as Error).message}`,
-      );
+      this.logger.error(`S3 PutObject failed for key=${input.key} flowRunId=${input.flowRunId}: ${(err as Error).message}`);
       throw err;
     }
 
