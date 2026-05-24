@@ -29,6 +29,7 @@ import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner
 import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http';
 import { zendeskCredentialSchema, zendeskTestCredentials } from '@kineticflux/runner/dist/connectors/zendesk';
 import { gcsCredentialSchema, gcsTestCredentials } from '@kineticflux/runner/dist/connectors/gcs';
+import { githubCredentialSchema, githubTestCredentials } from '@kineticflux/runner/dist/connectors/github';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -95,6 +96,7 @@ export class ConnectorRegistryService {
     ['generic_http', { schema: genericHttpCredentialSchema }],
     ['zendesk', { schema: zendeskCredentialSchema, testAdapter: zendeskTestCredentials as unknown as TestAdapter }],
     ['gcs', { schema: gcsCredentialSchema, testAdapter: gcsTestCredentials as unknown as TestAdapter }],
+    ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

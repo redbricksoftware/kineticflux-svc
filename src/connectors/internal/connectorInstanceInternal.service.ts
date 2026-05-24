@@ -299,6 +299,27 @@ export interface ResolvedGoogleServiceAccountCredentials {
 }
 
 /**
+ * GitHub PAT credentials (authType=GITHUB_PAT). Single field: the personal
+ * access token (classic ghp_* or fine-grained github_pat_*). Stored entirely
+ * in Vault — no metadata split needed.
+ */
+export interface ResolvedGitHubPatCredentials {
+  readonly token: string;
+}
+
+/**
+ * GitHub App credentials (authType=GITHUB_APP). Three-field envelope: appId,
+ * privateKey, installationId. All three are sensitive — the privateKey signs
+ * JWTs, the appId and installationId together identify the installation.
+ * All three live in Vault; no metadata split.
+ */
+export interface ResolvedGitHubAppCredentials {
+  readonly appId: string;
+  readonly privateKey: string;
+  readonly installationId: string;
+}
+
+/**
  * Zendesk credentials (authType=ZENDESK_API_TOKEN). Three-field envelope:
  * subdomain + email are non-secret in principle but live in the Vault payload
  * alongside apiToken so the entire envelope rotates atomically when an admin
@@ -405,6 +426,12 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Zendesk OAuth2: two-field envelope — subdomain lives on instance.metadata
   // (non-secret text) and accessToken lives in Vault (OAuth2 handshake-minted).
   | { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2; creds: ResolvedZendeskOAuth2Credentials }
+  // GitHub PAT: single-field envelope — the personal access token lives entirely
+  // in Vault. No metadata split.
+  | { authType: ConnectorAuthTypeENUM.GITHUB_PAT; creds: ResolvedGitHubPatCredentials }
+  // GitHub App: three-field envelope — appId, privateKey, installationId. All
+  // three are sensitive and live in Vault.
+  | { authType: ConnectorAuthTypeENUM.GITHUB_APP; creds: ResolvedGitHubAppCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -458,6 +485,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.ZENDESK_API_TOKEN,
   ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
   ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
+  ConnectorAuthTypeENUM.GITHUB_PAT,
+  ConnectorAuthTypeENUM.GITHUB_APP,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -706,6 +735,16 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.ZENDESK_OAUTH2) {
       const creds = this.materialiseZendeskOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.GITHUB_PAT) {
+      const creds = this.materialiseGitHubPat(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.GITHUB_PAT, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.GITHUB_APP) {
+      const creds = this.materialiseGitHubApp(connectorInstanceId, parsed, instance);
+      return { authType: ConnectorAuthTypeENUM.GITHUB_APP, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -1174,6 +1213,39 @@ export class ConnectorInstanceInternalService {
       password: merged.password,
       encrypt,
     };
+  }
+
+  // ─── GitHub materialisers ────────────────────────────────────────────────
+
+  private materialiseGitHubPat(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedGitHubPatCredentials {
+    // token is type='password' — lives entirely in Vault.
+    const token = parsed.token;
+    if (typeof token !== 'string' || !token) {
+      throw new BadRequestException(`GitHub PAT vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
+    }
+    return { token };
+  }
+
+  private materialiseGitHubApp(connectorInstanceId: string, parsed: Record<string, unknown>, instance?: { metadata?: Record<string, unknown> | null }): ResolvedGitHubAppCredentials {
+    // privateKey is type='pem' → Vault payload (parsed).
+    // appId and installationId are type='text' → instance.metadata (non-sensitive).
+    // Merge defensively; Vault wins on any overlap so a regression that
+    // double-stores text fields can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance?.metadata ?? {}), ...parsed };
+
+    const appId = merged.appId;
+    if (typeof appId !== 'string' || !appId) {
+      throw new BadRequestException(`GitHub App vault secret for ConnectorInstance ${connectorInstanceId} is missing appId`);
+    }
+    const privateKey = merged.privateKey;
+    if (typeof privateKey !== 'string' || !privateKey) {
+      throw new BadRequestException(`GitHub App vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`);
+    }
+    const installationId = merged.installationId;
+    if (typeof installationId !== 'string' || !installationId) {
+      throw new BadRequestException(`GitHub App vault secret for ConnectorInstance ${connectorInstanceId} is missing installationId`);
+    }
+    return { appId, privateKey, installationId };
   }
 
   // ─── Phase 4: generic_http materialisers ─────────────────────────────────

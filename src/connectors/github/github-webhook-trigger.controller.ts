@@ -1,0 +1,213 @@
+import {
+  Controller,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  Param,
+  Post,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { Request } from 'express';
+import { Repository } from 'typeorm';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
+import { verifyGitHubWebhook } from './github-webhook-verifier';
+
+interface GitHubTriggerConfig {
+  eventType?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Normalize a raw GitHub webhook payload into the typed trigger output shape.
+ *
+ * Mirrors GitHubWebhookTrigger.normalize() from runner. Inlined here because
+ * the GitHub connector dist may not yet be installed in the runner package.
+ *
+ * GitHub sends `X-GitHub-Event` as the top-level event type; for events that
+ * have sub-actions (pull_request, issues, issue_comment), the combined event
+ * type is `<event>.<action>`.
+ */
+function normalizeGitHubPayload(args: { eventType: string; raw: unknown }): {
+  eventType: string;
+  action: string | null;
+  repository: string | null;
+  sender: string | null;
+  raw: unknown;
+} {
+  const r = args.raw as Record<string, unknown> | null | undefined;
+
+  const action = typeof r?.['action'] === 'string' ? (r['action'] as string) : null;
+  const repo = r?.['repository'] as Record<string, unknown> | undefined;
+  const repository = typeof repo?.['full_name'] === 'string' ? (repo['full_name'] as string) : null;
+  const senderObj = r?.['sender'] as Record<string, unknown> | undefined;
+  const sender = typeof senderObj?.['login'] === 'string' ? (senderObj['login'] as string) : null;
+
+  return {
+    eventType: args.eventType,
+    action,
+    repository,
+    sender,
+    raw: args.raw,
+  };
+}
+
+/**
+ * Build the combined event type from the X-GitHub-Event header and payload action.
+ * For events with an action field (pull_request, issues, issue_comment), returns
+ * `<event>.<action>` (e.g. `pull_request.opened`). For push and others without
+ * a meaningful action, returns just `<event>`.
+ */
+function buildEventType(githubEvent: string, payload: unknown): string {
+  const p = payload as Record<string, unknown> | null | undefined;
+  const action = typeof p?.['action'] === 'string' ? p['action'] : null;
+
+  if (action && githubEvent !== 'push') {
+    return `${githubEvent}.${action}`;
+  }
+  return githubEvent;
+}
+
+/**
+ * Public GitHub webhook ingress. UNAUTHENTICATED at the framework layer —
+ * the HMAC-SHA256 signature in `X-Hub-Signature-256` IS the auth, verified
+ * inside this handler before any data is trusted or processed.
+ *
+ * Route: POST /triggers/github/events/:triggerId
+ *
+ * GitHub signs with: HMAC-SHA256(key=webhookSecret, data=rawBody)
+ * encoded as hex: `sha256=<hex-digest>`.
+ *
+ * Note: GitHub does NOT include a timestamp in its signature scheme, unlike
+ * Zendesk. Replay protection relies on the unique payload content
+ * (delivery ID, event-specific payload) rather than a time window.
+ *
+ * On valid signature + matching eventType: enqueues a FlowRun via
+ * RunsEnqueueService and returns 204.
+ * On signature mismatch: 401.
+ * On unknown triggerId: 404.
+ * On valid signature but eventType mismatch: 204 with no enqueue (accepted
+ * delivery, no work to do — GitHub expects 2xx to stop retrying).
+ */
+@ApiTags('Webhooks')
+@Controller('triggers/github/events')
+export class GitHubWebhookTriggerController {
+  private readonly logger = new Logger(GitHubWebhookTriggerController.name);
+
+  constructor(
+    @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
+    private readonly secrets: SecretRefService,
+    private readonly runs: RunsEnqueueService,
+  ) {}
+
+  @ApiOperation({
+    summary: 'GitHub webhook ingress (public, HMAC-SHA256 authed)',
+    description: [
+      '**Public route — no JWT auth.** The HMAC-SHA256 signature on the raw request body is the only auth.',
+      '',
+      'GitHub sends `X-Hub-Signature-256: sha256=<hex>` and `X-GitHub-Event: <event-type>`.',
+      '',
+      'The signing string is just the raw body — no timestamp.',
+      '',
+      'If the resolved event type does not match the trigger config, the delivery is accepted (204) but no run is enqueued.',
+    ].join('\n'),
+  })
+  @ApiHeader({ name: 'X-Hub-Signature-256', required: true, description: 'HMAC-SHA256 signature as sha256=<hex>.' })
+  @ApiHeader({ name: 'X-GitHub-Event', required: true, description: 'GitHub event type (push, pull_request, issues, etc.).' })
+  @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
+  @ApiResponse({ status: 401, description: 'Signature invalid.' })
+  @ApiResponse({ status: 404, description: 'Unknown triggerId.' })
+
+  @Post(':triggerId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async ingress(
+    @Param('triggerId') triggerId: string,
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-hub-signature-256') signature: string,
+    @Headers('x-github-event') githubEvent: string,
+  ): Promise<void> {
+    // Fail fast on missing auth header — before any DB I/O.
+    if (!signature) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    if (!githubEvent) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    const rawBody = req.rawBody?.toString('utf8') ?? '';
+
+    // Resolve the trigger row. Public path — we look up by triggerId only
+    // (no orgId in the URL). The signing secret is the auth layer.
+    const trigger = await this.triggersRead.findOne({ where: { triggerId } });
+    if (!trigger) {
+      throw new NotFoundException({ error: 'not_found' });
+    }
+
+    const cfg = trigger.config as GitHubTriggerConfig;
+    if (!cfg?.['eventType']) {
+      throw new NotFoundException({ error: 'not_found' });
+    }
+
+    // Resolve signing secret.
+    if (!trigger.signingSecretRefId) {
+      this.logger.error(`GitHub trigger ${triggerId} has no signingSecretRefId — cannot verify`);
+      throw new InternalServerErrorException({ error: 'internal_error' });
+    }
+
+    let signingSecret: string;
+    try {
+      signingSecret = await this.secrets.resolve(trigger.organizationId, trigger.signingSecretRefId);
+    } catch (err) {
+      this.logger.error(`Failed to resolve signing secret for trigger ${triggerId}: ${(err as Error).message}`);
+      throw new InternalServerErrorException({ error: 'internal_error' });
+    }
+
+    // Verify HMAC-SHA256 signature.
+    const ok = verifyGitHubWebhook({ rawBody, signature, secret: signingSecret });
+    if (!ok) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // Parse payload (safe to do post-signature).
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      // GitHub always sends valid JSON; log and silently discard.
+      this.logger.warn(`GitHub trigger ${triggerId}: invalid JSON body after signature passed`);
+      return;
+    }
+
+    // Build combined event type from header + action field.
+    const payloadEventType = buildEventType(githubEvent, payload);
+    const cfgEventType = cfg.eventType as string;
+
+    if (cfgEventType !== payloadEventType) {
+      // Valid delivery but this trigger is not subscribed to this event type.
+      // Return 204 so GitHub does not retry.
+      return;
+    }
+
+    // Normalize the payload into the typed trigger output shape.
+    const normalized = normalizeGitHubPayload({ eventType: payloadEventType, raw: payload });
+
+    await this.runs.enqueue({
+      organizationId: trigger.organizationId,
+      flowId: trigger.flowId,
+      triggeredBy: RunTriggerENUM.WEBHOOK,
+      triggerId: trigger.triggerId,
+      inputs: {
+        [trigger.vertexId]: { data: JSON.stringify(normalized) },
+      },
+    });
+  }
+}

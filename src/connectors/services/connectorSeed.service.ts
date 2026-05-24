@@ -380,6 +380,20 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'github',
+    displayName: 'GitHub',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'github-logo',
+    // Two auth modes: PAT (personal access token) and GitHub App (appId +
+    // privateKey + installationId). GITHUB_PAT is the simpler default for
+    // individual developers; GITHUB_APP is required for org-wide automation.
+    authType: ConnectorAuthTypeENUM.GITHUB_PAT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GITHUB_PAT, ConnectorAuthTypeENUM.GITHUB_APP],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.github.com/en/rest',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,

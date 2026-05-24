@@ -33,6 +33,8 @@ import {
   UpdateConnectorInstanceDTO,
   ZendeskApiTokenCredentialsDTO,
   ZendeskOAuth2CredentialsDTO,
+  GitHubPatCredentialsDTO,
+  GitHubAppCredentialsDTO,
   splitCredsByClassification,
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
@@ -991,6 +993,28 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.GITHUB_PAT: {
+        const instance = plainToInstance(GitHubPatCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid GitHub PAT credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.GITHUB_APP: {
+        const instance = plainToInstance(GitHubAppCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid GitHub App credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1144,6 +1168,10 @@ export class ConnectorInstanceService {
         return ZendeskApiTokenCredentialsDTO;
       case ConnectorAuthTypeENUM.ZENDESK_OAUTH2:
         return ZendeskOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.GITHUB_PAT:
+        return GitHubPatCredentialsDTO;
+      case ConnectorAuthTypeENUM.GITHUB_APP:
+        return GitHubAppCredentialsDTO;
       default:
         return null;
     }
