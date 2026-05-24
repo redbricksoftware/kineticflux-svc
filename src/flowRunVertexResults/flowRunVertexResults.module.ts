@@ -5,23 +5,26 @@ import { Redis } from 'ioredis';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { TokenSvcModule } from '../token-svc/token-svc.module';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module';
 import { FlowRunVertexResultsController } from './controllers/flowRunVertexResults.controller';
 import { VertexPayloadsInternalController } from './controllers/vertexPayloads-internal.controller';
 import { FlowRunVertexResultService } from './services/flowRunVertexResult.service';
 import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule';
 import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule';
+import { VertexPayloadPurgeSchedule, VERTEX_PAYLOAD_PURGE_REDIS_TOKEN } from './services/vertexPayloadPurge.schedule';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 
 const ENTITIES = [FlowRunVertexResult, FlowRun];
 
 @Module({
-  imports: [AuthModule, TokenSvcModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, TokenSvcModule, PlatformSettingsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowRunVertexResultsController, VertexPayloadsInternalController],
   providers: [
     KFEventEmitterV2,
     FlowRunVertexResultService,
     FlowRunVertexResultPruneSchedule,
     UsageEventRetrySchedule,
+    VertexPayloadPurgeSchedule,
     {
       provide: VERTEX_RESULT_RETENTION_DAYS_TOKEN,
       useFactory: () => clampRetentionDays(process.env.VERTEX_RESULT_RETENTION_DAYS),
@@ -31,6 +34,13 @@ const ENTITIES = [FlowRunVertexResult, FlowRun];
       // RunEvents redis client is kept independent to avoid lifecycle
       // coupling.
       provide: VERTEX_RESULT_PRUNE_REDIS_TOKEN,
+      useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
+    },
+    {
+      // Dedicated Redis client for the payload purge cron's SETNX lock —
+      // kept independent of the prune client to avoid lifecycle coupling
+      // between the two cron schedules.
+      provide: VERTEX_PAYLOAD_PURGE_REDIS_TOKEN,
       useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
     },
   ],

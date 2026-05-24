@@ -701,6 +701,50 @@ export class FlowRunVertexResultService {
   }
 
   /**
+   * Batched NULL of inputPayload / outputPayload on rows older than the
+   * configured retention threshold. Rows are preserved — only the payload
+   * TOAST data is released. Sets payloadPurgedAt to the current timestamp
+   * so callers can distinguish "never had payloads" from "payloads purged".
+   *
+   * 1000-row batches with 100ms pauses to keep transaction duration short
+   * and replication lag low. Mirrors pruneOlderThanDays pattern.
+   *
+   * Cross-org by design: retention sweep covers every org's rows. The
+   * `@cross-org:` SQL comment opts the UPDATE out of the
+   * MissingOrgFilter guard.
+   */
+  async purgePayloadsOlderThanDays(days: number): Promise<number> {
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const BATCH_SIZE = 1000;
+    let totalPurged = 0;
+
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      const result = await this.repo
+        .createQueryBuilder()
+        .update(FlowRunVertexResult)
+        .set({
+          inputPayload: null as any,
+          outputPayload: null as any,
+          payloadPurgedAt: () => 'NOW()',
+        })
+        .where(
+          '"flowRunVertexResultId" IN (SELECT "flowRunVertexResultId" FROM flow_run_vertex_results WHERE "createdAt" < :cutoff AND "inputPayload" IS NOT NULL LIMIT :limit)',
+          { cutoff, limit: BATCH_SIZE },
+        )
+        .comment('@cross-org: retention purge sweeps all orgs by design.')
+        .execute();
+
+      const affected = result.affected ?? 0;
+      totalPurged += affected;
+      if (affected < BATCH_SIZE) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    return totalPurged;
+  }
+
+  /**
    * Batched DELETE of rows older than the configured retention. 10k per
    * batch, 100ms pause between batches — long-running transactions are bad
    * for replication lag and for concurrent writers. Mirrors SecretAccessLog
