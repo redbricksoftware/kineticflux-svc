@@ -1,7 +1,12 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
 import { hostname } from 'node:os';
 import type Redis from 'ioredis';
+import type { Queue } from 'bullmq';
+import * as opentelemetry from '@opentelemetry/api';
+import type { Counter } from '@opentelemetry/api';
 import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
+import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/dist/runs/connectorApiCallWire.dto';
 import { computeCostMicrosLocal } from '../../cost/compute-cost-micros';
 import { PricingCacheService } from '../../cost/pricing-cache.service';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
@@ -54,6 +59,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private reaperTimer: NodeJS.Timeout | null = null;
   /** Per-entry retry counter for the reaper sweep (in-memory; reset across pod restarts). */
   private readonly reaperRetries = new Map<string, number>();
+  private readonly meteringEventsCounter: Counter;
+  private readonly meteringFailuresCounter: Counter;
 
   constructor(
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
@@ -61,8 +68,12 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     private readonly pricingCache: PricingCacheService,
     private readonly tokenSvc: TokenSvcClientService,
     private readonly stepTraceFlush: StepTraceFlushService,
+    @InjectQueue('usage-retry') private readonly usageRetryQueue: Queue,
   ) {
     this.consumerName = process.env.POD_NAME ?? hostname();
+    const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
+    this.meteringEventsCounter = meter.createCounter('kf_metering_events_total', { description: 'Total metering events processed' });
+    this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
   }
 
   async onModuleInit(): Promise<void> {
@@ -192,6 +203,15 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
       await this.results.upsertFromEvent(event, eventSeq, usageResult);
 
+      // Forward connector API call records to token-svc for usage tracking.
+      const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
+      if (connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0) {
+        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+        if (orgId) {
+          await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
+        }
+      }
+
       // On run-finished: flush content-block events to S3 JSONL artifact.
       // Flush failure is non-fatal — log and continue so the run-finished ACK
       // still happens. Idempotency guard inside flushIfPresent handles replays.
@@ -281,23 +301,28 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     const costMicros = pricing ? computeCostMicrosLocal(pricing, wire) : 0n;
 
     let usageEventId: string | null = null;
+    const usageBody = {
+      orgId,
+      name: `flow-run:${vertexId}`,
+      occurredAt: eventTs,
+      llm: wire.provider,
+      model: wire.model,
+      inputTokens: String(wire.inputTokens),
+      outputTokens: String(wire.outputTokens),
+      cacheWriteTokens: String(wire.cacheCreationTokens ?? 0),
+      cacheReadTokens: String(wire.cacheReadTokens ?? 0),
+      idempotencyKey: `${runId}:${vertexId}:${eventSeq}`,
+      metadata: { flowRunId: runId, vertexId },
+    };
     try {
-      const resp = await this.tokenSvc.recordUsageAdmin({
-        orgId,
-        name: `flow-run:${vertexId}`,
-        occurredAt: eventTs,
-        llm: wire.provider,
-        model: wire.model,
-        inputTokens: String(wire.inputTokens),
-        outputTokens: String(wire.outputTokens),
-        cacheWriteTokens: String(wire.cacheCreationTokens ?? 0),
-        cacheReadTokens: String(wire.cacheReadTokens ?? 0),
-        idempotencyKey: `${runId}:${vertexId}:${eventSeq}`,
-        metadata: { flowRunId: runId, vertexId },
-      });
+      const resp = await this.tokenSvc.recordUsageAdmin(usageBody);
       usageEventId = resp.id;
+      this.meteringEventsCounter.add(1, { status: 'success', type: 'llm', org_id: orgId });
     } catch (err) {
       this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
+      this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
+      this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
+      await this.enqueueRetry('llm', usageBody as Record<string, unknown>, runId, vertexId, Number(eventSeq));
     }
 
     return {
@@ -311,6 +336,59 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       providerSlug: wire.provider,
       usageOccurredAt: new Date(eventTs),
     };
+  }
+
+  private async enqueueRetry(
+    type: 'llm' | 'connector',
+    body: Record<string, unknown>,
+    flowRunId: string,
+    vertexId: string,
+    eventSeq?: number,
+  ): Promise<void> {
+    try {
+      await this.usageRetryQueue.add('usage-retry', { type, body, orgId: body['orgId'], flowRunId, vertexId, eventSeq }, {
+        delay: 60_000,
+        attempts: 5,
+        backoff: { type: 'exponential', delay: 60_000 },
+        removeOnComplete: 1000,
+        removeOnFail: 1000,
+      });
+    } catch (err) {
+      this.logger.warn(`Failed to enqueue usage retry: ${(err as Error).message}`);
+    }
+  }
+
+  async resolveConnectorUsage(calls: ConnectorApiCallWireDTO[], orgId: string, flowRunId: string): Promise<void> {
+    for (const call of calls) {
+      try {
+        await this.tokenSvc.recordConnectorUsageAdmin({
+          orgId,
+          connectorSlug: call.connectorSlug,
+          method: call.method,
+          endpoint: call.endpoint,
+          statusCode: call.statusCode,
+          occurredAt: call.occurredAt,
+          flowRunId,
+          vertexId: call.vertexId,
+          idempotencyKey: `${flowRunId}:${call.vertexId}:${call.callSeq}`,
+        });
+        this.meteringEventsCounter.add(1, { status: 'success', type: 'connector', org_id: orgId });
+      } catch (err) {
+        this.meteringEventsCounter.add(1, { status: 'failed', type: 'connector', org_id: orgId });
+        this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'connector', org_id: orgId });
+        await this.enqueueRetry('connector', {
+          orgId,
+          connectorSlug: call.connectorSlug,
+          method: call.method,
+          endpoint: call.endpoint,
+          statusCode: call.statusCode,
+          occurredAt: call.occurredAt,
+          flowRunId,
+          vertexId: call.vertexId,
+          idempotencyKey: `${flowRunId}:${call.vertexId}:${call.callSeq}`,
+        }, flowRunId, call.vertexId);
+      }
+    }
   }
 
   private async ack(id: string): Promise<void> {
@@ -348,4 +426,12 @@ export function parseEventSeqFromStreamId(id: string): string {
   const dash = id.indexOf('-');
   if (dash === -1) return id;
   return id.slice(0, dash);
+}
+
+function classifyMeteringError(err: unknown): string {
+  const msg = String((err as Error)?.message ?? err);
+  if (msg.includes('timeout') || msg.includes('ETIMEDOUT')) return 'token_svc_timeout';
+  if (msg.includes('5') && /\b5\d{2}\b/.test(msg)) return 'token_svc_5xx';
+  if (msg.includes('pricing') || msg.includes('No pricing')) return 'pricing_cache_miss';
+  return 'unknown';
 }

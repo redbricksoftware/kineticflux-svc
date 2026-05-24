@@ -590,6 +590,14 @@ export class FlowRunVertexResultService {
     return true;
   }
 
+  /**
+   * Backfill `usageEventId` on a vertex result row after a successful retry.
+   * Uses the writer repo (default injection) — this is a mutation.
+   */
+  async setUsageEventId(flowRunId: string, vertexId: string, eventSeq: number, usageEventId: string): Promise<void> {
+    await this.repo.update({ flowRunId, vertexId }, { usageEventId });
+  }
+
   /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
   async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
     // Assert ownership — a miss collapses both "wrong org" and "no such run"

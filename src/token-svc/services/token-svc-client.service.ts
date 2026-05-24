@@ -16,6 +16,7 @@ import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import type { PostAdminUsageDTO } from '../dto';
+import type { PostConnectorUsageDto } from '@kineticflux/shared-dto/dist/token-svc/postConnectorUsage.dto';
 
 export interface RecordUsageAdminResponse {
   id: string;
@@ -59,6 +60,10 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   recordUsageAdmin(body: PostAdminUsageDTO): Promise<RecordUsageAdminResponse> {
     return this.adminPost('/v1/admin/usage', body);
+  }
+
+  recordConnectorUsageAdmin(body: PostConnectorUsageDto): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {
+    return this.adminPost('/v1/admin/connector-usage', body);
   }
 
   orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {

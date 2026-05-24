@@ -211,7 +211,7 @@ export const ENTITIES = [
         },
       }),
     }),
-    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
     AlertsModule,
     AssistConfigModule,
     AssistModule,

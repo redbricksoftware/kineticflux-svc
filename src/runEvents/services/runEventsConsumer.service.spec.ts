@@ -1,5 +1,17 @@
 import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, RUN_EVENTS_STREAM_KEY, RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service';
 
+// Stub out opentelemetry so unit tests don't need a real SDK setup
+jest.mock('@opentelemetry/api', () => ({
+  metrics: {
+    getMeter: jest.fn().mockReturnValue({
+      createCounter: jest.fn().mockReturnValue({ add: jest.fn() }),
+      createObservableGauge: jest.fn().mockReturnValue({ addCallback: jest.fn() }),
+      createUpDownCounter: jest.fn().mockReturnValue({ add: jest.fn() }),
+      createHistogram: jest.fn().mockReturnValue({ record: jest.fn() }),
+    }),
+  },
+}));
+
 function makeRedis(
   overrides: Partial<{
     xgroup: jest.Mock;
@@ -22,12 +34,16 @@ function makeRedis(
 
 function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock; getSnapshotCache?: jest.Mock }) {
   const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
-  const tokenSvc = { recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'uuid', replayed: false, costCents: '0', costUsd: '$0' }) };
+  const tokenSvc = {
+    recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'uuid', replayed: false, costCents: '0', costUsd: '$0' }),
+    recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'connector-uuid' }),
+  };
   const stepTraceFlush = {
     flushIfPresent: jest.fn().mockResolvedValue(undefined),
     resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
   };
-  return new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+  const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+  return new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
 }
 
 describe('parseEventSeqFromStreamId', () => {
@@ -111,7 +127,8 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
       flushIfPresent: jest.fn().mockResolvedValue(undefined),
       resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
     };
-    const svc = new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const svc = new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
 
     const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
     await svc.processEntry('5000000000000-0', ['event', eventJson]);
@@ -131,7 +148,8 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     };
     const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
     const tokenSvc = { recordUsageAdmin: jest.fn() };
-    const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: upsert } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: upsert } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
 
     const eventJson = JSON.stringify({ type: 'vertex-built', category: 'terminal', runId: 'r1', vertexId: 'v1', ts: '' });
     await svc.processEntry('1-0', ['event', eventJson]);
@@ -150,7 +168,8 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
       flushIfPresent: jest.fn().mockRejectedValue(new Error('S3 down')),
       resolveFlowId: jest.fn().mockResolvedValue(null),
     };
-    const svc = new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const svc = new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
 
     const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '', status: 'FAILED' });
     await svc.processEntry('6000000000000-0', ['event', eventJson]);
@@ -224,6 +243,65 @@ describe('RunEventsConsumerService.processEntry', () => {
     await svc.processEntry('1-0', ['event', '{not json']);
     expect(upsert).not.toHaveBeenCalled();
     expect(redis.xack).toHaveBeenCalled();
+  });
+});
+
+describe('RunEventsConsumerService — OTEL counters', () => {
+  it('exposes meteringEventsCounter on the service instance', () => {
+    const redis = makeRedis();
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+    expect((svc as never as { meteringEventsCounter: unknown }).meteringEventsCounter).toBeDefined();
+  });
+
+  it('exposes meteringFailuresCounter on the service instance', () => {
+    const redis = makeRedis();
+    const svc = makeService(redis, { upsertFromEvent: jest.fn() });
+    expect((svc as never as { meteringFailuresCounter: unknown }).meteringFailuresCounter).toBeDefined();
+  });
+});
+
+describe('RunEventsConsumerService.resolveConnectorUsage', () => {
+  it('calls recordConnectorUsageAdmin for each connector api call', async () => {
+    const redis = makeRedis();
+    const tokenSvc = {
+      recordUsageAdmin: jest.fn(),
+      recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'c-uuid' }),
+    };
+    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
+    const stepTraceFlush = { flushIfPresent: jest.fn(), resolveFlowId: jest.fn() };
+    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: jest.fn() } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
+
+    const calls = [
+      { connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-05-24T00:00:00Z', vertexId: 'v1', callSeq: 0 },
+    ];
+    await (svc as never as { resolveConnectorUsage: (calls: unknown[], orgId: string, flowRunId: string) => Promise<void> }).resolveConnectorUsage(calls, 'org-1', 'run-1');
+
+    expect(tokenSvc.recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({
+      orgId: 'org-1',
+      connectorSlug: 'github',
+      flowRunId: 'run-1',
+      idempotencyKey: 'run-1:v1:0',
+    }));
+  });
+
+  it('enqueues retry when recordConnectorUsageAdmin fails', async () => {
+    const redis = makeRedis();
+    const tokenSvc = {
+      recordUsageAdmin: jest.fn(),
+      recordConnectorUsageAdmin: jest.fn().mockRejectedValue(new Error('timeout')),
+    };
+    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
+    const stepTraceFlush = { flushIfPresent: jest.fn(), resolveFlowId: jest.fn() };
+    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: jest.fn() } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
+
+    const calls = [
+      { connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-05-24T00:00:00Z', vertexId: 'v1', callSeq: 0 },
+    ];
+    await (svc as never as { resolveConnectorUsage: (calls: unknown[], orgId: string, flowRunId: string) => Promise<void> }).resolveConnectorUsage(calls, 'org-1', 'run-1');
+
+    expect(usageRetryQueue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ type: 'connector', flowRunId: 'run-1' }), expect.any(Object));
   });
 });
 
