@@ -1,6 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, type DropdownInputDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
+import { parseTemplate } from '@kineticflux/shared-dto/dist/template-expressions/parser';
+import type { RefSegment } from '@kineticflux/shared-dto/dist/template-expressions/grammar';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
@@ -101,7 +103,124 @@ export class FlowGraphValidator {
       errors.push(...validateInputCompleteness(node, manifest));
     }
 
+    errors.push(...this.validateTemplates(graph));
     errors.push(...(await validateSecretBindings(graph, this.manifestById, em, organizationId)));
+
+    return errors;
+  }
+
+  private validateTemplates(graph: FlowGraph): ValidationError[] {
+    const errors: ValidationError[] = [];
+    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+
+    // Build forward adjacency map: source → [targets]
+    const forwardAdj = new Map<string, string[]>();
+    for (const n of graph.nodes) forwardAdj.set(n.id, []);
+    for (const e of graph.edges) {
+      if (forwardAdj.has(e.source)) {
+        forwardAdj.get(e.source)!.push(e.target);
+      }
+    }
+
+    // BFS reachability: can we reach `targetId` from `startId` following edges forward?
+    const canReach = (startId: string, targetId: string): boolean => {
+      const visited = new Set<string>();
+      const queue: string[] = [startId];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (current === targetId) return true;
+        if (visited.has(current)) continue;
+        visited.add(current);
+        for (const next of forwardAdj.get(current) ?? []) {
+          queue.push(next);
+        }
+      }
+      return false;
+    };
+
+    const TEMPLATE_ELIGIBLE_TYPES = new Set([InputTypeENUM.STRING, InputTypeENUM.MULTILINE_STRING, InputTypeENUM.DATA]);
+
+    for (const node of graph.nodes) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      const componentId = (node.data as ComponentNodeData)?.componentId;
+      const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
+      if (!manifest) continue;
+
+      const data = (node.data ?? {}) as Record<string, unknown>;
+
+      for (const input of manifest.inputs) {
+        if (!TEMPLATE_ELIGIBLE_TYPES.has(input.type)) continue;
+
+        const value = data[input.name];
+        if (typeof value !== 'string' || !value.includes('{{')) continue;
+
+        const parseResult = parseTemplate(value);
+
+        if (!parseResult.ok) {
+          errors.push({
+            code: 'TEMPLATE_PARSE_ERROR',
+            nodeId: node.id,
+            inputName: input.name,
+            message: parseResult.error.message,
+            offset: parseResult.error.offset,
+          });
+          continue;
+        }
+
+        const refSegments = parseResult.segments.filter((s): s is RefSegment => s.kind === 'ref');
+
+        for (const ref of refSegments) {
+          // 1. Node-ref check
+          const refNode = nodeById.get(ref.nodeId);
+          if (!refNode || refNode.type !== COMPONENT_NODE_TYPE) {
+            errors.push({ code: 'TEMPLATE_UNKNOWN_NODE_REF', nodeId: node.id, inputName: input.name, referencedNodeId: ref.nodeId });
+            continue;
+          }
+
+          // 2. Reachability check: referenced node must be able to reach current node
+          if (!canReach(ref.nodeId, node.id)) {
+            errors.push({ code: 'TEMPLATE_UNREACHABLE_NODE', nodeId: node.id, inputName: input.name, referencedNodeId: ref.nodeId });
+            continue;
+          }
+
+          // 3. First-level output name check
+          const refComponentId = (refNode.data as ComponentNodeData)?.componentId;
+          const refManifest = typeof refComponentId === 'string' ? this.manifestById.get(refComponentId) : undefined;
+          if (refManifest && refManifest.outputs.length > 0) {
+            const firstStep = ref.path[0];
+            if (firstStep && firstStep.kind === 'prop') {
+              const outputNames = new Set(refManifest.outputs.map((o) => o.name));
+              if (!outputNames.has(firstStep.name)) {
+                errors.push({
+                  code: 'TEMPLATE_UNKNOWN_PATH',
+                  nodeId: node.id,
+                  inputName: input.name,
+                  referencedNodeId: ref.nodeId,
+                  path: firstStep.name,
+                });
+              }
+            }
+          }
+          // No manifest or empty outputs → skip (defer to runtime)
+        }
+
+        // 4. DATA inputs in embedded mode: validate JSON structure
+        if (input.type === InputTypeENUM.DATA) {
+          const trimmed = value.trim();
+          // Whole-value mode: exactly one ref that spans the entire value (ignoring whitespace)
+          const isWholeValue = /^\s*\{\{[^}]*\}\}\s*$/.test(trimmed);
+          if (!isWholeValue) {
+            // Embedded mode: replace each {{...}} with a placeholder and try JSON.parse
+            const placeholder = value.replace(/\{\{[^}]*\}\}/g, '"__TPLREF__"');
+            try {
+              JSON.parse(placeholder);
+            } catch {
+              errors.push({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: node.id, inputName: input.name, message: 'Template expression embedded in DATA input is not valid JSON' });
+            }
+          }
+        }
+      }
+    }
 
     return errors;
   }

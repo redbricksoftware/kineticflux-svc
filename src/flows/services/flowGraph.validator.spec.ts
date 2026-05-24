@@ -1,3 +1,7 @@
+jest.mock('@kineticflux/runner', () => ({
+  ALL_MANIFESTS: [],
+}));
+
 import { EntityManager, FindOperator } from 'typeorm';
 import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, InputTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator';
@@ -944,5 +948,179 @@ describe('FlowGraphValidator — split passes', () => {
     expect(structErrs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
     const compErrs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
     expect(compErrs).toContainEqual(expect.objectContaining({ code: 'SECRET_REF_NOT_FOUND', nodeId: 'n1', inputName: 'sec' }));
+  });
+});
+
+// ─── Template validation (field-selector & template-expressions spec) ─────────
+
+describe('FlowGraphValidator — template validation', () => {
+  // Manifests for template tests: upstream producer with known outputs, consumer with string/data inputs
+  const UPSTREAM_MANIFEST: ComponentManifestDTO = {
+    componentId: 'test.upstream',
+    vendor: 'test',
+    name: 'upstream',
+    displayName: 'Upstream',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.CONNECTOR,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [],
+    outputs: [
+      { type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' },
+      { type: 'HANDLE', name: 'message', displayName: 'Message', handleType: 'string' },
+    ],
+  };
+
+  const CONSUMER_MANIFEST: ComponentManifestDTO = {
+    componentId: 'test.consumer',
+    vendor: 'test',
+    name: 'consumer',
+    displayName: 'Consumer',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.CONNECTOR,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [
+      { type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str', required: true },
+      { type: InputTypeENUM.MULTILINE_STRING, name: 'mlsInput', displayName: 'MLS' },
+      { type: InputTypeENUM.DATA, name: 'dataInput', displayName: 'Data' },
+      { type: InputTypeENUM.SECRET, name: 'secretInput', displayName: 'Secret' },
+    ],
+    outputs: [],
+  };
+
+  // A second consumer that has no manifest outputs known (for loose/unknown output test)
+  const UPSTREAM_NO_OUTPUTS: ComponentManifestDTO = {
+    componentId: 'test.upstream-no-outputs',
+    vendor: 'test',
+    name: 'upstream-no-outputs',
+    displayName: 'Upstream No Outputs',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.CONNECTOR,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [],
+    outputs: [],
+  };
+
+  const TEMPLATE_MANIFESTS = [UPSTREAM_MANIFEST, CONSUMER_MANIFEST, UPSTREAM_NO_OUTPUTS];
+  const v = new FlowGraphValidator(TEMPLATE_MANIFESTS);
+
+  // Helper: upstream node → consumer node with a directed edge from up to con
+  // (so BFS from 'up' can reach 'con', making 'up' a valid upstream reference)
+  const upstreamThenConsumer = (consumerData: Record<string, unknown>): FlowGraph => ({
+    nodes: [
+      { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream' } },
+      { id: 'con', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.consumer', ...consumerData } },
+    ],
+    // Edge from upstream to consumer so BFS from 'up' can reach 'con'
+    edges: [{ id: 'e_up_con', source: 'up', target: 'con', sourceHandle: 'result', targetHandle: 'strInput' }],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+
+  it('valid template referencing an upstream node produces no template errors', async () => {
+    const g = upstreamThenConsumer({ strInput: '{{up.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const templateErrs = errs.filter((e) => e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH');
+    expect(templateErrs).toEqual([]);
+  });
+
+  it('parse error {{foo..bar}} -> TEMPLATE_PARSE_ERROR', async () => {
+    const g = upstreamThenConsumer({ strInput: '{{foo..bar}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_PARSE_ERROR', nodeId: 'con', inputName: 'strInput' }));
+  });
+
+  it('unknown node ID in template -> TEMPLATE_UNKNOWN_NODE_REF', async () => {
+    const g = upstreamThenConsumer({ strInput: '{{ghost.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', nodeId: 'con', inputName: 'strInput' }));
+  });
+
+  it('forward-referenced (non-upstream) node -> TEMPLATE_UNREACHABLE_NODE', async () => {
+    // 'con' references 'downstream' which is actually downstream of 'con', not upstream
+    // The edge goes con → downstream, so BFS from 'downstream' cannot reach 'con'
+    const g: FlowGraph = {
+      nodes: [
+        { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream' } },
+        { id: 'con', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.consumer', strInput: '{{downstream.result}}' } },
+        { id: 'downstream', type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'test.upstream' } },
+      ],
+      // con → downstream (so 'downstream' is a successor, not a predecessor of 'con')
+      edges: [{ id: 'e1', source: 'con', target: 'downstream', sourceHandle: 'result', targetHandle: 'strInput' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    // 'downstream' cannot reach 'con' via BFS → UNREACHABLE
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNREACHABLE_NODE', nodeId: 'con', inputName: 'strInput' }));
+  });
+
+  it('first path step does not match any output name -> TEMPLATE_UNKNOWN_PATH', async () => {
+    const g = upstreamThenConsumer({ strInput: '{{up.nonexistent}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_PATH', nodeId: 'con', inputName: 'strInput' }));
+  });
+
+  it('upstream with no manifest outputs: unknown first step is deferred to runtime (no error)', async () => {
+    const g: FlowGraph = {
+      nodes: [
+        { id: 'up2', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream-no-outputs' } },
+        { id: 'con', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.consumer', strInput: '{{up2.anything}}' } },
+      ],
+      edges: [{ id: 'e1', source: 'up2', target: 'con', sourceHandle: 'out', targetHandle: 'strInput' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const pathErrs = errs.filter((e) => e.code === 'TEMPLATE_UNKNOWN_PATH' && 'nodeId' in e && e.nodeId === 'con');
+    expect(pathErrs).toEqual([]);
+  });
+
+  it('DATA input in embedded mode with invalid JSON -> TEMPLATE_DATA_JSON_INVALID', async () => {
+    // Embedded mode: template has literal text around the ref, not a single whole-value ref
+    const g = upstreamThenConsumer({ dataInput: '{"key": {{up.result}}, bad json}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: 'con', inputName: 'dataInput' }));
+  });
+
+  it('DATA input in whole-value mode (single ref only) -> no TEMPLATE_DATA_JSON_INVALID', async () => {
+    const g = upstreamThenConsumer({ dataInput: '{{up.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const jsonErrs = errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID');
+    expect(jsonErrs).toEqual([]);
+  });
+
+  it('template inside SECRET input -> no template validation (skip)', async () => {
+    const g = upstreamThenConsumer({ strInput: 'ok', secretInput: '{{up.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const templateErrs = errs.filter((e) =>
+      e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH'
+    );
+    expect(templateErrs).toEqual([]);
+  });
+
+  it('template in STRING input that also has an incoming edge still validates template syntax', async () => {
+    // Even if the input has an edge (which wins at runtime), save-time still catches parse errors
+    const g: FlowGraph = {
+      nodes: [
+        { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream' } },
+        { id: 'con', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.consumer', strInput: '{{foo..bad}}' } },
+      ],
+      edges: [{ id: 'e1', source: 'up', target: 'con', sourceHandle: 'result', targetHandle: 'strInput' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_PARSE_ERROR', nodeId: 'con', inputName: 'strInput' }));
+  });
+
+  it('string value with no {{ }} is skipped (no template errors)', async () => {
+    const g = upstreamThenConsumer({ strInput: 'plain text value' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const templateErrs = errs.filter((e) =>
+      e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH' || e.code === 'TEMPLATE_DATA_JSON_INVALID'
+    );
+    expect(templateErrs).toEqual([]);
   });
 });
