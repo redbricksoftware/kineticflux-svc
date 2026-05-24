@@ -17,6 +17,7 @@ import { AirtableOauthController } from './controllers/airtableOauth.controller'
 import { NotionOauthController } from './controllers/notionOauth.controller';
 import { IntercomOauthController } from './controllers/intercomOauth.controller';
 import { ShopifyOauthController } from './controllers/shopifyOauth.controller';
+import { JiraOauthController } from './controllers/jiraOauth.controller';
 import { MicrosoftOauthController } from './m365/microsoft-oauth.controller';
 import { CredentialSchemaController } from './controllers/credentialSchema.controller';
 import { CredentialTestController } from './controllers/credentialTest.controller';
@@ -32,13 +33,14 @@ import { NotionOauthService } from './services/notionOauth.service';
 import { IntercomOauthService } from './services/intercomOauth.service';
 import { ShopifyOauthService } from './services/shopifyOauth.service';
 import { MicrosoftOauthService } from './services/microsoftOauth.service';
+import { JiraOauthService } from './services/jiraOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, CredentialSchemaController, CredentialTestController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, JiraOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,
     ConnectorInstanceService,
@@ -52,6 +54,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     IntercomOauthService,
     ShopifyOauthService,
     MicrosoftOauthService,
+    JiraOauthService,
     ConnectorRegistryService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
@@ -66,6 +69,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, ConnectorRegistryService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, JiraOauthService, ConnectorRegistryService],
 })
 export class ConnectorsModule {}
