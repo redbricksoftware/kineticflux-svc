@@ -39,6 +39,7 @@ import {
   SnowflakeKeypairCredentialsDTO,
   SnowflakePasswordCredentialsDTO,
   DatabricksPatCredentialsDTO,
+  AwsAccessKeyCredentialsDTO,
   splitCredsByClassification,
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
@@ -1058,6 +1059,17 @@ export class ConnectorInstanceService {
         if (errors.length > 0) {
           throw new BadRequestException({
             message: 'Invalid Databricks PAT credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.AWS_ACCESS_KEY: {
+        const instance = plainToInstance(AwsAccessKeyCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid AWS SQS credentials',
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }

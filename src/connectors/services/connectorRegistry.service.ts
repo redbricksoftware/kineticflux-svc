@@ -34,6 +34,7 @@ import { githubCredentialSchema, githubTestCredentials } from '@kineticflux/runn
 import { m365CredentialSchema, m365TestCredentials } from '@kineticflux/runner/dist/connectors/m365';
 import { snowflakeCredentialSchema, snowflakeTestCredentials } from '@kineticflux/runner/dist/connectors/snowflake';
 import { databricksCredentialSchema, databricksTestCredentials } from '@kineticflux/runner/dist/connectors/databricks';
+import { sqsCredentialSchema, sqsTestCredentials } from '@kineticflux/runner/dist/connectors/sqs';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -105,6 +106,7 @@ export class ConnectorRegistryService {
     ['m365', { schema: m365CredentialSchema, testAdapter: m365TestCredentials as unknown as TestAdapter }],
     ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: snowflakeTestCredentials as unknown as TestAdapter }],
     ['databricks', { schema: databricksCredentialSchema, testAdapter: databricksTestCredentials as unknown as TestAdapter }],
+    ['sqs', { schema: sqsCredentialSchema, testAdapter: sqsTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

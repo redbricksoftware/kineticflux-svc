@@ -457,6 +457,21 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'sqs',
+    displayName: 'Amazon SQS',
+    // AMAZON cloud-giant category — alongside S3 and SNS.
+    category: ConnectorCategoryENUM.AMAZON,
+    icon: 'message-square-logo',
+    // Four-field shape (accessKeyId + secretAccessKey + region + queueUrl).
+    // accessKeyId, region, queueUrl are non-sensitive (metadata);
+    // secretAccessKey is type=password and routes to Vault.
+    authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.AWS_ACCESS_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html',
+    deprecationNote: null,
+  },
+  {
     vendor: 'm365',
     displayName: 'Microsoft 365',
     // Phase 7 cloud-giant categorization: sits in the MICROSOFT bucket

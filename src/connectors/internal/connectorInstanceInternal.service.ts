@@ -195,6 +195,19 @@ export interface ResolvedAwsSnsCredentials {
 }
 
 /**
+ * AWS SQS (general AWS_ACCESS_KEY) credentials. accessKeyId, region, and
+ * queueUrl are non-sensitive (live on instance.metadata); secretAccessKey
+ * lives in Vault. Distinct from ResolvedAwsSnsCredentials because SQS
+ * is queue-scoped (carries queueUrl) whereas SNS is topic-scoped.
+ */
+export interface ResolvedAwsAccessKeyCredentials {
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly region: string;
+  readonly queueUrl: string;
+}
+
+/**
  * Discord webhook credentials. The entire URL is the secret — the channel
  * token is embedded in the path — so webhookUrl lives in Vault rather than
  * split across metadata + Vault. Phase 3.
@@ -501,6 +514,9 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Databricks PAT: three-field envelope. host and httpPath are non-sensitive
   // (live on instance.metadata); token is type=password and lives in Vault.
   | { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT; creds: ResolvedDatabricksCredentials }
+  // AWS_ACCESS_KEY: four-field envelope for SQS. accessKeyId + region + queueUrl
+  // are non-sensitive (metadata); secretAccessKey is type=password (Vault).
+  | { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY; creds: ResolvedAwsAccessKeyCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -560,6 +576,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR,
   ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD,
   ConnectorAuthTypeENUM.DATABRICKS_PAT,
+  ConnectorAuthTypeENUM.AWS_ACCESS_KEY,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -840,6 +857,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.AWS_ACCESS_KEY) {
+      const creds = this.materialiseAwsAccessKey(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -983,6 +1005,27 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
     }
     return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region };
+  }
+
+  private materialiseAwsAccessKey(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAwsAccessKeyCredentials {
+    // accessKeyId + region + queueUrl are type=text (instance.metadata);
+    // secretAccessKey is type=password (Vault). Merge defensively; Vault wins
+    // on any collision so a regression that double-stores the secret can't leak
+    // the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.accessKeyId !== 'string' || !merged.accessKeyId) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.accessKeyId is missing or not a string`);
+    }
+    if (typeof merged.secretAccessKey !== 'string' || !merged.secretAccessKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing secretAccessKey`);
+    }
+    if (typeof merged.region !== 'string' || !merged.region) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
+    }
+    if (typeof merged.queueUrl !== 'string' || !merged.queueUrl) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.queueUrl is missing or not a string`);
+    }
+    return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region, queueUrl: merged.queueUrl };
   }
 
   private materialiseDiscordWebhook(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedDiscordWebhookCredentials {
