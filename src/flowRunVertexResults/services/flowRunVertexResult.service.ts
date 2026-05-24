@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
@@ -606,6 +606,98 @@ export class FlowRunVertexResultService {
       order: { eventSeq: 'ASC' },
     });
     return rows.map(toDTO);
+  }
+
+  /**
+   * Read-replica: fetch full I/O payload for a single vertex result.
+   *
+   * The `inputPayload` and `outputPayload` columns have `select: false` on the
+   * entity to avoid loading TOAST pages on every list call. A QueryBuilder with
+   * explicit `.select()` is required to hydrate them.
+   *
+   * Returns null payloads + non-null `payloadPurgedAt` when the retention
+   * worker has purged them. Returns null payloads + null `payloadPurgedAt`
+   * for pre-feature rows that never had payloads written.
+   */
+  async findPayload(
+    orgId: string,
+    flowRunId: string,
+    vertexId: string,
+    iterationIndex: number,
+  ): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
+    // Assert run ownership — a miss collapses "wrong org" + "no such run" into 403.
+    const owns = await this.readRuns.findOne({
+      where: { flowRunId, organizationId: orgId },
+      select: { flowRunId: true },
+    });
+    if (!owns) throw new ForbiddenException('flow run not found in org');
+
+    const row = await this.readRepo
+      .createQueryBuilder('vr')
+      .select(['vr.flowRunVertexResultId', 'vr.inputPayload', 'vr.outputPayload', 'vr.payloadPurgedAt'])
+      .where('vr.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('vr.vertexId = :vertexId', { vertexId })
+      .andWhere('vr.iterationIndex = :iterationIndex', { iterationIndex })
+      .andWhere('vr.organizationId = :orgId', { orgId })
+      .getOne();
+
+    if (!row) throw new NotFoundException('vertex result not found');
+
+    return {
+      inputPayload: row.inputPayload ?? null,
+      outputPayload: row.outputPayload ?? null,
+      payloadPurgedAt: row.payloadPurgedAt?.toISOString() ?? null,
+    };
+  }
+
+  /**
+   * Internal write endpoint: upsert inputPayload / outputPayload onto the
+   * vertex-result row identified by (flowRunId, vertexId, iterationIndex).
+   *
+   * organizationId is derived server-side from the FlowRun FK — never
+   * accepted from the caller. If the RunEventsConsumer already created the
+   * row (from the Redis stream event) this merges the payload columns onto
+   * it; if not, it creates a new row with the payload data and defers the
+   * remaining columns until the Redis event arrives.
+   *
+   * Returns the resolved organizationId so the controller can log it without
+   * a second DB round-trip.
+   */
+  async upsertPayload(
+    flowRunId: string,
+    dto: { vertexId: string; iterationIndex: number; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null },
+  ): Promise<{ organizationId: string }> {
+    // Cross-org by design: the internal endpoint receives flowRunId only;
+    // we resolve organizationId from the FlowRun row on the read replica.
+    const run = await this.readRuns
+      .createQueryBuilder('r')
+      .comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.')
+      .select(['r.flowRunId', 'r.organizationId'])
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .getOne();
+    if (!run) {
+      throw new NotFoundException('flow run not found');
+    }
+
+    await this.repo
+      .createQueryBuilder()
+      .insert()
+      .into(FlowRunVertexResult)
+      .values({
+        flowRunId,
+        organizationId: run.organizationId,
+        vertexId: dto.vertexId,
+        iterationIndex: dto.iterationIndex,
+        inputPayload: dto.inputPayload ?? null,
+        outputPayload: dto.outputPayload ?? null,
+      })
+      .orUpdate(
+        ['input_payload', 'output_payload'],
+        ['flowRunId', 'vertexId', 'iterationIndex'],
+      )
+      .execute();
+
+    return { organizationId: run.organizationId };
   }
 
   /**

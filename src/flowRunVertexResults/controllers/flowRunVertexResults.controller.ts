@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, UseFilters, UseGuards } from '@nestjs/common';
+import { Controller, DefaultValuePipe, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { FlowRunVertexResultDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
@@ -32,9 +32,23 @@ export class FlowRunVertexResultsController {
   @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=15')
-
   @Get('vertex-results')
   list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
     return this.svc.findByRunId(orgId, flowRunId);
+  }
+
+  @ApiOperation({ summary: 'Get full I/O payload for a single vertex in a run' })
+  @ApiResponse({ status: 200, description: '{ inputPayload, outputPayload, payloadPurgedAt }' })
+  @ApiResponse({ status: 404, description: 'Vertex result not found.' })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @Header('Cache-Control', 'private, max-age=60')
+  @Get('vertex-results/:vertexId/payload')
+  getPayload(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
+    @Param('vertexId') vertexId: string,
+    @Query('iterationIndex', new DefaultValuePipe(0), ParseIntPipe) iterationIndex: number,
+  ) {
+    return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex);
   }
 }
