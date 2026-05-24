@@ -915,6 +915,8 @@ export class OrgVaultService {
         populatedBy: 'verify-token',
       });
 
+      this.vaultEventBus.publish(orgId, 'vault.unlocked', {});
+
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
         secretRefId: undefined,
@@ -978,6 +980,7 @@ export class OrgVaultService {
    */
   async lock(orgId: string, userId: string): Promise<{ status: 'LOCKED' }> {
     this.kDerivedCache.drop(orgId);
+    this.vaultEventBus.publish(orgId, 'vault.locked', { actorType: 'ORG_ADMIN', actorId: userId });
     await this.secretAccessLogWrite.save({
       organizationId: orgId,
       secretRefId: undefined,
