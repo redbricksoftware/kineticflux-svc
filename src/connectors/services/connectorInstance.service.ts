@@ -51,6 +51,8 @@ import {
 } from '@kineticflux/shared-dto';
 import { ShopifyAccessTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-access-token-credentials.dto';
 import { ShopifyOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-oauth2-credentials.dto';
+import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-api-token-credentials.dto';
+import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-oauth2-credentials.dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -1183,6 +1185,28 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.JIRA_API_TOKEN: {
+        const instance = plainToInstance(JiraApiTokenCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Jira credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.JIRA_OAUTH2: {
+        const instance = plainToInstance(JiraOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Jira OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1364,6 +1388,10 @@ export class ConnectorInstanceService {
         return ShopifyAccessTokenCredentialsDTO;
       case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2:
         return ShopifyOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.JIRA_API_TOKEN:
+        return JiraApiTokenCredentialsDTO;
+      case ConnectorAuthTypeENUM.JIRA_OAUTH2:
+        return JiraOAuth2CredentialsDTO;
       default:
         return null;
     }
