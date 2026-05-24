@@ -426,6 +426,22 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'snowflake',
+    displayName: 'Snowflake',
+    // DATA category — Snowflake is a data warehouse, alongside PostgreSQL,
+    // MySQL, MSSQL, and BigQuery.
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'snowflake-logo',
+    // Default to keypair (recommended for service accounts); password is the
+    // simpler alternative for interactive accounts. The canvas auth modal
+    // presents authMode as a discriminator so both modes share one wizard flow.
+    authType: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.snowflake.com/en/developer-guide/node-js/nodejs-driver',
+    deprecationNote: null,
+  },
+  {
     vendor: 'm365',
     displayName: 'Microsoft 365',
     // Phase 7 cloud-giant categorization: sits in the MICROSOFT bucket

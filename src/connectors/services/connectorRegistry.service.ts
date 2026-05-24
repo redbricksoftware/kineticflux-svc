@@ -32,6 +32,7 @@ import { gcsCredentialSchema, gcsTestCredentials } from '@kineticflux/runner/dis
 import { bigqueryCredentialSchema, bigqueryTestCredentials } from '@kineticflux/runner/dist/connectors/bigquery';
 import { githubCredentialSchema, githubTestCredentials } from '@kineticflux/runner/dist/connectors/github';
 import { m365CredentialSchema, m365TestCredentials } from '@kineticflux/runner/dist/connectors/m365';
+import { snowflakeCredentialSchema, snowflakeTestCredentials } from '@kineticflux/runner/dist/connectors/snowflake';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -101,6 +102,7 @@ export class ConnectorRegistryService {
     ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: bigqueryTestCredentials as unknown as TestAdapter }],
     ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials as unknown as TestAdapter }],
     ['m365', { schema: m365CredentialSchema, testAdapter: m365TestCredentials as unknown as TestAdapter }],
+    ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: snowflakeTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

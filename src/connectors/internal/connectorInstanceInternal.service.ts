@@ -299,6 +299,37 @@ export interface ResolvedGoogleServiceAccountCredentials {
 }
 
 /**
+ * Snowflake key-pair credentials (authType=SNOWFLAKE_KEYPAIR).
+ * account/username/database/warehouse/schema/role are non-sensitive text
+ * fields that live on instance.metadata. authMode is also non-sensitive (select).
+ * privateKey is type=pem and lives in Vault via SecretRef.
+ */
+export interface ResolvedSnowflakeKeypairCredentials {
+  readonly account: string;
+  readonly username: string;
+  readonly privateKey: string;
+  readonly database: string;
+  readonly warehouse: string;
+  readonly schema: string;
+  readonly role?: string;
+}
+
+/**
+ * Snowflake username/password credentials (authType=SNOWFLAKE_PASSWORD).
+ * Same metadata split as SNOWFLAKE_KEYPAIR but uses password (Vault) instead
+ * of privateKey (Vault). authMode lives on metadata.
+ */
+export interface ResolvedSnowflakePasswordCredentials {
+  readonly account: string;
+  readonly username: string;
+  readonly password: string;
+  readonly database: string;
+  readonly warehouse: string;
+  readonly schema: string;
+  readonly role?: string;
+}
+
+/**
  * GitHub PAT credentials (authType=GITHUB_PAT). Single field: the personal
  * access token (classic ghp_* or fine-grained github_pat_*). Stored entirely
  * in Vault — no metadata split needed.
@@ -452,6 +483,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // live in Vault (password fields). The runner refreshes the access token
   // transparently using the refresh token when it expires.
   | { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2; creds: ResolvedMicrosoftOAuth2Credentials }
+  // Snowflake: two auth modes. Both split non-sensitive fields to metadata and
+  // the single secret (privateKey or password) to Vault.
+  | { authType: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR; creds: ResolvedSnowflakeKeypairCredentials }
+  | { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD; creds: ResolvedSnowflakePasswordCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -508,6 +543,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.GITHUB_PAT,
   ConnectorAuthTypeENUM.GITHUB_APP,
   ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+  ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR,
+  ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -771,6 +808,16 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.MICROSOFT_OAUTH2) {
       const creds = this.materialiseMicrosoftOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR) {
+      const creds = this.materialiseSnowflakeKeypair(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD) {
+      const creds = this.materialiseSnowflakePassword(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -1310,6 +1357,72 @@ export class ConnectorInstanceInternalService {
 
     if (typeof merged.grantedScopes === 'string' && merged.grantedScopes) {
       return { ...result, grantedScopes: merged.grantedScopes };
+    }
+
+    return result;
+  }
+
+  // ─── Snowflake materialisers ─────────────────────────────────────────────
+
+  private materialiseSnowflakeKeypair(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSnowflakeKeypairCredentials {
+    // account/username/database/warehouse/schema/role/authMode are type='text'|'select'
+    // → instance.metadata. privateKey is type='pem' → Vault payload (parsed).
+    // Merge defensively; Vault wins on any overlap.
+    const schema = this.connectorRegistry.tryGetSchema('snowflake');
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const requireField = (key: string) => requireFieldFromMerged(connectorInstanceId, schema!, merged, key);
+
+    const account = requireField('account');
+    const username = requireField('username');
+    const privateKey = requireField('privateKey');
+    const database = requireField('database');
+    const warehouse = requireField('warehouse');
+    const schemaName = requireField('schema');
+
+    const result: ResolvedSnowflakeKeypairCredentials = {
+      account,
+      username,
+      privateKey,
+      database,
+      warehouse,
+      schema: schemaName,
+    };
+
+    if (typeof merged.role === 'string' && merged.role) {
+      return { ...result, role: merged.role };
+    }
+
+    return result;
+  }
+
+  private materialiseSnowflakePassword(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSnowflakePasswordCredentials {
+    // account/username/database/warehouse/schema/role/authMode are type='text'|'select'
+    // → instance.metadata. password is type='password' → Vault payload (parsed).
+    // Merge defensively; Vault wins on any overlap.
+    const schema = this.connectorRegistry.tryGetSchema('snowflake');
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const requireField = (key: string) => requireFieldFromMerged(connectorInstanceId, schema!, merged, key);
+
+    const account = requireField('account');
+    const username = requireField('username');
+    const password = requireField('password');
+    const database = requireField('database');
+    const warehouse = requireField('warehouse');
+    const schemaName = requireField('schema');
+
+    const result: ResolvedSnowflakePasswordCredentials = {
+      account,
+      username,
+      password,
+      database,
+      warehouse,
+      schema: schemaName,
+    };
+
+    if (typeof merged.role === 'string' && merged.role) {
+      return { ...result, role: merged.role };
     }
 
     return result;
