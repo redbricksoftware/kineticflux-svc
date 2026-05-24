@@ -1,5 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { isKFError } from '@kineticflux/shared-dto/dist/shared/errors/kf-error';
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
@@ -12,6 +13,22 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
 
     const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+
+    if (isKFError(exception)) {
+      const httpStatus = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+      if (this.isDev) {
+        const where = `${request.method} ${request.originalUrl}`;
+        const line = `${httpStatus} ${where} [${exception.code}] ${exception.message}`;
+        if (httpStatus >= 500) this.logger.error(line);
+        else this.logger.warn(line);
+      }
+      response.status(httpStatus).json({
+        statusCode: httpStatus,
+        code: exception.code,
+        message: exception.userMessage ?? exception.message,
+      });
+      return;
+    }
 
     if (exception instanceof HttpException) {
       const resp = exception.getResponse();

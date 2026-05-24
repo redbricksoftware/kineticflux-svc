@@ -106,7 +106,13 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, organizat
         durationMs: null,
         inputSummary: null,
         outputSummary: null,
-        error: { errorType: event.error.errorType, message: event.error.message, retryable: false },
+        error: {
+          errorType: event.error.errorType,
+          code: event.error.code ?? null,
+          message: event.error.message,
+          retryable: event.error.retryable ?? false,
+          userMessage: event.error.userMessage ?? null,
+        },
         skipReason: null,
         reusedFromRunId: null,
       };
@@ -119,7 +125,13 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, organizat
         durationMs: null,
         inputSummary: null,
         outputSummary: null,
-        error: { errorType: event.error.errorType, message: event.error.message, retryable: false },
+        error: {
+          errorType: event.error.errorType,
+          code: event.error.code ?? null,
+          message: event.error.message,
+          retryable: event.error.retryable ?? false,
+          userMessage: event.error.userMessage ?? null,
+        },
         skipReason: null,
         reusedFromRunId: null,
       };
