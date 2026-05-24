@@ -24,9 +24,9 @@ export class RecentFailuresProbe {
           .addSelect('o.name', 'orgName')
           .addSelect('f.name', 'flowName')
           .addSelect(`r.error->>'class'`, 'errorClass')
-          .addSelect(`COALESCE(r.finishedAt, r.updatedAt)`, 'failedAt')
+          .addSelect(`COALESCE(r."finishedAt", r."updatedDate")`, 'failedAt')
           .where(`r.status = 'FAILED'`)
-          .orderBy(`COALESCE(r.finishedAt, r.updatedAt)`, 'DESC')
+          .orderBy(`COALESCE(r."finishedAt", r."updatedDate")`, 'DESC')
           .limit(10)
           .getRawMany<RawRow>(),
     );

@@ -1,0 +1,308 @@
+// svc/test/platform-queue-health.e2e-spec.ts
+/**
+ * Platform Queue Health e2e — snapshot endpoint
+ *
+ * Covers:
+ *  1. 401 with no auth header.
+ *  2. 200 with valid platform-admin JWT — asserts:
+ *       - queues array contains 'runs-default' with wait >= 3
+ *       - workers array contains both seeded heartbeat IDs
+ *       - host-A worker (with stale heartbeatAt) has state 'wedged'
+ *       - wedgedCount === 1
+ *       - recentFailures contains the seeded FAILED run
+ *
+ * Auth pattern mirrors platformHealth.e2e-spec.ts:
+ *  - bootstrapPlatformUser → JWT with organizationId: null + PLATFORM_ADMIN perm.
+ *  - PlatformAdminGuard requires a DB-level RoleMembership (organizationId IS NULL).
+ *  - seedMultiOrg provides org + flow rows needed for FlowRun FKs.
+ *
+ * State setup:
+ *  - Redis: flushdb() at start to avoid cross-test pollution.
+ *  - BullMQ: drain 'runs-default', then enqueue 3 jobs.
+ *  - Two heartbeat keys written directly to Redis.
+ *  - One RUNNING FlowRun with stale heartbeatAt (owned by worker host-A).
+ *  - One FAILED FlowRun with error.class set.
+ *
+ * QUEUE_HEALTH_WEDGE_THRESHOLD_SECONDS defaults to 120 s in the module.
+ * We write a heartbeatAt that is 5 minutes old — well past threshold.
+ *
+ * Per memory feedback_e2e-flowrun-direct-insert: use repository.save()
+ * for all FlowRun inserts to avoid BullMQ worker races.
+ *
+ * Per memory feedback_jest-db-name-import-time: DB_NAME must be set to
+ * svc_test before this module resolves (done via the test:e2e npm script).
+ */
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { getQueueToken } from '@nestjs/bullmq';
+import type { Queue } from 'bullmq';
+import { DataSource, Repository } from 'typeorm';
+import request from 'supertest';
+import Redis from 'ioredis';
+import { Flow, FlowRun, Organization, Permission, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, PermissionENUM } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider';
+import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+import type { FlowGraph } from '@kineticflux/shared-dto';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const EMPTY_GRAPH: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+
+// Worker IDs injected as heartbeat keys.
+// The probe strips 'kf:health:worker:' prefix to get workerId.
+const WORKER_A_ID = 'host-A-100-1700000000000';
+const WORKER_B_ID = 'host-B-200-1700000000001';
+const HB_KEY_A = `kf:health:worker:${WORKER_A_ID}`;
+const HB_KEY_B = `kf:health:worker:${WORKER_B_ID}`;
+
+// ---------------------------------------------------------------------------
+// Suite
+// ---------------------------------------------------------------------------
+
+describe('GET /platform/queue-health (e2e)', () => {
+  let app: INestApplication;
+  let module: TestingModule;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let redis: Redis;
+  let queue: Queue;
+  let runsRepo: Repository<FlowRun>;
+
+  let seeded: SeededMultiOrg;
+  let platformAdmin: BootstrappedUser;
+  let platformMembership: RoleMembership;
+
+  // IDs of rows created by this suite (for cleanup).
+  let runningRunId: string | undefined;
+  let failedRunId: string | undefined;
+
+  beforeAll(async () => {
+    module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+    redis = module.get<Redis>(HEALTH_REDIS_TOKEN);
+    queue = module.get<Queue>(getQueueToken('runs-default'));
+    runsRepo = module.get<Repository<FlowRun>>(getRepositoryToken(FlowRun));
+
+    // Seed standard multi-org fixture — provides org + flow FKs for FlowRuns.
+    seeded = await seedMultiOrg(ds, jwt);
+
+    // Mint a platform admin with the required JWT permission.
+    platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
+
+    // PlatformAdminGuard requires a DB-level RoleMembership (organizationId IS NULL).
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    platformMembership = await ds.getRepository(RoleMembership).save(
+      ds.getRepository(RoleMembership).create({
+        userId: platformAdmin.user.userId,
+        organizationId: null,
+        roleId: platformRole.roleId,
+        isActive: true,
+      }),
+    );
+
+    // -----------------------------------------------------------------------
+    // State setup
+    // -----------------------------------------------------------------------
+
+    // Clean Redis to avoid leftover heartbeat keys from prior runs.
+    await redis.flushdb();
+
+    // Drain any leftover jobs from prior runs.
+    await queue.drain();
+
+    // 1. Enqueue 3 jobs into runs-default.
+    await queue.add('run-execution', { flowRunId: 'fr-e2e-1' });
+    await queue.add('run-execution', { flowRunId: 'fr-e2e-2' });
+    await queue.add('run-execution', { flowRunId: 'fr-e2e-3' });
+
+    // 2. Write two worker heartbeats.
+    const now = Date.now();
+    const hbA = JSON.stringify({ startedAt: new Date(now - 60_000).toISOString(), version: '1.0.0', pid: 100, queue: 'runs-default' });
+    const hbB = JSON.stringify({ startedAt: new Date(now - 30_000).toISOString(), version: '1.0.0', pid: 200, queue: 'runs-high' });
+    await redis.set(HB_KEY_A, hbA, 'EX', 30);
+    await redis.set(HB_KEY_B, hbB, 'EX', 30);
+
+    // 3. Seed a RUNNING FlowRun owned by worker A with a stale heartbeatAt
+    //    (5 minutes old → well past the 120 s wedge threshold).
+    const org1Id = seeded.orgs[0].organizationId;
+    const flowId1 = seeded.flowsByOrg[org1Id][0];
+
+    const runningRun = await runsRepo.save(
+      runsRepo.create({
+        organizationId: org1Id,
+        flowId: flowId1,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: EMPTY_GRAPH,
+        workerId: WORKER_A_ID,
+        startedAt: new Date(now - 6 * 60 * 1000),
+        heartbeatAt: new Date(now - 5 * 60 * 1000),
+        error: null,
+        finishedAt: null,
+        parentFlowRunId: null,
+        triggerId: null,
+        actorUserId: null,
+        result: null,
+        vertexConfigHashes: null,
+        seedOutputs: null,
+        timeoutSeconds: null,
+        enqueueNonce: null,
+        targetVertexId: null,
+      }),
+    );
+    runningRunId = runningRun.flowRunId;
+
+    // 4. Seed a FAILED FlowRun with error.class so recentFailures picks it up.
+    const failedRun = await runsRepo.save(
+      runsRepo.create({
+        organizationId: org1Id,
+        flowId: flowId1,
+        status: RunStatusENUM.FAILED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: EMPTY_GRAPH,
+        workerId: null,
+        startedAt: new Date(now - 10 * 60 * 1000),
+        finishedAt: new Date(now - 9 * 60 * 1000),
+        heartbeatAt: null,
+        error: { class: 'RateLimitError', message: 'too many requests' },
+        parentFlowRunId: null,
+        triggerId: null,
+        actorUserId: null,
+        result: null,
+        vertexConfigHashes: null,
+        seedOutputs: null,
+        timeoutSeconds: null,
+        enqueueNonce: null,
+        targetVertexId: null,
+      }),
+    );
+    failedRunId = failedRun.flowRunId;
+  });
+
+  afterAll(async () => {
+    // Clean Redis.
+    await redis.del(HB_KEY_A);
+    await redis.del(HB_KEY_B);
+
+    // Drain the test queue.
+    await queue.drain();
+
+    // Delete FlowRuns created by this suite (org-scoped delete covers both).
+    for (const org of seeded.orgs) {
+      await ds.getRepository(FlowRun).delete({ organizationId: org.organizationId });
+    }
+
+    // Clean platform admin membership + user.
+    if (platformMembership?.roleMembershipId) {
+      await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
+    }
+    if (platformAdmin?.user?.userId) {
+      await ds.getRepository(User).delete({ userId: platformAdmin.user.userId });
+    }
+
+    await seeded.cleanup();
+    await app.close();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 401 — unauthenticated
+  // ---------------------------------------------------------------------------
+
+  it('returns 401 with no Authorization header', async () => {
+    await request(app.getHttpServer()).get('/platform/queue-health').expect(401);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 200 — full snapshot assertions
+  // ---------------------------------------------------------------------------
+
+  describe('GET /platform/queue-health — snapshot content', () => {
+    it('returns 200 with a valid platform-admin JWT', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/platform/queue-health')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      expect(res.body).toHaveProperty('queues');
+      expect(res.body).toHaveProperty('workers');
+      expect(res.body).toHaveProperty('wedgedCount');
+      expect(res.body).toHaveProperty('recentFailures');
+      expect(res.body).toHaveProperty('generatedAt');
+    });
+
+    it("runs-default queue has wait >= 3 after enqueueing 3 jobs", async () => {
+      const res = await request(app.getHttpServer())
+        .get('/platform/queue-health')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      const defaultQueue = res.body.queues.find((q: { name: string }) => q.name === 'runs-default');
+      expect(defaultQueue).toBeDefined();
+      expect(defaultQueue.wait).toBeGreaterThanOrEqual(3);
+    });
+
+    it('workers array contains both seeded heartbeat IDs', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/platform/queue-health')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      const workerIds: string[] = res.body.workers.map((w: { workerId: string }) => w.workerId).sort();
+      expect(workerIds).toContain(WORKER_A_ID);
+      expect(workerIds).toContain(WORKER_B_ID);
+    });
+
+    it('host-A worker has state "wedged" due to stale heartbeatAt', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/platform/queue-health')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      const workerA = res.body.workers.find((w: { workerId: string }) => w.workerId === WORKER_A_ID);
+      expect(workerA).toBeDefined();
+      expect(workerA.state).toBe('wedged');
+    });
+
+    it('wedgedCount equals 1 (only host-A is wedged)', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/platform/queue-health')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      expect(res.body.wedgedCount).toBe(1);
+    });
+
+    it('recentFailures contains the seeded FAILED run', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/platform/queue-health')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .expect(200);
+
+      expect(failedRunId).toBeDefined();
+      const match = res.body.recentFailures.find((f: { flowRunId: string }) => f.flowRunId === failedRunId);
+      expect(match).toBeDefined();
+    });
+  });
+});
