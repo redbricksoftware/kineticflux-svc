@@ -1124,3 +1124,153 @@ describe('FlowGraphValidator — template validation', () => {
     expect(templateErrs).toEqual([]);
   });
 });
+
+// ─── $loop virtual variable validation ────────────────────────────────────────
+
+describe('FlowGraphValidator — validateTemplates — $loop virtual variable', () => {
+  // Loop manifest: core.loop — inputs match the actual Loop component
+  const LOOP_MANIFEST: ComponentManifestDTO = {
+    componentId: 'core.loop',
+    vendor: 'core',
+    name: 'loop',
+    displayName: 'Loop',
+    description: '',
+    icon: 'repeat',
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [
+      { type: InputTypeENUM.HANDLE, name: 'items', displayName: 'Items', accepts: 'json' },
+      { type: InputTypeENUM.STRING, name: 'itemsPath', displayName: 'Items Path' },
+      { type: InputTypeENUM.INTEGER, name: 'concurrency', displayName: 'Concurrency' },
+      { type: InputTypeENUM.DROPDOWN, name: 'errorMode', displayName: 'Error Mode', options: ['fail-fast', 'continue'] },
+      { type: InputTypeENUM.STRING, name: 'endVertexId', displayName: 'End Vertex Id' },
+    ],
+    outputs: [
+      { type: 'HANDLE', name: 'item', displayName: 'Item', handleType: 'json' },
+      { type: 'HANDLE', name: 'done', displayName: 'Done', handleType: 'json' },
+    ],
+  };
+
+  // LoopEnd manifest: core.loop-end
+  const LOOP_END_MANIFEST: ComponentManifestDTO = {
+    componentId: 'core.loop-end',
+    vendor: 'core',
+    name: 'loop-end',
+    displayName: 'Loop End',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [
+      { type: InputTypeENUM.HANDLE, name: 'bodyResult', displayName: 'Body Result', accepts: 'json' },
+    ],
+    outputs: [],
+  };
+
+  // Body component with a single STRING input that can hold $loop templates
+  const BODY_MANIFEST: ComponentManifestDTO = {
+    componentId: 'test.body-component',
+    vendor: 'test',
+    name: 'body-component',
+    displayName: 'Body Component',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.CONNECTOR,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    inputs: [
+      { type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str Input' },
+    ],
+    outputs: [
+      { type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' },
+    ],
+  };
+
+  const LOOP_MANIFESTS = [LOOP_MANIFEST, LOOP_END_MANIFEST, BODY_MANIFEST];
+  const v = new FlowGraphValidator(LOOP_MANIFESTS);
+
+  /**
+   * Builds a simple Loop graph:
+   *   loopNode(endVertexId=loopEnd) -[item]-> bodyVertex -[result]-> loopEnd
+   * The edge from loopNode ensures BFS from loopNode can reach bodyVertex and loopEnd.
+   */
+  const singleLoopGraph = (bodyData: Record<string, unknown>): FlowGraph => ({
+    nodes: [
+      { id: 'loopNode', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.loop', endVertexId: 'loopEnd' } },
+      { id: 'bodyVertex', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.body-component', ...bodyData } },
+      { id: 'loopEnd', type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'core.loop-end' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'loopNode', target: 'bodyVertex', sourceHandle: 'item', targetHandle: 'strInput' },
+      { id: 'e2', source: 'bodyVertex', target: 'loopEnd', sourceHandle: 'result', targetHandle: 'bodyResult' },
+    ],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+
+  it('$loop.item inside loop body -> no error', async () => {
+    const g = singleLoopGraph({ strInput: '{{$loop.item}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const loopErrs = errs.filter((e) => e.code === 'TEMPLATE_LOOP_REF_OUTSIDE_BODY' || e.code === 'TEMPLATE_LOOP_PARENT_OVERFLOW' || e.code === 'TEMPLATE_LOOP_UNKNOWN_FIELD');
+    expect(loopErrs).toEqual([]);
+  });
+
+  it('$loop.item outside loop body -> TEMPLATE_LOOP_REF_OUTSIDE_BODY', async () => {
+    // A lone vertex with no Loop in the graph
+    const g: FlowGraph = {
+      nodes: [
+        { id: 'loneVertex', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.item}}' } },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'loneVertex', inputName: 'strInput' }));
+  });
+
+  it('$loop.parent.item inside nested loop -> no error', async () => {
+    // Two nested loops: outerLoop -> innerLoop -> bodyVertex -> loopEndInner -> loopEndOuter
+    // bodyVertex is inside both loops (nesting depth 2), so $loop.parent.item (parentCount=1) is valid
+    const g: FlowGraph = {
+      nodes: [
+        { id: 'outerLoop', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.loop', endVertexId: 'loopEndOuter' } },
+        { id: 'innerLoop', type: COMPONENT_NODE_TYPE, position: { x: 50, y: 0 }, data: { componentId: 'core.loop', endVertexId: 'loopEndInner' } },
+        { id: 'bodyVertex', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.parent.item}}' } },
+        { id: 'loopEndInner', type: COMPONENT_NODE_TYPE, position: { x: 150, y: 0 }, data: { componentId: 'core.loop-end' } },
+        { id: 'loopEndOuter', type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'core.loop-end' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'outerLoop', target: 'innerLoop', sourceHandle: 'item', targetHandle: 'strInput' },
+        { id: 'e2', source: 'innerLoop', target: 'bodyVertex', sourceHandle: 'item', targetHandle: 'strInput' },
+        { id: 'e3', source: 'bodyVertex', target: 'loopEndInner', sourceHandle: 'result', targetHandle: 'bodyResult' },
+        { id: 'e4', source: 'loopEndInner', target: 'loopEndOuter', sourceHandle: 'result', targetHandle: 'bodyResult' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const loopErrs = errs.filter((e) => e.code === 'TEMPLATE_LOOP_REF_OUTSIDE_BODY' || e.code === 'TEMPLATE_LOOP_PARENT_OVERFLOW' || e.code === 'TEMPLATE_LOOP_UNKNOWN_FIELD');
+    expect(loopErrs).toEqual([]);
+  });
+
+  it('$loop.parent.item inside single loop -> TEMPLATE_LOOP_PARENT_OVERFLOW', async () => {
+    // nesting depth = 1, parentCount = 1 → 1 >= 1 → overflow
+    const g = singleLoopGraph({ strInput: '{{$loop.parent.item}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_LOOP_PARENT_OVERFLOW', nodeId: 'bodyVertex', inputName: 'strInput' }));
+  });
+
+  it('$loop.foo (unknown field) -> TEMPLATE_LOOP_UNKNOWN_FIELD', async () => {
+    const g = singleLoopGraph({ strInput: '{{$loop.foo}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_LOOP_UNKNOWN_FIELD', nodeId: 'bodyVertex', inputName: 'strInput' }));
+  });
+
+  it('$loop.item.nested_field inside loop body -> no error', async () => {
+    // 'item' is valid, sub-paths after it are runtime-dependent
+    const g = singleLoopGraph({ strInput: '{{$loop.item.foo.bar}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    const loopErrs = errs.filter((e) => e.code === 'TEMPLATE_LOOP_REF_OUTSIDE_BODY' || e.code === 'TEMPLATE_LOOP_PARENT_OVERFLOW' || e.code === 'TEMPLATE_LOOP_UNKNOWN_FIELD');
+    expect(loopErrs).toEqual([]);
+  });
+});

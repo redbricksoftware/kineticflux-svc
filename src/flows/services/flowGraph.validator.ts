@@ -122,6 +122,53 @@ export class FlowGraphValidator {
       }
     }
 
+    // Build backward adjacency map: target → [sources] (for loop body membership)
+    const backwardAdj = new Map<string, string[]>();
+    for (const e of graph.edges) {
+      const list = backwardAdj.get(e.target) ?? [];
+      list.push(e.source);
+      backwardAdj.set(e.target, list);
+    }
+
+    // Pre-compute loop nesting depth for each vertex.
+    // A vertex is inside a Loop's body if it is reachable forward from the Loop
+    // AND backward from the paired LoopEnd vertex. Each Loop that contains a
+    // vertex contributes +1 to that vertex's nesting depth.
+    const loopNestingDepth = new Map<string, number>();
+    for (const node of graph.nodes) {
+      const data = node.data as Record<string, unknown>;
+      if (data.componentId !== 'core.loop') continue;
+      const endVertexId = typeof data.endVertexId === 'string' ? data.endVertexId : null;
+      if (!endVertexId) continue;
+
+      // BFS forward from Loop node
+      const fwdVisited = new Set<string>();
+      const fwdQueue = [node.id];
+      while (fwdQueue.length > 0) {
+        const cur = fwdQueue.shift()!;
+        if (fwdVisited.has(cur)) continue;
+        fwdVisited.add(cur);
+        for (const next of forwardAdj.get(cur) ?? []) fwdQueue.push(next);
+      }
+
+      // BFS backward from paired LoopEnd node
+      const bwdVisited = new Set<string>();
+      const bwdQueue = [endVertexId];
+      while (bwdQueue.length > 0) {
+        const cur = bwdQueue.shift()!;
+        if (bwdVisited.has(cur)) continue;
+        bwdVisited.add(cur);
+        for (const next of backwardAdj.get(cur) ?? []) bwdQueue.push(next);
+      }
+
+      // Vertices in both sets (excluding the Loop and LoopEnd nodes themselves) are body members
+      for (const id of fwdVisited) {
+        if (bwdVisited.has(id) && id !== node.id && id !== endVertexId) {
+          loopNestingDepth.set(id, (loopNestingDepth.get(id) ?? 0) + 1);
+        }
+      }
+    }
+
     // BFS reachability: can we reach `targetId` from `startId` following edges forward?
     const canReach = (startId: string, targetId: string): boolean => {
       const visited = new Set<string>();
@@ -170,6 +217,35 @@ export class FlowGraphValidator {
         const refSegments = parseResult.segments.filter((s): s is RefSegment => s.kind === 'ref');
 
         for (const ref of refSegments) {
+          // $loop virtual variable — special handling before node-ref check
+          if (ref.nodeId === '$loop') {
+            const depth = loopNestingDepth.get(node.id) ?? 0;
+            if (depth === 0) {
+              errors.push({ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: node.id, inputName: input.name } as unknown as ValidationError);
+              continue;
+            }
+
+            // Count leading 'parent' steps in the path
+            let parentCount = 0;
+            for (const step of ref.path) {
+              if (step.kind === 'prop' && step.name === 'parent') parentCount++;
+              else break;
+            }
+            if (parentCount >= depth) {
+              errors.push({ code: 'TEMPLATE_LOOP_PARENT_OVERFLOW', nodeId: node.id, inputName: input.name, parentCount, nestingDepth: depth } as unknown as ValidationError);
+              continue;
+            }
+
+            const LOOP_FIELDS = new Set(['item', 'index', 'total', 'loopVertexId', 'parent']);
+            const firstFieldStep = ref.path[parentCount];
+            if (firstFieldStep && firstFieldStep.kind === 'prop' && !LOOP_FIELDS.has(firstFieldStep.name)) {
+              errors.push({ code: 'TEMPLATE_LOOP_UNKNOWN_FIELD', nodeId: node.id, inputName: input.name, fieldName: firstFieldStep.name } as unknown as ValidationError);
+              continue;
+            }
+
+            continue;
+          }
+
           // 1. Node-ref check
           const refNode = nodeById.get(ref.nodeId);
           if (!refNode || refNode.type !== COMPONENT_NODE_TYPE) {
