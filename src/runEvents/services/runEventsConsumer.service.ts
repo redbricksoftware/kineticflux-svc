@@ -162,6 +162,15 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       await this.ack(id);
       return;
     }
+
+    // Content-category events (vertex-content-block) fan out to SSE clients
+    // automatically via the shared Redis stream XREAD. No per-event DB write.
+    // ACK immediately so they don't build up on the pending list.
+    if (event.category === 'content') {
+      await this.ack(id);
+      return;
+    }
+
     try {
       const eventSeq = parseEventSeqFromStreamId(id);
       // Branch on whether the event carries LLM usage data. Supported on

@@ -95,6 +95,29 @@ describe('RunEventsConsumerService.runReadLoop NOGROUP self-heal', () => {
   });
 });
 
+describe('RunEventsConsumerService.processEntry — category=content branch', () => {
+  it('ACKs content events without calling upsertFromEvent (SSE fanout via shared stream)', async () => {
+    const redis = makeRedis();
+    const upsert = jest.fn();
+    const svc = makeService(redis, { upsertFromEvent: upsert });
+    const contentEvent = JSON.stringify({
+      type: 'vertex-content-block',
+      category: 'content',
+      runId: 'r1',
+      vertexId: 'v1',
+      ts: '2026-05-23T21:14:32.001Z',
+      block: { type: 'text-delta', text: 'hello' },
+    });
+
+    await svc.processEntry('2000000000000-0', ['event', contentEvent]);
+
+    // Content events must NOT touch the persistence path
+    expect(upsert).not.toHaveBeenCalled();
+    // But must be ACKed so they don't re-enter the pending list
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '2000000000000-0');
+  });
+});
+
 describe('RunEventsConsumerService.processEntry', () => {
   it('parses event JSON, calls upsertFromEvent with eventSeq, and ACKs on success', async () => {
     const redis = makeRedis();
