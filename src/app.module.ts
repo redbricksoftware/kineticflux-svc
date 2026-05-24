@@ -88,6 +88,7 @@ import { PlatformModule } from './platform/platform.module';
 import { PlatformHealthModule } from './platform/health/platformHealth.module';
 import { PlatformQueueHealthModule } from './platform/queue-health/platformQueueHealth.module';
 import { PlatformWebhookDeliverabilityModule } from './platform/webhook-deliverability/platformWebhookDeliverability.module';
+import { PlatformConnectorVendorHealthModule } from './platform/connector-vendor-health/platformConnectorVendorHealth.module';
 import { WebhookOutboundModule } from './webhookOutbound/webhookOutbound.module';
 import { PayloadOffloadModule } from './payloadOffload/payloadOffload.module';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module';
@@ -243,6 +244,7 @@ export const ENTITIES = [
     PlatformHealthModule,
     PlatformQueueHealthModule,
     PlatformWebhookDeliverabilityModule,
+    PlatformConnectorVendorHealthModule,
     PayloadOffloadModule,
     WebhookOutboundModule,
     ZendeskModule,
