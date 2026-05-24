@@ -1,0 +1,118 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+
+/**
+ * Platform-managed S3 store for internally-produced artifacts (e.g. step traces).
+ *
+ * Uses environment-variable credentials rather than per-org connector credentials.
+ * This is the upload path for artifacts produced by svc itself (not by runner).
+ *
+ * Required env vars (when KF_S3_ENABLED=true or KF_S3_BUCKET is set):
+ *   KF_S3_BUCKET     — target bucket name
+ *   KF_S3_REGION     — AWS region (default: us-east-1)
+ *   KF_S3_ACCESS_KEY_ID     — AWS access key (optional if using instance role)
+ *   KF_S3_SECRET_ACCESS_KEY — AWS secret key (optional if using instance role)
+ *   KF_S3_ENDPOINT   — optional; set to http://localhost:4566 for LocalStack
+ *
+ * Returns a `destinationRef` shaped for storage in run_artifacts.destinationRef
+ * so the existing SignedUrlService can resolve and mint download URLs later.
+ *
+ * See: meta/docs/superpowers/specs/2026-05-23-intra-vertex-streaming-and-content-blocks-design.md §7.2
+ */
+export interface S3UploadInput {
+  /** org scoping (not used in key construction, passed through for logging) */
+  organizationId: string;
+  /** flowRunId (not used in key construction, passed through for logging) */
+  flowRunId: string;
+  /** full S3 object key */
+  key: string;
+  /** raw bytes */
+  body: Buffer;
+  /** MIME type for Content-Type header */
+  mimeType: string;
+}
+
+export interface S3UploadResult {
+  /** bucket the object was stored in */
+  bucket: string;
+  /** the full object key (same as input.key) */
+  key: string;
+  /** region the bucket lives in */
+  region: string;
+  /** optional endpoint override (for LocalStack / MinIO) */
+  endpoint?: string;
+}
+
+@Injectable()
+export class S3ArtifactStore {
+  private readonly logger = new Logger(S3ArtifactStore.name);
+  private readonly client: S3Client | null;
+  private readonly bucket: string | null;
+  private readonly region: string;
+  private readonly endpoint: string | undefined;
+
+  constructor() {
+    const bucket = process.env.KF_S3_BUCKET ?? null;
+    const region = process.env.KF_S3_REGION ?? 'us-east-1';
+    const endpoint = process.env.KF_S3_ENDPOINT ?? undefined;
+    const accessKeyId = process.env.KF_S3_ACCESS_KEY_ID;
+    const secretAccessKey = process.env.KF_S3_SECRET_ACCESS_KEY;
+
+    this.bucket = bucket;
+    this.region = region;
+    this.endpoint = endpoint;
+
+    if (!bucket) {
+      this.client = null;
+      return;
+    }
+
+    this.client = new S3Client({
+      region,
+      ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
+      ...(accessKeyId && secretAccessKey
+        ? { credentials: { accessKeyId, secretAccessKey } }
+        : {}),
+    });
+  }
+
+  /** Returns true if this store is configured and ready. Used by e2e guards. */
+  isConfigured(): boolean {
+    return this.client !== null && this.bucket !== null;
+  }
+
+  /**
+   * Upload a buffer to platform S3.
+   * Throws if S3 is not configured or the PutObject fails.
+   */
+  async upload(input: S3UploadInput): Promise<S3UploadResult> {
+    if (!this.client || !this.bucket) {
+      throw new Error(
+        'S3ArtifactStore is not configured — set KF_S3_BUCKET + KF_S3_REGION env vars',
+      );
+    }
+
+    const command = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: input.key,
+      Body: input.body,
+      ContentType: input.mimeType,
+    });
+
+    try {
+      await this.client.send(command);
+    } catch (err) {
+      this.logger.error(
+        `S3 PutObject failed for key=${input.key} flowRunId=${input.flowRunId}: ${(err as Error).message}`,
+      );
+      throw err;
+    }
+
+    return {
+      bucket: this.bucket,
+      key: input.key,
+      region: this.region,
+      ...(this.endpoint ? { endpoint: this.endpoint } : {}),
+    };
+  }
+}

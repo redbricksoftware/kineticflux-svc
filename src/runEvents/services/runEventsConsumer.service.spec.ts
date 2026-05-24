@@ -23,7 +23,11 @@ function makeRedis(
 function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock; getSnapshotCache?: jest.Mock }) {
   const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
   const tokenSvc = { recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'uuid', replayed: false, costCents: '0', costUsd: '$0' }) };
-  return new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never);
+  const stepTraceFlush = {
+    flushIfPresent: jest.fn().mockResolvedValue(undefined),
+    resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
+  };
+  return new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
 }
 
 describe('parseEventSeqFromStreamId', () => {
@@ -92,6 +96,67 @@ describe('RunEventsConsumerService.runReadLoop NOGROUP self-heal', () => {
     // Release the hung xreadgroup before shutdown so the loop can exit.
     pendingResolve?.(null);
     await svc.onApplicationShutdown();
+  });
+});
+
+describe('RunEventsConsumerService.processEntry — run-finished triggers StepTraceFlushService', () => {
+  it('calls flushIfPresent with runId, orgId, flowId on run-finished event', async () => {
+    const redis = makeRedis();
+    const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1') };
+    const upsert = jest.fn().mockResolvedValue(false);
+    const results = { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
+    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
+    const tokenSvc = { recordUsageAdmin: jest.fn() };
+    const stepTraceFlush = {
+      flushIfPresent: jest.fn().mockResolvedValue(undefined),
+      resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
+    };
+    const svc = new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+
+    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
+    await svc.processEntry('5000000000000-0', ['event', eventJson]);
+
+    expect(stepTraceFlush.resolveFlowId).toHaveBeenCalledWith('org-1', 'r1');
+    expect(stepTraceFlush.flushIfPresent).toHaveBeenCalledWith('r1', 'org-1', 'flow-1');
+    // The terminal ACK must still happen even if flush is a no-op
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
+  });
+
+  it('does NOT call flushIfPresent for vertex-level events', async () => {
+    const redis = makeRedis();
+    const upsert = jest.fn().mockResolvedValue(true);
+    const stepTraceFlush = {
+      flushIfPresent: jest.fn(),
+      resolveFlowId: jest.fn(),
+    };
+    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
+    const tokenSvc = { recordUsageAdmin: jest.fn() };
+    const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: upsert } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+
+    const eventJson = JSON.stringify({ type: 'vertex-built', category: 'terminal', runId: 'r1', vertexId: 'v1', ts: '' });
+    await svc.processEntry('1-0', ['event', eventJson]);
+
+    expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
+  });
+
+  it('flush failure does NOT prevent run-finished ACK', async () => {
+    const redis = makeRedis();
+    const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1') };
+    const upsert = jest.fn().mockResolvedValue(false);
+    const results = { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
+    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
+    const tokenSvc = { recordUsageAdmin: jest.fn() };
+    const stepTraceFlush = {
+      flushIfPresent: jest.fn().mockRejectedValue(new Error('S3 down')),
+      resolveFlowId: jest.fn().mockResolvedValue(null),
+    };
+    const svc = new RunEventsConsumerService(redis as never, results as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never);
+
+    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '', status: 'FAILED' });
+    await svc.processEntry('6000000000000-0', ['event', eventJson]);
+
+    // ACK must still happen even when flush throws
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '6000000000000-0');
   });
 });
 

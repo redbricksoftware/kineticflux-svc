@@ -271,6 +271,81 @@ export class RunArtifactService {
     };
   }
 
+  /**
+   * Check whether a step-trace artifact already exists for a given run.
+   * Used by StepTraceFlushService for idempotency — terminal-handler replays
+   * must not create duplicate run_artifacts rows.
+   *
+   * Org-scoped as required (feedback_org-filter-guard-pk-lookup-anti-pattern).
+   */
+  async existsStepTrace(organizationId: string, flowRunId: string): Promise<boolean> {
+    const row = await this.artifactRead.findOne({
+      where: { organizationId, flowRunId, vertexId: 'run' },
+      select: { runArtifactId: true, metadataJson: true },
+    });
+    if (!row) return false;
+    return (row.metadataJson as { kind?: string } | null)?.kind === 'step-trace';
+  }
+
+  /**
+   * Create a single artifact row from an internal svc-side upload (e.g. step trace).
+   * Unlike createBatch (which receives runner-reported records), this accepts a direct
+   * platform-upload record with a pre-resolved destinationRef.
+   *
+   * Emits 'artifact.created' like createBatch.
+   *
+   * Note: vertexId='run' is the sentinel for run-scoped artifacts (see spec §7.3).
+   */
+  async createInternal(input: {
+    organizationId: string;
+    flowRunId: string;
+    vertexId: string;
+    destinationKind: DestinationKindENUM;
+    destination: { bucket: string; key: string; region: string; endpoint?: string };
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    checksum: string;
+    metadataJson: Record<string, unknown>;
+  }): Promise<RunArtifact> {
+    const row: Partial<RunArtifact> = {
+      organizationId: input.organizationId,
+      flowRunId: input.flowRunId,
+      vertexId: input.vertexId,
+      destinationKind: input.destinationKind,
+      destinationRef: {
+        bucket: input.destination.bucket,
+        bucketKey: input.destination.key,
+        region: input.destination.region,
+        ...(input.destination.endpoint ? { endpoint: input.destination.endpoint } : {}),
+        // Platform-S3 sentinel — no connectorInstanceId for platform-owned objects.
+        // The SignedUrlService handles this via 'creds_failed' fallback (no org creds needed
+        // for internal objects; a future platform-S3 IAM path will resolve this).
+        connectorInstanceId: '__platform_s3__',
+      },
+      filename: input.filename,
+      mimeType: input.mimeType,
+      sizeBytes: String(input.sizeBytes),
+      checksum: input.checksum,
+      metadataJson: input.metadataJson,
+      expiresAt: null,
+    };
+
+    const saved = await this.artifactWrite.save(row as RunArtifact);
+
+    this.events.emit('artifact.created', {
+      runArtifactId: saved.runArtifactId,
+      organizationId: saved.organizationId,
+      flowRunId: saved.flowRunId,
+      vertexId: saved.vertexId,
+      destinationKind: saved.destinationKind,
+      filename: saved.filename,
+      sizeBytes: saved.sizeBytes,
+    });
+
+    return saved;
+  }
+
   private passiveRetentionDays(): number {
     const raw = process.env['ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS'];
     if (!raw) return DEFAULT_PASSIVE_RETENTION_DAYS;

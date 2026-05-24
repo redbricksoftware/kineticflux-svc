@@ -1,0 +1,145 @@
+import { Injectable, Inject, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { createHash } from 'crypto';
+import type Redis from 'ioredis';
+import { Repository } from 'typeorm';
+import { FlowRun } from '@kineticflux/shared-dto';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service';
+import { RunArtifactService } from '../../artifacts/services/run-artifact.service';
+import { IB_REDIS_CLIENT } from './runEvents.service';
+import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service';
+
+/**
+ * Flushes content-block events for a completed run into a JSONL artifact.
+ *
+ * Algorithm (spec §7.2):
+ *   1. Idempotency check — if a step-trace row already exists, return early.
+ *   2. XRANGE the shared stream, filter entries with category='content' AND runId match.
+ *   3. If zero content entries, return early (common path for non-AI flows).
+ *   4. Serialize as JSONL (insertion order = ts order).
+ *   5. S3 PutObject via S3ArtifactStore.
+ *   6. INSERT run_artifacts row (vertexId='run' sentinel, metadataJson.kind='step-trace').
+ *   7. XDEL the content event ids from the stream (per-id, NOT MINID — terminal
+ *      events for the same run interleave and must be preserved per spec §7.4).
+ *   8. Emit 'step_trace.flushed' via KFEventEmitterV2.
+ *
+ * Edge cases:
+ *   - Stream trimmed before flush: treated as no-op (no S3 upload, no row).
+ *   - Zero content events: no-op (common for non-AI flows).
+ *   - Retry replay: idempotency check prevents duplicate run_artifacts rows.
+ */
+@Injectable()
+export class StepTraceFlushService {
+  private readonly logger = new Logger(StepTraceFlushService.name);
+
+  constructor(
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly artifactStore: S3ArtifactStore,
+    private readonly runArtifactService: RunArtifactService,
+    private readonly kfEvents: KFEventEmitterV2,
+    @InjectRepository(FlowRun, 'read')
+    private readonly flowRunRead: Repository<FlowRun>,
+  ) {}
+
+  async flushIfPresent(runId: string, organizationId: string, flowId: string): Promise<void> {
+    // Step 1: Idempotency guard — MUST run first, before any other side effects.
+    // Terminal-handler replays (StartupReconciler pattern) must not duplicate rows.
+    const exists = await this.runArtifactService.existsStepTrace(organizationId, runId);
+    if (exists) {
+      this.logger.log(`step-trace already flushed for run runId=${runId} org=${organizationId}; skipping`);
+      return;
+    }
+
+    // Step 2: XRANGE the shared stream, parse, filter to content events for THIS run.
+    // The svc uses a single shared stream (all runs), so we must filter by runId.
+    const xrange = this.redis.xrange.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
+    const entries = await xrange(RUN_EVENTS_STREAM_KEY, '-', '+');
+
+    const contentEntries: Array<{ id: string; ev: Record<string, unknown> }> = [];
+    for (const [id, fields] of entries) {
+      const eventIdx = fields.indexOf('event');
+      if (eventIdx < 0) continue;
+      let ev: Record<string, unknown>;
+      try {
+        ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (ev.category === 'content' && ev.runId === runId) {
+        contentEntries.push({ id, ev });
+      }
+    }
+
+    // Step 3: No-op if no content events (common path for non-AI flows).
+    if (contentEntries.length === 0) return;
+
+    // Step 4: Serialize as JSONL. XRANGE returns insertion order = ts order.
+    const jsonl = contentEntries
+      .map(({ ev }) =>
+        JSON.stringify({
+          vertexId: ev.vertexId,
+          ts: ev.ts,
+          block: ev.block,
+          ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+          ...(ev.agentDepth !== undefined ? { agentDepth: ev.agentDepth } : {}),
+        }),
+      )
+      .join('\n');
+    const body = Buffer.from(jsonl, 'utf8');
+    const checksum = createHash('sha256').update(body).digest('hex');
+
+    // Step 5: S3 PutObject via S3ArtifactStore.
+    const destination = await this.artifactStore.upload({
+      organizationId,
+      flowRunId: runId,
+      key: `step-traces/${organizationId}/${runId}/steps.jsonl`,
+      body,
+      mimeType: 'application/x-ndjson',
+    });
+
+    // Step 6: INSERT run_artifacts row.
+    // vertexId='run' is the sentinel for run-scoped artifacts (spec §7.3).
+    await this.runArtifactService.createInternal({
+      organizationId,
+      flowRunId: runId,
+      vertexId: 'run',
+      destinationKind: DestinationKindENUM.S3,
+      destination,
+      filename: 'steps.jsonl',
+      mimeType: 'application/x-ndjson',
+      sizeBytes: body.byteLength,
+      checksum,
+      metadataJson: { kind: 'step-trace', schemaVersion: 1 },
+    });
+
+    // Step 7: XDEL the content event ids from the stream.
+    // Per-id deletion (NOT MINID) so terminal events interleaved in the stream
+    // are preserved per spec §7.4.
+    const ids = contentEntries.map((c) => c.id);
+    const xdel = this.redis.xdel.bind(this.redis) as (key: string, ...ids: string[]) => Promise<number>;
+    await xdel(RUN_EVENTS_STREAM_KEY, ...ids);
+
+    // Step 8: Emit for the mutation audit consumer.
+    this.kfEvents.emit('step_trace.flushed', {
+      runId,
+      organizationId,
+      flowId,
+      blockCount: contentEntries.length,
+      sizeBytes: body.byteLength,
+    });
+  }
+
+  /**
+   * Look up flowId for a run, org-scoped to prevent cross-tenant lookups.
+   * Returns null if the run cannot be found.
+   */
+  async resolveFlowId(organizationId: string, flowRunId: string): Promise<string | null> {
+    const run = await this.flowRunRead.findOne({
+      where: { flowRunId, organizationId },
+      select: { flowId: true },
+    });
+    return run?.flowId ?? null;
+  }
+}

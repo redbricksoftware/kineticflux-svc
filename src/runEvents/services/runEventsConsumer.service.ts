@@ -7,6 +7,7 @@ import { PricingCacheService } from '../../cost/pricing-cache.service';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
 import { IB_REDIS_CLIENT } from './runEvents.service';
+import { StepTraceFlushService } from './stepTraceFlush.service';
 
 /**
  * Shared Redis Stream key — must match the runner's
@@ -59,6 +60,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     private readonly results: FlowRunVertexResultService,
     private readonly pricingCache: PricingCacheService,
     private readonly tokenSvc: TokenSvcClientService,
+    private readonly stepTraceFlush: StepTraceFlushService,
   ) {
     this.consumerName = process.env.POD_NAME ?? hostname();
   }
@@ -189,6 +191,20 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       }
 
       await this.results.upsertFromEvent(event, eventSeq, usageResult);
+
+      // On run-finished: flush content-block events to S3 JSONL artifact.
+      // Flush failure is non-fatal — log and continue so the run-finished ACK
+      // still happens. Idempotency guard inside flushIfPresent handles replays.
+      if (event.type === 'run-finished') {
+        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+        if (orgId) {
+          const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
+          await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '').catch((err) => {
+            this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);
+          });
+        }
+      }
+
       await this.ack(id);
       this.reaperRetries.delete(id);
     } catch (err) {

@@ -11,6 +11,7 @@ import { RunArtifactsInternalController } from './controllers/run-artifacts-inte
 import { ArtifactRetentionScheduler } from './eventControllers/artifact-retention.scheduler';
 import { ArtifactAuditEventController } from './eventControllers/artifact-audit.event-controller';
 import { RunArtifactService } from './services/run-artifact.service';
+import { S3ArtifactStore } from './services/s3-artifact-store.service';
 import { SignedUrlService } from './services/signed-url.service';
 import { ArtifactValidationService } from './services/artifact-validation.service';
 import { AuthModule } from '../auth/auth.module';
@@ -30,7 +31,7 @@ const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
 @Module({
   imports: [AuthModule, SecretRefsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [RunArtifactsController, RunArtifactsInternalController],
-  providers: [KFEventEmitterV2, RunArtifactService, SignedUrlService, ArtifactValidationService, ArtifactRetentionScheduler, ArtifactAuditEventController],
-  exports: [RunArtifactService, ArtifactValidationService],
+  providers: [KFEventEmitterV2, RunArtifactService, S3ArtifactStore, SignedUrlService, ArtifactValidationService, ArtifactRetentionScheduler, ArtifactAuditEventController],
+  exports: [RunArtifactService, S3ArtifactStore, ArtifactValidationService],
 })
 export class ArtifactsModule {}
