@@ -8,6 +8,7 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
+import { VaultEventBusService } from './vaultEventBus.service';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto';
 import { RotatePreviewDTO } from '../dtos/rotatePreview.dto';
@@ -160,6 +161,8 @@ export class OrgVaultService {
 
     @InjectDataSource()
     private readonly dataSource: DataSource,
+
+    private readonly vaultEventBus: VaultEventBusService,
   ) {}
 
   /**
@@ -845,6 +848,43 @@ export class OrgVaultService {
       source: SecretAccessSourceENUM.SVC,
       succeeded: true,
     });
+    return { status: 'LOCKED' };
+  }
+
+  /**
+   * Lock an org vault as a platform admin: evict K_derived from cache, update
+   * vault status to LOCKED in the DB, emit a vault.locked event, and write an
+   * audit log entry. Idempotent — already LOCKED or UNINITIALIZED vaults return
+   * immediately without further writes.
+   */
+  async adminLock(orgId: string, actorId: string): Promise<{ status: 'LOCKED' }> {
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (!orgVault) {
+      throw new NotFoundException('No vault for this org');
+    }
+
+    // Idempotent: already locked or uninitialized → no-op
+    if (orgVault.status === OrgVaultStatusENUM.LOCKED || orgVault.status === OrgVaultStatusENUM.UNINITIALIZED) {
+      return { status: 'LOCKED' };
+    }
+
+    this.kDerivedCache.drop(orgId);
+
+    await this.orgVaultWrite.update({ organizationId: orgId }, { status: OrgVaultStatusENUM.LOCKED });
+
+    this.vaultEventBus.publish(orgId, 'vault.locked', { actorType: 'PLATFORM_ADMIN', actorId });
+
+    await this.secretAccessLogWrite.save({
+      organizationId: orgId,
+      secretRefId: undefined,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId,
+      action: SecretAccessActionENUM.KEK_LOCK,
+      source: SecretAccessSourceENUM.SVC,
+      succeeded: true,
+      errorReason: 'admin-lock',
+    });
+
     return { status: 'LOCKED' };
   }
 

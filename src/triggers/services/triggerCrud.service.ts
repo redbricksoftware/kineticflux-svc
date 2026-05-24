@@ -1,10 +1,11 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateTriggerDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { randomBytes } from 'crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { TriggerPollScheduler } from './triggerPollScheduler.service';
 
 const SECRET_BYTES = 32;
 
@@ -30,6 +31,7 @@ export class TriggerCrudService {
     private readonly secretRefs: SecretRefService,
     private readonly events: KFEventEmitterV2,
     private readonly dataSource: DataSource,
+    @Optional() private readonly pollScheduler: TriggerPollScheduler | null = null,
   ) {}
 
   /**
@@ -148,6 +150,17 @@ export class TriggerCrudService {
       if (dto.name !== undefined) row.name = dto.name;
       if (dto.enabled !== undefined) row.enabled = dto.enabled;
       await this.triggers.save(row);
+    }
+
+    // Schedule repeatable poll job if this is an enabled POLLING trigger.
+    if (row.kind === TriggerKindENUM.POLLING && row.enabled && this.pollScheduler) {
+      await this.pollScheduler.scheduleTrigger({
+        triggerId: row.triggerId,
+        organizationId,
+        config: row.config ?? {},
+      }).catch((err: unknown) => {
+        this.logger.warn({ err, triggerId: row.triggerId }, 'Failed to schedule poll job after create — will reconcile on next boot');
+      });
     }
 
     return this.toResponse(row, signingPlaintext, pollingPlaintext);
@@ -274,6 +287,24 @@ export class TriggerCrudService {
       flowId,
       actorUserId,
     });
+
+    // Sync POLLING trigger schedule when enabled state changes.
+    if (saved.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
+      if (saved.enabled) {
+        await this.pollScheduler.scheduleTrigger({
+          triggerId: saved.triggerId,
+          organizationId,
+          config: saved.config ?? {},
+        }).catch((err: unknown) => {
+          this.logger.warn({ err, triggerId: saved.triggerId }, 'Failed to schedule poll job after update');
+        });
+      } else {
+        await this.pollScheduler.unscheduleTrigger(saved.triggerId).catch((err: unknown) => {
+          this.logger.warn({ err, triggerId: saved.triggerId }, 'Failed to unschedule poll job after disable');
+        });
+      }
+    }
+
     return this.toResponse(saved, signingPlaintextOut, pollingPlaintextOut);
   }
 
@@ -284,6 +315,14 @@ export class TriggerCrudService {
     if (!row) throw new NotFoundException(`Trigger not found: ${triggerId}`);
     row.enabled = false;
     await this.triggers.save(row);
+
+    // Remove the repeatable poll job when a POLLING trigger is deleted.
+    if (row.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
+      await this.pollScheduler.unscheduleTrigger(triggerId).catch((err: unknown) => {
+        this.logger.warn({ err, triggerId }, 'Failed to unschedule poll job after delete');
+      });
+    }
+
     await this.events.sendMessage('trigger.deleted', {
       triggerId,
       organizationId,

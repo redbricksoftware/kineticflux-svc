@@ -2,8 +2,9 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { Redis } from 'ioredis';
-import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, WebhookDelivery } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
+import { ConnectorsModule } from '../connectors/connectors.module';
 import { RunsModule } from '../runs/runs.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
@@ -16,6 +17,7 @@ import { WebhookPollRateLimitGuard } from './guards/webhook-poll-rate-limit.guar
 import { WebhookRunsService } from './services/webhook-runs.service';
 import { WebhookRateLimitGuard } from './guards/webhook-rate-limit.guard';
 import { TriggerCrudService } from './services/triggerCrud.service';
+import { TriggerPollScheduler, TRIGGER_POLL_QUEUE } from './services/triggerPollScheduler.service';
 import { TriggerSignatureService } from './services/triggerSignature.service';
 import { TriggerSyncService } from './services/triggerSync.service';
 import { WebhookDeliveryService } from './services/webhookDelivery.service';
@@ -25,11 +27,25 @@ import { ApiKeyStrategy } from './strategies/apiKey.strategy';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy';
 import { NoneStrategy } from './strategies/none.strategy';
 import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.consumer';
+import { TriggerPollProcessor } from './processors/triggerPoll.processor';
 
-const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
+const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
 
 @Module({
-  imports: [AuthModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
+  imports: [
+    AuthModule,
+    ConnectorsModule,
+    RunsModule,
+    SecretRefsModule,
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+    BullModule.registerQueue(
+      { name: 'runs-default' },
+      { name: 'runs-high' },
+      { name: 'runs-low' },
+      { name: TRIGGER_POLL_QUEUE },
+    ),
+  ],
   controllers: [TriggersAdminController, WebhooksController, WebhookRunsController],
   providers: [
     ApiKeyStrategy,
@@ -40,6 +56,8 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRe
     WebhookDeliveryService,
     WebhookIngressService,
     TriggerCrudService,
+    TriggerPollScheduler,
+    TriggerPollProcessor,
     TriggerSyncService,
     KFEventEmitterV2,
     WebhookRateLimitGuard,
@@ -56,6 +74,6 @@ const ENTITIES = [Trigger, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRe
         }),
     },
   ],
-  exports: [TriggerCrudService, TriggerSyncService, WebhookIngressService],
+  exports: [TriggerCrudService, TriggerPollScheduler, TriggerSyncService, WebhookIngressService],
 })
 export class TriggersModule {}

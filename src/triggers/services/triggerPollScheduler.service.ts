@@ -1,0 +1,343 @@
+import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Repository } from 'typeorm';
+import { Queue } from 'bullmq';
+import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
+import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
+import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
+
+/**
+ * Vendor poll function signature. Mirrors runner's PollFunction type — kept
+ * local to avoid an import from runner dist for a pure type.
+ */
+export interface TriggerPollConfig {
+  vendor: string;
+  componentName: string;
+  config: Record<string, unknown>;
+}
+
+export interface PollMessage {
+  id: string;
+  body: unknown;
+  metadata?: Record<string, string>;
+}
+
+export interface PollResult {
+  messages: PollMessage[];
+  nextCursor?: string;
+}
+
+export type PollFunction = (
+  config: TriggerPollConfig,
+  creds: unknown,
+  cursor?: string,
+) => Promise<PollResult>;
+
+export const TRIGGER_POLL_QUEUE = 'trigger-poll';
+
+/** Default poll interval in milliseconds. */
+const DEFAULT_POLL_INTERVAL_MS = 30_000;
+/** Minimum allowed poll interval. */
+const MIN_POLL_INTERVAL_MS = 10_000;
+/** Maximum allowed poll interval. */
+const MAX_POLL_INTERVAL_MS = 300_000;
+
+export interface PollJobData {
+  triggerId: string;
+  organizationId: string;
+}
+
+/**
+ * Manages BullMQ repeatable jobs for POLLING-kind triggers.
+ *
+ * On application bootstrap, reconciles the set of active BullMQ repeatable
+ * jobs against the enabled POLLING triggers in the database: missing jobs are
+ * created, orphaned jobs (triggers disabled/deleted since last boot) are removed.
+ *
+ * Connector modules register their poll function via `registerPollFunction`
+ * keyed by `vendor.componentName`. When a job fires, `executePoll` resolves
+ * the function, pulls cursor state, calls the vendor, then enqueues one flow
+ * run per returned message and advances the cursor.
+ */
+@Injectable()
+export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger(TriggerPollScheduler.name);
+  private readonly pollFunctions = new Map<string, PollFunction>();
+
+  constructor(
+    @InjectRepository(Trigger, 'read')
+    private readonly triggersRead: Repository<Trigger>,
+    @InjectRepository(Trigger)
+    private readonly triggersWrite: Repository<Trigger>,
+    @InjectRepository(TriggerPollCursor, 'read')
+    private readonly cursorsRead: Repository<TriggerPollCursor>,
+    @InjectRepository(TriggerPollCursor)
+    private readonly cursorsWrite: Repository<TriggerPollCursor>,
+    @InjectQueue(TRIGGER_POLL_QUEUE)
+    private readonly pollQueue: Queue<PollJobData>,
+    private readonly enqueue: RunsEnqueueService,
+    private readonly connectorInstanceInternal: ConnectorInstanceInternalService,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  /**
+   * Register a vendor poll function. Called by connector modules at startup.
+   * Key format: `vendor.componentName` (e.g. `sqs.SqsReceiveMessages`).
+   */
+  registerPollFunction(vendor: string, componentName: string, fn: PollFunction): void {
+    const key = `${vendor}.${componentName}`;
+    this.pollFunctions.set(key, fn);
+    this.logger.log(`Registered poll function: ${key}`);
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    await this.reconcileRepeatableJobs();
+  }
+
+  async onApplicationShutdown(): Promise<void> {
+    // BullMQ queues are torn down by the BullMQ module; nothing explicit needed.
+  }
+
+  /**
+   * Load all enabled POLLING triggers whose flow is not soft-deleted and
+   * reconcile BullMQ repeatable jobs. Jobs for triggers no longer active are
+   * removed; missing jobs for active triggers are created.
+   */
+  private async reconcileRepeatableJobs(): Promise<void> {
+    let activeTriggers: Array<{ triggerId: string; organizationId: string; config: Record<string, unknown> }>;
+    try {
+      const rows = await this.triggersRead
+        .createQueryBuilder('trigger')
+        .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedAt IS NULL')
+        .where('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING })
+        .andWhere('trigger.enabled = true')
+        .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.config'])
+        .getRawMany<{ trigger_triggerId: string; trigger_organizationId: string; trigger_config: Record<string, unknown> }>();
+
+      activeTriggers = rows.map((r) => ({
+        triggerId: r.trigger_triggerId,
+        organizationId: r.trigger_organizationId,
+        config: r.trigger_config ?? {},
+      }));
+    } catch (err) {
+      this.logger.error(
+        { err, context: 'reconcileRepeatableJobs' },
+        'Failed to load active POLLING triggers for reconciliation',
+      );
+      return;
+    }
+
+    const activeIds = new Set(activeTriggers.map((t) => t.triggerId));
+
+    // Remove orphaned jobs.
+    let existingJobs: Awaited<ReturnType<Queue['getRepeatableJobs']>>;
+    try {
+      existingJobs = await this.pollQueue.getRepeatableJobs();
+    } catch (err) {
+      this.logger.error({ err }, 'Failed to list repeatable poll jobs');
+      return;
+    }
+
+    for (const job of existingJobs) {
+      const jobTriggerId = job.name;
+      if (!activeIds.has(jobTriggerId)) {
+        try {
+          await this.pollQueue.removeRepeatableByKey(job.key);
+          this.logger.log(`Removed orphaned poll job for triggerId=${jobTriggerId}`);
+        } catch (err) {
+          this.logger.warn({ err, triggerId: jobTriggerId }, 'Failed to remove orphaned poll job');
+        }
+      }
+    }
+
+    // Add missing jobs.
+    const existingJobNames = new Set(existingJobs.map((j) => j.name));
+    for (const trigger of activeTriggers) {
+      if (!existingJobNames.has(trigger.triggerId)) {
+        try {
+          await this.addRepeatableJob(trigger.triggerId, trigger.organizationId, trigger.config);
+        } catch (err) {
+          this.logger.warn({ err, triggerId: trigger.triggerId }, 'Failed to add poll job during reconciliation');
+        }
+      }
+    }
+
+    this.logger.log(
+      `Poll job reconciliation complete: ${activeTriggers.length} active triggers, ${existingJobs.length} existing jobs`,
+    );
+  }
+
+  /**
+   * Schedule a BullMQ repeatable job for a POLLING trigger.
+   * Idempotent — BullMQ deduplicates by (name, every) key.
+   */
+  async scheduleTrigger(trigger: { triggerId: string; organizationId: string; config: Record<string, unknown> }): Promise<void> {
+    await this.addRepeatableJob(trigger.triggerId, trigger.organizationId, trigger.config);
+    await this.events.sendMessage('trigger.poll_scheduled', {
+      triggerId: trigger.triggerId,
+      organizationId: trigger.organizationId,
+    });
+    this.logger.log(`Scheduled poll job for triggerId=${trigger.triggerId}`);
+  }
+
+  /**
+   * Remove the BullMQ repeatable job for a POLLING trigger.
+   */
+  async unscheduleTrigger(triggerId: string): Promise<void> {
+    const jobs = await this.pollQueue.getRepeatableJobs();
+    const job = jobs.find((j) => j.name === triggerId);
+    if (job) {
+      await this.pollQueue.removeRepeatableByKey(job.key);
+      this.logger.log(`Unscheduled poll job for triggerId=${triggerId}`);
+    }
+    await this.events.sendMessage('trigger.poll_unscheduled', { triggerId });
+  }
+
+  /**
+   * Core poll execution. Called by the BullMQ processor when a job fires.
+   *
+   * 1. Load trigger (org-scoped).
+   * 2. Resolve connector instance credentials.
+   * 3. Load cursor.
+   * 4. Call vendor poll function.
+   * 5. Enqueue a flow run per message.
+   * 6. Update cursor if nextCursor returned.
+   */
+  async executePoll(triggerId: string, organizationId: string): Promise<void> {
+    // 1. Load trigger — must scope by organizationId per org-filter guard.
+    const trigger = await this.triggersRead.findOne({
+      where: { triggerId, organizationId, kind: TriggerKindENUM.POLLING, enabled: true },
+    });
+    if (!trigger) {
+      this.logger.warn({ triggerId, organizationId }, 'Poll job fired for unknown or disabled trigger — skipping');
+      return;
+    }
+
+    const config = trigger.config as Record<string, unknown>;
+    const vendor = config['vendor'] as string | undefined;
+    const componentName = config['componentName'] as string | undefined;
+
+    if (!vendor || !componentName) {
+      this.logger.warn(
+        { triggerId, organizationId, config },
+        'POLLING trigger config missing vendor or componentName — skipping',
+      );
+      return;
+    }
+
+    // 2. Resolve credentials via the connector instance.
+    const connectorInstanceId = config['connectorInstanceId'] as string | undefined;
+    let creds: unknown = null;
+    if (connectorInstanceId) {
+      try {
+        creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId);
+      } catch (err) {
+        this.logger.error(
+          { err, triggerId, organizationId, connectorInstanceId },
+          'Failed to resolve connector credentials for poll trigger',
+        );
+        return;
+      }
+    }
+
+    // 3. Load cursor.
+    const cursorRow = await this.cursorsRead.findOne({
+      where: { triggerId, organizationId },
+    });
+    const cursor = cursorRow?.cursorValue ?? undefined;
+
+    // 4. Look up poll function.
+    const pollKey = `${vendor}.${componentName}`;
+    const pollFn = this.pollFunctions.get(pollKey);
+    if (!pollFn) {
+      this.logger.warn({ triggerId, organizationId, pollKey }, 'No poll function registered for key — skipping');
+      return;
+    }
+
+    // 5. Execute poll.
+    let result: Awaited<ReturnType<PollFunction>>;
+    try {
+      result = await pollFn(
+        { vendor, componentName, config },
+        creds,
+        cursor,
+      );
+    } catch (err) {
+      this.logger.error(
+        { err, triggerId, organizationId, pollKey },
+        'Poll function threw an error',
+      );
+      return;
+    }
+
+    if (!result.messages.length) {
+      this.logger.debug({ triggerId, organizationId, pollKey }, 'Poll returned 0 messages');
+      return;
+    }
+
+    // 6. Enqueue one flow run per message.
+    for (const message of result.messages) {
+      try {
+        await this.enqueue.enqueue({
+          organizationId,
+          flowId: trigger.flowId,
+          triggeredBy: RunTriggerENUM.POLLING,
+          triggerId: trigger.triggerId,
+          inputs: {
+            [trigger.vertexId]: {
+              messageId: message.id,
+              body: message.body,
+              metadata: message.metadata ?? {},
+            },
+          },
+          priorityTier: RunPriorityTierENUM.DEFAULT,
+        });
+      } catch (err) {
+        this.logger.error(
+          { err, triggerId, organizationId, messageId: message.id },
+          'Failed to enqueue flow run for poll message',
+        );
+      }
+    }
+
+    // 7. Advance cursor if provided.
+    if (result.nextCursor !== undefined) {
+      await this.cursorsWrite.upsert(
+        {
+          triggerId,
+          organizationId,
+          cursorValue: result.nextCursor,
+        },
+        ['triggerId'],
+      );
+    }
+
+    this.logger.log(
+      { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor },
+      'Poll complete',
+    );
+  }
+
+  private async addRepeatableJob(
+    triggerId: string,
+    organizationId: string,
+    config: Record<string, unknown>,
+  ): Promise<void> {
+    const rawInterval = typeof config['pollIntervalMs'] === 'number' ? config['pollIntervalMs'] : DEFAULT_POLL_INTERVAL_MS;
+    const every = Math.min(MAX_POLL_INTERVAL_MS, Math.max(MIN_POLL_INTERVAL_MS, rawInterval));
+
+    await this.pollQueue.add(
+      triggerId,
+      { triggerId, organizationId } satisfies PollJobData,
+      {
+        repeat: { every },
+        jobId: `poll:${triggerId}`,
+        removeOnComplete: { age: 3600 },
+        removeOnFail: { age: 86400 },
+      },
+    );
+  }
+}

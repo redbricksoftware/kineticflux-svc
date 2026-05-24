@@ -1,0 +1,379 @@
+/**
+ * RunsEnqueueService and ConnectorInstanceInternalService are mocked at module
+ * level with factory functions because their transitive deps
+ * (@kineticflux/runner → @octokit/rest) are pure-ESM and cannot be required
+ * by Jest's CommonJS transform pipeline.
+ */
+jest.mock('../../runs/services/runsEnqueue.service', () => ({
+  RunsEnqueueService: jest.fn(),
+}));
+jest.mock('../../connectors/internal/connectorInstanceInternal.service', () => ({
+  ConnectorInstanceInternalService: jest.fn(),
+}));
+
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { getQueueToken } from '@nestjs/bullmq';
+import { Repository } from 'typeorm';
+import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
+import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { TriggerPollScheduler, TRIGGER_POLL_QUEUE, PollFunction } from './triggerPollScheduler.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
+import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
+
+const ORG_A = '11111111-1111-1111-1111-111111111111';
+const TRIGGER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const VERTEX_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const CONNECTOR_INSTANCE_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+function makeTrigger(overrides: Partial<Trigger> = {}): Trigger {
+  return {
+    triggerId: TRIGGER_ID,
+    organizationId: ORG_A,
+    flowId: FLOW_ID,
+    vertexId: VERTEX_ID,
+    kind: TriggerKindENUM.POLLING,
+    enabled: true,
+    config: {
+      vendor: 'sqs',
+      componentName: 'SqsReceiveMessages',
+      connectorInstanceId: CONNECTOR_INSTANCE_ID,
+    },
+    name: null,
+    signingSecretRefId: null,
+    pollingSecretRefId: null,
+    lastTriggeredAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Trigger;
+}
+
+describe('TriggerPollScheduler', () => {
+  let scheduler: TriggerPollScheduler;
+
+  let triggersRead: jest.Mocked<Pick<Repository<Trigger>, 'find' | 'findOne' | 'createQueryBuilder'>>;
+  let triggersWrite: jest.Mocked<Pick<Repository<Trigger>, 'save'>>;
+  let cursorsRead: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'findOne'>>;
+  let cursorsWrite: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'upsert'>>;
+  let pollQueue: {
+    add: jest.Mock;
+    getRepeatableJobs: jest.Mock;
+    removeRepeatableByKey: jest.Mock;
+  };
+  let enqueueService: jest.Mocked<Pick<RunsEnqueueService, 'enqueue'>>;
+  let connectorInternal: jest.Mocked<Pick<ConnectorInstanceInternalService, 'resolveCredentialsEnvelope'>>;
+  let events: jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
+
+  // QueryBuilder mock used for reconcileRepeatableJobs
+  const mockQb = {
+    innerJoin: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    select: jest.fn().mockReturnThis(),
+    getRawMany: jest.fn().mockResolvedValue([]),
+  };
+
+  beforeEach(async () => {
+    triggersRead = {
+      find: jest.fn(),
+      findOne: jest.fn(),
+      createQueryBuilder: jest.fn().mockReturnValue(mockQb),
+    } as unknown as jest.Mocked<Pick<Repository<Trigger>, 'find' | 'findOne' | 'createQueryBuilder'>>;
+
+    triggersWrite = { save: jest.fn() } as unknown as jest.Mocked<Pick<Repository<Trigger>, 'save'>>;
+    cursorsRead = { findOne: jest.fn().mockResolvedValue(null) } as unknown as jest.Mocked<Pick<Repository<TriggerPollCursor>, 'findOne'>>;
+    cursorsWrite = { upsert: jest.fn() } as unknown as jest.Mocked<Pick<Repository<TriggerPollCursor>, 'upsert'>>;
+
+    pollQueue = {
+      add: jest.fn().mockResolvedValue({}),
+      getRepeatableJobs: jest.fn().mockResolvedValue([]),
+      removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
+    };
+
+    enqueueService = { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() }) } as unknown as jest.Mocked<Pick<RunsEnqueueService, 'enqueue'>>;
+    connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'API_KEY', creds: { apiKey: 'test-key' } }) } as unknown as jest.Mocked<Pick<ConnectorInstanceInternalService, 'resolveCredentialsEnvelope'>>;
+    events = { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
+
+    const module = await Test.createTestingModule({
+      providers: [
+        TriggerPollScheduler,
+        { provide: getRepositoryToken(Trigger, 'read'), useValue: triggersRead },
+        { provide: getRepositoryToken(Trigger), useValue: triggersWrite },
+        { provide: getRepositoryToken(TriggerPollCursor, 'read'), useValue: cursorsRead },
+        { provide: getRepositoryToken(TriggerPollCursor), useValue: cursorsWrite },
+        { provide: getQueueToken(TRIGGER_POLL_QUEUE), useValue: pollQueue },
+        { provide: RunsEnqueueService, useValue: enqueueService },
+        { provide: ConnectorInstanceInternalService, useValue: connectorInternal },
+        { provide: KFEventEmitterV2, useValue: events },
+      ],
+    }).compile();
+
+    scheduler = module.get(TriggerPollScheduler);
+
+    // Clear mocks between tests.
+    jest.clearAllMocks();
+    triggersRead.createQueryBuilder = jest.fn().mockReturnValue(mockQb);
+    mockQb.getRawMany.mockResolvedValue([]);
+  });
+
+  describe('onApplicationBootstrap / reconcileRepeatableJobs', () => {
+    it('adds a repeatable job for each active POLLING trigger not yet in queue', async () => {
+      mockQb.getRawMany.mockResolvedValue([
+        { trigger_triggerId: TRIGGER_ID, trigger_organizationId: ORG_A, trigger_config: { pollIntervalMs: 60000 } },
+      ]);
+      pollQueue.getRepeatableJobs.mockResolvedValue([]);
+
+      await scheduler.onApplicationBootstrap();
+
+      expect(pollQueue.add).toHaveBeenCalledWith(
+        TRIGGER_ID,
+        { triggerId: TRIGGER_ID, organizationId: ORG_A },
+        expect.objectContaining({ repeat: { every: 60000 } }),
+      );
+    });
+
+    it('removes orphaned repeatable jobs for triggers no longer active', async () => {
+      mockQb.getRawMany.mockResolvedValue([]); // no active triggers
+      pollQueue.getRepeatableJobs.mockResolvedValue([
+        { name: TRIGGER_ID, key: 'orphan-key', every: '30000' },
+      ]);
+
+      await scheduler.onApplicationBootstrap();
+
+      expect(pollQueue.removeRepeatableByKey).toHaveBeenCalledWith('orphan-key');
+      expect(pollQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('skips adding a job when the trigger already has a repeatable job', async () => {
+      mockQb.getRawMany.mockResolvedValue([
+        { trigger_triggerId: TRIGGER_ID, trigger_organizationId: ORG_A, trigger_config: {} },
+      ]);
+      pollQueue.getRepeatableJobs.mockResolvedValue([
+        { name: TRIGGER_ID, key: 'existing-key', every: '30000' },
+      ]);
+
+      await scheduler.onApplicationBootstrap();
+
+      expect(pollQueue.add).not.toHaveBeenCalled();
+      expect(pollQueue.removeRepeatableByKey).not.toHaveBeenCalled();
+    });
+
+    it('uses org-scoped query with POLLING kind filter and enabled=true', async () => {
+      await scheduler.onApplicationBootstrap();
+
+      // The query builder chain must include flow IS NULL join, kind=POLLING, and enabled=true.
+      expect(mockQb.innerJoin).toHaveBeenCalledWith(
+        expect.anything(),
+        'flow',
+        expect.stringContaining('deletedAt IS NULL'),
+      );
+      expect(mockQb.where).toHaveBeenCalledWith('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING });
+      expect(mockQb.andWhere).toHaveBeenCalledWith('trigger.enabled = true');
+    });
+  });
+
+  describe('scheduleTrigger', () => {
+    it('adds a repeatable job and emits trigger.poll_scheduled event', async () => {
+      await scheduler.scheduleTrigger({
+        triggerId: TRIGGER_ID,
+        organizationId: ORG_A,
+        config: { pollIntervalMs: 15000 },
+      });
+
+      expect(pollQueue.add).toHaveBeenCalledWith(
+        TRIGGER_ID,
+        { triggerId: TRIGGER_ID, organizationId: ORG_A },
+        expect.objectContaining({ repeat: { every: 15000 } }),
+      );
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_scheduled', {
+        triggerId: TRIGGER_ID,
+        organizationId: ORG_A,
+      });
+    });
+
+    it('clamps pollIntervalMs below MIN to 10 000 ms', async () => {
+      await scheduler.scheduleTrigger({ triggerId: TRIGGER_ID, organizationId: ORG_A, config: { pollIntervalMs: 1000 } });
+
+      const call = pollQueue.add.mock.calls[0];
+      expect((call[2] as { repeat: { every: number } }).repeat.every).toBe(10_000);
+    });
+
+    it('clamps pollIntervalMs above MAX to 300 000 ms', async () => {
+      await scheduler.scheduleTrigger({ triggerId: TRIGGER_ID, organizationId: ORG_A, config: { pollIntervalMs: 999999 } });
+
+      const call = pollQueue.add.mock.calls[0];
+      expect((call[2] as { repeat: { every: number } }).repeat.every).toBe(300_000);
+    });
+  });
+
+  describe('unscheduleTrigger', () => {
+    it('removes the repeatable job and emits trigger.poll_unscheduled event', async () => {
+      pollQueue.getRepeatableJobs.mockResolvedValue([{ name: TRIGGER_ID, key: 'job-key', every: '30000' }]);
+
+      await scheduler.unscheduleTrigger(TRIGGER_ID);
+
+      expect(pollQueue.removeRepeatableByKey).toHaveBeenCalledWith('job-key');
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_unscheduled', { triggerId: TRIGGER_ID });
+    });
+
+    it('emits event even when no job exists for the trigger', async () => {
+      pollQueue.getRepeatableJobs.mockResolvedValue([]);
+
+      await scheduler.unscheduleTrigger(TRIGGER_ID);
+
+      expect(pollQueue.removeRepeatableByKey).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_unscheduled', { triggerId: TRIGGER_ID });
+    });
+  });
+
+  describe('executePoll', () => {
+    const mockPollFn: PollFunction = jest.fn();
+
+    beforeEach(() => {
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [], nextCursor: undefined });
+    });
+
+    it('loads trigger with org-scoping (includes organizationId in where clause)', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(null); // trigger not found
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(triggersRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: ORG_A }),
+        }),
+      );
+    });
+
+    it('returns early when trigger not found', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(null);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('returns early when no poll function registered for vendor.componentName', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      // No poll function registered
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+      expect(cursorsWrite.upsert).not.toHaveBeenCalled();
+    });
+
+    it('happy path: enqueues flow runs for each message and updates cursor', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue({ cursorValue: 'cursor-v1' } as TriggerPollCursor);
+
+      const pollResult = {
+        messages: [
+          { id: 'msg-1', body: { key: 'value' }, metadata: { queue: 'my-queue' } },
+          { id: 'msg-2', body: { key: 'value2' } },
+        ],
+        nextCursor: 'cursor-v2',
+      };
+      (mockPollFn as jest.Mock).mockResolvedValue(pollResult);
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      // Credentials resolved
+      expect(connectorInternal.resolveCredentialsEnvelope).toHaveBeenCalledWith(CONNECTOR_INSTANCE_ID);
+
+      // Poll function called with config and cursor
+      expect(mockPollFn).toHaveBeenCalledWith(
+        expect.objectContaining({ vendor: 'sqs', componentName: 'SqsReceiveMessages' }),
+        expect.anything(), // creds
+        'cursor-v1',
+      );
+
+      // Two flow runs enqueued
+      expect(enqueueService.enqueue).toHaveBeenCalledTimes(2);
+      expect(enqueueService.enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: ORG_A,
+          flowId: FLOW_ID,
+          triggeredBy: RunTriggerENUM.POLLING,
+          triggerId: TRIGGER_ID,
+        }),
+      );
+
+      // Cursor updated
+      expect(cursorsWrite.upsert).toHaveBeenCalledWith(
+        { triggerId: TRIGGER_ID, organizationId: ORG_A, cursorValue: 'cursor-v2' },
+        ['triggerId'],
+      );
+    });
+
+    it('empty poll result: does not enqueue runs and does not update cursor', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [], nextCursor: undefined });
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+      expect(cursorsWrite.upsert).not.toHaveBeenCalled();
+    });
+
+    it('calls poll fn with undefined cursor when no cursor row exists', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [] });
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(mockPollFn).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        undefined,
+      );
+    });
+
+    it('does not re-throw when poll function throws — logs and returns', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockRejectedValue(new Error('vendor API down'));
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await expect(scheduler.executePoll(TRIGGER_ID, ORG_A)).resolves.toBeUndefined();
+      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('does not update cursor when nextCursor is absent', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'msg-1', body: {} }] });
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(cursorsWrite.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('registerPollFunction', () => {
+    it('stores the function under vendor.componentName key', () => {
+      const fn: PollFunction = jest.fn();
+      scheduler.registerPollFunction('kafka', 'KafkaConsume', fn);
+
+      // Indirectly verify by running executePoll and confirming fn is called.
+      triggersRead.findOne = jest.fn().mockResolvedValue(
+        makeTrigger({ config: { vendor: 'kafka', componentName: 'KafkaConsume' } }),
+      );
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (fn as jest.Mock).mockResolvedValue({ messages: [] });
+
+      return scheduler.executePoll(TRIGGER_ID, ORG_A).then(() => {
+        expect(fn).toHaveBeenCalled();
+      });
+    });
+  });
+});

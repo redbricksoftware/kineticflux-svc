@@ -1,0 +1,35 @@
+import { Controller, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import type { Request } from 'express';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { OrgVaultService } from '../services/orgVault.service';
+
+@ApiTags('Admin – OrgVault')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
+@ApiForbiddenResponse({ description: 'Caller is not a PLATFORM_ADMIN.' })
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@Controller('admin/organizations/:orgId/vault')
+export class AdminOrgVaultController {
+  constructor(private readonly orgVaultService: OrgVaultService) {}
+
+  @Post('lock')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({
+    summary: 'Lock an org vault (platform admin)',
+    description:
+      'Evicts K_derived from the svc cache and updates vault status to LOCKED. ' +
+      'Only the org admin can unlock via /verify-token — the platform admin cannot unlock. ' +
+      'Idempotent — returns 200 if already locked. Requires PLATFORM_ADMIN.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Target organization id.' })
+  @ApiOkResponse({ description: '{ status: "LOCKED" }' })
+  async lock(@Param('orgId', ParseUUIDPipe) orgId: string, @Req() req: Request) {
+    const actorId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.adminLock(orgId, actorId);
+  }
+}
