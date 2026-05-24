@@ -106,6 +106,16 @@ The system-health board (`/platform/health`) requires:
 - svc's runtime user needs `DELETE` permission on `platform_health_transition` (for the daily retention cron).
 - Runner workers must be running v0.X+ (process-level heartbeat) for the `runner-pool` row to be populated; older runners will show `down` because they don't write the Redis heartbeat.
 
+### Platform Admin — Queue & worker health
+
+The queue-health board (`/platform/queue-health`) shares `HEALTH_REDIS_URL` with System Health (no new Redis config) and adds three tunables:
+
+- `QUEUE_HEALTH_WEDGE_THRESHOLD_SECONDS` (default `120`) — a worker counts as "wedged" when its current RUNNING flow_run has not beat within this many seconds. Lower = more aggressive detection; raise if you see false positives on slow components.
+- `QUEUE_HEALTH_POLL_INTERVAL_MS` (default `5000`) — snapshot tick cadence. One tick per cluster runs (gated by a Redis leader lock).
+- `QUEUE_HEALTH_COMPLETED_SCAN_CEILING` (default `500`) — maximum number of BullMQ completed jobs scanned per tick to compute the 1h completed window. When all scanned jobs fall inside the window, the UI shows `500+`.
+
+Runner workers must include the `queue` field in their heartbeat payload (shipped 2026-05-23). Older workers without the field render `queue: —` until they redeploy.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
