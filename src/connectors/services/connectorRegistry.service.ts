@@ -30,6 +30,7 @@ import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors
 import { zendeskCredentialSchema, zendeskTestCredentials } from '@kineticflux/runner/dist/connectors/zendesk';
 import { gcsCredentialSchema, gcsTestCredentials } from '@kineticflux/runner/dist/connectors/gcs';
 import { githubCredentialSchema, githubTestCredentials } from '@kineticflux/runner/dist/connectors/github';
+import { m365CredentialSchema, m365TestCredentials } from '@kineticflux/runner/dist/connectors/m365';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -97,6 +98,7 @@ export class ConnectorRegistryService {
     ['zendesk', { schema: zendeskCredentialSchema, testAdapter: zendeskTestCredentials as unknown as TestAdapter }],
     ['gcs', { schema: gcsCredentialSchema, testAdapter: gcsTestCredentials as unknown as TestAdapter }],
     ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials as unknown as TestAdapter }],
+    ['m365', { schema: m365CredentialSchema, testAdapter: m365TestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

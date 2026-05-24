@@ -23,6 +23,7 @@ import {
   GenericHttpOAuth2ClientCredentialsCredentialsDTO,
   GoogleOAuth2CredentialsInputDTO,
   GoogleServiceAccountCredentialsDTO,
+  MicrosoftOAuth2CredentialsDTO,
   PreviewConnectorTestDTO,
   PreviewConnectorTestResultDTO,
   S3CredentialsDTO,
@@ -1015,6 +1016,17 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.MICROSOFT_OAUTH2: {
+        const instance = plainToInstance(MicrosoftOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Microsoft 365 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1172,6 +1184,8 @@ export class ConnectorInstanceService {
         return GitHubPatCredentialsDTO;
       case ConnectorAuthTypeENUM.GITHUB_APP:
         return GitHubAppCredentialsDTO;
+      case ConnectorAuthTypeENUM.MICROSOFT_OAUTH2:
+        return MicrosoftOAuth2CredentialsDTO;
       default:
         return null;
     }

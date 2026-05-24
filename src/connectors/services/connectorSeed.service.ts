@@ -407,6 +407,22 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.mozilla.org/en-US/docs/Web/HTTP',
     deprecationNote: null,
   },
+  {
+    vendor: 'm365',
+    displayName: 'Microsoft 365',
+    // Phase 7 cloud-giant categorization: sits in the MICROSOFT bucket
+    // alongside azure-blob and mssql.
+    category: ConnectorCategoryENUM.MICROSOFT,
+    icon: 'briefcase-business-logo',
+    // OAuth2 authorization-code flow against Azure Active Directory.
+    // tenantId scopes the token endpoint; clientId + clientSecret identify
+    // the registered Azure AD application.
+    authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://learn.microsoft.com/en-us/graph/overview',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

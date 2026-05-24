@@ -320,6 +320,21 @@ export interface ResolvedGitHubAppCredentials {
 }
 
 /**
+ * Microsoft 365 OAuth2 credentials (authType=MICROSOFT_OAUTH2).
+ * tenantId and clientId are non-sensitive — live on instance.metadata.
+ * clientSecret, accessToken, and refreshToken are the Vault-backed secrets.
+ * grantedScopes is optional metadata (space-separated string).
+ */
+export interface ResolvedMicrosoftOAuth2Credentials {
+  readonly tenantId: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly grantedScopes?: string;
+}
+
+/**
  * Zendesk credentials (authType=ZENDESK_API_TOKEN). Three-field envelope:
  * subdomain + email are non-secret in principle but live in the Vault payload
  * alongside apiToken so the entire envelope rotates atomically when an admin
@@ -432,6 +447,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // GitHub App: three-field envelope — appId, privateKey, installationId. All
   // three are sensitive and live in Vault.
   | { authType: ConnectorAuthTypeENUM.GITHUB_APP; creds: ResolvedGitHubAppCredentials }
+  // Microsoft 365: six-field envelope — tenantId/clientId/grantedScopes live on
+  // metadata (non-sensitive text fields); clientSecret/accessToken/refreshToken
+  // live in Vault (password fields). The runner refreshes the access token
+  // transparently using the refresh token when it expires.
+  | { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2; creds: ResolvedMicrosoftOAuth2Credentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -487,6 +507,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
   ConnectorAuthTypeENUM.GITHUB_PAT,
   ConnectorAuthTypeENUM.GITHUB_APP,
+  ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -745,6 +766,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.GITHUB_APP) {
       const creds = this.materialiseGitHubApp(connectorInstanceId, parsed, instance);
       return { authType: ConnectorAuthTypeENUM.GITHUB_APP, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.MICROSOFT_OAUTH2) {
+      const creds = this.materialiseMicrosoftOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -1246,6 +1272,47 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`GitHub App vault secret for ConnectorInstance ${connectorInstanceId} is missing installationId`);
     }
     return { appId, privateKey, installationId };
+  }
+
+  // ─── M365 materialiser ───────────────────────────────────────────────────
+
+  private materialiseMicrosoftOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedMicrosoftOAuth2Credentials {
+    // tenantId and clientId are type='text' → instance.metadata.
+    // clientSecret, accessToken, refreshToken are type='password' → Vault payload (parsed).
+    // grantedScopes is optional type='text' → instance.metadata.
+    // Merge defensively; Vault wins on any overlap so a regression that
+    // double-stores a secret can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.tenantId !== 'string' || !merged.tenantId) {
+      throw new BadRequestException(`M365 ConnectorInstance ${connectorInstanceId} is missing tenantId on metadata`);
+    }
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(`M365 ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(`M365 vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(`M365 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(`M365 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
+    }
+
+    const result: ResolvedMicrosoftOAuth2Credentials = {
+      tenantId: merged.tenantId,
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken: merged.accessToken,
+      refreshToken: merged.refreshToken,
+    };
+
+    if (typeof merged.grantedScopes === 'string' && merged.grantedScopes) {
+      return { ...result, grantedScopes: merged.grantedScopes };
+    }
+
+    return result;
   }
 
   // ─── Phase 4: generic_http materialisers ─────────────────────────────────
