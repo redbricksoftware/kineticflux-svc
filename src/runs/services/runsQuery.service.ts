@@ -15,8 +15,14 @@ export class RunsQueryService {
   async get(organizationId: string, flowRunId: string): Promise<FlowRun> {
     const row = await this.runsReadRepo.findOne({
       where: { flowRunId, organizationId },
+      relations: ['flowVersion'],
     });
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
+
+    if (row.flowVersion) {
+      (row as any).flowVersionNumber = row.flowVersion.versionNumber;
+    }
+
     return row;
   }
 

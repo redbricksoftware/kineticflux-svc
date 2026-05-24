@@ -97,6 +97,7 @@ export interface KickoffTransactionInput {
   maxRetries: number;
   timeoutSeconds?: number | null;
   flowSnapshot: object;
+  flowVersionId?: string;
 }
 
 @Injectable()
@@ -188,6 +189,7 @@ export class RunsEnqueueService {
         maxRetries,
         timeoutSeconds: input.timeoutSeconds,
         flowSnapshot: version.data, // frozen at enqueue time from resolved version
+        flowVersionId: targetVersionId,
       }),
     );
 
@@ -227,6 +229,7 @@ export class RunsEnqueueService {
         priorityTier: input.priorityTier,
         inputs: input.inputs ?? {},
         flowSnapshot: input.flowSnapshot,
+        flowVersionId: input.flowVersionId ?? null,
         attempt: 1,
         maxRetries: input.maxRetries,
         autoRetry: true,
@@ -329,6 +332,7 @@ export class RunsEnqueueService {
         priorityTier: tier,
         inputs: {},
         flowSnapshot: graphData,
+        flowVersionId: targetVersionId,
         kind: FlowRunKindENUM.PARTIAL,
         targetVertexId: input.targetVertexId,
         seedOutputs,

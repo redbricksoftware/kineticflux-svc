@@ -224,6 +224,37 @@ describe('RunsEnqueueService', () => {
     expect(run.flowRunId).toBe('fr-1');
   });
 
+  it('writes flowVersionId (PUB_VERSION_ID) on enqueue for mode=prod', async () => {
+    await service.enqueue({
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      triggeredBy: RunTriggerENUM.API,
+    });
+
+    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    expect(saved.flowVersionId).toBe(PUB_VERSION_ID);
+  });
+
+  it('writes flowVersionId (DRAFT_VERSION_ID) on enqueue for mode=test', async () => {
+    const draftData = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    flowVersionReadRepo.findOne.mockResolvedValueOnce(
+      buildVersion({
+        flowVersionId: DRAFT_VERSION_ID,
+        data: draftData,
+      }),
+    );
+
+    await service.enqueue({
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      triggeredBy: RunTriggerENUM.MANUAL_UI,
+      mode: 'test',
+    });
+
+    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    expect(saved.flowVersionId).toBe(DRAFT_VERSION_ID);
+  });
+
   it('resolves flowSnapshot from draftVersion when mode=test', async () => {
     const draftData = { nodes: [{ id: 'draft-node' } as any], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     flowVersionReadRepo.findOne.mockResolvedValueOnce(
@@ -407,6 +438,17 @@ describe('RunsEnqueueService', () => {
           where: expect.objectContaining({ deletedAt: expect.anything() }),
         }),
       );
+    });
+
+    it('writes flowVersionId (DRAFT_VERSION_ID) on enqueuePartial', async () => {
+      const graphData = makeGraphWithVertex('vertex-A');
+      // Flow has draftVersionId = DRAFT_VERSION_ID (default buildFlow)
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ flowVersionId: DRAFT_VERSION_ID, data: graphData }));
+
+      await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' });
+
+      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      expect(saved.flowVersionId).toBe(DRAFT_VERSION_ID);
     });
   });
 

@@ -32,6 +32,7 @@ describe('RunsQueryService', () => {
     const out = await service.get('org-1', 'fr-1');
     expect(runsReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowRunId: 'fr-1', organizationId: 'org-1' },
+      relations: ['flowVersion'],
     });
     expect(out.flowRunId).toBe('fr-1');
   });
@@ -39,6 +40,26 @@ describe('RunsQueryService', () => {
   it('get() throws NotFound when the row is in a different org', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(null);
     await expect(service.get('org-x', 'fr-1')).rejects.toThrow(NotFoundException);
+  });
+
+  it('get() populates flowVersionNumber from the joined flowVersion relation', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce({
+      flowRunId: 'fr-1',
+      flowVersion: { versionNumber: 3 },
+    } as any);
+
+    const out = await service.get('org-1', 'fr-1');
+    expect((out as any).flowVersionNumber).toBe(3);
+  });
+
+  it('get() leaves flowVersionNumber undefined when flowVersion relation is null', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce({
+      flowRunId: 'fr-1',
+      flowVersion: null,
+    } as any);
+
+    const out = await service.get('org-1', 'fr-1');
+    expect((out as any).flowVersionNumber).toBeUndefined();
   });
 
   it('list() applies flowId, status, exhausted, limit, offset', async () => {
