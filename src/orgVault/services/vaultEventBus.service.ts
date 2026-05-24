@@ -176,7 +176,7 @@ export class VaultEventBusService {
   }
 
   private toWireFormat(event: VaultEvent): string {
-    return `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`;
+    return `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify({ ...event.data, timestamp: event.timestamp })}\n\n`;
   }
 
   private stripShares(event: VaultEvent): VaultEvent {
