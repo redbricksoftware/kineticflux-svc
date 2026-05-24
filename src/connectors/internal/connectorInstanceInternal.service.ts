@@ -195,6 +195,20 @@ export interface ResolvedAwsSnsCredentials {
 }
 
 /**
+ * Kafka SASL credentials. brokers, saslMechanism, username, and ssl are
+ * non-sensitive (live on instance.metadata); password and optionally caCert
+ * are type=password/pem and live in Vault.
+ */
+export interface ResolvedKafkaSaslCredentials {
+  readonly brokers: string;
+  readonly saslMechanism: 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512';
+  readonly username: string;
+  readonly password: string;
+  readonly ssl: boolean;
+  readonly caCert?: string;
+}
+
+/**
  * AWS SQS (general AWS_ACCESS_KEY) credentials. accessKeyId, region, and
  * queueUrl are non-sensitive (live on instance.metadata); secretAccessKey
  * lives in Vault. Distinct from ResolvedAwsSnsCredentials because SQS
@@ -517,6 +531,9 @@ export type ResolvedConnectorCredentialsEnvelope =
   // AWS_ACCESS_KEY: four-field envelope for SQS. accessKeyId + region + queueUrl
   // are non-sensitive (metadata); secretAccessKey is type=password (Vault).
   | { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY; creds: ResolvedAwsAccessKeyCredentials }
+  // KAFKA_SASL: six-field envelope. brokers, saslMechanism, username, ssl are
+  // non-sensitive (metadata); password and caCert are type=password/pem (Vault).
+  | { authType: ConnectorAuthTypeENUM.KAFKA_SASL; creds: ResolvedKafkaSaslCredentials }
   // Phase 4: generic_http arms add a `vendor` discriminator so the runner
   // dispatcher can branch on (vendor, authType) — necessary because BASIC,
   // API_KEY, and NONE are shared with other auth schemes in the enum but
@@ -577,6 +594,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD,
   ConnectorAuthTypeENUM.DATABRICKS_PAT,
   ConnectorAuthTypeENUM.AWS_ACCESS_KEY,
+  ConnectorAuthTypeENUM.KAFKA_SASL,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -862,6 +880,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.KAFKA_SASL) {
+      const creds = this.materialiseKafkaSasl(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.KAFKA_SASL, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -1026,6 +1049,47 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.queueUrl is missing or not a string`);
     }
     return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region, queueUrl: merged.queueUrl };
+  }
+
+  private materialiseKafkaSasl(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedKafkaSaslCredentials {
+    // brokers, saslMechanism, username, ssl are type=text/select (instance.metadata);
+    // password is type=password (Vault); caCert is type=pem (Vault, optional).
+    // Merge defensively; Vault wins on any collision so a regression that
+    // double-stores a secret can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const schema = this.connectorRegistry.tryGetSchema('kafka');
+    if (!schema) {
+      throw new BadRequestException('No credential schema registered for vendor "kafka"');
+    }
+
+    const brokers = requireFieldFromMerged(connectorInstanceId, schema, merged, 'brokers');
+    const saslMechanism = requireFieldFromMerged(connectorInstanceId, schema, merged, 'saslMechanism');
+    const username = requireFieldFromMerged(connectorInstanceId, schema, merged, 'username');
+    const password = requireFieldFromMerged(connectorInstanceId, schema, merged, 'password');
+
+    if (!['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512'].includes(saslMechanism)) {
+      throw new BadRequestException(
+        `ConnectorInstance ${connectorInstanceId}: saslMechanism '${saslMechanism}' is not a valid value`,
+      );
+    }
+
+    // ssl is stored as a string 'true'/'false' from the select field; coerce to boolean.
+    const sslRaw = merged.ssl;
+    const ssl = sslRaw === 'true' || sslRaw === true;
+
+    // caCert is optional — only present for self-signed / private CA clusters.
+    const caCertRaw = merged.caCert;
+    const caCert = typeof caCertRaw === 'string' && caCertRaw.trim() ? caCertRaw : undefined;
+
+    return {
+      brokers,
+      saslMechanism: saslMechanism as 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512',
+      username,
+      password,
+      ssl,
+      ...(caCert !== undefined ? { caCert } : {}),
+    };
   }
 
   private materialiseDiscordWebhook(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedDiscordWebhookCredentials {

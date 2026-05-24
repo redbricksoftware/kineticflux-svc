@@ -472,6 +472,21 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'kafka',
+    displayName: 'Apache Kafka',
+    // COMMUNICATIONS category — Kafka is an event streaming / messaging platform.
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'radio-logo',
+    // Six-field shape (brokers, saslMechanism, username, password + optional ssl, caCert).
+    // brokers, saslMechanism, username, ssl are non-sensitive (metadata);
+    // password and caCert are type=password/pem and route to Vault.
+    authType: ConnectorAuthTypeENUM.KAFKA_SASL,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.KAFKA_SASL],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://kafka.apache.org/documentation/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'm365',
     displayName: 'Microsoft 365',
     // Phase 7 cloud-giant categorization: sits in the MICROSOFT bucket

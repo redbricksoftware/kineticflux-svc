@@ -93,6 +93,7 @@ import { PayloadOffloadModule } from './payloadOffload/payloadOffload.module';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module';
 import { GitHubModule } from './connectors/github/github.module';
 import { SqsModule } from './connectors/sqs/sqs.module';
+import { KafkaModule } from './connectors/kafka/kafka.module';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module';
 import { runLevel } from './shared/config/runLevel';
 
@@ -246,6 +247,7 @@ export const ENTITIES = [
     ZendeskModule,
     GitHubModule,
     SqsModule,
+    KafkaModule,
     PlatformSettingsModule,
   ],
   controllers: [AppController],
