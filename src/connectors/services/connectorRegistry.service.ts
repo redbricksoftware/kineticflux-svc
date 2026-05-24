@@ -43,6 +43,7 @@ import { mcpCredentialSchema, mcpTestCredentials } from '@kineticflux/runner/dis
 import { intercomCredentialSchema, intercomTestCredentials } from '@kineticflux/runner/dist/connectors/intercom';
 import { shopifyCredentialSchema, shopifyTestCredentials } from '@kineticflux/runner/dist/connectors/shopify';
 import { jiraCredentialSchema, jiraTestCredentials } from '@kineticflux/runner/dist/connectors/jira';
+import { linearCredentialSchema, linearTestCredentials } from '@kineticflux/runner/dist/connectors/linear';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -123,6 +124,7 @@ export class ConnectorRegistryService {
     ['intercom', { schema: intercomCredentialSchema, testAdapter: intercomTestCredentials as unknown as TestAdapter }],
     ['shopify', { schema: shopifyCredentialSchema, testAdapter: shopifyTestCredentials as unknown as TestAdapter }],
     ['jira', { schema: jiraCredentialSchema, testAdapter: jiraTestCredentials as unknown as TestAdapter }],
+    ['linear', { schema: linearCredentialSchema, testAdapter: linearTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

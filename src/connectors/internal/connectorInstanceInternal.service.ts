@@ -457,6 +457,27 @@ export interface ResolvedNotionOAuth2Credentials {
 }
 
 /**
+ * Linear API key credentials (authType=LINEAR_API_KEY).
+ * Single-field pure-Vault envelope — the personal API key (lin_api_*) lives
+ * entirely in Vault. No metadata split needed. Mirrors LinearApiKeyCredentialsDTO
+ * in shared-dto.
+ */
+export interface ResolvedLinearApiKeyCredentials {
+  readonly apiKey: string;
+}
+
+/**
+ * Linear OAuth2 credentials (authType=LINEAR_OAUTH2). Two-field Vault envelope —
+ * both accessToken and refreshToken are produced by the OAuth2 handshake and
+ * stored encrypted via SecretRef. Access tokens expire (~10 min); refresh tokens
+ * are long-lived. Mirrors LinearOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedLinearOAuth2Credentials {
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
  * Intercom personal access token credentials (authType=INTERCOM_ACCESS_TOKEN).
  * Single-field Vault envelope — the token lives entirely in Vault. Intercom
  * access tokens are permanent until revoked; there is no expiry or refresh.
@@ -681,7 +702,13 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN; creds: ResolvedJiraApiTokenCredentials }
   // Jira OAuth2: three-field envelope — cloudId lives on instance.metadata (UUID);
   // accessToken and refreshToken live in Vault (OAuth2 handshake-minted).
-  | { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2; creds: ResolvedJiraOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2; creds: ResolvedJiraOAuth2Credentials }
+  // Linear API key: single-field pure-Vault envelope — the personal API key
+  // (lin_api_*) lives entirely in Vault. Bearer token auth.
+  | { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY; creds: ResolvedLinearApiKeyCredentials }
+  // Linear OAuth2: two-field Vault envelope — accessToken + refreshToken produced
+  // by the OAuth2 handshake. Access tokens expire; refresh tokens are long-lived.
+  | { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2; creds: ResolvedLinearOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -744,6 +771,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
   ConnectorAuthTypeENUM.JIRA_API_TOKEN,
   ConnectorAuthTypeENUM.JIRA_OAUTH2,
+  ConnectorAuthTypeENUM.LINEAR_API_KEY,
+  ConnectorAuthTypeENUM.LINEAR_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1108,6 +1137,16 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.LINEAR_API_KEY) {
+      const creds = this.materialiseLinearApiKey(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.LINEAR_OAUTH2) {
+      const creds = this.materialiseLinearOAuth2(connectorInstanceId, parsed);
+      return { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2, creds };
+    }
+
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
     throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
@@ -1353,6 +1392,28 @@ export class ConnectorInstanceInternalService {
       );
     }
     return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+  }
+
+  private materialiseLinearApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedLinearApiKeyCredentials {
+    // The apiKey (lin_api_*) is type=password → lives entirely in Vault payload (parsed).
+    // Single-field pure-Vault envelope — no metadata split needed.
+    if (typeof parsed.apiKey !== 'string' || !parsed.apiKey) {
+      throw new BadRequestException(`Linear API key vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
+    }
+    return { apiKey: parsed.apiKey };
+  }
+
+  private materialiseLinearOAuth2(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedLinearOAuth2Credentials {
+    // Both accessToken and refreshToken are type=password → Vault payload (parsed).
+    // Linear OAuth2 handshake stores both tokens in the SecretRef Vault payload.
+    // Access tokens expire (~10 min); refresh tokens are long-lived.
+    if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      throw new BadRequestException(`Linear OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    if (typeof parsed.refreshToken !== 'string' || !parsed.refreshToken) {
+      throw new BadRequestException(`Linear OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
+    }
+    return { accessToken: parsed.accessToken, refreshToken: parsed.refreshToken };
   }
 
   private materialiseApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedApiKeyCredentials {

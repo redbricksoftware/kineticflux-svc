@@ -593,6 +593,21 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.atlassian.com/cloud/jira/platform/rest/v3/',
     deprecationNote: null,
   },
+  {
+    vendor: 'linear',
+    displayName: 'Linear',
+    category: ConnectorCategoryENUM.DEVTOOLS,
+    icon: 'linear-logo',
+    // defaultAuthType is LINEAR_API_KEY for canvas-form-based connections.
+    // LINEAR_OAUTH2 is available as a second option via the OAuth popup flow
+    // (LinearOauthController) — the canvas modal shows the "Connect with Linear"
+    // button when the deployment has LINEAR_OAUTH_CLIENT_ID/SECRET configured.
+    authType: ConnectorAuthTypeENUM.LINEAR_API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.LINEAR_API_KEY, ConnectorAuthTypeENUM.LINEAR_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.linear.app/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

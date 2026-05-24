@@ -53,6 +53,8 @@ import { ShopifyAccessTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/c
 import { ShopifyOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-oauth2-credentials.dto';
 import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-api-token-credentials.dto';
 import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-oauth2-credentials.dto';
+import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-api-key-credentials.dto';
+import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-oauth2-credentials.dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -1207,6 +1209,28 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.LINEAR_API_KEY: {
+        const instance = plainToInstance(LinearApiKeyCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Linear credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.LINEAR_OAUTH2: {
+        const instance = plainToInstance(LinearOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Linear OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1392,6 +1416,10 @@ export class ConnectorInstanceService {
         return JiraApiTokenCredentialsDTO;
       case ConnectorAuthTypeENUM.JIRA_OAUTH2:
         return JiraOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.LINEAR_API_KEY:
+        return LinearApiKeyCredentialsDTO;
+      case ConnectorAuthTypeENUM.LINEAR_OAUTH2:
+        return LinearOAuth2CredentialsDTO;
       default:
         return null;
     }
