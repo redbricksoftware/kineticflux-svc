@@ -488,6 +488,36 @@ export interface ResolvedIntercomAccessTokenCredentials {
 }
 
 /**
+ * Redis connection credentials. host/port/username/db/ssl are non-sensitive
+ * (live on instance.metadata); password and optionally caCert are
+ * type=password/pem and live in Vault.
+ */
+export interface ResolvedRedisConnectionCredentials {
+  readonly host: string;
+  readonly port: number;
+  readonly username?: string;
+  readonly password?: string;
+  readonly db: number;
+  readonly ssl: boolean;
+  readonly caCert?: string;
+}
+
+/**
+ * RabbitMQ userpass credentials. host/port/username/vhost/ssl are non-sensitive
+ * (live on instance.metadata); password and optionally caCert are
+ * type=password/pem and live in Vault.
+ */
+export interface ResolvedRabbitMqUserpassCredentials {
+  readonly host: string;
+  readonly port: number;
+  readonly username: string;
+  readonly password: string;
+  readonly vhost: string;
+  readonly ssl: boolean;
+  readonly caCert?: string;
+}
+
+/**
  * Intercom OAuth2 credentials (authType=INTERCOM_OAUTH2). Single-field Vault
  * envelope — the access token is produced by the Intercom OAuth2 handshake and
  * is PERMANENT until revoked. There is NO refresh token. Mirrors
@@ -708,7 +738,13 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY; creds: ResolvedLinearApiKeyCredentials }
   // Linear OAuth2: two-field Vault envelope — accessToken + refreshToken produced
   // by the OAuth2 handshake. Access tokens expire; refresh tokens are long-lived.
-  | { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2; creds: ResolvedLinearOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2; creds: ResolvedLinearOAuth2Credentials }
+  // REDIS_CONNECTION: seven-field envelope. host/port/username/db/ssl are
+  // non-sensitive (metadata); password and caCert are type=password/pem (Vault).
+  | { authType: ConnectorAuthTypeENUM.REDIS_CONNECTION; creds: ResolvedRedisConnectionCredentials }
+  // RABBITMQ_USERPASS: seven-field envelope. host/port/username/vhost/ssl are
+  // non-sensitive (metadata); password and caCert are type=password/pem (Vault).
+  | { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS; creds: ResolvedRabbitMqUserpassCredentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -773,6 +809,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.JIRA_OAUTH2,
   ConnectorAuthTypeENUM.LINEAR_API_KEY,
   ConnectorAuthTypeENUM.LINEAR_OAUTH2,
+  ConnectorAuthTypeENUM.REDIS_CONNECTION,
+  ConnectorAuthTypeENUM.RABBITMQ_USERPASS,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1145,6 +1183,16 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.LINEAR_OAUTH2) {
       const creds = this.materialiseLinearOAuth2(connectorInstanceId, parsed);
       return { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.REDIS_CONNECTION) {
+      const creds = this.materialiseRedisConnection(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.REDIS_CONNECTION, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.RABBITMQ_USERPASS) {
+      const creds = this.materialiseRabbitMqUserpass(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -2050,5 +2098,95 @@ export class ConnectorInstanceInternalService {
       return { ...result, scopes: meta.scopes };
     }
     return result;
+  }
+
+  private materialiseRedisConnection(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedRedisConnectionCredentials {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const schema = this.connectorRegistry.tryGetSchema('redis-streams');
+    if (!schema) {
+      throw new BadRequestException('No credential schema registered for vendor "redis-streams"');
+    }
+
+    const host = requireFieldFromMerged(connectorInstanceId, schema, merged, 'host');
+
+    // port is stored as a string from the form; coerce to number.
+    const portRaw = merged.port;
+    const port = typeof portRaw === 'number' ? portRaw : parseInt(String(portRaw), 10);
+    if (isNaN(port) || port < 1 || port > 65535) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: port must be a number between 1 and 65535`);
+    }
+
+    // username is optional (Redis 6+ ACL)
+    const usernameRaw = merged.username;
+    const username = typeof usernameRaw === 'string' && usernameRaw.trim() ? usernameRaw : undefined;
+
+    // password is optional — stored in Vault (type=password)
+    const passwordRaw = merged.password;
+    const password = typeof passwordRaw === 'string' && passwordRaw ? passwordRaw : undefined;
+
+    // db is stored as string from the form; coerce to number, default 0
+    const dbRaw = merged.db;
+    const db = typeof dbRaw === 'number' ? dbRaw : parseInt(String(dbRaw ?? '0'), 10);
+    if (isNaN(db) || db < 0 || db > 15) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: db must be a number between 0 and 15`);
+    }
+
+    // ssl is stored as a string 'true'/'false' from the select field; coerce to boolean.
+    const sslRaw = merged.ssl;
+    const ssl = sslRaw === 'true' || sslRaw === true;
+
+    // caCert is optional — only present for self-signed / private CA setups.
+    const caCertRaw = merged.caCert;
+    const caCert = typeof caCertRaw === 'string' && caCertRaw.trim() ? caCertRaw : undefined;
+
+    return {
+      host,
+      port,
+      ...(username !== undefined ? { username } : {}),
+      ...(password !== undefined ? { password } : {}),
+      db,
+      ssl,
+      ...(caCert !== undefined ? { caCert } : {}),
+    };
+  }
+
+  private materialiseRabbitMqUserpass(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedRabbitMqUserpassCredentials {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const schema = this.connectorRegistry.tryGetSchema('rabbitmq');
+    if (!schema) {
+      throw new BadRequestException('No credential schema registered for vendor "rabbitmq"');
+    }
+
+    const host = requireFieldFromMerged(connectorInstanceId, schema, merged, 'host');
+    const username = requireFieldFromMerged(connectorInstanceId, schema, merged, 'username');
+    const password = requireFieldFromMerged(connectorInstanceId, schema, merged, 'password');
+    const vhost = requireFieldFromMerged(connectorInstanceId, schema, merged, 'vhost');
+
+    // port is stored as a string from the form; coerce to number.
+    const portRaw = merged.port;
+    const port = typeof portRaw === 'number' ? portRaw : parseInt(String(portRaw), 10);
+    if (isNaN(port) || port < 1 || port > 65535) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: port must be a number between 1 and 65535`);
+    }
+
+    // ssl is stored as a string 'true'/'false' from the select field; coerce to boolean.
+    const sslRaw = merged.ssl;
+    const ssl = sslRaw === 'true' || sslRaw === true;
+
+    // caCert is optional — only present for self-signed / private CA setups.
+    const caCertRaw = merged.caCert;
+    const caCert = typeof caCertRaw === 'string' && caCertRaw.trim() ? caCertRaw : undefined;
+
+    return {
+      host,
+      port,
+      username,
+      password,
+      vhost,
+      ssl,
+      ...(caCert !== undefined ? { caCert } : {}),
+    };
   }
 }

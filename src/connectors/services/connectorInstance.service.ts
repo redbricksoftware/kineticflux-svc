@@ -55,6 +55,9 @@ import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connect
 import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-oauth2-credentials.dto';
 import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-api-key-credentials.dto';
 import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-oauth2-credentials.dto';
+import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/redis-connection-credentials.dto';
+import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/rabbitmq-userpass-credentials.dto';
+import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -1231,6 +1234,32 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.REDIS_CONNECTION: {
+        const instance = plainToInstance(RedisConnectionCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Redis connection credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H1)
+        this.enforceHostSsrfGuard(instance.host, 'Redis');
+        break;
+      }
+      case ConnectorAuthTypeENUM.RABBITMQ_USERPASS: {
+        const instance = plainToInstance(RabbitMqUserpassCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid RabbitMQ credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H2)
+        this.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1330,6 +1359,14 @@ export class ConnectorInstanceService {
     if (connector.vendor === 'sftp' && 'host' in patch) {
       this.enforceSftpHostSsrfGuard(patch.host);
     }
+    // Redis Streams
+    if (connector.vendor === 'redis-streams' && patch.host !== undefined) {
+      this.enforceHostSsrfGuard(patch.host, 'Redis');
+    }
+    // RabbitMQ
+    if (connector.vendor === 'rabbitmq' && patch.host !== undefined) {
+      this.enforceHostSsrfGuard(patch.host, 'RabbitMQ');
+    }
   }
 
   /**
@@ -1420,6 +1457,10 @@ export class ConnectorInstanceService {
         return LinearApiKeyCredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_OAUTH2:
         return LinearOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.REDIS_CONNECTION:
+        return RedisConnectionCredentialsDTO;
+      case ConnectorAuthTypeENUM.RABBITMQ_USERPASS:
+        return RabbitMqUserpassCredentialsDTO;
       default:
         return null;
     }
@@ -1442,6 +1483,31 @@ export class ConnectorInstanceService {
     if (blocked.some((p) => p.test(host))) {
       throw new BadRequestException({
         message: 'Invalid SFTP credentials',
+        errors: [
+          {
+            property: 'host',
+            constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
+          },
+        ],
+      });
+    }
+  }
+
+  /**
+   * Production-only SSRF blocklist for host-bearing connector credentials.
+   * Generalised from `enforceSftpHostSsrfGuard` to serve any connector that
+   * accepts a user-supplied hostname. Applied to SFTP, Redis, RabbitMQ (and
+   * should be backfilled to Postgres/MySQL/MSSQL).
+   *
+   * Uses the centralised `isBlockedSsrfHostname` guard from
+   * `connectors/internal/ssrf-guard.ts` so the blocklist stays consistent
+   * across validate and test-credential paths.
+   */
+  private enforceHostSsrfGuard(host: unknown, vendorLabel: string): void {
+    if (typeof host !== 'string') return;
+    if (isBlockedSsrfHostname(host)) {
+      throw new BadRequestException({
+        message: `Invalid ${vendorLabel} credentials`,
         errors: [
           {
             property: 'host',

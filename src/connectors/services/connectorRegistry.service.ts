@@ -44,6 +44,8 @@ import { intercomCredentialSchema, intercomTestCredentials } from '@kineticflux/
 import { shopifyCredentialSchema, shopifyTestCredentials } from '@kineticflux/runner/dist/connectors/shopify';
 import { jiraCredentialSchema, jiraTestCredentials } from '@kineticflux/runner/dist/connectors/jira';
 import { linearCredentialSchema, linearTestCredentials } from '@kineticflux/runner/dist/connectors/linear';
+import { redisStreamsCredentialSchema, redisStreamsTestCredentials } from '@kineticflux/runner/dist/connectors/redis-streams';
+import { rabbitmqCredentialSchema, rabbitmqTestCredentials } from '@kineticflux/runner/dist/connectors/rabbitmq';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -125,6 +127,8 @@ export class ConnectorRegistryService {
     ['shopify', { schema: shopifyCredentialSchema, testAdapter: shopifyTestCredentials as unknown as TestAdapter }],
     ['jira', { schema: jiraCredentialSchema, testAdapter: jiraTestCredentials as unknown as TestAdapter }],
     ['linear', { schema: linearCredentialSchema, testAdapter: linearTestCredentials as unknown as TestAdapter }],
+    ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: redisStreamsTestWithSsrfGate }],
+    ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: rabbitmqTestWithSsrfGate }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
@@ -344,4 +348,34 @@ async function ollamaTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     }
   }
   return ollamaTestCredentials(fields as { baseUrl: string });
+}
+
+/**
+ * SSRF-gated wrapper around `redisStreamsTestCredentials`. Blocks test-credential
+ * probes against loopback / RFC-1918 / link-local / metadata hostnames in production.
+ * See security review H1.
+ */
+async function redisStreamsTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const host = fields.host;
+  if (typeof host === 'string' && host) {
+    if (isBlockedSsrfHostname(host)) {
+      return { ok: false, reason: 'Host is not reachable from this environment' };
+    }
+  }
+  return redisStreamsTestCredentials(fields as any);
+}
+
+/**
+ * SSRF-gated wrapper around `rabbitmqTestCredentials`. Blocks test-credential
+ * probes against loopback / RFC-1918 / link-local / metadata hostnames in production.
+ * See security review H2.
+ */
+async function rabbitmqTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const host = fields.host;
+  if (typeof host === 'string' && host) {
+    if (isBlockedSsrfHostname(host)) {
+      return { ok: false, reason: 'Host is not reachable from this environment' };
+    }
+  }
+  return rabbitmqTestCredentials(fields as any);
 }

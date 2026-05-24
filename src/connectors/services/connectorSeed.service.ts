@@ -608,6 +608,28 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.linear.app/',
     deprecationNote: null,
   },
+  {
+    vendor: 'redis-streams',
+    displayName: 'Redis Streams',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'database-logo',
+    authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.REDIS_CONNECTION],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://redis.io/docs/latest/develop/data-types/streams/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'rabbitmq',
+    displayName: 'RabbitMQ',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'radio-logo',
+    authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.RABBITMQ_USERPASS],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://www.rabbitmq.com/documentation.html',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
