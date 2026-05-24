@@ -12,6 +12,7 @@ import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 import { BudgetGate } from '../../budget/services/budgetGate.service';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service';
 import { KFMetrics } from '../../shared/metrics/kfMetrics';
 
 const RECENT_RUN_LIMIT = 10;
@@ -121,6 +122,7 @@ export class RunsEnqueueService {
     private readonly artifactValidation: ArtifactValidationService,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly budgetGate: BudgetGate,
+    private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
@@ -219,6 +221,13 @@ export class RunsEnqueueService {
    */
   async kickoffWithinTransaction(em: EntityManager, input: KickoffTransactionInput): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
     const enqueueNonce = randomUUID();
+
+    // Offload large inputs to S3 when configured, storing a $ref marker in the jsonb column.
+    let inputsToStore: object = input.inputs ?? {};
+    if (this.payloadOffload.enabled && this.payloadOffload.shouldOffload(inputsToStore)) {
+      inputsToStore = await this.payloadOffload.upload(input.organizationId, enqueueNonce, 'inputs', inputsToStore);
+    }
+
     const run = await em.save(
       FlowRun,
       em.create(FlowRun, {
@@ -230,7 +239,7 @@ export class RunsEnqueueService {
         status: RunStatusENUM.QUEUED,
         triggeredBy: input.triggeredBy,
         priorityTier: input.priorityTier,
-        inputs: input.inputs ?? {},
+        inputs: inputsToStore,
         flowSnapshot: input.flowSnapshot,
         flowVersionId: input.flowVersionId ?? null,
         attempt: 1,
