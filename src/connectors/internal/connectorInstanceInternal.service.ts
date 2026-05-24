@@ -287,6 +287,18 @@ export interface ResolvedZendeskOAuth2Credentials {
 }
 
 /**
+ * Google Cloud service account credentials (authType=GOOGLE_SERVICE_ACCOUNT).
+ * Two-field envelope: projectId is non-secret (lives on instance.metadata);
+ * serviceAccountJson is the full key JSON downloaded from GCP Console
+ * (contains private_key — lives in Vault via SecretRef).
+ * Resolved envelope matches `GcsCreds` in the runner's connector _shared.ts.
+ */
+export interface ResolvedGoogleServiceAccountCredentials {
+  readonly projectId: string;
+  readonly serviceAccountJson: string;
+}
+
+/**
  * Zendesk credentials (authType=ZENDESK_API_TOKEN). Three-field envelope:
  * subdomain + email are non-secret in principle but live in the Vault payload
  * alongside apiToken so the entire envelope rotates atomically when an admin
@@ -380,6 +392,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.POSTGRES_USERPASS; creds: ResolvedPostgresCredentials }
   | { authType: ConnectorAuthTypeENUM.MYSQL_USERPASS; creds: ResolvedMysqlCredentials }
   | { authType: ConnectorAuthTypeENUM.MSSQL_USERPASS; creds: ResolvedMssqlCredentials }
+  // GCS service account: two-field envelope (projectId + serviceAccountJson).
+  // projectId is non-secret (metadata); serviceAccountJson is the full key
+  // JSON that includes private_key (Vault). The runner-side GCS components
+  // parse the JSON and instantiate @google-cloud/storage.Storage with it.
+  | { authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT; creds: ResolvedGoogleServiceAccountCredentials }
   // Zendesk: three-field envelope (subdomain + email + apiToken). All three
   // live in Vault so token rotation is atomic — there is no stable credential
   // id to track separately because Zendesk issues a brand-new token on every
@@ -440,6 +457,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.MSSQL_USERPASS,
   ConnectorAuthTypeENUM.ZENDESK_API_TOKEN,
   ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+  ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -675,6 +693,11 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.MSSQL_USERPASS, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT) {
+      const creds = this.materialiseGoogleServiceAccount(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT, creds };
+    }
+
     if (authType === ConnectorAuthTypeENUM.ZENDESK_API_TOKEN) {
       const creds = this.materialiseZendesk(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, creds };
@@ -739,6 +762,21 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Slack vault secret for ConnectorInstance ${connectorInstanceId} is missing botToken`);
     }
     return { botToken };
+  }
+
+  private materialiseGoogleServiceAccount(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedGoogleServiceAccountCredentials {
+    // projectId is type=text in the credential schema → instance.metadata.
+    // serviceAccountJson is type=file in the credential schema → Vault payload (parsed).
+    // Merge defensively; Vault wins on collision so a regression that double-stores
+    // the JSON can't leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.projectId !== 'string' || !merged.projectId) {
+      throw new BadRequestException(`GCS ConnectorInstance ${connectorInstanceId} is missing projectId on metadata`);
+    }
+    if (typeof merged.serviceAccountJson !== 'string' || !merged.serviceAccountJson) {
+      throw new BadRequestException(`GCS vault secret for ConnectorInstance ${connectorInstanceId} is missing serviceAccountJson`);
+    }
+    return { projectId: merged.projectId, serviceAccountJson: merged.serviceAccountJson };
   }
 
   private materialiseZendesk(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedZendeskApiTokenCredentials {

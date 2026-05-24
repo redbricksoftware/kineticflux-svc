@@ -22,6 +22,7 @@ import {
   GenericHttpNoneCredentialsDTO,
   GenericHttpOAuth2ClientCredentialsCredentialsDTO,
   GoogleOAuth2CredentialsInputDTO,
+  GoogleServiceAccountCredentialsDTO,
   PreviewConnectorTestDTO,
   PreviewConnectorTestResultDTO,
   S3CredentialsDTO,
@@ -957,6 +958,17 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT: {
+        const instance = plainToInstance(GoogleServiceAccountCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Google Service Account credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN: {
         const instance = plainToInstance(ZendeskApiTokenCredentialsDTO, credsJson);
         const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
@@ -1126,6 +1138,8 @@ export class ConnectorInstanceService {
         return SalesforceUserpassCredentialsDTO;
       case ConnectorAuthTypeENUM.GOOGLE_OAUTH2:
         return GoogleOAuth2CredentialsInputDTO;
+      case ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT:
+        return GoogleServiceAccountCredentialsDTO;
       case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN:
         return ZendeskApiTokenCredentialsDTO;
       case ConnectorAuthTypeENUM.ZENDESK_OAUTH2:

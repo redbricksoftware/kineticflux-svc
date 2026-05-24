@@ -363,6 +363,23 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'gcs',
+    displayName: 'Google Cloud Storage',
+    // Phase 7 cloud-giant categorization: GCS sits in the GOOGLE bucket
+    // alongside Gmail, Drive. Individual component categories (e.g. STORAGE)
+    // drive the palette grid; this connector-catalog row groups by vendor.
+    category: ConnectorCategoryENUM.GOOGLE,
+    icon: 'cloud-logo',
+    // Two-field service-account credential (projectId + serviceAccountJson).
+    // projectId lives in ConnectorInstance.metadata; serviceAccountJson
+    // (type: 'file') routes to Vault via splitCredsByClassification.
+    authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://cloud.google.com/storage/docs',
+    deprecationNote: null,
+  },
+  {
     vendor: 'generic_http',
     displayName: 'HTTP',
     category: ConnectorCategoryENUM.OTHER,
