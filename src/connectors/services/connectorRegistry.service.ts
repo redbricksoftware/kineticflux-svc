@@ -36,6 +36,7 @@ import { snowflakeCredentialSchema, snowflakeTestCredentials } from '@kineticflu
 import { databricksCredentialSchema, databricksTestCredentials } from '@kineticflux/runner/dist/connectors/databricks';
 import { sqsCredentialSchema, sqsTestCredentials } from '@kineticflux/runner/dist/connectors/sqs';
 import { kafkaCredentialSchema, kafkaTestCredentials } from '@kineticflux/runner/dist/connectors/kafka';
+import { pubsubCredentialSchema, pubsubTestCredentials } from '@kineticflux/runner/dist/connectors/pubsub';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -109,6 +110,7 @@ export class ConnectorRegistryService {
     ['databricks', { schema: databricksCredentialSchema, testAdapter: databricksTestCredentials as unknown as TestAdapter }],
     ['sqs', { schema: sqsCredentialSchema, testAdapter: sqsTestCredentials as unknown as TestAdapter }],
     ['kafka', { schema: kafkaCredentialSchema, testAdapter: kafkaTestCredentials as unknown as TestAdapter }],
+    ['pubsub', { schema: pubsubCredentialSchema, testAdapter: pubsubTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

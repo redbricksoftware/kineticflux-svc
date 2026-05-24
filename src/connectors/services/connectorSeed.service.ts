@@ -487,6 +487,24 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'pubsub',
+    displayName: 'Google Cloud Pub/Sub',
+    // Phase 7 cloud-giant categorization: Pub/Sub sits in the GOOGLE bucket
+    // alongside GCS and BigQuery.
+    category: ConnectorCategoryENUM.GOOGLE,
+    icon: 'radio-logo',
+    // Two-field service account shape (projectId + serviceAccountJson).
+    // projectId is non-sensitive (metadata); serviceAccountJson routes to Vault
+    // via splitCredsByClassification (type=file → VAULT_JSON).
+    // Shares the GOOGLE_SERVICE_ACCOUNT auth type with GCS and BigQuery —
+    // no new resolver or validate arm needed.
+    authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://cloud.google.com/pubsub/docs',
+    deprecationNote: null,
+  },
+  {
     vendor: 'm365',
     displayName: 'Microsoft 365',
     // Phase 7 cloud-giant categorization: sits in the MICROSOFT bucket
