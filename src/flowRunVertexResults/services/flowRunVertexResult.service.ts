@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
+import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 
@@ -690,9 +691,9 @@ export class FlowRunVertexResultService {
         iterationIndex: dto.iterationIndex,
         inputPayload: dto.inputPayload ?? null,
         outputPayload: dto.outputPayload ?? null,
-      })
+      } as QueryDeepPartialEntity<FlowRunVertexResult>)
       .orUpdate(
-        ['input_payload', 'output_payload'],
+        ['inputPayload', 'outputPayload'],
         ['flowRunId', 'vertexId', 'iterationIndex'],
       )
       .execute();

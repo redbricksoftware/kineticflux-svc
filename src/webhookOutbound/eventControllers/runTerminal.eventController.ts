@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { RunTerminalEventPayload } from '@kineticflux/shared-dto';
+import type { RunTerminalEventPayload } from '@kineticflux/shared-dto';
 import { WebhookOutboundDispatcherService } from '../services/webhookOutboundDispatcher.service';
 
 /**
