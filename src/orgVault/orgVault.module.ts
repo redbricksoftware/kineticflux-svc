@@ -10,6 +10,7 @@ import { VaultAutoUnsealerService } from './services/vaultAutoUnsealer.service';
 import { VaultEventBusService } from './services/vaultEventBus.service';
 import { OrgVaultController } from './controllers/orgVault.controller';
 import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller';
+import { VaultEventsController } from './controllers/vaultEvents.controller';
 
 @Module({
   imports: [
@@ -18,7 +19,7 @@ import { InternalResolveSecretsController } from './controllers/internalResolveS
     // Import SecretRefsModule so VaultClient (and its token-provider + access-log wiring) is available.
     SecretRefsModule,
   ],
-  controllers: [OrgVaultController, InternalResolveSecretsController],
+  controllers: [OrgVaultController, InternalResolveSecretsController, VaultEventsController],
   providers: [
     // VaultAutoUnsealerService FIRST in the array so onModuleInit fires before
     // VaultPolicyProvisionerService/OrgVaultReconcilerService bootstrap (both
