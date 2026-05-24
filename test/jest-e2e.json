@@ -10,7 +10,7 @@
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
-  "transformIgnorePatterns": ["node_modules/(?!@kineticflux/runner)"],
+  "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],
   "forceExit": true,
   "maxWorkers": 1
 }

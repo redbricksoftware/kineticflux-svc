@@ -18,7 +18,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "test:e2e:webhook-deliverability": "NODE_ENV=test DB_NAME=svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
+    "test:e2e:webhook-deliverability": "NODE_ENV=test DB_NAME=kineticflux jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
     "test:e2e:build-fixtures": "tsc --ignoreConfig --module commonjs --moduleResolution node --ignoreDeprecations 6.0 --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts",
     "pretest:e2e": "npm run test:e2e:build-fixtures",
     "migration:generate": "typeorm-ts-node-commonjs migration:generate -d src/data-source.ts",
