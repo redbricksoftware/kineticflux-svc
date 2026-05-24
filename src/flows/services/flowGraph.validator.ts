@@ -221,7 +221,7 @@ export class FlowGraphValidator {
           if (ref.nodeId === '$loop') {
             const depth = loopNestingDepth.get(node.id) ?? 0;
             if (depth === 0) {
-              errors.push({ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: node.id, inputName: input.name } as unknown as ValidationError);
+              errors.push({ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: node.id, inputName: input.name });
               continue;
             }
 
@@ -232,14 +232,14 @@ export class FlowGraphValidator {
               else break;
             }
             if (parentCount >= depth) {
-              errors.push({ code: 'TEMPLATE_LOOP_PARENT_OVERFLOW', nodeId: node.id, inputName: input.name, parentCount, nestingDepth: depth } as unknown as ValidationError);
+              errors.push({ code: 'TEMPLATE_LOOP_PARENT_OVERFLOW', nodeId: node.id, inputName: input.name, parentCount, nestingDepth: depth });
               continue;
             }
 
             const LOOP_FIELDS = new Set(['item', 'index', 'total', 'loopVertexId', 'parent']);
             const firstFieldStep = ref.path[parentCount];
             if (firstFieldStep && firstFieldStep.kind === 'prop' && !LOOP_FIELDS.has(firstFieldStep.name)) {
-              errors.push({ code: 'TEMPLATE_LOOP_UNKNOWN_FIELD', nodeId: node.id, inputName: input.name, fieldName: firstFieldStep.name } as unknown as ValidationError);
+              errors.push({ code: 'TEMPLATE_LOOP_UNKNOWN_FIELD', nodeId: node.id, inputName: input.name, fieldName: firstFieldStep.name });
               continue;
             }
 
