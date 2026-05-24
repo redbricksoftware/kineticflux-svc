@@ -14,6 +14,7 @@ import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
 import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto';
+import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto';
 
 @ApiTags('OrgVault')
 @ApiBearerAuth()
@@ -149,6 +150,27 @@ export class OrgVaultController {
   async lock(@Param('orgId', ParseUUIDPipe) orgId: string, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.lock(orgId, userId);
+  }
+
+  @Post('recovery-shares')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Replace recovery shares',
+    description:
+      'Proves possession of T_org, Shamir-splits K_derived into a new m-of-n share set, ' +
+      'and atomically replaces the old share metadata. Shares are returned once and never ' +
+      'stored server-side. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'New recovery shares. Delivered once — never persisted.' })
+  async addRecoveryShares(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Body() dto: AddRecoverySharesDTO,
+    @Req() req: Request,
+  ) {
+    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
+    return this.orgVaultService.addRecoveryShares(orgId, dto, userId);
   }
 
   @Post('recover')

@@ -16,6 +16,7 @@ import { RotateCommitDTO } from '../dtos/rotateCommit.dto';
 import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
+import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto';
 import { deriveKDerived } from '../utils/hkdf.util';
 import { buildCanary, verifyCanary } from '../utils/canary.util';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../utils/aesGcm.util';
@@ -127,6 +128,12 @@ export interface RecoverOrgVaultResult {
   newShares?: string[];
   /** Warning about invalidated shares and cache state after recovery. */
   warning?: string;
+}
+
+export interface AddRecoverySharesResult {
+  shares: string[];
+  threshold: number;
+  totalShares: number;
 }
 
 @Injectable()
@@ -886,6 +893,94 @@ export class OrgVaultService {
     });
 
     return { status: 'LOCKED' };
+  }
+
+  /**
+   * Replace the full Shamir recovery share set for the org. Proves possession
+   * of T_org by verifying the canary, re-splits K_derived into a new m-of-n
+   * share set, and atomically replaces the old share metadata rows. The actual
+   * share bytes are returned once and never stored server-side.
+   */
+  async addRecoveryShares(orgId: string, dto: AddRecoverySharesDTO, userId: string): Promise<AddRecoverySharesResult> {
+    // Step 1 — Load OrganizationVault from read replica.
+    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    if (!orgVault || !orgVault.canaryCiphertext) {
+      throw new NotFoundException('No vault for this org');
+    }
+
+    // Step 2 — Reject STRANDED vaults.
+    this.assertNotStranded(orgVault);
+
+    // Step 3 — Reject if LOCKED (status code 423 surfaces as 409 ConflictException with body).
+    if (orgVault.status === OrgVaultStatusENUM.LOCKED) {
+      throw new ConflictException({ statusCode: 423, message: 'VAULT_LOCKED' });
+    }
+
+    // Step 4 — Reject if not ACTIVE.
+    if (orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+      throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault.status})`);
+    }
+
+    // Step 5 — Reject if a rotation is in progress.
+    if (orgVault.pendingKekVersion != null) {
+      throw new ConflictException('ROTATION_IN_PROGRESS');
+    }
+
+    // Step 6 — Validate threshold <= totalShares.
+    if (dto.threshold > dto.totalShares) {
+      throw new UnprocessableEntityException('threshold must be <= totalShares');
+    }
+
+    // Step 7 — If holderHints supplied, length must match totalShares.
+    if (dto.holderHints != null && dto.holderHints.length !== dto.totalShares) {
+      throw new UnprocessableEntityException('holderHints.length must equal totalShares');
+    }
+
+    // Step 8 — Derive K_derived.
+    const kDerived = deriveKDerived(dto.orgToken, orgId);
+
+    // Step 9 — Verify canary.
+    if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kDerived)) {
+      throw new ForbiddenException('TOKEN_INVALID');
+    }
+
+    // Step 10 — Shamir-split K_derived.
+    const rawShares: Uint8Array[] = await split(new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength), dto.totalShares, dto.threshold);
+
+    // Step 11 — Base64-encode each share.
+    const shares = rawShares.map((s: Uint8Array) => Buffer.from(s).toString('base64'));
+
+    // Step 12 — Atomically delete existing share rows and insert new ones.
+    await this.dataSource.transaction(async (m) => {
+      await m.delete(this.recoveryShareWrite.target, { organizationId: orgId });
+      for (let i = 0; i < dto.totalShares; i++) {
+        await m.save(this.recoveryShareWrite.target, {
+          organizationId: orgId,
+          shareIndex: i,
+          totalShares: dto.totalShares,
+          threshold: dto.threshold,
+          holderHint: dto.holderHints?.[i] ?? undefined,
+        });
+      }
+    });
+
+    // Step 13 — Publish event.
+    this.vaultEventBus.publish(orgId, 'shares.replaced', { threshold: dto.threshold, totalShares: dto.totalShares });
+
+    // Step 14 — Audit log.
+    await this.secretAccessLogWrite.save({
+      organizationId: orgId,
+      secretRefId: undefined,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: userId,
+      action: SecretAccessActionENUM.KEK_RECOVER,
+      source: SecretAccessSourceENUM.SVC,
+      succeeded: true,
+      errorReason: 'add-recovery-shares',
+    });
+
+    // Step 15 — Return shares (delivered once; never stored server-side).
+    return { shares, threshold: dto.threshold, totalShares: dto.totalShares };
   }
 
   /**
