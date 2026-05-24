@@ -116,6 +116,12 @@ The queue-health board (`/platform/queue-health`) shares `HEALTH_REDIS_URL` with
 
 Runner workers must include the `queue` field in their heartbeat payload (shipped 2026-05-23). Older workers without the field render `queue: —` until they redeploy.
 
+### Platform Admin — Webhook deliverability
+
+The webhook-deliverability board (`/platform/webhook-deliverability`) reads from the existing `webhook_deliveries` table and the `read` replica. No new env vars, no new Redis keys, no new domain events. Snapshot is built per-request; the client polls every 30 seconds.
+
+Adding a new vendor to the User-Agent breakdown without a code release requires touching `svc/src/platform/webhook-deliverability/vendorMap.const.ts` — append one prefix → name pair and redeploy svc.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
