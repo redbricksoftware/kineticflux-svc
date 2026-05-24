@@ -380,6 +380,24 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'bigquery',
+    displayName: 'Google BigQuery',
+    // Phase 7 cloud-giant categorization: BigQuery sits in the GOOGLE bucket
+    // alongside GCS, Gmail, Drive.
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'database-logo',
+    // Two-field service-account credential (projectId + serviceAccountJson).
+    // projectId lives in ConnectorInstance.metadata; serviceAccountJson
+    // (type: 'file') routes to Vault via splitCredsByClassification.
+    // Shares the GOOGLE_SERVICE_ACCOUNT auth type with GCS — no new resolver
+    // arm needed, only vendor discrimination at the component level.
+    authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://cloud.google.com/bigquery/docs',
+    deprecationNote: null,
+  },
+  {
     vendor: 'github',
     displayName: 'GitHub',
     category: ConnectorCategoryENUM.OTHER,
