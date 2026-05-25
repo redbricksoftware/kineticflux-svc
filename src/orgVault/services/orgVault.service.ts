@@ -1496,6 +1496,9 @@ export class OrgVaultService {
       comment: '@cross-org: bootstrap lookup of org from runId (resolveSecretsForRun)',
     });
     if (!flowRun) throw new NotFoundException('flow run not found');
+    if (flowRun.status !== 'RUNNING') {
+      throw new ForbiddenException('RUN_NOT_ACTIVE');
+    }
     const orgId = flowRun.organizationId;
 
     // Step 3: runner-org binding check (on-prem runners only; cloud has null boundOrganizationId).

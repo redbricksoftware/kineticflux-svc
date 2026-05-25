@@ -19,6 +19,7 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
 import { OrgVaultService } from './orgVault.service';
+import { VaultEventBusService } from './vaultEventBus.service';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -216,6 +217,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
       { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRead },
       { provide: getDataSourceToken(), useValue: dataSource },
+      { provide: VaultEventBusService, useValue: { publish: jest.fn(), subscribe: jest.fn(), unsubscribe: jest.fn() } },
     ],
   }).compile();
 
@@ -295,6 +297,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     const run: Partial<FlowRun> = {
       flowRunId: overrides.flowRunId,
       organizationId: overrides.organizationId,
+      status: 'RUNNING' as any, // default so run-state gate passes; override via overrides
       ...overrides,
     };
     flowRunRead.findOne.mockResolvedValue(run as any);

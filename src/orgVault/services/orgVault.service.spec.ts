@@ -2348,5 +2348,52 @@ describe('OrgVaultService', () => {
       expect(response).not.toHaveProperty('vaultPath');
       expect(JSON.stringify(response)).not.toContain(`${ORG_ID}/ref-phase2-leak`);
     });
+
+    // -----------------------------------------------------------------------
+    // Run-state gating — RUN_NOT_ACTIVE
+    // -----------------------------------------------------------------------
+    it('throws ForbiddenException when FlowRun status is not RUNNING', async () => {
+      const flowRun = {
+        flowRunId: 'run-done',
+        organizationId: ORG_ID,
+        status: 'SUCCEEDED',
+      };
+      h.repos.flowRunRead.findOne.mockResolvedValue(flowRun as any);
+
+      await expect(
+        h.service.resolveSecretsForRun('run-done', ['ref-1'], {}),
+      ).rejects.toMatchObject({
+        status: 403,
+        message: 'RUN_NOT_ACTIVE',
+      });
+    });
+
+    it('throws ForbiddenException when FlowRun status is QUEUED', async () => {
+      const flowRun = {
+        flowRunId: 'run-queued',
+        organizationId: ORG_ID,
+        status: 'QUEUED',
+      };
+      h.repos.flowRunRead.findOne.mockResolvedValue(flowRun as any);
+
+      await expect(
+        h.service.resolveSecretsForRun('run-queued', ['ref-1'], {}),
+      ).rejects.toMatchObject({
+        status: 403,
+        message: 'RUN_NOT_ACTIVE',
+      });
+    });
+
+    it('allows resolve when FlowRun status is RUNNING', async () => {
+      const flowRun = {
+        flowRunId: 'run-active',
+        organizationId: ORG_ID,
+        status: 'RUNNING',
+      };
+      h.repos.flowRunRead.findOne.mockResolvedValue(flowRun as any);
+      await expect(
+        h.service.resolveSecretsForRun('run-active', [], {}),
+      ).resolves.toEqual({ secrets: {} });
+    });
   });
 });
