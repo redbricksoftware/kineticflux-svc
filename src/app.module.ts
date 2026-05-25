@@ -7,6 +7,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
 import {
+  Agent,
   Alert,
   AssistOrgConfig,
   AssistPlatformConfig,
@@ -53,6 +54,7 @@ import { ComponentAIMetadata } from './component-ai-metadata/entities/component-
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity';
+import { AgentsModule } from './agents/agents.module';
 import { AlertsModule } from './alerts/alerts.module';
 
 import { AppController } from './app.controller';
@@ -100,6 +102,7 @@ import { PlatformSettingsModule } from './platform-settings/platform-settings.mo
 import { runLevel } from './shared/config/runLevel';
 
 export const ENTITIES = [
+  Agent,
   Alert,
   AssistConversation,
   AssistMessage,
@@ -212,6 +215,7 @@ export const ENTITIES = [
       }),
     }),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
+    AgentsModule,
     AlertsModule,
     AssistConfigModule,
     AssistModule,
