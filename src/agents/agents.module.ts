@@ -6,6 +6,7 @@ import { AgentAuthService } from './services/agentAuth.service';
 import { AgentsService } from './services/agents.service';
 import { AgentBearerGuard } from './guards/agentBearer.guard';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { AgentsAdminController } from './controllers/agentsAdmin.controller';
 
 @Module({
   imports: [
@@ -13,7 +14,7 @@ import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
     TypeOrmModule.forFeature([Agent, FlowRun, Flow], 'read'),
   ],
   providers: [AgentAuthService, AgentsService, AgentBearerGuard, KFEventEmitterV2],
-  controllers: [],
+  controllers: [AgentsAdminController],
   exports: [AgentAuthService, AgentsService, AgentBearerGuard],
 })
 export class AgentsModule {}
