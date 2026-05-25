@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, Param, ParseUUIDPipe, Res, UseFilters, UseGuards } from '@nestjs/common';
+import { Controller, Get, Headers, Logger, Param, ParseUUIDPipe, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -16,6 +16,8 @@ import { RunEventsService } from '../services/runEvents.service';
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/runs/:flowRunId')
 export class RunEventsController {
+  private readonly logger = new Logger(RunEventsController.name);
+
   constructor(private readonly svc: RunEventsService) {}
 
   @ApiOperation({
@@ -36,6 +38,9 @@ export class RunEventsController {
 
   @Get('events')
   async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): Promise<void> {
+    if (process.env.SSE_GATEWAY_DEPLOYED === 'true') {
+      this.logger.warn(`Direct SSE hit on svc for run ${flowRunId} — should route to sse-gateway`);
+    }
     await this.svc.assertOwnership(orgId, flowRunId);
     // SSE headers and per-org cap check are handled inside pipeStream so the
     // 429 cap-rejection can return JSON (not a partially-flushed event stream).
