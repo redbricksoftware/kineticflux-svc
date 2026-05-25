@@ -49,11 +49,11 @@ export class PartitionFlowRuns1781900000000 implements MigrationInterface {
         "parentFlowRunId"         uuid,
         "flowVersionId"           uuid,
         "triggerId"               uuid,
-        "status"                  run_status_enum   NOT NULL,
-        "triggeredBy"             run_trigger_enum  NOT NULL,
+        "status"                  flow_runs_status_enum   NOT NULL,
+        "triggeredBy"             flow_runs_triggeredby_enum  NOT NULL,
         "actorUserId"             uuid,
-        "priorityTier"            run_priority_tier_enum NOT NULL,
-        "kind"                    flow_run_kind_enum NOT NULL DEFAULT 'FULL',
+        "priorityTier"            flow_runs_prioritytier_enum NOT NULL,
+        "kind"                    flow_runs_kind_enum NOT NULL DEFAULT 'FULL',
         "targetVertexId"          text,
         "inputs"                  jsonb         NOT NULL DEFAULT '{}',
         "flowSnapshot"            jsonb         NOT NULL,
@@ -199,7 +199,28 @@ export class PartitionFlowRuns1781900000000 implements MigrationInterface {
     // Rows with enqueuedAt outside the defined partition ranges go to DEFAULT.
     // -------------------------------------------------------------------------
     await queryRunner.query(`
-      INSERT INTO "flow_runs" SELECT * FROM "flow_runs_legacy"
+      INSERT INTO "flow_runs" (
+        "flowRunId", "organizationId", "flowId", "parentFlowRunId",
+        "flowVersionId", "triggerId", "status", "triggeredBy", "actorUserId",
+        "priorityTier", "kind", "targetVertexId", "inputs", "flowSnapshot",
+        "result", "vertexConfigHashes", "seedOutputs", "error", "attempt",
+        "maxRetries", "autoRetry", "timeoutSeconds", "workerId", "startedAt",
+        "finishedAt", "heartbeatAt", "enqueuedAt", "enqueueNonce",
+        "rescueAttempt", "executionTargetAgentId", "retryAvailableAt",
+        "totalCostMicros", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
+      )
+      SELECT
+        "flowRunId", "organizationId", "flowId", "parentFlowRunId",
+        "flowVersionId", "triggerId", "status", "triggeredBy", "actorUserId",
+        "priorityTier", "kind", "targetVertexId", "inputs", "flowSnapshot",
+        "result", "vertexConfigHashes", "seedOutputs", "error", "attempt",
+        "maxRetries", "autoRetry", "timeoutSeconds", "workerId", "startedAt",
+        "finishedAt", "heartbeatAt", "enqueuedAt", "enqueueNonce",
+        "rescueAttempt", "executionTargetAgentId", "retryAvailableAt",
+        "totalCostMicros", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
+      FROM "flow_runs_legacy"
     `);
 
     // -------------------------------------------------------------------------
@@ -225,11 +246,11 @@ export class PartitionFlowRuns1781900000000 implements MigrationInterface {
         "parentFlowRunId"         uuid,
         "flowVersionId"           uuid,
         "triggerId"               uuid,
-        "status"                  run_status_enum   NOT NULL,
-        "triggeredBy"             run_trigger_enum  NOT NULL,
+        "status"                  flow_runs_status_enum   NOT NULL,
+        "triggeredBy"             flow_runs_triggeredby_enum  NOT NULL,
         "actorUserId"             uuid,
-        "priorityTier"            run_priority_tier_enum NOT NULL,
-        "kind"                    flow_run_kind_enum NOT NULL DEFAULT 'FULL',
+        "priorityTier"            flow_runs_prioritytier_enum NOT NULL,
+        "kind"                    flow_runs_kind_enum NOT NULL DEFAULT 'FULL',
         "targetVertexId"          text,
         "inputs"                  jsonb         NOT NULL DEFAULT '{}',
         "flowSnapshot"            jsonb         NOT NULL,
@@ -328,8 +349,27 @@ export class PartitionFlowRuns1781900000000 implements MigrationInterface {
 
     // Copy data back (deduplicate on flowRunId since partitioned table had composite PK)
     await queryRunner.query(`
-      INSERT INTO "flow_runs"
-      SELECT DISTINCT ON ("flowRunId") *
+      INSERT INTO "flow_runs" (
+        "flowRunId", "organizationId", "flowId", "parentFlowRunId",
+        "flowVersionId", "triggerId", "status", "triggeredBy", "actorUserId",
+        "priorityTier", "kind", "targetVertexId", "inputs", "flowSnapshot",
+        "result", "vertexConfigHashes", "seedOutputs", "error", "attempt",
+        "maxRetries", "autoRetry", "timeoutSeconds", "workerId", "startedAt",
+        "finishedAt", "heartbeatAt", "enqueuedAt", "enqueueNonce",
+        "rescueAttempt", "executionTargetAgentId", "retryAvailableAt",
+        "totalCostMicros", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
+      )
+      SELECT DISTINCT ON ("flowRunId")
+        "flowRunId", "organizationId", "flowId", "parentFlowRunId",
+        "flowVersionId", "triggerId", "status", "triggeredBy", "actorUserId",
+        "priorityTier", "kind", "targetVertexId", "inputs", "flowSnapshot",
+        "result", "vertexConfigHashes", "seedOutputs", "error", "attempt",
+        "maxRetries", "autoRetry", "timeoutSeconds", "workerId", "startedAt",
+        "finishedAt", "heartbeatAt", "enqueuedAt", "enqueueNonce",
+        "rescueAttempt", "executionTargetAgentId", "retryAvailableAt",
+        "totalCostMicros", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
       FROM "flow_runs_partitioned_backup"
       ORDER BY "flowRunId", "enqueuedAt"
     `);

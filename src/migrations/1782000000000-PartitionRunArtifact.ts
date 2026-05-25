@@ -45,6 +45,11 @@ export class PartitionRunArtifact1782000000000 implements MigrationInterface {
     // -------------------------------------------------------------------------
     await queryRunner.query(`ALTER TABLE "run_artifact" RENAME TO "run_artifact_legacy"`);
 
+    await queryRunner.query(`
+      ALTER TABLE "run_artifact_legacy"
+        RENAME CONSTRAINT "PK_run_artifact" TO "PK_run_artifact_legacy"
+    `);
+
     // -------------------------------------------------------------------------
     // Step 3: Create the new partitioned table
     //
@@ -187,7 +192,18 @@ export class PartitionRunArtifact1782000000000 implements MigrationInterface {
     // Rows with createdAt outside the defined partition ranges go to DEFAULT.
     // -------------------------------------------------------------------------
     await queryRunner.query(`
-      INSERT INTO "run_artifact" SELECT * FROM "run_artifact_legacy"
+      INSERT INTO "run_artifact" (
+        "runArtifactId", "organizationId", "flowRunId", "vertexId",
+        "destinationKind", "destinationRef", "filename", "mimeType",
+        "sizeBytes", "checksum", "createdAt", "expiresAt", "metadataJson",
+        "deletedDate", "createdDate", "updatedDate", "modifiedByUserId"
+      )
+      SELECT
+        "runArtifactId", "organizationId", "flowRunId", "vertexId",
+        "destinationKind", "destinationRef", "filename", "mimeType",
+        "sizeBytes", "checksum", "createdAt", "expiresAt", "metadataJson",
+        "deletedDate", "createdDate", "updatedDate", "modifiedByUserId"
+      FROM "run_artifact_legacy"
     `);
 
     // -------------------------------------------------------------------------
@@ -263,8 +279,17 @@ export class PartitionRunArtifact1782000000000 implements MigrationInterface {
     // Copy data back (deduplicate on runArtifactId since the partitioned table
     // had a composite PK; keep the row with the earliest createdAt per id)
     await queryRunner.query(`
-      INSERT INTO "run_artifact"
-      SELECT DISTINCT ON ("runArtifactId") *
+      INSERT INTO "run_artifact" (
+        "runArtifactId", "organizationId", "flowRunId", "vertexId",
+        "destinationKind", "destinationRef", "filename", "mimeType",
+        "sizeBytes", "checksum", "createdAt", "expiresAt", "metadataJson",
+        "deletedDate", "createdDate", "updatedDate", "modifiedByUserId"
+      )
+      SELECT DISTINCT ON ("runArtifactId")
+        "runArtifactId", "organizationId", "flowRunId", "vertexId",
+        "destinationKind", "destinationRef", "filename", "mimeType",
+        "sizeBytes", "checksum", "createdAt", "expiresAt", "metadataJson",
+        "deletedDate", "createdDate", "updatedDate", "modifiedByUserId"
       FROM "run_artifact_partitioned_backup"
       ORDER BY "runArtifactId", "createdAt"
     `);

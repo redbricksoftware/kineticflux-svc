@@ -35,6 +35,11 @@ export class PartitionFlowRunVertexResults1781950000000 implements MigrationInte
     // -------------------------------------------------------------------------
     await queryRunner.query(`ALTER TABLE "flow_run_vertex_results" RENAME TO "flow_run_vertex_results_legacy"`);
 
+    await queryRunner.query(`
+      ALTER TABLE "flow_run_vertex_results_legacy"
+        RENAME CONSTRAINT "PK_flow_run_vertex_results" TO "PK_flow_run_vertex_results_legacy"
+    `);
+
     // -------------------------------------------------------------------------
     // Step 3: Create the new partitioned table
     //
@@ -61,7 +66,7 @@ export class PartitionFlowRunVertexResults1781950000000 implements MigrationInte
         "iterationTotal"          int,
         "componentId"             text            NOT NULL,
         "vendor"                  text,
-        "status"                  vertex_result_status_enum NOT NULL,
+        "status"                  flow_run_vertex_results_status_enum NOT NULL,
         "startedAt"               timestamptz,
         "finishedAt"              timestamptz,
         "durationMs"              int,
@@ -196,7 +201,30 @@ export class PartitionFlowRunVertexResults1781950000000 implements MigrationInte
     // Rows with createdAt outside the defined partition ranges go to DEFAULT.
     // -------------------------------------------------------------------------
     await queryRunner.query(`
-      INSERT INTO "flow_run_vertex_results" SELECT * FROM "flow_run_vertex_results_legacy"
+      INSERT INTO "flow_run_vertex_results" (
+        "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+        "loopVertexId", "iterationIndex", "iterationTotal", "componentId",
+        "vendor", "status", "startedAt", "finishedAt", "durationMs",
+        "inputSummary", "outputSummary", "inputPayload", "outputPayload",
+        "payloadPurgedAt", "error", "skipReason", "reusedFromRunId",
+        "eventSeq", "inputTokens", "outputTokens", "cacheCreationTokens",
+        "cacheReadTokens", "costMicros", "usageEventId", "modelSlug",
+        "providerSlug", "usageOccurredAt", "appliedEventSeqs", "createdAt",
+        "updatedAt", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
+      )
+      SELECT
+        "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+        "loopVertexId", "iterationIndex", "iterationTotal", "componentId",
+        "vendor", "status", "startedAt", "finishedAt", "durationMs",
+        "inputSummary", "outputSummary", "inputPayload", "outputPayload",
+        "payloadPurgedAt", "error", "skipReason", "reusedFromRunId",
+        "eventSeq", "inputTokens", "outputTokens", "cacheCreationTokens",
+        "cacheReadTokens", "costMicros", "usageEventId", "modelSlug",
+        "providerSlug", "usageOccurredAt", "appliedEventSeqs", "createdAt",
+        "updatedAt", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
+      FROM "flow_run_vertex_results_legacy"
     `);
 
     // -------------------------------------------------------------------------
@@ -228,7 +256,7 @@ export class PartitionFlowRunVertexResults1781950000000 implements MigrationInte
         "iterationTotal"          int,
         "componentId"             text            NOT NULL,
         "vendor"                  text,
-        "status"                  vertex_result_status_enum NOT NULL,
+        "status"                  flow_run_vertex_results_status_enum NOT NULL,
         "startedAt"               timestamptz,
         "finishedAt"              timestamptz,
         "durationMs"              int,
@@ -297,8 +325,29 @@ export class PartitionFlowRunVertexResults1781950000000 implements MigrationInte
     // Copy data back (deduplicate on flowRunVertexResultId since the partitioned
     // table had a composite PK; keep the most-recently-created row per id)
     await queryRunner.query(`
-      INSERT INTO "flow_run_vertex_results"
-      SELECT DISTINCT ON ("flowRunVertexResultId") *
+      INSERT INTO "flow_run_vertex_results" (
+        "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+        "loopVertexId", "iterationIndex", "iterationTotal", "componentId",
+        "vendor", "status", "startedAt", "finishedAt", "durationMs",
+        "inputSummary", "outputSummary", "inputPayload", "outputPayload",
+        "payloadPurgedAt", "error", "skipReason", "reusedFromRunId",
+        "eventSeq", "inputTokens", "outputTokens", "cacheCreationTokens",
+        "cacheReadTokens", "costMicros", "usageEventId", "modelSlug",
+        "providerSlug", "usageOccurredAt", "appliedEventSeqs", "createdAt",
+        "updatedAt", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
+      )
+      SELECT DISTINCT ON ("flowRunVertexResultId")
+        "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+        "loopVertexId", "iterationIndex", "iterationTotal", "componentId",
+        "vendor", "status", "startedAt", "finishedAt", "durationMs",
+        "inputSummary", "outputSummary", "inputPayload", "outputPayload",
+        "payloadPurgedAt", "error", "skipReason", "reusedFromRunId",
+        "eventSeq", "inputTokens", "outputTokens", "cacheCreationTokens",
+        "cacheReadTokens", "costMicros", "usageEventId", "modelSlug",
+        "providerSlug", "usageOccurredAt", "appliedEventSeqs", "createdAt",
+        "updatedAt", "deletedDate", "createdDate", "updatedDate",
+        "modifiedByUserId"
       FROM "flow_run_vertex_results_partitioned_backup"
       ORDER BY "flowRunVertexResultId", "createdAt"
     `);
