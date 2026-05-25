@@ -32,7 +32,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1047.0",
     "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
     "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner",
-    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto",
+    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#eea04d29be39ddf6552ca1a903623512d35caa06",
     "@linear/sdk": "^86.0.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@nestjs/bullmq": "^11.0.4",
