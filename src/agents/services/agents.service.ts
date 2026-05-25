@@ -209,19 +209,19 @@ export class AgentsService {
 
   async register(dto: AgentRegisterRequestDto, sourceIp: string): Promise<AgentRegisterResponseDto> {
     // Cross-org PK lookup — caller is unauthenticated, org not yet known
+    const OPAQUE_401 = new UnauthorizedException('Invalid agent or registration token');
+
     const agent = await this.ds.manager.findOne(Agent, {
       where: { agentId: dto.agentId },
     });
-    if (!agent) throw new NotFoundException(`Agent ${dto.agentId} not found`);
+    if (!agent) throw OPAQUE_401;
 
     if (agent.status !== AgentStatusENUM.PENDING_REGISTRATION) {
-      throw new ConflictException(
-        `Agent is not in PENDING_REGISTRATION state. Current status: ${agent.status}`,
-      );
+      throw OPAQUE_401;
     }
 
     if (!agent.registrationTokenHash) {
-      throw new UnauthorizedException('No registration token on record');
+      throw OPAQUE_401;
     }
 
     let tokenOk: boolean;
@@ -230,10 +230,10 @@ export class AgentsService {
     } catch {
       tokenOk = false;
     }
-    if (!tokenOk) throw new UnauthorizedException('Invalid registration token');
+    if (!tokenOk) throw OPAQUE_401;
 
     if (!agent.registrationTokenExpiresAt || agent.registrationTokenExpiresAt < new Date()) {
-      throw new UnauthorizedException('Registration token has expired');
+      throw OPAQUE_401;
     }
 
     const sessionToken = generateToken();

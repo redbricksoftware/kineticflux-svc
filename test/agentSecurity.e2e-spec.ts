@@ -273,7 +273,7 @@ describe('Agent Security (e2e)', () => {
     // to ACTIVE and the service throws ConflictException for any subsequent
     // /register call with the same agentId.
 
-    it('already-registered (ACTIVE) agent → POST /agent/register again → 409', async () => {
+    it('already-registered (ACTIVE) agent → POST /agent/register again → 401', async () => {
       const server = app.getHttpServer();
 
       // Create + register agent successfully
@@ -294,11 +294,11 @@ describe('Agent Security (e2e)', () => {
         .send({ agentId, registrationToken })
         .expect(201);
 
-      // Second attempt with the same OTT → 409 (agent is no longer PENDING)
+      // Second attempt with the same OTT → 401 (agent is no longer PENDING — opaque error)
       await request(server)
         .post('/agent/register')
         .send({ agentId, registrationToken })
-        .expect(409);
+        .expect(401);
 
       // Cleanup
       await ds.getRepository(Agent).delete({ agentId, organizationId: orgAId });

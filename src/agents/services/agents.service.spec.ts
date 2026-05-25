@@ -263,12 +263,12 @@ describe('AgentsService', () => {
 
     it('rejects wrong status (ACTIVE)', async () => {
       dsManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.ACTIVE, registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry }));
-      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(ConflictException);
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
     it('rejects wrong status (REVOKED)', async () => {
       dsManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.REVOKED, registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry }));
-      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(ConflictException);
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
     it('rejects a bad OTT', async () => {
@@ -293,7 +293,7 @@ describe('AgentsService', () => {
 
     it('rejects when agent not found', async () => {
       dsManager.findOne.mockResolvedValue(null);
-      await expect(svc.register({ agentId: 'missing', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.register({ agentId: 'missing', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
     it('emits agent.registered event', async () => {
