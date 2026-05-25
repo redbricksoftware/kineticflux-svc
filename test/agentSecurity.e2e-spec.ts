@@ -18,6 +18,7 @@ import request from 'supertest';
 import {
   Agent,
   AgentStatusENUM,
+  Flow,
   FlowRun,
   PermissionENUM,
   RoleENUM,
@@ -358,6 +359,84 @@ describe('Agent Security (e2e)', () => {
   });
 
   // =========================================================================
+  // 3b. One-per-org constraint (G1)
+  // =========================================================================
+
+  describe('one-per-org constraint', () => {
+    it('POST /organizations/:orgId/agents → 409 when org already has an agent', async () => {
+      const server = app.getHttpServer();
+
+      // Create first agent (stays PENDING or register it to ACTIVE)
+      const { agentId } = await createAndRegisterAgent(
+        server, ds, orgAId, adminA.accessToken, { name: 'one-per-org-first' },
+      );
+
+      // Attempt to create a second → 409
+      await request(server)
+        .post(`/organizations/${orgAId}/agents`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ name: 'one-per-org-second' })
+        .expect(409);
+
+      // Cleanup
+      await ds.getRepository(Agent).delete({ agentId, organizationId: orgAId });
+    });
+  });
+
+  // =========================================================================
+  // 3c. Session token rotation (G2)
+  // =========================================================================
+
+  describe('session token rotation', () => {
+    it('old sessionToken → 401 after rotation; new token works', async () => {
+      const server = app.getHttpServer();
+
+      const { agentId, sessionToken: oldToken } = await createAndRegisterAgent(
+        server, ds, orgAId, adminA.accessToken, { name: 'rotation-test-agent' },
+      );
+
+      // Seed a RUNNING FlowRun so we can heartbeat against it
+      const flowRunId = await seedQueuedFlowRun(ds, fixtureA, orgAId, adminA.user.userId, agentId);
+      await ds.getRepository(FlowRun).update(
+        { flowRunId },
+        { status: RunStatusENUM.RUNNING, startedAt: new Date(), workerId: `agent:${agentId}` },
+      );
+
+      // Confirm old token works before rotation
+      await request(server)
+        .post(`/agent/runs/${flowRunId}/heartbeat`)
+        .set('Authorization', `Bearer ${oldToken}`)
+        .expect(204);
+
+      // Rotate session token
+      const rotateRes = await request(server)
+        .post(`/organizations/${orgAId}/agents/${agentId}/rotate-session-token`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .expect(200);
+
+      const newToken = rotateRes.body.sessionToken;
+      expect(newToken).toBeDefined();
+      expect(newToken).not.toBe(oldToken);
+
+      // Old token → 401
+      await request(server)
+        .post(`/agent/runs/${flowRunId}/heartbeat`)
+        .set('Authorization', `Bearer ${oldToken}`)
+        .expect(401);
+
+      // New token → 204
+      await request(server)
+        .post(`/agent/runs/${flowRunId}/heartbeat`)
+        .set('Authorization', `Bearer ${newToken}`)
+        .expect(204);
+
+      // Cleanup
+      await ds.getRepository(FlowRun).delete({ flowRunId });
+      await ds.getRepository(Agent).delete({ agentId, organizationId: orgAId });
+    });
+  });
+
+  // =========================================================================
   // 4. IP allowlist
   // =========================================================================
 
@@ -386,6 +465,92 @@ describe('Agent Security (e2e)', () => {
 
       // Cleanup
       await ds.getRepository(Agent).delete({ agentId, organizationId: orgBId });
+    });
+  });
+
+  // =========================================================================
+  // 5. Delete blocked by flow reference (G8)
+  // =========================================================================
+
+  describe('delete blocked by flow reference', () => {
+    it('DELETE /agents/:agentId → 409 when a flow references the agent', async () => {
+      const server = app.getHttpServer();
+
+      const { agentId } = await createAndRegisterAgent(
+        server, ds, orgAId, adminA.accessToken, { name: 'delete-blocked-agent' },
+      );
+
+      // Point the seeded flow at this agent
+      await ds.getRepository(Flow).update(
+        { flowId: fixtureA.flow.flowId },
+        { executionTargetAgentId: agentId },
+      );
+
+      // Attempt delete → 409
+      await request(server)
+        .delete(`/organizations/${orgAId}/agents/${agentId}`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .expect(409);
+
+      // Remove the reference, then delete succeeds
+      await ds.getRepository(Flow).update(
+        { flowId: fixtureA.flow.flowId },
+        { executionTargetAgentId: null },
+      );
+
+      await request(server)
+        .delete(`/organizations/${orgAId}/agents/${agentId}`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .expect(204);
+    });
+  });
+
+  // =========================================================================
+  // 6. Regenerate registration token (G10)
+  // =========================================================================
+
+  describe('regenerate registration token', () => {
+    it('regenerate OTT → old OTT invalid, new OTT works', async () => {
+      const server = app.getHttpServer();
+
+      // Create agent (PENDING_REGISTRATION), capture the original OTT
+      const createRes = await request(server)
+        .post(`/organizations/${orgAId}/agents`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .send({ name: 'regen-ott-agent' })
+        .expect(201);
+
+      const { agentId, registrationToken: oldOtt } = createRes.body as {
+        agentId: string;
+        registrationToken: string;
+      };
+
+      // Regenerate the OTT
+      const regenRes = await request(server)
+        .post(`/organizations/${orgAId}/agents/${agentId}/regenerate-registration-token`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .expect(200);
+
+      const newOtt = regenRes.body.registrationToken;
+      expect(newOtt).toBeDefined();
+      expect(newOtt).not.toBe(oldOtt);
+
+      // Old OTT fails (hash no longer matches)
+      await request(server)
+        .post('/agent/register')
+        .send({ agentId, registrationToken: oldOtt })
+        .expect(401);
+
+      // New OTT succeeds
+      const regRes = await request(server)
+        .post('/agent/register')
+        .send({ agentId, registrationToken: newOtt })
+        .expect(201);
+
+      expect(regRes.body.sessionToken).toBeDefined();
+
+      // Cleanup
+      await ds.getRepository(Agent).delete({ agentId, organizationId: orgAId });
     });
   });
 });

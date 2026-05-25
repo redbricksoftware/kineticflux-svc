@@ -235,9 +235,14 @@ describe('auto-retry', () => {
     expect(row!.status).toBe(RunStatusENUM.QUEUED);
     // Attempt incremented
     expect(row!.attempt).toBe(2);
-    // retryAvailableAt must be set and in the future (or present)
+    // retryAvailableAt must be set and within the expected window.
+    // With WORKER_RETRY_JITTER_RATIO=0 and WORKER_AGENT_RETRY_BASE_DELAY_S defaulting to 30s,
+    // attempt=1: delay = min(30 * 2^0, 1800) = 30s. Allow 5s tolerance for test execution time.
     expect(row!.retryAvailableAt).not.toBeNull();
-    expect(new Date(row!.retryAvailableAt!).getTime()).toBeGreaterThanOrEqual(Date.now() - 1_000);
+    const retryAt = new Date(row!.retryAvailableAt!).getTime();
+    const now = Date.now();
+    expect(retryAt).toBeGreaterThanOrEqual(now + 25_000);
+    expect(retryAt).toBeLessThanOrEqual(now + 35_000);
     // Claim fields cleared
     expect(row!.workerId).toBeNull();
     expect(row!.startedAt).toBeNull();

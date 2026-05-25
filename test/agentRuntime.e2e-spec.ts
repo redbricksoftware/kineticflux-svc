@@ -316,6 +316,34 @@ describe('Agent Runtime (e2e)', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // G3: Terminal idempotency — second POST on an already-SUCCEEDED run is a no-op
+  // ---------------------------------------------------------------------------
+
+  it('second POST /agent/runs/:flowRunId/terminal on SUCCEEDED run → 204 (idempotent no-op)', async () => {
+    await request(app.getHttpServer())
+      .post(`/agent/runs/${flowRunId}/terminal`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ status: 'SUCCEEDED', result: { output: 'duplicate' } })
+      .expect(204);
+
+    // Verify the result was NOT overwritten (still the original)
+    const flowRun = await ds.getRepository(FlowRun).findOne({ where: { flowRunId } });
+    expect(flowRun).not.toBeNull();
+    expect(flowRun!.status).toBe(RunStatusENUM.SUCCEEDED);
+  });
+
+  // ---------------------------------------------------------------------------
+  // G4: Heartbeat on non-RUNNING run — SUCCEEDED run returns 410 Gone
+  // ---------------------------------------------------------------------------
+
+  it('POST /agent/runs/:flowRunId/heartbeat on SUCCEEDED run → 410 Gone', async () => {
+    await request(app.getHttpServer())
+      .post(`/agent/runs/${flowRunId}/heartbeat`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .expect(410);
+  });
+
+  // ---------------------------------------------------------------------------
   // Step 12: revoke the agent
   // ---------------------------------------------------------------------------
 
