@@ -1,0 +1,361 @@
+// svc/test/agentRuntime.e2e-spec.ts
+//
+// E2E happy-path test for the agent runtime lifecycle:
+//   admin create → register → SSE connected → runtime (start/snapshot/heartbeat/terminal) → revoke → delete
+//
+// Does NOT spawn the runner CLI. Tests the svc-side endpoints directly via supertest.
+// BullMQ workers are bypassed: FlowRun is inserted directly into Postgres.
+
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import {
+  Agent,
+  AgentStatusENUM,
+  FlowRun,
+  PermissionENUM,
+  RoleENUM,
+  RunPriorityTierENUM,
+  RunStatusENUM,
+  RunTriggerENUM,
+} from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
+
+describe('Agent Runtime (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+
+  let fixture: SeededFixture;
+  let orgId: string;
+  let admin: BootstrappedUser;
+
+  // Captured across steps
+  let agentId: string;
+  let registrationToken: string;
+  let sessionToken: string;
+  let flowRunId: string;
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+
+    fixture = await seedOrgAndFlow(ds);
+    orgId = fixture.org.organizationId;
+
+    admin = await bootstrapTestUser(
+      ds,
+      orgId,
+      jwt,
+      [
+        PermissionENUM.AGENT_CREATE,
+        PermissionENUM.AGENT_READ,
+        PermissionENUM.AGENT_UPDATE,
+        PermissionENUM.AGENT_DELETE,
+      ],
+      RoleENUM.ADMIN,
+    );
+  });
+
+  afterAll(async () => {
+    try {
+      // Delete agents before the org — agents FK to organizations
+      await ds.getRepository(Agent).delete({ organizationId: orgId });
+    } catch {
+      // best-effort
+    }
+    try {
+      await deleteSeededOrg(ds, orgId);
+    } catch {
+      // best-effort
+    }
+    try {
+      await deleteBootstrappedUser(ds, admin);
+    } catch {
+      // best-effort
+    }
+    await app.close();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 1: create agent via admin endpoint
+  // ---------------------------------------------------------------------------
+
+  it('POST /organizations/:orgId/agents → 201 with agentId + registrationToken', async () => {
+    const res = await request(app.getHttpServer())
+      .post(`/organizations/${orgId}/agents`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ name: 'e2e-agent' })
+      .expect(201);
+
+    expect(res.body).toMatchObject({
+      agentId: expect.any(String),
+      registrationToken: expect.any(String),
+      registrationTokenExpiresAt: expect.any(String),
+    });
+
+    agentId = res.body.agentId;
+    registrationToken = res.body.registrationToken;
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 2: register the agent using the OTT → get sessionToken
+  // ---------------------------------------------------------------------------
+
+  it('POST /agent/register → 201 with sessionToken', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/agent/register')
+      .send({ agentId, registrationToken })
+      .expect(201);
+
+    expect(res.body).toMatchObject({
+      agentId,
+      sessionToken: expect.any(String),
+      sseUrl: expect.any(String),
+    });
+
+    sessionToken = res.body.sessionToken;
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 3: connect to SSE stream, verify connected event
+  // ---------------------------------------------------------------------------
+
+  it('GET /agent/stream → emits connected event with agentId', async () => {
+    const sseData = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('SSE timeout after 5 s')), 5000);
+
+      const req = request(app.getHttpServer())
+        .get('/agent/stream')
+        .set('Authorization', `Bearer ${sessionToken}`)
+        .set('Accept', 'text/event-stream')
+        .buffer(true)
+        .parse((res, callback) => {
+          let data = '';
+          res.on('data', (chunk: Buffer) => {
+            data += chunk.toString();
+            if (data.includes('event: connected')) {
+              clearTimeout(timer);
+              res.destroy();
+              resolve(data);
+            }
+          });
+          res.on('end', () => callback(null, data));
+          res.on('error', (err: Error) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+
+      req.end();
+    });
+
+    expect(sseData).toContain('event: connected');
+    expect(sseData).toContain(agentId);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 4: verify lastConnectedAt was updated in the DB
+  // ---------------------------------------------------------------------------
+
+  it('lastConnectedAt is updated after SSE connection', async () => {
+    // Allow brief async settle time for the DB update inside the SSE handler
+    await new Promise((r) => setTimeout(r, 200));
+
+    const agent = await ds.getRepository(Agent).findOne({ where: { agentId } });
+    expect(agent).not.toBeNull();
+    expect(agent!.lastConnectedAt).not.toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 5: list agents — should include our agent with ACTIVE status
+  // ---------------------------------------------------------------------------
+
+  it('GET /organizations/:orgId/agents → list includes agent with status ACTIVE', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/organizations/${orgId}/agents`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+
+    expect(Array.isArray(res.body)).toBe(true);
+    const match = res.body.find((a: { agentId: string }) => a.agentId === agentId);
+    expect(match).toBeDefined();
+    expect(match.status).toBe(AgentStatusENUM.ACTIVE);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 6: detail view
+  // ---------------------------------------------------------------------------
+
+  it('GET /organizations/:orgId/agents/:agentId → detail view', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/organizations/${orgId}/agents/${agentId}`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(200);
+
+    expect(res.body).toMatchObject({
+      agentId,
+      organizationId: orgId,
+      name: 'e2e-agent',
+      status: AgentStatusENUM.ACTIVE,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 7: seed FlowRun (direct INSERT per feedback — no BullMQ enqueue)
+  // ---------------------------------------------------------------------------
+
+  it('seeds FlowRun with executionTargetAgentId = agentId in QUEUED status', async () => {
+    const flowRunRepo = ds.getRepository(FlowRun);
+    const flowRun = await flowRunRepo.save(
+      flowRunRepo.create({
+        flowId: fixture.flow.flowId,
+        organizationId: orgId,
+        status: RunStatusENUM.QUEUED,
+        executionTargetAgentId: agentId,
+        actorUserId: admin.user.userId,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 0,
+        autoRetry: false,
+        inputs: {},
+        // flowSnapshot is NOT NULL — supply the published graph
+        flowSnapshot: (fixture.flow as typeof fixture.flow & { data?: unknown }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      } as Partial<FlowRun>),
+    );
+
+    flowRunId = flowRun.flowRunId;
+    expect(flowRunId).toBeDefined();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 8: agent claims the run
+  // ---------------------------------------------------------------------------
+
+  it('POST /agent/runs/:flowRunId/start → 204', async () => {
+    await request(app.getHttpServer())
+      .post(`/agent/runs/${flowRunId}/start`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .expect(204);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 9: agent fetches the run snapshot
+  // ---------------------------------------------------------------------------
+
+  it('GET /agent/runs/:flowRunId/snapshot → returns flowRun + flow + resolvedSecrets', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/agent/runs/${flowRunId}/snapshot`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .expect(200);
+
+    expect(res.body).toMatchObject({
+      flowRun: expect.objectContaining({
+        flowRunId,
+        flowId: fixture.flow.flowId,
+        organizationId: orgId,
+      }),
+      flow: expect.objectContaining({
+        flowId: fixture.flow.flowId,
+        name: expect.any(String),
+      }),
+      actorContext: expect.objectContaining({
+        organizationId: orgId,
+      }),
+      resolvedSecrets: expect.any(Object),
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 10: heartbeat
+  // ---------------------------------------------------------------------------
+
+  it('POST /agent/runs/:flowRunId/heartbeat → 204', async () => {
+    await request(app.getHttpServer())
+      .post(`/agent/runs/${flowRunId}/heartbeat`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .expect(204);
+  });
+
+  it('heartbeatAt updated in DB after heartbeat', async () => {
+    const flowRun = await ds.getRepository(FlowRun).findOne({ where: { flowRunId } });
+    expect(flowRun).not.toBeNull();
+    expect(flowRun!.heartbeatAt).not.toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 11: terminal — mark SUCCEEDED
+  // ---------------------------------------------------------------------------
+
+  it('POST /agent/runs/:flowRunId/terminal → 204', async () => {
+    await request(app.getHttpServer())
+      .post(`/agent/runs/${flowRunId}/terminal`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ status: 'SUCCEEDED', result: { output: 'ok' } })
+      .expect(204);
+  });
+
+  it('FlowRun.status = SUCCEEDED and workerId starts with "agent:"', async () => {
+    const flowRun = await ds.getRepository(FlowRun).findOne({ where: { flowRunId } });
+    expect(flowRun).not.toBeNull();
+    expect(flowRun!.status).toBe(RunStatusENUM.SUCCEEDED);
+    expect(flowRun!.workerId).toMatch(/^agent:/);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 12: revoke the agent
+  // ---------------------------------------------------------------------------
+
+  it('POST /organizations/:orgId/agents/:agentId/revoke → 204', async () => {
+    await request(app.getHttpServer())
+      .post(`/organizations/${orgId}/agents/${agentId}/revoke`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(204);
+  });
+
+  it('agent status = REVOKED in DB after revoke', async () => {
+    const agent = await ds.getRepository(Agent).findOne({ where: { agentId } });
+    expect(agent).not.toBeNull();
+    expect(agent!.status).toBe(AgentStatusENUM.REVOKED);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 13: revoked bearer is rejected on runtime endpoints
+  // ---------------------------------------------------------------------------
+
+  it('revoked agent sessionToken → 401 on runtime endpoints', async () => {
+    await request(app.getHttpServer())
+      .post(`/agent/runs/${flowRunId}/heartbeat`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .expect(401);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Step 14: delete the agent
+  // ---------------------------------------------------------------------------
+
+  it('DELETE /organizations/:orgId/agents/:agentId → 204', async () => {
+    await request(app.getHttpServer())
+      .delete(`/organizations/${orgId}/agents/${agentId}`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .expect(204);
+  });
+
+  it('agent is gone from DB after delete', async () => {
+    const agent = await ds.getRepository(Agent).findOne({ where: { agentId } });
+    expect(agent).toBeNull();
+  });
+});
