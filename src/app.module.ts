@@ -190,7 +190,10 @@ export const ENTITIES = [
       // so we switch to 'each' to allow per-migration overrides.
       migrationsTransactionMode: 'each',
       logging: false,
-      extra: { min: 2 },
+      extra: {
+        min: 1,
+        max: 5,
+      },
     }),
     TypeOrmModule.forRoot({
       name: 'read',
@@ -203,7 +206,10 @@ export const ENTITIES = [
       entities: ENTITIES,
       synchronize: false,
       logging: false,
-      extra: { min: 2 },
+      extra: {
+        min: 1,
+        max: 5,
+      },
     }),
     BullModule.forRootAsync({
       useFactory: () => ({
