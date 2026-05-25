@@ -8,6 +8,7 @@ import { ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSo
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
 import { VaultClient } from '../../secretRefs/services/vault.client';
+import { PLATFORM_S3_SENTINEL } from './run-artifact.service';
 
 /**
  * Mints short-lived pre-signed S3 download URLs for RunArtifact rows.
@@ -145,7 +146,7 @@ export class SignedUrlService {
     }
 
     // Platform-S3 sentinel — deferred; reserved for managed-cloud tier
-    if (connectorInstanceId === '__platform_s3__') {
+    if (connectorInstanceId === PLATFORM_S3_SENTINEL) {
       this.logger.warn(`Platform S3 mode not yet implemented`);
       return null;
     }

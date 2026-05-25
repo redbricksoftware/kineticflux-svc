@@ -63,6 +63,9 @@ export class S3ArtifactStore {
     this.endpoint = endpoint;
 
     if (!bucket) {
+      if (process.env.NODE_ENV === 'production') {
+        this.logger.warn('KF_S3_BUCKET is not set — artifact uploads will fail at runtime');
+      }
       this.client = null;
       return;
     }

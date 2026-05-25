@@ -9,6 +9,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { SignedUrlService } from './signed-url.service';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
+export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;
 const MAX_METADATA_BYTES = 8 * 1024; // 8 KB
 const DEFAULT_PASSIVE_RETENTION_DAYS = 365;
 
@@ -279,12 +280,15 @@ export class RunArtifactService {
    * Org-scoped as required (feedback_org-filter-guard-pk-lookup-anti-pattern).
    */
   async existsStepTrace(organizationId: string, flowRunId: string): Promise<boolean> {
-    const row = await this.artifactRead.findOne({
-      where: { organizationId, flowRunId, vertexId: 'run' },
-      select: { runArtifactId: true, metadataJson: true },
-    });
-    if (!row) return false;
-    return (row.metadataJson as { kind?: string } | null)?.kind === 'step-trace';
+    const row = await this.artifactRead
+      .createQueryBuilder('a')
+      .select(['a.runArtifactId'])
+      .where('a.organizationId = :organizationId', { organizationId })
+      .andWhere('a.flowRunId = :flowRunId', { flowRunId })
+      .andWhere("a.vertexId = 'run'")
+      .andWhere("a.metadataJson->>'kind' = 'step-trace'")
+      .getOne();
+    return row !== null;
   }
 
   /**
@@ -321,7 +325,7 @@ export class RunArtifactService {
         // Platform-S3 sentinel — no connectorInstanceId for platform-owned objects.
         // The SignedUrlService handles this via 'creds_failed' fallback (no org creds needed
         // for internal objects; a future platform-S3 IAM path will resolve this).
-        connectorInstanceId: '__platform_s3__',
+        connectorInstanceId: PLATFORM_S3_SENTINEL,
       },
       filename: input.filename,
       mimeType: input.mimeType,
