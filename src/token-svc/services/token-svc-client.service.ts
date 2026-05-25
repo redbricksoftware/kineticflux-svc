@@ -17,6 +17,7 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import type { PostAdminUsageDTO } from '../dto';
 import type { PostConnectorUsageDto } from '@kineticflux/shared-dto/dist/token-svc/postConnectorUsage.dto';
+import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/dist/cost/platformCostUsage.dto';
 
 export interface RecordUsageAdminResponse {
   id: string;
@@ -64,6 +65,13 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDto): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {
     return this.adminPost('/v1/admin/connector-usage', body);
+  }
+
+  adminGetCrossOrgCostSummary(asOf?: Date): Promise<CrossOrgCostSummaryDTO> {
+    return this.adminGet<CrossOrgCostSummaryDTO>(
+      '/v1/admin/cost/cross-org-summary',
+      { asOf: asOf?.toISOString() },
+    );
   }
 
   orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
