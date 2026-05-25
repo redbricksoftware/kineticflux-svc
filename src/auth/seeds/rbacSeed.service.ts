@@ -186,6 +186,26 @@ const PERMISSION_DEFS: Array<{
     name: 'Admin Pro Service Quotes',
     description: 'Cross-tenant admin for pro-service quotes',
   },
+  {
+    permissionENUM: PermissionENUM.AGENT_CREATE,
+    name: 'Create On-Prem Agents',
+    description: 'Create on-prem agents',
+  },
+  {
+    permissionENUM: PermissionENUM.AGENT_READ,
+    name: 'View On-Prem Agents',
+    description: 'View on-prem agents',
+  },
+  {
+    permissionENUM: PermissionENUM.AGENT_UPDATE,
+    name: 'Update On-Prem Agents',
+    description: 'Update/revoke/rotate on-prem agents',
+  },
+  {
+    permissionENUM: PermissionENUM.AGENT_DELETE,
+    name: 'Delete On-Prem Agents',
+    description: 'Delete on-prem agents',
+  },
 ];
 
 /**
@@ -220,7 +240,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
     PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
   ],
-  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW],
+  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW, PermissionENUM.AGENT_READ],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -238,6 +258,10 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.VIEW_ORG_VAULT_STATUS,
     PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
     PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
+    PermissionENUM.AGENT_CREATE,
+    PermissionENUM.AGENT_READ,
+    PermissionENUM.AGENT_UPDATE,
+    PermissionENUM.AGENT_DELETE,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -257,6 +281,10 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.VIEW_ORG_VAULT_STATUS,
     PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
     PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
+    PermissionENUM.AGENT_CREATE,
+    PermissionENUM.AGENT_READ,
+    PermissionENUM.AGENT_UPDATE,
+    PermissionENUM.AGENT_DELETE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -281,6 +309,10 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ASSIST_ORG_CONFIGURE,
     PermissionENUM.DASHBOARD_VIEW,
     PermissionENUM.PRO_SERVICE_QUOTE_ADMIN,
+    PermissionENUM.AGENT_CREATE,
+    PermissionENUM.AGENT_READ,
+    PermissionENUM.AGENT_UPDATE,
+    PermissionENUM.AGENT_DELETE,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };

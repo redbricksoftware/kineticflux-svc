@@ -41,7 +41,7 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
     const orphans = await this.readRepo.find({
       where: {
         usageEventId: IsNull(),
-        costMicros: MoreThan(0),
+        costMicros: MoreThan('0'),
         createdAt: MoreThan(cutoff),
       },
       select: {

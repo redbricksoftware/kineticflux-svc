@@ -14,7 +14,7 @@ export class SeedMcpConnectorCatalog1781700000000 implements MigrationInterface 
       `INSERT INTO connectors (
         "connectorId", vendor, "displayName", category, icon,
         "authType", "allowedAuthTypes", status, "docsUrl",
-        "createdAt", "updatedAt"
+        "createdDate", "updatedDate"
       ) VALUES (
         gen_random_uuid(), $1, $2, $3, $4,
         $5, $6, $7, $8,

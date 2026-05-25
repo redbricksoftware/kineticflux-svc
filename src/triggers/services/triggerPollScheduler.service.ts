@@ -111,6 +111,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     try {
       const rows = await this.triggersRead
         .createQueryBuilder('trigger')
+        .comment('@cross-org: poll scheduler reconciles all orgs')
         .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedAt IS NULL')
         .where('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING })
         .andWhere('trigger.enabled = true')
@@ -124,8 +125,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       }));
     } catch (err) {
       this.logger.error(
-        { err, context: 'reconcileRepeatableJobs' },
         'Failed to load active POLLING triggers for reconciliation',
+        { err, context: 'reconcileRepeatableJobs' },
       );
       return;
     }
@@ -137,7 +138,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     try {
       existingJobs = await this.pollQueue.getRepeatableJobs();
     } catch (err) {
-      this.logger.error({ err }, 'Failed to list repeatable poll jobs');
+      this.logger.error('Failed to list repeatable poll jobs', { err });
       return;
     }
 
@@ -148,7 +149,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
           await this.pollQueue.removeRepeatableByKey(job.key);
           this.logger.log(`Removed orphaned poll job for triggerId=${jobTriggerId}`);
         } catch (err) {
-          this.logger.warn({ err, triggerId: jobTriggerId }, 'Failed to remove orphaned poll job');
+          this.logger.warn('Failed to remove orphaned poll job', { err, triggerId: jobTriggerId });
         }
       }
     }
@@ -160,7 +161,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
         try {
           await this.addRepeatableJob(trigger.triggerId, trigger.organizationId, trigger.config);
         } catch (err) {
-          this.logger.warn({ err, triggerId: trigger.triggerId }, 'Failed to add poll job during reconciliation');
+          this.logger.warn('Failed to add poll job during reconciliation', { err, triggerId: trigger.triggerId });
         }
       }
     }
@@ -212,7 +213,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       where: { triggerId, organizationId, kind: TriggerKindENUM.POLLING, enabled: true },
     });
     if (!trigger) {
-      this.logger.warn({ triggerId, organizationId }, 'Poll job fired for unknown or disabled trigger — skipping');
+      this.logger.warn('Poll job fired for unknown or disabled trigger — skipping', { triggerId, organizationId });
       return;
     }
 
@@ -222,8 +223,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
 
     if (!vendor || !componentName) {
       this.logger.warn(
-        { triggerId, organizationId, config },
         'POLLING trigger config missing vendor or componentName — skipping',
+        { triggerId, organizationId, config },
       );
       return;
     }
@@ -236,8 +237,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
         creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId);
       } catch (err) {
         this.logger.error(
-          { err, triggerId, organizationId, connectorInstanceId },
           'Failed to resolve connector credentials for poll trigger',
+          { err, triggerId, organizationId, connectorInstanceId },
         );
         return;
       }
@@ -253,7 +254,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     const pollKey = `${vendor}.${componentName}`;
     const pollFn = this.pollFunctions.get(pollKey);
     if (!pollFn) {
-      this.logger.warn({ triggerId, organizationId, pollKey }, 'No poll function registered for key — skipping');
+      this.logger.warn('No poll function registered for key — skipping', { triggerId, organizationId, pollKey });
       return;
     }
 
@@ -267,14 +268,14 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       );
     } catch (err) {
       this.logger.error(
-        { err, triggerId, organizationId, pollKey },
         'Poll function threw an error',
+        { err, triggerId, organizationId, pollKey },
       );
       return;
     }
 
     if (!result.messages.length) {
-      this.logger.debug({ triggerId, organizationId, pollKey }, 'Poll returned 0 messages');
+      this.logger.debug('Poll returned 0 messages', { triggerId, organizationId, pollKey });
       return;
     }
 
@@ -297,8 +298,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
         });
       } catch (err) {
         this.logger.error(
-          { err, triggerId, organizationId, messageId: message.id },
           'Failed to enqueue flow run for poll message',
+          { err, triggerId, organizationId, messageId: message.id },
         );
       }
     }
@@ -316,8 +317,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     }
 
     this.logger.log(
-      { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor },
       'Poll complete',
+      { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor },
     );
   }
 
