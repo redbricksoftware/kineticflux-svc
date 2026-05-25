@@ -14,6 +14,8 @@ import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
 import { healthRedisProvider, HEALTH_REDIS_TOKEN } from '../health/healthRedis.provider';
 import { PlatformQueueHealthController } from './controllers/platformQueueHealth.controller';
 import { PlatformQueueHealthEventsController } from './controllers/platformQueueHealthEvents.controller';
+import { QueueMetricsController } from './queueMetrics.controller';
+import { QueueMetricsService } from './queueMetrics.service';
 import { QueueDepthProbe } from './probes/queueDepth.probe';
 import { LiveWorkersProbe } from './probes/liveWorkers.probe';
 import { WedgedWorkersProbe } from './probes/wedgedWorkers.probe';
@@ -22,6 +24,7 @@ import { QueueHealthSnapshotService, QUEUE_MAP_TOKEN } from './services/queueHea
 import { QueueHealthStateService } from './services/queueHealthState.service';
 import { QueueHealthSseBroadcasterService } from './services/queueHealthSseBroadcaster.service';
 import { QueueHealthPollerService } from './services/queueHealthPoller.service';
+import { QueueMetricsExporterService } from './queueMetricsExporter.service';
 
 const ENTITIES = [FlowRun, Flow, Organization, RoleMembership];
 
@@ -38,9 +41,9 @@ function envInt(name: string, fallback: number): number {
     ScheduleModule.forRoot(),
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
   ],
-  controllers: [PlatformQueueHealthController, PlatformQueueHealthEventsController],
+  controllers: [PlatformQueueHealthController, PlatformQueueHealthEventsController, QueueMetricsController],
   providers: [
     PlatformAdminGuard,
     healthRedisProvider,
@@ -66,6 +69,8 @@ function envInt(name: string, fallback: number): number {
     },
     QueueHealthSnapshotService,
     QueueHealthPollerService,
+    QueueMetricsService,
+    QueueMetricsExporterService,
     { provide: 'QUEUE_HEALTH_POLLER_POD_ID', useValue: `${hostname()}-${process.pid}-${Date.now()}` },
   ],
 })
