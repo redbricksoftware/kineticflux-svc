@@ -1,0 +1,91 @@
+// svc/src/agents/controllers/agentStream.controller.ts
+import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Agent } from '@kineticflux/shared-dto';
+import type { Request, Response } from 'express';
+import { AgentAuthService } from '../services/agentAuth.service';
+import { AgentDispatcherService } from '../services/agentDispatcher.service';
+
+@Controller('agent')
+@ApiTags('agent-runtime')
+@ApiBearerAuth()
+export class AgentStreamController {
+  private readonly logger = new Logger(AgentStreamController.name);
+
+  constructor(
+    private readonly auth: AgentAuthService,
+    private readonly dispatcher: AgentDispatcherService,
+    @InjectRepository(Agent) private readonly agents: Repository<Agent>,
+  ) {}
+
+  @Get('stream')
+  @ApiOperation({ summary: 'SSE stream for agent dispatch events' })
+  async stream(@Req() req: Request, @Res() res: Response) {
+    // Manual auth — extract bearer token
+    const header = req.headers.authorization ?? '';
+    const m = /^Bearer\s+(.+)$/.exec(header);
+    if (!m) {
+      res.status(401).json({ message: 'missing bearer' });
+      return;
+    }
+    const token = m[1].trim();
+    const sourceIp = req.ip ?? req.socket?.remoteAddress ?? '';
+
+    let agentCtx;
+    try {
+      agentCtx = await this.auth.verifyBearer(token, sourceIp);
+    } catch {
+      res.status(401).json({ message: 'invalid bearer' });
+      return;
+    }
+
+    // Set SSE headers
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+
+    // Write connected event
+    res.write(`event: connected\ndata: ${JSON.stringify({ agentId: agentCtx.agentId })}\n\n`);
+
+    // Update agent connection metadata
+    await this.agents.update(
+      { agentId: agentCtx.agentId },
+      { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp },
+    );
+
+    // Register with dispatcher
+    this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.runsMaxConcurrent, res);
+
+    // 30s keepalive ping
+    const pingTimer = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(pingTimer);
+      }
+    }, 30_000);
+
+    // Cleanup on disconnect
+    req.on('close', async () => {
+      clearInterval(pingTimer);
+      this.dispatcher.unregisterConnection(agentCtx.agentId);
+      try {
+        await this.agents.update(
+          { agentId: agentCtx.agentId },
+          { lastDisconnectedAt: new Date() },
+        );
+      } catch {
+        // best-effort
+      }
+      this.logger.log(`Agent ${agentCtx.agentId} disconnected`);
+    });
+
+    this.logger.log(`Agent ${agentCtx.agentId} connected from ${sourceIp}`);
+  }
+}
