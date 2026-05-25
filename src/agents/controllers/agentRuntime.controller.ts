@@ -1,0 +1,41 @@
+// svc/src/agents/controllers/agentRuntime.controller.ts
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { RunTerminalDto } from '@kineticflux/shared-dto';
+import { AgentBearerGuard } from '../guards/agentBearer.guard';
+import { AgentRuntimeService } from '../services/agentRuntime.service';
+
+@Controller('agent/runs')
+@UseGuards(AgentBearerGuard)
+@ApiTags('agent-runtime')
+@ApiBearerAuth()
+export class AgentRuntimeController {
+  constructor(private readonly runtime: AgentRuntimeService) {}
+
+  @Get(':flowRunId/snapshot')
+  @ApiOperation({ summary: 'Get run snapshot for execution' })
+  snapshot(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: any) {
+    return this.runtime.getSnapshot(id, req.agent);
+  }
+
+  @Post(':flowRunId/start')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Claim and start a run' })
+  start(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: any) {
+    return this.runtime.claimStart(id, req.agent);
+  }
+
+  @Post(':flowRunId/heartbeat')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Heartbeat for an in-progress run' })
+  heartbeat(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: any) {
+    return this.runtime.heartbeat(id, req.agent);
+  }
+
+  @Post(':flowRunId/terminal')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Report terminal status for a run' })
+  terminal(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() dto: RunTerminalDto, @Req() req: any) {
+    return this.runtime.applyTerminal(id, req.agent, dto);
+  }
+}
