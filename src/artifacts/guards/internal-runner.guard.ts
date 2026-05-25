@@ -21,6 +21,9 @@ export class InternalRunnerGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<{
       headers: Record<string, string | string[] | undefined>;
+      method?: string;
+      url?: string;
+      ip?: string;
     }>();
 
     const expectedToken = process.env['SVC_INTERNAL_TOKEN'];
@@ -39,10 +42,11 @@ export class InternalRunnerGuard implements CanActivate {
     const tokenBuf = Buffer.from(token);
     const expectedBuf = Buffer.from(expectedToken as string);
     if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
-      this.logger.warn(`InternalRunnerGuard: invalid token from runner`);
+      this.logger.warn(`InternalRunnerGuard: invalid token from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException('Invalid internal token');
     }
 
+    this.logger.log(`${request.method ?? '?'} ${request.url ?? '?'} from ${request.ip ?? 'unknown'}`);
     return true;
   }
 }
