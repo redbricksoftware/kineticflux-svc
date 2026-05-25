@@ -9,8 +9,10 @@ import { PlatformAdminGuard } from './guards/platformAdmin.guard';
 import { PlatformImpersonationReadOnlyGuard } from './guards/platformImpersonationReadOnly.guard';
 import { PlatformAuditLogController } from './controllers/platformAuditLog.controller';
 import { PlatformDashboardController } from './controllers/platformDashboard.controller';
+import { PlatformDeletedFlowsController } from './controllers/platformDeletedFlows.controller';
 import { PlatformDriftController } from './controllers/platformDrift.controller';
 import { PlatformEventLogController } from './controllers/platformEventLog.controller';
+import { PlatformFlowRestoreController } from './controllers/platformFlowRestore.controller';
 import { PlatformFlowsController } from './controllers/platformFlows.controller';
 import { PlatformImpersonationController } from './controllers/platformImpersonation.controller';
 import { PlatformRunsController } from './controllers/platformRuns.controller';
@@ -34,6 +36,7 @@ import { PlatformRunsService } from './services/platformRuns.service';
 import { PlatformSearchService } from './services/platformSearch.service';
 import { MutationAuditConsumer } from './eventControllers/mutation-audit.consumer';
 import { PartitionMaintenanceService } from './services/partitionMaintenance.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 
 const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
 
@@ -56,14 +59,17 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformImpersonationSweeperService,
     MutationAuditConsumer,
     PartitionMaintenanceService,
+    KFEventEmitterV2,
     { provide: APP_GUARD, useClass: PlatformImpersonationReadOnlyGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditPlatformAccessInterceptor },
   ],
   controllers: [
     PlatformAuditLogController,
     PlatformDashboardController,
+    PlatformDeletedFlowsController,
     PlatformDriftController,
     PlatformEventLogController,
+    PlatformFlowRestoreController,
     PlatformFlowsController,
     PlatformLookupController,
     PlatformRunsController,

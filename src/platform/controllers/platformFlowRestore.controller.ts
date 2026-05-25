@@ -1,0 +1,72 @@
+import { ConflictException, Controller, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Flow, PermissionENUM } from '@kineticflux/shared-dto';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import type { PlatformRequest } from '../helpers/platformRequest';
+
+@ApiTags('Platform — Flow Restore')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth.' })
+@ApiForbiddenResponse({ description: 'Caller lacks platform-admin role.' })
+@Controller('admin/organizations/:orgId/flows/:flowId')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
+@RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+export class PlatformFlowRestoreController {
+  constructor(
+    @InjectRepository(Flow, 'read')
+    private readonly flowRead: Repository<Flow>,
+    @InjectRepository(Flow)
+    private readonly flowWrite: Repository<Flow>,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  @Post('restore')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Restore a soft-deleted flow.' })
+  @ApiOkResponse({ description: 'Flow restored successfully.' })
+  async restore(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Req() req: PlatformRequest,
+  ): Promise<Flow> {
+    // Query without IsNull() filter so we can find soft-deleted flows too.
+    const flow = await this.flowRead
+      .createQueryBuilder('f')
+      .where('f.flowId = :flowId', { flowId })
+      .andWhere('f.organizationId = :orgId', { orgId })
+      .getOne();
+
+    if (!flow) {
+      throw new NotFoundException(`Flow ${flowId} not found in organization ${orgId}`);
+    }
+
+    if (flow.deletedAt === null) {
+      throw new ConflictException(`Flow ${flowId} is not soft-deleted`);
+    }
+
+    await this.flowWrite.update(
+      { flowId, organizationId: orgId },
+      { deletedAt: null as unknown as Date, deletedByUserId: null as unknown as string },
+    );
+
+    const restored = await this.flowRead
+      .createQueryBuilder('f')
+      .where('f.flowId = :flowId', { flowId })
+      .andWhere('f.organizationId = :orgId', { orgId })
+      .getOne();
+
+    this.events.emit('flow.restored', {
+      flowId,
+      organizationId: orgId,
+      restoredByUserId: req.user.sub,
+    });
+
+    return restored!;
+  }
+}

@@ -1,0 +1,74 @@
+import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { IsInt, IsOptional, Max, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Flow, PermissionENUM } from '@kineticflux/shared-dto';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+
+class DeletedFlowsQueryDTO {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+}
+
+export interface DeletedFlowRowDTO {
+  flowId: string;
+  name: string;
+  deletedAt: string;
+  deletedByUserId: string | null;
+}
+
+export interface DeletedFlowsListDTO {
+  items: DeletedFlowRowDTO[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+@ApiTags('Platform — Deleted Flows')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth.' })
+@ApiForbiddenResponse({ description: 'Caller lacks platform-admin role.' })
+@Controller('admin/organizations/:orgId/flows')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
+@RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+export class PlatformDeletedFlowsController {
+  constructor(
+    @InjectRepository(Flow, 'read')
+    private readonly flowRead: Repository<Flow>,
+  ) {}
+
+  @Get('deleted')
+  @ApiOperation({ summary: 'List soft-deleted flows for an organization.' })
+  @ApiOkResponse({ description: 'Paginated list of soft-deleted flows.' })
+  async listDeleted(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query() q: DeletedFlowsQueryDTO,
+  ): Promise<DeletedFlowsListDTO> {
+    const limit = q.limit ?? 25;
+    const offset = q.offset ?? 0;
+
+    const [rows, total] = await this.flowRead
+      .createQueryBuilder('f')
+      .select(['f.flowId', 'f.name', 'f.deletedAt', 'f.deletedByUserId'])
+      .where('f.organizationId = :orgId', { orgId })
+      .andWhere('f.deletedAt IS NOT NULL')
+      .orderBy('f.deletedAt', 'DESC')
+      .limit(limit)
+      .offset(offset)
+      .getManyAndCount();
+
+    const items: DeletedFlowRowDTO[] = rows.map((f) => ({
+      flowId: f.flowId,
+      name: f.name,
+      deletedAt: (f.deletedAt as Date).toISOString(),
+      deletedByUserId: f.deletedByUserId ?? null,
+    }));
+
+    return { items, total, limit, offset };
+  }
+}
