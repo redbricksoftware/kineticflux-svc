@@ -4,7 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload, TerminalStatusString } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 /**
  * Internal endpoint posted by the runner-worker after writing a terminal

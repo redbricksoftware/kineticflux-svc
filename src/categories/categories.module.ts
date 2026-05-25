@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Category } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { CategoryController } from './controllers/category.controller';
 import { CategoryReadController } from './controllers/category-read.controller';
 import { CategoryService } from './services/category.service';

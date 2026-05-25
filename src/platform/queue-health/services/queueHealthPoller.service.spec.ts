@@ -3,7 +3,7 @@ import { QueueHealthPollerService } from './queueHealthPoller.service';
 import { QueueHealthStateService } from './queueHealthState.service';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service';
 import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
-import type { KFEventEmitterV2 } from '../../../shared/events/ibEventEmitterV2.service';
+import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
 import type Redis from 'ioredis';
 import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
 

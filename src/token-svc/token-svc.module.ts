@@ -4,7 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { AlertsModule } from '../alerts/alerts.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { TokenWebhookConfig } from './entities/token-webhook-config.entity';
 import { TokenSvcProvisioningService } from './services/token-svc-provisioning.service';
 import { TokenSvcClientService } from './services/token-svc-client.service';

@@ -5,7 +5,7 @@ import { ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { RunArtifactsController } from './controllers/run-artifacts.controller';
 import { RunArtifactsInternalController } from './controllers/run-artifacts-internal.controller';
 import { ArtifactRetentionScheduler } from './eventControllers/artifact-retention.scheduler';

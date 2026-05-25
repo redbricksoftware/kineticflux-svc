@@ -9,7 +9,7 @@ const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MA
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 import { BudgetGate } from '../../budget/services/budgetGate.service';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service';

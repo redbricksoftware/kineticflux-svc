@@ -6,7 +6,7 @@ import { DataSource } from 'typeorm';
 import { Agent, AgentStatusENUM, Flow, CreateAgentDto } from '@kineticflux/shared-dto';
 import * as argon2 from 'argon2';
 import { AgentsService } from './agents.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { AgentAuthService } from './agentAuth.service';
 
 // Argon2 is slow — replace with a fast in-test stub

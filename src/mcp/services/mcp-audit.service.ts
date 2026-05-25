@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { MCP_EVENTS, McpToolInvokedPayload } from '../events/mcp.events';
 
 @Injectable()

@@ -19,7 +19,7 @@ import {
   UpdateAssistPlatformConfigDTO,
   uuidv7,
 } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { isBlockedSsrfHostname } from '../../connectors/internal/ssrf-guard';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';

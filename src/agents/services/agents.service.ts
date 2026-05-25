@@ -14,7 +14,7 @@ import {
   AgentRegisterRequestDto,
   AgentRegisterResponseDto,
 } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { AgentAuthService } from './agentAuth.service';
 
 const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';

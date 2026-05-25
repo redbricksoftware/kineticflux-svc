@@ -3,7 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ConnectorInstance, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { EDGE_EXTRACTOR, type EdgeExtractor } from './extractors/extractor.contract';
 import { FlowConnectorInstanceExtractor } from './extractors/flowConnectorInstanceExtractor';
 import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';

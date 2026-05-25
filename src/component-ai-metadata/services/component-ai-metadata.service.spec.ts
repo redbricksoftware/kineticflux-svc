@@ -6,7 +6,7 @@ import { ComponentAIMetadataSourceENUM, ComponentCategoryENUM, ComponentKindENUM
 import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
 import { ComponentAIMetadataService } from './component-ai-metadata.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { COMPONENT_AI_METADATA_UPSERTED, COMPONENT_AI_METADATA_REMOVED } from '../events/component-ai-metadata.events';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';

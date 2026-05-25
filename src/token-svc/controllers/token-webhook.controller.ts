@@ -2,7 +2,7 @@ import { Body, Controller, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, P
 import { ApiExcludeController } from '@nestjs/swagger';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { AlertService } from '../../alerts/services/alerts.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TokenWebhookSignatureGuard, WebhookKindAlert, WebhookKindBilling } from '../guards/token-webhook-signature.guard';
 
 /** Inbound alert webhook payload shape emitted by token-svc. */

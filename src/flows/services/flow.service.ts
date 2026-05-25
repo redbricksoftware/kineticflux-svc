@@ -4,7 +4,7 @@ import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE,
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowVersionService } from './flowVersion.service';

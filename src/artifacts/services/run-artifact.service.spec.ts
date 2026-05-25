@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { LessThan, Repository } from 'typeorm';
 import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { SignedUrlService } from './signed-url.service';
 import { RunArtifactService } from './run-artifact.service';
 

@@ -4,7 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
 import { uuidv7 } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
 import { HealthSseBroadcasterService } from './healthSseBroadcaster.service';
 import type { ComputedTransition } from './healthState.service';
 

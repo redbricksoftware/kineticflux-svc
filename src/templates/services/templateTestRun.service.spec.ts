@@ -4,7 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { TemplateTestRunService } from './templateTestRun.service';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TEMPLATE_TEST_RUN_STARTED } from '../events/template.events';
 
 // Chainable QueryBuilder mock — covers all methods the service touches across

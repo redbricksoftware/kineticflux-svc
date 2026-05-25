@@ -16,7 +16,7 @@ import { ConnectorsModule } from '../connectors/connectors.module';
 import { ConnectorInstanceService } from '../connectors/services/connectorInstance.service';
 import { ConnectorRegistryService } from '../connectors/services/connectorRegistry.service';
 import { CostModule } from '../cost/cost.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { AssistController } from './controllers/assist.controller';
 import { SecretsFromFormController } from './controllers/secrets-from-form.controller';
 import { AssistConversation } from './entities/assist-conversation.entity';

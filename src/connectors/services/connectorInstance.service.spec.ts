@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 import { ConnectorRegistryService } from './connectorRegistry.service';
 import { ConnectorInstanceService } from './connectorInstance.service';

@@ -5,7 +5,7 @@ import type Redis from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
 

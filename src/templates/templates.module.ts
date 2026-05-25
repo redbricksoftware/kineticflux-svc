@@ -4,7 +4,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { Category, Flow, FlowRun, FlowVersion, Template } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { RunsModule } from '../runs/runs.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { OrgTemplateController } from './controllers/orgTemplate.controller';
 import { PlatformTemplateController } from './controllers/platformTemplate.controller';
 import { PlatformTemplateReadController } from './controllers/platformTemplateRead.controller';

@@ -2,7 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateCategoryDTO, UpdateCategoryDTO } from '@kineticflux/shared-dto';
 import { QueryFailedError, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../events/category.events';
 
 @Injectable()

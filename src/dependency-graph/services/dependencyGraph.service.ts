@@ -4,7 +4,7 @@ import { DataSource, In, type EntityManager, Repository } from 'typeorm';
 import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extractors/extractor.contract';
 import type { GraphEdge, GraphNode } from './atlas.types';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 @Injectable()
 export class DependencyGraphService {

@@ -3,7 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AssistOrgConfig, AssistPlatformConfig, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { CostModule } from '../cost/cost.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { AssistOrgConfigController } from './controllers/assist-org-config.controller';
 import { AssistPlatformConfigController } from './controllers/assist-platform-config.controller';
 import { AssistConfigService } from './services/assist-config.service';

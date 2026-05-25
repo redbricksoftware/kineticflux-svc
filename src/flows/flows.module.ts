@@ -5,7 +5,7 @@ import { AuthModule } from '../auth/auth.module';
 import { ComponentsModule } from '../components/components.module';
 import { ArtifactsModule } from '../artifacts/artifacts.module';
 import { TriggersModule } from '../triggers/triggers.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { FlowController } from './controllers/flow.controller';
 import { FlowVersionController } from './controllers/flowVersion.controller';
 import { LastRunOutputController } from './controllers/last-run-output.controller';

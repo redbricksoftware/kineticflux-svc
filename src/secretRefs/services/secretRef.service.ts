@@ -8,7 +8,7 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { VaultClient } from './vault.client';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util';

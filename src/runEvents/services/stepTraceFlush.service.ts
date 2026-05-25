@@ -5,7 +5,7 @@ import type Redis from 'ioredis';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service';
 import { STREAM_REDIS_CLIENT } from './runEvents.service';

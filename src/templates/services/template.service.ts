@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { applyBlanking } from './templateBlanking';
 import { canEditTemplate } from './templatePermissions';

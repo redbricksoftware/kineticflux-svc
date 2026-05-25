@@ -12,7 +12,7 @@ import { SecretRefsModule } from '../secretRefs/secretRefs.module';
 import { SecretRefService } from '../secretRefs/services/secretRef.service';
 import { OrganizationModule } from '../organization/organization.module';
 import { MembershipService } from '../organization/services/membership.service';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { ASSIST_TOOLS } from '../assist/tools/registry';
 import { McpController } from './controllers/mcp.controller';
 import { McpService } from './services/mcp.service';

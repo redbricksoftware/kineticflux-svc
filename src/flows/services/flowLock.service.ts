@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, NotFoundException } 
 import { InjectRepository } from '@nestjs/typeorm';
 import { Flow, PermissionENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 export interface LockResult {
   flowId: string;

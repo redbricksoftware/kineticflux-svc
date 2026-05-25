@@ -12,7 +12,7 @@ import { DataSource, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 // ---------------------------------------------------------------------------
 // Minimal schema DDL (only what the two tested tables need)

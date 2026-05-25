@@ -1,7 +1,7 @@
 import { ConflictException, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, IsNull } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
 import { FlowGraphValidator } from './flowGraph.validator';
 import { FlowVersionService } from './flowVersion.service';

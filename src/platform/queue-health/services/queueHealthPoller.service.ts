@@ -3,7 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type Redis from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider';
-import { KFEventEmitterV2 } from '../../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
 import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
 import { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
 import { QueueHealthStateService } from './queueHealthState.service';

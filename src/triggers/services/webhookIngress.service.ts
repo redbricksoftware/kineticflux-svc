@@ -16,7 +16,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
 import { TriggerSignatureService } from './triggerSignature.service';

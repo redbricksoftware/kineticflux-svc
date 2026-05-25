@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, NotFoundExc
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SecretFromFormDTO } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { ASSIST_EVENTS } from '../events/assist.events';
 import { AssistConversation } from '../entities/assist-conversation.entity';
 import { AssistMessage } from '../entities/assist-message.entity';

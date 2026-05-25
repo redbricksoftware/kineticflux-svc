@@ -17,7 +17,7 @@ import {
   StartAssistMessageDTO,
   uuidv7,
 } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { AssistConversation } from '../entities/assist-conversation.entity';
 import { AssistMessage } from '../entities/assist-message.entity';
 import { ASSIST_EVENTS } from '../events/assist.events';

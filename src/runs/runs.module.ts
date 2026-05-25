@@ -3,7 +3,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { ArtifactsModule } from '../artifacts/artifacts.module';
 import { BudgetModule } from '../budget/budget.module';
 import { InternalRunnerGuard } from '../artifacts/guards/internal-runner.guard';

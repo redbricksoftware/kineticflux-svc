@@ -18,7 +18,7 @@ import { Repository } from 'typeorm';
 import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
 import { TriggerPollScheduler, TRIGGER_POLL_QUEUE, PollFunction } from './triggerPollScheduler.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
 

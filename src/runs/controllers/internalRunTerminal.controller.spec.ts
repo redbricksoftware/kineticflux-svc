@@ -4,7 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { InternalRunTerminalController } from './internalRunTerminal.controller';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;

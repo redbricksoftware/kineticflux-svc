@@ -12,7 +12,7 @@ import { FlowRunVertexResultService } from './services/flowRunVertexResult.servi
 import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule';
 import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule';
 import { VertexPayloadPurgeSchedule, VERTEX_PAYLOAD_PURGE_REDIS_TOKEN } from './services/vertexPayloadPurge.schedule';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 
 const ENTITIES = [FlowRunVertexResult, FlowRun];
 

@@ -8,7 +8,7 @@ import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/
 import { RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { healthRedisProvider } from './healthRedis.provider';
 import { PlatformHealthController } from './controllers/platformHealth.controller';
 import { HealthPollerService } from './services/healthPoller.service';

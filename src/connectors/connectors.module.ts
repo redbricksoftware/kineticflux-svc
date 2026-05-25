@@ -5,7 +5,7 @@ import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, Secr
 import { AuthModule } from '../auth/auth.module';
 import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service';
 import { ConnectorCatalogController } from './controllers/connectorCatalog.controller';
 import { ConnectorInstanceController } from './controllers/connectorInstance.controller';

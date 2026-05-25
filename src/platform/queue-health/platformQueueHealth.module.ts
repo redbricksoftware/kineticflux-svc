@@ -9,7 +9,7 @@ import type Redis from 'ioredis';
 import type { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
 import { healthRedisProvider, HEALTH_REDIS_TOKEN } from '../health/healthRedis.provider';
 import { PlatformQueueHealthController } from './controllers/platformQueueHealth.controller';

@@ -3,7 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { FlowSecretBinding, OrganizationVault, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module';
 import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { SecretRefController } from './controllers/secretRef.controller';
 import { SecretRefService } from './services/secretRef.service';
 import { VaultClient } from './services/vault.client';

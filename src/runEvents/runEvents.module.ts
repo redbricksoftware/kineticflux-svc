@@ -8,7 +8,7 @@ import { ArtifactsModule } from '../artifacts/artifacts.module';
 import { CostModule } from '../cost/cost.module';
 import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module';
 import { TokenSvcModule } from '../token-svc/token-svc.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { RunEventsController } from './controllers/runEvents.controller';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service';
 import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service';

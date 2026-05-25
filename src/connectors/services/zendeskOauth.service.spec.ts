@@ -3,7 +3,7 @@ import { Connector, ConnectorInstance, SecretRef, ConnectorAuthTypeENUM } from '
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { ZendeskOauthService } from './zendeskOauth.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

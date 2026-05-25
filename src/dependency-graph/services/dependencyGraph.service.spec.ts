@@ -6,7 +6,7 @@ import { EDGE_EXTRACTOR } from '../extractors/extractor.contract';
 import { FlowConnectorInstanceExtractor } from '../extractors/flowConnectorInstanceExtractor';
 import { FlowSecretRefExtractor } from '../extractors/flowSecretRefExtractor';
 import { DependencyGraphService } from './dependencyGraph.service';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 describe('DependencyGraphService.extractEdgesForFlow', () => {
   let service: DependencyGraphService;

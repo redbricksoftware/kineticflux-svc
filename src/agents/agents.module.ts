@@ -6,7 +6,7 @@ import { AgentAuthService } from './services/agentAuth.service';
 import { AgentsService } from './services/agents.service';
 import { AgentRuntimeService } from './services/agentRuntime.service';
 import { AgentBearerGuard } from './guards/agentBearer.guard';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { AgentsAdminController } from './controllers/agentsAdmin.controller';
 import { AgentRegisterController } from './controllers/agentRegister.controller';
 import { AgentRuntimeController } from './controllers/agentRuntime.controller';

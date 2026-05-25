@@ -7,7 +7,7 @@ import { AuthModule } from '../auth/auth.module';
 import { ConnectorsModule } from '../connectors/connectors.module';
 import { RunsModule } from '../runs/runs.module';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service';
 import { TriggersAdminController } from './controllers/triggersAdmin.controller';
 import { WebhooksController } from './controllers/webhooks.controller';

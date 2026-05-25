@@ -18,7 +18,7 @@ import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/dist/secrets/se
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
-import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { VaultClient } from './vault.client';
 import { SecretRefService } from './secretRef.service';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service';
