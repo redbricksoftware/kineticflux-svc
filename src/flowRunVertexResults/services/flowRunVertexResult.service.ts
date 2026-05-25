@@ -360,9 +360,10 @@ export class FlowRunVertexResultService {
    *   concurrent consumers (e.g., Redis stream redelivery racing against the
    *   reaper sweep) on the same vertex row, preventing the JS-level
    *   seqAlreadyApplied from becoming stale before the step-3 rollup.
-   * - Step 2: ON CONFLICT upsert. The SQL-level CASE expressions re-check
-   *   the array in-database so the vertex columns are always safe even if the
-   *   pre-flight lock path is somehow bypassed.
+   * - Step 2: SELECT FOR UPDATE checks existence; then INSERT or UPDATE
+   *   depending on whether the row exists. The SQL-level CASE expressions
+   *   re-check the appliedEventSeqs array so token/cost accumulation is
+   *   idempotent even under concurrent redelivery.
    * - Step 3: UPDATE flow_runs only when costMicros > 0 AND the pre-flight
    *   confirmed the seq was NOT yet applied (seqAlreadyApplied=false).
    *
@@ -380,133 +381,150 @@ export class FlowRunVertexResultService {
     const txOut = await this.dataSource.transaction(async (mgr): Promise<{ costDelta: bigint | null; newTotalMicros: string | null }> => {
       let costDelta: bigint | null = null;
       let newTotalMicros: string | null = null;
-      // Step 1: check if this eventSeq was already applied (dedup guard).
-      // SELECT … FOR UPDATE takes a row-level lock so concurrent consumer pods
-      // re-delivering the same eventSeq (Redis pending reaper + main consumer)
-      // can't both read seqApplied=false and double-count flow_runs.totalCostMicros.
-      // If no row exists yet, existing.length === 0 → seqAlreadyApplied = false.
+      // Step 1: Always SELECT FOR UPDATE — checks row existence AND whether
+      // this eventSeq was already applied in a single round-trip.
+      // The row-level lock prevents concurrent consumer pods (Redis pending
+      // reaper + main consumer) from both reading seqApplied=false and
+      // double-counting flow_runs.totalCostMicros.
       let seqAlreadyApplied = false;
-      if (costMicros > 0n) {
-        const existing: Array<{ seqApplied: boolean }> = await mgr.query(
-          `SELECT ($1::bigint = ANY("appliedEventSeqs")) AS "seqApplied"
-           FROM "flow_run_vertex_results"
-           WHERE "flowRunId" = $2 AND "vertexId" = $3
-             AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
-           FOR UPDATE`,
-          [eventSeqText, input.flowRunId, input.vertexId, input.iterationIndex],
-        );
-        seqAlreadyApplied = existing.length > 0 && existing[0].seqApplied === true;
-      }
-
-      // Step 2: upsert the vertex result row.
-      await mgr.query(
-        `
-        INSERT INTO "flow_run_vertex_results" (
-          "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
-          "componentId", "vendor",
-          "status", "startedAt", "finishedAt", "durationMs",
-          "inputSummary", "outputSummary", "error",
-          "skipReason", "reusedFromRunId", "eventSeq",
-          "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-          "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
-          "appliedEventSeqs"
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6,
-          $7, $8,
-          $9, $10, $11, $12,
-          $13, $14, $15,
-          $16, $17, $18,
-          $19, $20, $21, $22,
-          $23, $24, $25, $26, $27,
-          CASE WHEN $23::bigint > 0 THEN ARRAY[$28::bigint]::bigint[] ELSE ARRAY[]::bigint[] END
-        )
-        ON CONFLICT ("flowRunId", "vertexId", "iterationIndex") DO UPDATE SET
-          "status"          = EXCLUDED."status",
-          "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
-          "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
-          "durationMs"      = COALESCE(EXCLUDED."durationMs", "flow_run_vertex_results"."durationMs"),
-          "inputSummary"    = COALESCE(EXCLUDED."inputSummary", "flow_run_vertex_results"."inputSummary"),
-          "outputSummary"   = COALESCE(EXCLUDED."outputSummary", "flow_run_vertex_results"."outputSummary"),
-          "error"           = COALESCE(EXCLUDED."error", "flow_run_vertex_results"."error"),
-          "skipReason"      = COALESCE(EXCLUDED."skipReason", "flow_run_vertex_results"."skipReason"),
-          "reusedFromRunId" = COALESCE(EXCLUDED."reusedFromRunId", "flow_run_vertex_results"."reusedFromRunId"),
-          "eventSeq"        = GREATEST("flow_run_vertex_results"."eventSeq", EXCLUDED."eventSeq"::bigint),
-          "vendor"          = COALESCE(EXCLUDED."vendor", "flow_run_vertex_results"."vendor"),
-          "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
-          "loopVertexId"    = COALESCE(EXCLUDED."loopVertexId", "flow_run_vertex_results"."loopVertexId"),
-          "iterationTotal"  = COALESCE(EXCLUDED."iterationTotal", "flow_run_vertex_results"."iterationTotal"),
-          "updatedAt"       = NOW(),
-          "inputTokens"     = CASE
-            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN "flow_run_vertex_results"."inputTokens" + EXCLUDED."inputTokens"
-            ELSE "flow_run_vertex_results"."inputTokens"
-          END,
-          "outputTokens"    = CASE
-            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN "flow_run_vertex_results"."outputTokens" + EXCLUDED."outputTokens"
-            ELSE "flow_run_vertex_results"."outputTokens"
-          END,
-          "cacheCreationTokens" = CASE
-            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN "flow_run_vertex_results"."cacheCreationTokens" + EXCLUDED."cacheCreationTokens"
-            ELSE "flow_run_vertex_results"."cacheCreationTokens"
-          END,
-          "cacheReadTokens" = CASE
-            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN "flow_run_vertex_results"."cacheReadTokens" + EXCLUDED."cacheReadTokens"
-            ELSE "flow_run_vertex_results"."cacheReadTokens"
-          END,
-          "costMicros"      = CASE
-            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN "flow_run_vertex_results"."costMicros" + EXCLUDED."costMicros"
-            ELSE "flow_run_vertex_results"."costMicros"
-          END,
-          "usageEventId"    = COALESCE(EXCLUDED."usageEventId", "flow_run_vertex_results"."usageEventId"),
-          "modelSlug"       = COALESCE(EXCLUDED."modelSlug", "flow_run_vertex_results"."modelSlug"),
-          "providerSlug"    = COALESCE(EXCLUDED."providerSlug", "flow_run_vertex_results"."providerSlug"),
-          "usageOccurredAt" = COALESCE("flow_run_vertex_results"."usageOccurredAt", EXCLUDED."usageOccurredAt"),
-          "appliedEventSeqs" = CASE
-            WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("flow_run_vertex_results"."appliedEventSeqs"))
-            THEN array_append("flow_run_vertex_results"."appliedEventSeqs", $28::bigint)
-            ELSE "flow_run_vertex_results"."appliedEventSeqs"
-          END
-        WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
-           OR EXCLUDED."costMicros"::bigint > 0
-        `,
-        [
-          input.organizationId,
-          input.flowRunId,
-          input.vertexId,
-          input.loopVertexId,
-          input.iterationIndex,
-          input.iterationTotal,
-          input.componentId,
-          input.vendor,
-          input.status,
-          input.startedAt,
-          input.finishedAt,
-          input.durationMs,
-          input.inputSummary ? JSON.stringify(input.inputSummary) : null,
-          input.outputSummary ? JSON.stringify(input.outputSummary) : null,
-          input.error ? JSON.stringify(input.error) : null,
-          input.skipReason,
-          input.reusedFromRunId,
-          input.eventSeq,
-          // usage columns — default to 0 / null when usage is absent
-          usage ? usage.inputTokens : 0,
-          usage ? usage.outputTokens : 0,
-          usage ? usage.cacheCreationTokens : 0,
-          usage ? usage.cacheReadTokens : 0,
-          costMicros.toString(),
-          usage?.usageEventId ?? null,
-          usage?.modelSlug ?? null,
-          usage?.providerSlug ?? null,
-          usage?.usageOccurredAt ?? null,
-          // $28: text copy of eventSeq for appliedEventSeqs array ops
-          // (kept separate from $18 to avoid Postgres bigint/text inference conflict)
-          eventSeqText,
-        ],
+      const existingRows: Array<{ flowRunVertexResultId: string; seqApplied: boolean }> = await mgr.query(
+        `SELECT "flowRunVertexResultId",
+                ($1::bigint = ANY("appliedEventSeqs")) AS "seqApplied"
+         FROM "flow_run_vertex_results"
+         WHERE "flowRunId" = $2 AND "vertexId" = $3
+           AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
+         FOR UPDATE`,
+        [eventSeqText, input.flowRunId, input.vertexId, input.iterationIndex],
       );
+      const rowExists = existingRows.length > 0;
+      seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
+
+      // Step 2: INSERT when no row exists, UPDATE when it does.
+      // The param array ($1-$28) is identical for both branches; the UPDATE
+      // branch appends $29 = the existing row's PK for its WHERE clause.
+      // Partitioned tables cannot have a unique constraint on (flowRunId,
+      // vertexId, iterationIndex) without the partition key createdAt, so
+      // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
+      const upsertParams: unknown[] = [
+        input.organizationId,
+        input.flowRunId,
+        input.vertexId,
+        input.loopVertexId,
+        input.iterationIndex,
+        input.iterationTotal,
+        input.componentId,
+        input.vendor,
+        input.status,
+        input.startedAt,
+        input.finishedAt,
+        input.durationMs,
+        input.inputSummary ? JSON.stringify(input.inputSummary) : null,
+        input.outputSummary ? JSON.stringify(input.outputSummary) : null,
+        input.error ? JSON.stringify(input.error) : null,
+        input.skipReason,
+        input.reusedFromRunId,
+        input.eventSeq,
+        // usage columns — default to 0 / null when usage is absent
+        usage ? usage.inputTokens : 0,
+        usage ? usage.outputTokens : 0,
+        usage ? usage.cacheCreationTokens : 0,
+        usage ? usage.cacheReadTokens : 0,
+        costMicros.toString(),
+        usage?.usageEventId ?? null,
+        usage?.modelSlug ?? null,
+        usage?.providerSlug ?? null,
+        usage?.usageOccurredAt ?? null,
+        // $28: text copy of eventSeq for appliedEventSeqs array ops
+        // (kept separate from $18 to avoid Postgres bigint/text inference conflict)
+        eventSeqText,
+      ];
+
+      if (!rowExists) {
+        await mgr.query(
+          `
+          INSERT INTO "flow_run_vertex_results" (
+            "flowRunVertexResultId",
+            "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
+            "componentId", "vendor",
+            "status", "startedAt", "finishedAt", "durationMs",
+            "inputSummary", "outputSummary", "error",
+            "skipReason", "reusedFromRunId", "eventSeq",
+            "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
+            "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
+            "appliedEventSeqs"
+          ) VALUES (
+            gen_random_uuid(),
+            $1, $2, $3, $4, $5, $6,
+            $7, $8,
+            $9, $10, $11, $12,
+            $13, $14, $15,
+            $16, $17, $18,
+            $19, $20, $21, $22,
+            $23, $24, $25, $26, $27,
+            CASE WHEN $23::bigint > 0 THEN ARRAY[$28::bigint]::bigint[] ELSE ARRAY[]::bigint[] END
+          )
+          `,
+          upsertParams,
+        );
+      } else {
+        await mgr.query(
+          `
+          UPDATE "flow_run_vertex_results" SET
+            "status"          = $9,
+            "startedAt"       = COALESCE("startedAt", $10),
+            "finishedAt"      = COALESCE($11, "finishedAt"),
+            "durationMs"      = COALESCE($12, "durationMs"),
+            "inputSummary"    = COALESCE($13, "inputSummary"),
+            "outputSummary"   = COALESCE($14, "outputSummary"),
+            "error"           = COALESCE($15, "error"),
+            "skipReason"      = COALESCE($16, "skipReason"),
+            "reusedFromRunId" = COALESCE($17, "reusedFromRunId"),
+            "eventSeq"        = GREATEST("eventSeq", $18::bigint),
+            "vendor"          = COALESCE($8, "vendor"),
+            "componentId"     = COALESCE(NULLIF($7, ''), "componentId"),
+            "loopVertexId"    = COALESCE($4, "loopVertexId"),
+            "iterationTotal"  = COALESCE($6, "iterationTotal"),
+            "updatedAt"       = NOW(),
+            "inputTokens"     = CASE
+              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
+              THEN "inputTokens" + $19::bigint
+              ELSE "inputTokens"
+            END,
+            "outputTokens"    = CASE
+              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
+              THEN "outputTokens" + $20::bigint
+              ELSE "outputTokens"
+            END,
+            "cacheCreationTokens" = CASE
+              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
+              THEN "cacheCreationTokens" + $21::bigint
+              ELSE "cacheCreationTokens"
+            END,
+            "cacheReadTokens" = CASE
+              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
+              THEN "cacheReadTokens" + $22::bigint
+              ELSE "cacheReadTokens"
+            END,
+            "costMicros"      = CASE
+              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
+              THEN "costMicros" + $23::bigint
+              ELSE "costMicros"
+            END,
+            "usageEventId"    = COALESCE($24, "usageEventId"),
+            "modelSlug"       = COALESCE($25, "modelSlug"),
+            "providerSlug"    = COALESCE($26, "providerSlug"),
+            "usageOccurredAt" = COALESCE("usageOccurredAt", $27),
+            "appliedEventSeqs" = CASE
+              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
+              THEN array_append("appliedEventSeqs", $28::bigint)
+              ELSE "appliedEventSeqs"
+            END
+          WHERE "flowRunVertexResultId" = $29
+            AND ("eventSeq" <= $18::bigint OR $23::bigint > 0)
+          `,
+          [...upsertParams, existingRows[0].flowRunVertexResultId],
+        );
+      }
 
       // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
       // RETURNING captures the post-update total for the run.cost_rolled_up event.
@@ -688,23 +706,32 @@ export class FlowRunVertexResultService {
       throw new NotFoundException('flow run not found');
     }
 
-    await this.repo
-      .createQueryBuilder()
-      .insert()
-      .into(FlowRunVertexResult)
-      .values({
+    // Partitioned tables cannot use ON CONFLICT without the partition key
+    // (createdAt), so we use an explicit SELECT → INSERT/UPDATE instead.
+    const existing = await this.repo
+      .createQueryBuilder('r')
+      .comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.')
+      .select(['r.flowRunVertexResultId'])
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('r.vertexId = :vertexId', { vertexId: dto.vertexId })
+      .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
+      .getOne();
+
+    if (existing) {
+      await this.repo.update(existing.flowRunVertexResultId, {
+        inputPayload: dto.inputPayload ?? undefined,
+        outputPayload: dto.outputPayload ?? undefined,
+      });
+    } else {
+      await this.repo.save(this.repo.create({
         flowRunId,
         organizationId: run.organizationId,
         vertexId: dto.vertexId,
         iterationIndex: dto.iterationIndex,
         inputPayload: dto.inputPayload ?? null,
         outputPayload: dto.outputPayload ?? null,
-      } as QueryDeepPartialEntity<FlowRunVertexResult>)
-      .orUpdate(
-        ['inputPayload', 'outputPayload'],
-        ['flowRunId', 'vertexId', 'iterationIndex'],
-      )
-      .execute();
+      }));
+    }
 
     return { organizationId: run.organizationId };
   }
