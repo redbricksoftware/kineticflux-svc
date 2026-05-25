@@ -1,0 +1,488 @@
+// svc/src/agents/services/agents.service.spec.ts
+import { Test } from '@nestjs/testing';
+import { ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { Agent, AgentStatusENUM, Flow, CreateAgentDto } from '@kineticflux/shared-dto';
+import * as argon2 from 'argon2';
+import { AgentsService } from './agents.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { AgentAuthService } from './agentAuth.service';
+
+// Argon2 is slow — replace with a fast in-test stub
+jest.mock('argon2', () => ({
+  hash: jest.fn(async (plain: string) => `hashed:${plain}`),
+  verify: jest.fn(async (hash: string, plain: string) => hash === `hashed:${plain}`),
+  argon2id: 2,
+}));
+
+const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
+  ({
+    agentId: 'agent-1',
+    organizationId: 'org-1',
+    name: 'My Agent',
+    description: null,
+    status: AgentStatusENUM.PENDING_REGISTRATION,
+    registrationTokenHash: null,
+    registrationTokenExpiresAt: null,
+    sessionTokenHash: null,
+    lastConnectedAt: null,
+    lastConnectedFromIp: null,
+    lastDisconnectedAt: null,
+    runsMaxConcurrent: 5,
+    egressIpAllowlist: null,
+    createdDate: new Date('2026-01-01'),
+    updatedDate: new Date('2026-01-01'),
+    ...overrides,
+  }) as Agent;
+
+describe('AgentsService', () => {
+  let svc: AgentsService;
+  let agentsWrite: jest.Mocked<{ count: jest.Mock; save: jest.Mock; findOne: jest.Mock; update: jest.Mock; delete: jest.Mock; find: jest.Mock }>;
+  let agentsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; count: jest.Mock }>;
+  let flowsRead: jest.Mocked<{ count: jest.Mock }>;
+  let dsManager: jest.Mocked<{ findOne: jest.Mock }>;
+  let events: jest.Mocked<KFEventEmitterV2>;
+  let auth: jest.Mocked<AgentAuthService>;
+
+  beforeEach(async () => {
+    agentsWrite = { count: jest.fn(), save: jest.fn(), findOne: jest.fn(), update: jest.fn(), delete: jest.fn(), find: jest.fn() };
+    agentsRead = { find: jest.fn(), findOne: jest.fn(), count: jest.fn() };
+    flowsRead = { count: jest.fn() };
+    dsManager = { findOne: jest.fn() };
+    events = { emit: jest.fn() } as unknown as jest.Mocked<KFEventEmitterV2>;
+    auth = { invalidate: jest.fn() } as unknown as jest.Mocked<AgentAuthService>;
+
+    const module = await Test.createTestingModule({
+      providers: [
+        AgentsService,
+        { provide: getRepositoryToken(Agent), useValue: agentsWrite },
+        { provide: getRepositoryToken(Agent, 'read'), useValue: agentsRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowsRead },
+        { provide: getDataSourceToken(), useValue: { manager: dsManager } as unknown as DataSource },
+        { provide: KFEventEmitterV2, useValue: events },
+        { provide: AgentAuthService, useValue: auth },
+      ],
+    }).compile();
+
+    svc = module.get(AgentsService);
+  });
+
+  // -----------------------------------------------------------------------
+  // create()
+  // -----------------------------------------------------------------------
+
+  describe('create()', () => {
+    it('generates and returns a plaintext OTT, never storing the plaintext', async () => {
+      agentsWrite.count.mockResolvedValue(0);
+      const saved = makeAgent({ agentId: 'new-id', status: AgentStatusENUM.PENDING_REGISTRATION });
+      agentsWrite.save.mockResolvedValue(saved);
+
+      const result = await svc.create('org-1', { name: 'My Agent' } as CreateAgentDto, 'user-1');
+
+      expect(result.agentId).toBe('new-id');
+      expect(result.registrationToken).toHaveLength(64);
+      // The hash stored is argon2-hashed, not plaintext
+      const saveArg = agentsWrite.save.mock.calls[0][0] as Partial<Agent>;
+      expect(saveArg.registrationTokenHash).toMatch(/^hashed:/);
+      expect(saveArg.registrationTokenHash).not.toBe(result.registrationToken);
+    });
+
+    it('sets status PENDING_REGISTRATION and a 1-hour expiry', async () => {
+      agentsWrite.count.mockResolvedValue(0);
+      agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'a-1' }));
+      const before = Date.now();
+
+      await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1');
+
+      const saveArg = agentsWrite.save.mock.calls[0][0] as Partial<Agent>;
+      expect(saveArg.status).toBe(AgentStatusENUM.PENDING_REGISTRATION);
+      const expiryMs = (saveArg.registrationTokenExpiresAt as Date).getTime();
+      expect(expiryMs).toBeGreaterThanOrEqual(before + 59 * 60 * 1000);
+      expect(expiryMs).toBeLessThanOrEqual(before + 61 * 60 * 1000);
+    });
+
+    it('returns a cliCommand string containing the agentId and token', async () => {
+      agentsWrite.count.mockResolvedValue(0);
+      agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'cli-agent' }));
+
+      const result = await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1');
+
+      expect(result.cliCommand).toContain('cli-agent');
+      expect(result.cliCommand).toContain(result.registrationToken);
+    });
+
+    it('enforces one-per-org: throws ConflictException if ACTIVE agent exists', async () => {
+      agentsWrite.count.mockResolvedValue(1);
+
+      await expect(svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(agentsWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('enforces one-per-org: throws ConflictException if PENDING agent exists', async () => {
+      agentsWrite.count.mockResolvedValue(1);
+
+      await expect(svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('emits agent.created event with correct payload', async () => {
+      agentsWrite.count.mockResolvedValue(0);
+      agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'evt-agent' }));
+
+      await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'u-1');
+
+      expect(events.emit).toHaveBeenCalledWith('agent.created', expect.objectContaining({
+        agentId: 'evt-agent',
+        organizationId: 'org-1',
+        actor: expect.objectContaining({ userId: 'u-1' }),
+      }));
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // list()
+  // -----------------------------------------------------------------------
+
+  describe('list()', () => {
+    it('uses the read repo', async () => {
+      agentsRead.find.mockResolvedValue([]);
+      await svc.list('org-1');
+      expect(agentsRead.find).toHaveBeenCalled();
+      expect(agentsWrite.find).not.toHaveBeenCalled();
+    });
+
+    it('scopes by organizationId', async () => {
+      agentsRead.find.mockResolvedValue([]);
+      await svc.list('org-xyz');
+      const call = agentsRead.find.mock.calls[0][0] as { where: { organizationId: string } };
+      expect(call.where).toMatchObject({ organizationId: 'org-xyz' });
+    });
+
+    it('returns safe shapes — no token hashes', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.ACTIVE,
+        registrationTokenHash: 'SECRET_HASH',
+        sessionTokenHash: 'SESSION_HASH',
+      });
+      agentsRead.find.mockResolvedValue([agent]);
+
+      const result = await svc.list('org-1');
+
+      expect(result).toHaveLength(1);
+      expect((result[0] as unknown as Record<string, unknown>)['registrationTokenHash']).toBeUndefined();
+      expect((result[0] as unknown as Record<string, unknown>)['sessionTokenHash']).toBeUndefined();
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // findOne()
+  // -----------------------------------------------------------------------
+
+  describe('findOne()', () => {
+    it('uses read repo and scopes by org + agentId', async () => {
+      agentsRead.findOne.mockResolvedValue(makeAgent());
+      await svc.findOne('org-1', 'agent-1');
+      expect(agentsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ agentId: 'agent-1', organizationId: 'org-1' }),
+      }));
+    });
+
+    it('throws NotFoundException when not found', async () => {
+      agentsRead.findOne.mockResolvedValue(null);
+      await expect(svc.findOne('org-1', 'missing')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('strips token hashes from the response', async () => {
+      const agent = makeAgent({ registrationTokenHash: 'hash', sessionTokenHash: 'shash' });
+      agentsRead.findOne.mockResolvedValue(agent);
+
+      const result = await svc.findOne('org-1', 'agent-1');
+
+      expect((result as unknown as Record<string, unknown>)['registrationTokenHash']).toBeUndefined();
+      expect((result as unknown as Record<string, unknown>)['sessionTokenHash']).toBeUndefined();
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // register()
+  // -----------------------------------------------------------------------
+
+  describe('register()', () => {
+    const validToken = 'a'.repeat(64);
+    const validHash = `hashed:${'a'.repeat(64)}`;
+    const futureExpiry = new Date(Date.now() + 60_000);
+
+    it('consumes OTT and returns a plaintext session token', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: futureExpiry,
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      agentsWrite.update.mockResolvedValue({});
+
+      const result = await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
+
+      expect(result.sessionToken).toHaveLength(64);
+      expect(result.agentId).toBe('agent-1');
+      expect(result.sseUrl).toContain('agent-1');
+    });
+
+    it('stores a hash of the session token, not plaintext', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: futureExpiry,
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      agentsWrite.update.mockResolvedValue({});
+
+      const result = await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
+
+      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      expect(updateArg.sessionTokenHash).toMatch(/^hashed:/);
+      expect(updateArg.sessionTokenHash).not.toBe(result.sessionToken);
+    });
+
+    it('clears registration token fields on success', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: futureExpiry,
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
+
+      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      expect(updateArg.registrationTokenHash).toBeNull();
+      expect(updateArg.registrationTokenExpiresAt).toBeNull();
+      expect(updateArg.status).toBe(AgentStatusENUM.ACTIVE);
+    });
+
+    it('rejects wrong status (ACTIVE)', async () => {
+      dsManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.ACTIVE, registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry }));
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rejects wrong status (REVOKED)', async () => {
+      dsManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.REVOKED, registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry }));
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('rejects a bad OTT', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: futureExpiry,
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: 'b'.repeat(64) }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('rejects an expired OTT', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: new Date(Date.now() - 1000), // expired
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
+    });
+
+    it('rejects when agent not found', async () => {
+      dsManager.findOne.mockResolvedValue(null);
+      await expect(svc.register({ agentId: 'missing', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('emits agent.registered event', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: futureExpiry,
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
+
+      expect(events.emit).toHaveBeenCalledWith('agent.registered', expect.objectContaining({
+        agentId: 'agent-1',
+        organizationId: 'org-1',
+        sourceIp: '10.0.0.1',
+      }));
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // regenerateRegistrationToken()
+  // -----------------------------------------------------------------------
+
+  describe('regenerateRegistrationToken()', () => {
+    it('generates a new OTT and extends expiry for PENDING_REGISTRATION agent', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.PENDING_REGISTRATION }));
+      agentsWrite.update.mockResolvedValue({});
+      const before = Date.now();
+
+      const result = await svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1');
+
+      expect(result.registrationToken).toHaveLength(64);
+      const expiryMs = result.registrationTokenExpiresAt.getTime();
+      expect(expiryMs).toBeGreaterThanOrEqual(before + 59 * 60 * 1000);
+
+      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      expect(updateArg.registrationTokenHash).toMatch(/^hashed:/);
+    });
+
+    it('throws ConflictException when agent is ACTIVE', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.ACTIVE }));
+      await expect(svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('throws ConflictException when agent is REVOKED', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.REVOKED }));
+      await expect(svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('throws NotFoundException when agent not found', async () => {
+      agentsWrite.findOne.mockResolvedValue(null);
+      await expect(svc.regenerateRegistrationToken('org-1', 'missing', 'u-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // revoke()
+  // -----------------------------------------------------------------------
+
+  describe('revoke()', () => {
+    it('sets status REVOKED and clears sessionTokenHash', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.revoke('org-1', 'agent-1', 'u-1');
+
+      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      expect(updateArg.status).toBe(AgentStatusENUM.REVOKED);
+      expect(updateArg.sessionTokenHash).toBeNull();
+    });
+
+    it('calls auth.invalidate with the agentId', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.revoke('org-1', 'agent-1', 'u-1');
+
+      expect(auth.invalidate).toHaveBeenCalledWith('agent-1');
+    });
+
+    it('emits agent.revoked event', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.revoke('org-1', 'agent-1', 'u-1');
+
+      expect(events.emit).toHaveBeenCalledWith('agent.revoked', expect.objectContaining({
+        agentId: 'agent-1',
+        organizationId: 'org-1',
+        actor: expect.objectContaining({ userId: 'u-1' }),
+      }));
+    });
+
+    it('throws NotFoundException when agent not found', async () => {
+      agentsWrite.findOne.mockResolvedValue(null);
+      await expect(svc.revoke('org-1', 'missing', 'u-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // rotateSessionToken()
+  // -----------------------------------------------------------------------
+
+  describe('rotateSessionToken()', () => {
+    it('generates and returns a new session token, replacing the hash', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE, sessionTokenHash: 'old-hash' }));
+      agentsWrite.update.mockResolvedValue({});
+
+      const result = await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
+
+      expect(result.sessionToken).toHaveLength(64);
+      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      expect(updateArg.sessionTokenHash).toMatch(/^hashed:/);
+      expect(updateArg.sessionTokenHash).not.toBe(result.sessionToken);
+    });
+
+    it('calls auth.invalidate before writing the new hash', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+      agentsWrite.update.mockResolvedValue({});
+      const callOrder: string[] = [];
+      auth.invalidate.mockImplementation(() => { callOrder.push('invalidate'); });
+      agentsWrite.update.mockImplementation(async () => { callOrder.push('update'); return {}; });
+
+      await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
+
+      expect(callOrder).toEqual(['invalidate', 'update']);
+    });
+
+    it('throws ConflictException when agent is not ACTIVE', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.PENDING_REGISTRATION }));
+      await expect(svc.rotateSessionToken('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('emits agent.sessionrotated event', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
+
+      expect(events.emit).toHaveBeenCalledWith('agent.sessionrotated', expect.objectContaining({
+        agentId: 'agent-1',
+        organizationId: 'org-1',
+        actor: expect.objectContaining({ userId: 'u-1' }),
+      }));
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // delete()
+  // -----------------------------------------------------------------------
+
+  describe('delete()', () => {
+    it('deletes when no flows reference the agent', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
+      flowsRead.count.mockResolvedValue(0);
+      agentsWrite.delete.mockResolvedValue({});
+
+      await svc.delete('org-1', 'agent-1', 'u-1');
+
+      expect(agentsWrite.delete).toHaveBeenCalledWith({ agentId: 'agent-1', organizationId: 'org-1' });
+    });
+
+    it('throws ConflictException when flows reference the agent', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
+      flowsRead.count.mockResolvedValue(2);
+
+      await expect(svc.delete('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(agentsWrite.delete).not.toHaveBeenCalled();
+    });
+
+    it('emits agent.deleted event after successful delete', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
+      flowsRead.count.mockResolvedValue(0);
+      agentsWrite.delete.mockResolvedValue({});
+
+      await svc.delete('org-1', 'agent-1', 'u-1');
+
+      expect(events.emit).toHaveBeenCalledWith('agent.deleted', expect.objectContaining({
+        agentId: 'agent-1',
+        organizationId: 'org-1',
+        actor: expect.objectContaining({ userId: 'u-1' }),
+      }));
+    });
+
+    it('throws NotFoundException when agent not found', async () => {
+      agentsWrite.findOne.mockResolvedValue(null);
+      await expect(svc.delete('org-1', 'missing', 'u-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+});

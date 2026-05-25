@@ -1,0 +1,284 @@
+// svc/src/agents/services/agents.service.ts
+import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Not, Repository } from 'typeorm';
+import { randomBytes } from 'crypto';
+import * as argon2 from 'argon2';
+import {
+  Agent,
+  AgentStatusENUM,
+  Flow,
+  CreateAgentDto,
+  AgentResponseDto,
+  AgentRegistrationResponseDto,
+  AgentRegisterRequestDto,
+  AgentRegisterResponseDto,
+} from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import { AgentAuthService } from './agentAuth.service';
+
+const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';
+const OTT_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
+
+function generateToken(): string {
+  return randomBytes(32).toString('hex'); // 64-char hex
+}
+
+@Injectable()
+export class AgentsService {
+  constructor(
+    @InjectRepository(Agent) private readonly agents: Repository<Agent>,
+    @InjectRepository(Agent, 'read') private readonly agentsRead: Repository<Agent>,
+    @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
+    @InjectDataSource() private readonly ds: DataSource,
+    private readonly events: KFEventEmitterV2,
+    private readonly auth: AgentAuthService,
+  ) {}
+
+  // -----------------------------------------------------------------------
+  // CRUD
+  // -----------------------------------------------------------------------
+
+  async create(orgId: string, dto: CreateAgentDto, actorUserId: string): Promise<AgentRegistrationResponseDto> {
+    // One-per-org: reject if any active or pending agent already exists
+    const existing = await this.agents.count({
+      where: [
+        { organizationId: orgId, status: AgentStatusENUM.ACTIVE },
+        { organizationId: orgId, status: AgentStatusENUM.PENDING_REGISTRATION },
+      ],
+    });
+    if (existing > 0) {
+      throw new ConflictException('An agent already exists for this organization. Revoke or delete it first.');
+    }
+
+    const ott = generateToken();
+    const hash = await argon2.hash(ott, { type: argon2.argon2id });
+    const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
+
+    const agent = await this.agents.save({
+      organizationId: orgId,
+      name: dto.name,
+      description: dto.description ?? null,
+      egressIpAllowlist: dto.egressIpAllowlist ?? null,
+      status: AgentStatusENUM.PENDING_REGISTRATION,
+      registrationTokenHash: hash,
+      registrationTokenExpiresAt: expiry,
+    } as Partial<Agent>);
+
+    this.events.emit('agent.created', {
+      agentId: agent.agentId,
+      organizationId: orgId,
+      actor: { userId: actorUserId },
+    });
+
+    return {
+      agentId: agent.agentId,
+      registrationToken: ott,
+      registrationTokenExpiresAt: expiry,
+      cliCommand: `kf-agent register --agent-id ${agent.agentId} --token ${ott}`,
+    };
+  }
+
+  async list(orgId: string): Promise<AgentResponseDto[]> {
+    const rows = await this.agentsRead.find({
+      where: { organizationId: orgId },
+      order: { createdDate: 'DESC' },
+    });
+    return rows.map((a) => this.toResponseDto(a));
+  }
+
+  async findOne(orgId: string, agentId: string): Promise<AgentResponseDto> {
+    const agent = await this.agentsRead.findOne({
+      where: { agentId, organizationId: orgId },
+    });
+    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+    return this.toResponseDto(agent);
+  }
+
+  async delete(orgId: string, agentId: string, actorUserId: string): Promise<void> {
+    const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
+    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+
+    const refs = await this.flowsRead.count({
+      where: { organizationId: orgId, executionTargetAgentId: agentId },
+    });
+    if (refs > 0) {
+      throw new ConflictException(
+        `Cannot delete agent: ${refs} flow(s) reference it. Update those flows first.`,
+      );
+    }
+
+    await this.agents.delete({ agentId, organizationId: orgId });
+
+    this.events.emit('agent.deleted', {
+      agentId,
+      organizationId: orgId,
+      actor: { userId: actorUserId },
+    });
+  }
+
+  // -----------------------------------------------------------------------
+  // Token management
+  // -----------------------------------------------------------------------
+
+  async regenerateRegistrationToken(
+    orgId: string,
+    agentId: string,
+    actorUserId: string,
+  ): Promise<AgentRegistrationResponseDto> {
+    const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
+    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+    if (agent.status !== AgentStatusENUM.PENDING_REGISTRATION) {
+      throw new ConflictException(
+        `Registration token can only be regenerated when status is PENDING_REGISTRATION. Current status: ${agent.status}`,
+      );
+    }
+
+    const ott = generateToken();
+    const hash = await argon2.hash(ott, { type: argon2.argon2id });
+    const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
+
+    await this.agents.update({ agentId }, {
+      registrationTokenHash: hash,
+      registrationTokenExpiresAt: expiry,
+    });
+
+    this.events.emit('agent.created', {
+      agentId,
+      organizationId: orgId,
+      actor: { userId: actorUserId },
+      regenerated: true,
+    });
+
+    return {
+      agentId,
+      registrationToken: ott,
+      registrationTokenExpiresAt: expiry,
+      cliCommand: `kf-agent register --agent-id ${agentId} --token ${ott}`,
+    };
+  }
+
+  async revoke(orgId: string, agentId: string, actorUserId: string): Promise<void> {
+    const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
+    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+
+    await this.agents.update({ agentId }, {
+      status: AgentStatusENUM.REVOKED,
+      sessionTokenHash: null,
+    });
+    this.auth.invalidate(agentId);
+
+    this.events.emit('agent.revoked', {
+      agentId,
+      organizationId: orgId,
+      actor: { userId: actorUserId },
+    });
+  }
+
+  async rotateSessionToken(
+    orgId: string,
+    agentId: string,
+    actorUserId: string,
+  ): Promise<{ sessionToken: string }> {
+    const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
+    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+    if (agent.status !== AgentStatusENUM.ACTIVE) {
+      throw new ConflictException(
+        `Session token can only be rotated when agent is ACTIVE. Current status: ${agent.status}`,
+      );
+    }
+
+    const sessionToken = generateToken();
+    const hash = await argon2.hash(sessionToken, { type: argon2.argon2id });
+
+    this.auth.invalidate(agentId);
+    await this.agents.update({ agentId }, { sessionTokenHash: hash });
+
+    this.events.emit('agent.sessionrotated', {
+      agentId,
+      organizationId: orgId,
+      actor: { userId: actorUserId },
+    });
+
+    return { sessionToken };
+  }
+
+  // -----------------------------------------------------------------------
+  // Registration (unauthenticated — cross-org by design)
+  // -----------------------------------------------------------------------
+
+  async register(dto: AgentRegisterRequestDto, sourceIp: string): Promise<AgentRegisterResponseDto> {
+    // Cross-org PK lookup — caller is unauthenticated, org not yet known
+    const agent = await this.ds.manager.findOne(Agent, {
+      where: { agentId: dto.agentId },
+    });
+    if (!agent) throw new NotFoundException(`Agent ${dto.agentId} not found`);
+
+    if (agent.status !== AgentStatusENUM.PENDING_REGISTRATION) {
+      throw new ConflictException(
+        `Agent is not in PENDING_REGISTRATION state. Current status: ${agent.status}`,
+      );
+    }
+
+    if (!agent.registrationTokenHash) {
+      throw new UnauthorizedException('No registration token on record');
+    }
+
+    let tokenOk: boolean;
+    try {
+      tokenOk = await argon2.verify(agent.registrationTokenHash, dto.registrationToken);
+    } catch {
+      tokenOk = false;
+    }
+    if (!tokenOk) throw new UnauthorizedException('Invalid registration token');
+
+    if (!agent.registrationTokenExpiresAt || agent.registrationTokenExpiresAt < new Date()) {
+      throw new UnauthorizedException('Registration token has expired');
+    }
+
+    const sessionToken = generateToken();
+    const sessionHash = await argon2.hash(sessionToken, { type: argon2.argon2id });
+
+    await this.agents.update({ agentId: dto.agentId }, {
+      status: AgentStatusENUM.ACTIVE,
+      registrationTokenHash: null,
+      registrationTokenExpiresAt: null,
+      sessionTokenHash: sessionHash,
+      lastConnectedFromIp: sourceIp,
+      lastConnectedAt: new Date(),
+    });
+
+    this.events.emit('agent.registered', {
+      agentId: agent.agentId,
+      organizationId: agent.organizationId,
+      sourceIp,
+    });
+
+    return {
+      agentId: agent.agentId,
+      sessionToken,
+      sseUrl: `${SSE_BASE_URL}/agents/${agent.agentId}/stream`,
+    };
+  }
+
+  // -----------------------------------------------------------------------
+  // Internal helpers
+  // -----------------------------------------------------------------------
+
+  private toResponseDto(a: Agent): AgentResponseDto {
+    return {
+      agentId: a.agentId,
+      organizationId: a.organizationId,
+      name: a.name,
+      description: a.description ?? undefined,
+      status: a.status,
+      lastConnectedAt: a.lastConnectedAt ?? undefined,
+      lastConnectedFromIp: a.lastConnectedFromIp ?? undefined,
+      lastDisconnectedAt: a.lastDisconnectedAt ?? undefined,
+      runsMaxConcurrent: a.runsMaxConcurrent,
+      egressIpAllowlist: a.egressIpAllowlist ?? undefined,
+      createdDate: a.createdDate,
+      updatedDate: a.updatedDate,
+    };
+  }
+}
