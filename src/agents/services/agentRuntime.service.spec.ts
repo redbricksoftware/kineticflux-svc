@@ -1,0 +1,384 @@
+// svc/src/agents/services/agentRuntime.service.spec.ts
+import { Test } from '@nestjs/testing';
+import { ConflictException, GoneException, NotFoundException } from '@nestjs/common';
+import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
+import { FlowRun, Flow, FlowVersion, RunStatusENUM } from '@kineticflux/shared-dto';
+import { AgentRuntimeService } from './agentRuntime.service';
+import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
+import type { AgentContext } from './agentAuth.service';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const agentCtx: AgentContext = {
+  agentId: 'agent-1',
+  organizationId: 'org-1',
+  status: 'ACTIVE' as never,
+  runsMaxConcurrent: 5,
+};
+
+const makeFlowRun = (overrides: Partial<FlowRun> = {}): FlowRun =>
+  ({
+    flowRunId: 'run-1',
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    executionTargetAgentId: 'agent-1',
+    actorUserId: 'user-1',
+    status: RunStatusENUM.QUEUED,
+    attempt: 1,
+    maxRetries: 3,
+    timeoutSeconds: 300,
+    inputs: { key: 'val' },
+    result: null,
+    error: null,
+    startedAt: null,
+    finishedAt: null,
+    heartbeatAt: null,
+    workerId: null,
+    retryAvailableAt: null,
+    ...overrides,
+  }) as FlowRun;
+
+const makeFlow = (overrides: Partial<Flow> = {}): Flow =>
+  ({
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    name: 'My Flow',
+    publishedVersionId: 'version-1',
+    draftVersionId: null,
+    ...overrides,
+  }) as Flow;
+
+const makeFlowVersion = (): FlowVersion =>
+  ({
+    flowVersionId: 'version-1',
+    data: { nodes: [], edges: [] } as never,
+  }) as FlowVersion;
+
+// ---------------------------------------------------------------------------
+// Test suite
+// ---------------------------------------------------------------------------
+
+describe('AgentRuntimeService', () => {
+  let svc: AgentRuntimeService;
+  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock }>;
+  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock }>;
+  let flowsRead: jest.Mocked<{ findOne: jest.Mock }>;
+  let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
+  let qbMock: {
+    update: jest.Mock;
+    set: jest.Mock;
+    where: jest.Mock;
+    execute: jest.Mock;
+  };
+  let events: jest.Mocked<KFEventEmitterV2>;
+
+  beforeEach(async () => {
+    qbMock = {
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+
+    flowRunsWrite = { findOne: jest.fn(), update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    flowRunsRead = { findOne: jest.fn() };
+    flowsRead = { findOne: jest.fn() };
+    dsManager = {
+      findOne: jest.fn(),
+      createQueryBuilder: jest.fn().mockReturnValue(qbMock),
+    };
+    events = { emit: jest.fn() } as unknown as jest.Mocked<KFEventEmitterV2>;
+
+    const module = await Test.createTestingModule({
+      providers: [
+        AgentRuntimeService,
+        { provide: getRepositoryToken(FlowRun), useValue: flowRunsWrite },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunsRead },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowsRead },
+        {
+          provide: getDataSourceToken(),
+          useValue: { manager: dsManager },
+        },
+        { provide: KFEventEmitterV2, useValue: events },
+      ],
+    }).compile();
+
+    svc = module.get(AgentRuntimeService);
+  });
+
+  // -------------------------------------------------------------------------
+  // getSnapshot
+  // -------------------------------------------------------------------------
+
+  describe('getSnapshot', () => {
+    it('returns a RunSnapshotDto when run belongs to agent org', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(result.flowRun.flowRunId).toBe('run-1');
+      expect(result.flow.flowId).toBe('flow-1');
+      expect(result.actorContext.organizationId).toBe('org-1');
+      expect(result.resolvedSecrets).toEqual({});
+    });
+
+    it('queries read replica with agentId + orgId scope', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+
+      await svc.getSnapshot('run-1', agentCtx);
+
+      expect(flowRunsRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            flowRunId: 'run-1',
+            executionTargetAgentId: 'agent-1',
+            organizationId: 'org-1',
+          },
+        }),
+      );
+    });
+
+    it('throws NotFoundException when run not found', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+
+      await expect(svc.getSnapshot('run-1', agentCtx)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws NotFoundException when run belongs to different agent', async () => {
+      // Read replica returns null because agentId filter excludes the row
+      flowRunsRead.findOne.mockResolvedValue(null);
+
+      const otherCtx: AgentContext = { ...agentCtx, agentId: 'agent-other' };
+      await expect(svc.getSnapshot('run-1', otherCtx)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('handles missing version id gracefully (no version row)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: null, draftVersionId: null }));
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(result.flow.data).toBeNull();
+      // ds.manager.findOne should not have been called for FlowVersion
+      expect(dsManager.findOne).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // claimStart
+  // -------------------------------------------------------------------------
+
+  describe('claimStart', () => {
+    it('succeeds when run is QUEUED and belongs to agent', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 1 });
+
+      await expect(svc.claimStart('run-1', agentCtx)).resolves.toBeUndefined();
+
+      expect(qbMock.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: RunStatusENUM.RUNNING,
+          workerId: 'agent:agent-1',
+        }),
+      );
+    });
+
+    it('scopes the UPDATE by agentId and orgId', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 1 });
+
+      await svc.claimStart('run-1', agentCtx);
+
+      const whereCall = qbMock.where.mock.calls[0];
+      expect(whereCall[1]).toMatchObject({
+        flowRunId: 'run-1',
+        queued: RunStatusENUM.QUEUED,
+        agentId: 'agent-1',
+        orgId: 'org-1',
+      });
+    });
+
+    it('throws 409 ConflictException when affected rows === 0 (already claimed or not QUEUED)', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+
+      await expect(svc.claimStart('run-1', agentCtx)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // heartbeat
+  // -------------------------------------------------------------------------
+
+  describe('heartbeat', () => {
+    it('succeeds on RUNNING run', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toBeUndefined();
+
+      expect(flowRunsWrite.update).toHaveBeenCalledWith(
+        { flowRunId: 'run-1', organizationId: 'org-1' },
+        expect.objectContaining({ heartbeatAt: expect.any(Date) }),
+      );
+    });
+
+    it('queries the read replica for the run', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await svc.heartbeat('run-1', agentCtx);
+
+      expect(flowRunsRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            flowRunId: 'run-1',
+            executionTargetAgentId: 'agent-1',
+            organizationId: 'org-1',
+          },
+        }),
+      );
+    });
+
+    it('throws 410 GoneException on non-RUNNING run', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
+
+      await expect(svc.heartbeat('run-1', agentCtx)).rejects.toBeInstanceOf(GoneException);
+    });
+
+    it('throws NotFoundException when run not found', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+
+      await expect(svc.heartbeat('run-1', agentCtx)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // applyTerminal
+  // -------------------------------------------------------------------------
+
+  describe('applyTerminal', () => {
+    const successDto = { status: RunStatusENUM.SUCCEEDED, result: { out: 1 } };
+    const failedDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' } };
+
+    it('writes terminal SUCCEEDED status and finishedAt', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await svc.applyTerminal('run-1', agentCtx, successDto);
+
+      expect(flowRunsWrite.update).toHaveBeenCalledWith(
+        { flowRunId: 'run-1', organizationId: 'org-1' },
+        expect.objectContaining({
+          status: RunStatusENUM.SUCCEEDED,
+          finishedAt: expect.any(Date),
+          result: { out: 1 },
+        }),
+      );
+    });
+
+    it('emits run.completed on terminal write', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await svc.applyTerminal('run-1', agentCtx, successDto);
+
+      expect(events.emit).toHaveBeenCalledWith(
+        'run.completed',
+        expect.objectContaining({
+          flowRunId: 'run-1',
+          organizationId: 'org-1',
+          status: RunStatusENUM.SUCCEEDED,
+        }),
+      );
+    });
+
+    it('is idempotent — no-op when run already SUCCEEDED', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
+
+      await svc.applyTerminal('run-1', agentCtx, successDto);
+
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('is idempotent — no-op when run already FAILED', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.FAILED }));
+
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('schedules auto-retry when FAILED and attempt < maxRetries', async () => {
+      flowRunsRead.findOne.mockResolvedValue(
+        makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }),
+      );
+
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+
+      expect(flowRunsWrite.update).toHaveBeenCalledWith(
+        { flowRunId: 'run-1', organizationId: 'org-1' },
+        expect.objectContaining({
+          status: RunStatusENUM.QUEUED,
+          attempt: 2,
+          retryAvailableAt: expect.any(Date),
+          workerId: null,
+        }),
+      );
+      // Should NOT emit run.completed on a retry
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('writes terminal FAILED when attempt === maxRetries (no more retries)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(
+        makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }),
+      );
+
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+
+      expect(flowRunsWrite.update).toHaveBeenCalledWith(
+        { flowRunId: 'run-1', organizationId: 'org-1' },
+        expect.objectContaining({ status: RunStatusENUM.FAILED }),
+      );
+      expect(events.emit).toHaveBeenCalledWith('run.completed', expect.objectContaining({
+        status: RunStatusENUM.FAILED,
+      }));
+    });
+
+    it('schedules retry for TIMED_OUT when attempt < maxRetries', async () => {
+      flowRunsRead.findOne.mockResolvedValue(
+        makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 2 }),
+      );
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.TIMED_OUT });
+
+      expect(flowRunsWrite.update).toHaveBeenCalledWith(
+        { flowRunId: 'run-1', organizationId: 'org-1' },
+        expect.objectContaining({
+          status: RunStatusENUM.QUEUED,
+          attempt: 2,
+        }),
+      );
+    });
+
+    it('throws NotFoundException when run not found', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+
+      await expect(svc.applyTerminal('run-1', agentCtx, successDto)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('includes org_id scope in all reads', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await svc.applyTerminal('run-1', agentCtx, successDto);
+
+      expect(flowRunsRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ organizationId: 'org-1' }),
+        }),
+      );
+    });
+  });
+});
