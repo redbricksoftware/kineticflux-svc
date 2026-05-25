@@ -1,0 +1,48 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { DataSource } from 'typeorm';
+
+const PARTITIONED_TABLES = [
+  { table: 'flow_runs', partitionKey: 'enqueuedAt' },
+  { table: 'flow_run_vertex_results', partitionKey: 'createdAt' },
+  { table: 'run_artifact', partitionKey: 'createdAt' },
+] as const;
+
+@Injectable()
+export class PartitionMaintenanceService {
+  private readonly logger = new Logger(PartitionMaintenanceService.name);
+
+  constructor(private readonly dataSource: DataSource) {}
+
+  @Cron('0 0 25 * *') // 25th of each month at midnight
+  async createUpcomingPartitions(): Promise<void> {
+    const now = new Date();
+    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const monthAfter = new Date(now.getFullYear(), now.getMonth() + 2, 1);
+
+    const yyyy = String(nextMonth.getFullYear());
+    const mm = String(nextMonth.getMonth() + 1).padStart(2, '0');
+    const rangeStart = `${nextMonth.getFullYear()}-${mm}-01`;
+    const maYyyy = String(monthAfter.getFullYear());
+    const maMm = String(monthAfter.getMonth() + 1).padStart(2, '0');
+    const rangeEnd = `${monthAfter.getFullYear()}-${maMm}-01`;
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+
+    try {
+      for (const { table } of PARTITIONED_TABLES) {
+        const partitionName = `${table}_y${yyyy}m${mm}`;
+        const sql = `CREATE TABLE IF NOT EXISTS "${partitionName}" PARTITION OF "${table}" FOR VALUES FROM ('${rangeStart}') TO ('${rangeEnd}')`;
+        this.logger.log(`Creating partition: ${partitionName} [${rangeStart}, ${rangeEnd})`);
+        await queryRunner.query(sql);
+      }
+      this.logger.log(`Partition maintenance complete for ${yyyy}-${mm}`);
+    } catch (err) {
+      this.logger.error(`Partition maintenance failed for ${yyyy}-${mm}`, err instanceof Error ? err.stack : String(err));
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+}
