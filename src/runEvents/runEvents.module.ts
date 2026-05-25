@@ -12,6 +12,7 @@ import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { RunEventsController } from './controllers/runEvents.controller';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service';
 import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service';
+import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './services/streamToPubSubBridge.service';
 import { StepTraceFlushService } from './services/stepTraceFlush.service';
 import { UsageRetryProcessor } from './processors/usage-retry.processor';
 import { UsageRetryReconciler } from './services/usage-retry-reconciler.service';
@@ -32,6 +33,7 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service'
     RunEventsService,
     RunEventsConsumerService,
     StepTraceFlushService,
+    StreamToPubSubBridge,
     KFEventEmitterV2,
     UsageRetryProcessor,
     UsageRetryReconciler,
@@ -51,6 +53,19 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service'
       // falling back to REDIS_URL so existing single-Redis deployments are
       // unaffected when STREAM_REDIS_URL is not configured.
       provide: STREAM_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          lazyConnect: false,
+        }),
+    },
+    {
+      // Dedicated Redis client for pub/sub PUBLISH calls from the
+      // StreamToPubSubBridge. A client in subscribe mode cannot issue commands,
+      // so publish and subscribe always use separate connections. This client
+      // mirrors the STREAM_REDIS_URL fallback chain so single-Redis deployments
+      // work out of the box.
+      provide: PUBLISH_REDIS_CLIENT,
       useFactory: () =>
         new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
           maxRetriesPerRequest: null,

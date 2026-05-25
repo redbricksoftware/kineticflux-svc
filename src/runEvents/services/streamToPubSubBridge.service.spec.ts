@@ -1,0 +1,182 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './streamToPubSubBridge.service';
+import { STREAM_REDIS_CLIENT } from './runEvents.service';
+
+describe('StreamToPubSubBridge', () => {
+  let bridge: StreamToPubSubBridge;
+  let streamRedis: {
+    xreadgroup: jest.Mock;
+    xgroup: jest.Mock;
+    xack: jest.Mock;
+  };
+  let publishRedis: {
+    publish: jest.Mock;
+  };
+
+  beforeEach(async () => {
+    streamRedis = {
+      xreadgroup: jest.fn(),
+      xgroup: jest.fn().mockResolvedValue('OK'),
+      xack: jest.fn().mockResolvedValue(1),
+    };
+    publishRedis = {
+      publish: jest.fn().mockResolvedValue(1),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        StreamToPubSubBridge,
+        { provide: STREAM_REDIS_CLIENT, useValue: streamRedis },
+        { provide: PUBLISH_REDIS_CLIENT, useValue: publishRedis },
+      ],
+    }).compile();
+
+    bridge = module.get<StreamToPubSubBridge>(StreamToPubSubBridge);
+  });
+
+  describe('poll()', () => {
+    it('publishes to the correct per-run channel for each event', async () => {
+      const payload = JSON.stringify({ runId: 'run-abc', type: 'vertex-built' });
+      const fields = ['event', payload];
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        ['kf:run-events', [['1-0', fields]]],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-abc', payload);
+    });
+
+    it('publishes to different channels for different runIds', async () => {
+      const payload1 = JSON.stringify({ runId: 'run-111', type: 'vertex-built' });
+      const payload2 = JSON.stringify({ runId: 'run-222', type: 'vertex-failed' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        [
+          'kf:run-events',
+          [
+            ['1-0', ['event', payload1]],
+            ['2-0', ['event', payload2]],
+          ],
+        ],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-111', payload1);
+      expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-222', payload2);
+      expect(publishRedis.publish).toHaveBeenCalledTimes(2);
+    });
+
+    it('ACKs all processed entries', async () => {
+      const payload = JSON.stringify({ runId: 'run-abc', type: 'vertex-built' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        [
+          'kf:run-events',
+          [
+            ['1-0', ['event', payload]],
+            ['2-0', ['event', JSON.stringify({ runId: 'run-xyz', type: 'run-finished' })]],
+          ],
+        ],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0', '2-0');
+    });
+
+    it('returns early without ACKing when XREADGROUP returns null (BLOCK timeout)', async () => {
+      streamRedis.xreadgroup.mockResolvedValueOnce(null);
+
+      await bridge.poll();
+
+      expect(publishRedis.publish).not.toHaveBeenCalled();
+      expect(streamRedis.xack).not.toHaveBeenCalled();
+    });
+
+    it('creates consumer group on NOGROUP error (self-heal)', async () => {
+      const noGroupError = new Error("NOGROUP No such consumer group 'sse-bridge'");
+      streamRedis.xreadgroup.mockRejectedValueOnce(noGroupError);
+
+      await bridge.poll();
+
+      expect(streamRedis.xgroup).toHaveBeenCalledWith(
+        'CREATE', 'kf:run-events', 'sse-bridge', '$', 'MKSTREAM',
+      );
+      expect(publishRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('re-throws non-NOGROUP errors so pollLoop can backoff', async () => {
+      const redisError = new Error('LOADING Redis is loading the dataset in memory');
+      streamRedis.xreadgroup.mockRejectedValueOnce(redisError);
+
+      await expect(bridge.poll()).rejects.toThrow('LOADING');
+    });
+
+    it('ACKs and warns on unparseable JSON events — does not block', async () => {
+      const goodPayload = JSON.stringify({ runId: 'run-good', type: 'vertex-built' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        [
+          'kf:run-events',
+          [
+            ['1-0', ['event', '{not-valid-json']],
+            ['2-0', ['event', goodPayload]],
+          ],
+        ],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      // Bad entry is ACKed (acked alongside the good one)
+      expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0', '2-0');
+      // Good entry is still published
+      expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-good', goodPayload);
+      expect(publishRedis.publish).toHaveBeenCalledTimes(1);
+    });
+
+    it('ACKs entries missing the "event" field', async () => {
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        ['kf:run-events', [['1-0', ['other_field', 'some_value']]]],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0');
+      expect(publishRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('does not call xack when there are no entries', async () => {
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        ['kf:run-events', []],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(streamRedis.xack).not.toHaveBeenCalled();
+    });
+
+    it('uses the stream client for reading and a separate client for publishing', async () => {
+      const payload = JSON.stringify({ runId: 'run-separate', type: 'vertex-built' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        ['kf:run-events', [['1-0', ['event', payload]]]],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      // streamRedis: xreadgroup + xack — not publish
+      expect(streamRedis.xreadgroup).toHaveBeenCalled();
+      expect(streamRedis.xack).toHaveBeenCalled();
+      expect((streamRedis as unknown as { publish?: jest.Mock }).publish).toBeUndefined();
+
+      // publishRedis: publish only — not xreadgroup
+      expect(publishRedis.publish).toHaveBeenCalled();
+      expect((publishRedis as unknown as { xreadgroup?: jest.Mock }).xreadgroup).toBeUndefined();
+    });
+  });
+});
