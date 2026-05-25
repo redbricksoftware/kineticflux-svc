@@ -8,7 +8,7 @@ import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
 import { KFEventEmitterV2 } from '../../shared/events/ibEventEmitterV2.service';
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service';
-import { IB_REDIS_CLIENT } from './runEvents.service';
+import { STREAM_REDIS_CLIENT } from './runEvents.service';
 import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service';
 
 /**
@@ -35,7 +35,7 @@ export class StepTraceFlushService {
   private readonly logger = new Logger(StepTraceFlushService.name);
 
   constructor(
-    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    @Inject(STREAM_REDIS_CLIENT) private readonly redis: Redis,
     private readonly artifactStore: S3ArtifactStore,
     private readonly runArtifactService: RunArtifactService,
     private readonly kfEvents: KFEventEmitterV2,

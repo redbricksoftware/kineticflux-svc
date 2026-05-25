@@ -9,6 +9,7 @@ import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/re
 import { KFMetrics } from '../../shared/metrics/kfMetrics';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
+export const STREAM_REDIS_CLIENT = 'STREAM_REDIS_CLIENT';
 
 // SECURITY (audit L5): 5-minute idle timeout (was 30 min). Aggressive enough
 // to reclaim connections from idle browsers without disrupting a long-running
@@ -28,7 +29,7 @@ export class RunEventsService {
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly runs: Repository<FlowRun>,
-    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    @Inject(STREAM_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   async assertOwnership(orgId: string, flowRunId: string): Promise<void> {

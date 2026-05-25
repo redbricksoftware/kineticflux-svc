@@ -11,7 +11,7 @@ import { computeCostMicrosLocal } from '../../cost/compute-cost-micros';
 import { PricingCacheService } from '../../cost/pricing-cache.service';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { IB_REDIS_CLIENT } from './runEvents.service';
+import { STREAM_REDIS_CLIENT } from './runEvents.service';
 import { StepTraceFlushService } from './stepTraceFlush.service';
 
 /**
@@ -63,7 +63,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private readonly meteringFailuresCounter: Counter;
 
   constructor(
-    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    @Inject(STREAM_REDIS_CLIENT) private readonly redis: Redis,
     private readonly results: FlowRunVertexResultService,
     private readonly pricingCache: PricingCacheService,
     private readonly tokenSvc: TokenSvcClientService,

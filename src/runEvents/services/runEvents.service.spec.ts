@@ -4,7 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service';
 
-const REDIS_TOKEN = 'IB_REDIS_CLIENT';
+const REDIS_TOKEN = 'STREAM_REDIS_CLIENT';
 
 function makeRepo(overrides: Partial<{ findOne: jest.Mock }> = {}) {
   return { findOne: jest.fn(), ...overrides };

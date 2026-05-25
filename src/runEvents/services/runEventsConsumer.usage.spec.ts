@@ -13,7 +13,7 @@ import { PricingCacheService } from '../../cost/pricing-cache.service';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
 import { TokenSvcClientService, RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service';
 import { RunEventsConsumerService } from './runEventsConsumer.service';
-import { IB_REDIS_CLIENT } from './runEvents.service';
+import { STREAM_REDIS_CLIENT } from './runEvents.service';
 
 // ---------------------------------------------------------------------------
 // Helpers / mocks

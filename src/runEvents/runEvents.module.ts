@@ -11,7 +11,7 @@ import { TokenSvcModule } from '../token-svc/token-svc.module';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 import { RunEventsController } from './controllers/runEvents.controller';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service';
-import { RunEventsService, IB_REDIS_CLIENT } from './services/runEvents.service';
+import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service';
 import { StepTraceFlushService } from './services/stepTraceFlush.service';
 import { UsageRetryProcessor } from './processors/usage-retry.processor';
 import { UsageRetryReconciler } from './services/usage-retry-reconciler.service';
@@ -43,6 +43,18 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service'
           // XREADGROUP loop also benefits from leaving retry/timeout to the
           // application loop.
           maxRetriesPerRequest: null,
+        }),
+    },
+    {
+      // Separate Redis client for stream read operations. Uses STREAM_REDIS_URL
+      // when set (e.g. a dedicated Redis instance for run-events streams),
+      // falling back to REDIS_URL so existing single-Redis deployments are
+      // unaffected when STREAM_REDIS_URL is not configured.
+      provide: STREAM_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          lazyConnect: false,
         }),
     },
   ],
