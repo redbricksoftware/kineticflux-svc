@@ -128,6 +128,10 @@ The connector vendor-health board (`/platform/connector-vendor-health`) reads fr
 
 The `vendor` identifier on each row is derived from the manifest `componentId` at vertex execution time (e.g. `slack.postMessage` → `slack`). New connectors automatically appear in the rollup as soon as their first vertex completes — no code change needed.
 
+### Platform Admin — Cost & usage rollup
+
+The cost & usage board (`/platform/cost-usage`) composes (a) authoritative LLM spend from token-svc via the existing admin proxy, and (b) runner compute time from the local `flow_run_vertex_results` table on the `read` replica. token-svc returns per-org rollup over fixed 24h/7d windows from `GET /v1/admin/cost/cross-org-summary` (single conditional-aggregate over `usage_events`); svc outer-joins by orgId and left-joins svc `Organization` for display names. No new env vars, no new Redis keys, no new domain events, no new tables, no new indexes. Snapshot is built per-request; the client polls every 30 seconds.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.
