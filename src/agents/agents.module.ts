@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Agent, FlowRun, Flow } from '@kineticflux/shared-dto';
 import { AgentAuthService } from './services/agentAuth.service';
 import { AgentsService } from './services/agents.service';
+import { AgentBearerGuard } from './guards/agentBearer.guard';
 import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
 
 @Module({
@@ -11,8 +12,8 @@ import { KFEventEmitterV2 } from '../shared/events/ibEventEmitterV2.service';
     TypeOrmModule.forFeature([Agent, FlowRun, Flow]),
     TypeOrmModule.forFeature([Agent, FlowRun, Flow], 'read'),
   ],
-  providers: [AgentAuthService, AgentsService, KFEventEmitterV2],
+  providers: [AgentAuthService, AgentsService, AgentBearerGuard, KFEventEmitterV2],
   controllers: [],
-  exports: [AgentAuthService, AgentsService],
+  exports: [AgentAuthService, AgentsService, AgentBearerGuard],
 })
 export class AgentsModule {}
