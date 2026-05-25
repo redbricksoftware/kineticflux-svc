@@ -80,6 +80,7 @@ export interface QueueDescriptor {
    * cannot forge a valid nonce.
    */
   enqueueNonce: string;
+  executionTargetAgentId?: string | null;
 }
 
 /**
@@ -100,6 +101,7 @@ export interface KickoffTransactionInput {
   timeoutSeconds?: number | null;
   flowSnapshot: object;
   flowVersionId?: string;
+  executionTargetAgentId?: string | null;
 }
 
 @Injectable()
@@ -193,6 +195,7 @@ export class RunsEnqueueService {
         timeoutSeconds: input.timeoutSeconds,
         flowSnapshot: version.data, // frozen at enqueue time from resolved version
         flowVersionId: targetVersionId,
+        executionTargetAgentId: flow.executionTargetAgentId,
       }),
     );
 
@@ -247,6 +250,7 @@ export class RunsEnqueueService {
         autoRetry: true,
         timeoutSeconds: input.timeoutSeconds ?? null,
         enqueueNonce,
+        executionTargetAgentId: input.executionTargetAgentId ?? null,
       }),
     );
 
@@ -254,6 +258,7 @@ export class RunsEnqueueService {
       flowRunId: run.flowRunId,
       tier: input.priorityTier,
       enqueueNonce,
+      executionTargetAgentId: input.executionTargetAgentId ?? null,
     };
 
     return { run, queueDescriptor };
@@ -264,6 +269,13 @@ export class RunsEnqueueService {
    * Must be called AFTER the transaction that created the FlowRun has committed.
    */
   async enqueueRun(descriptor: QueueDescriptor): Promise<void> {
+    if (descriptor.executionTargetAgentId) {
+      await this.dataSource.query(
+        `SELECT pg_notify('agent_run_pending', $1)`,
+        [`${descriptor.executionTargetAgentId}:${descriptor.flowRunId}`],
+      );
+      return;
+    }
     const queue = this.queueForTier(descriptor.tier);
     await queue.add('run', { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
   }
@@ -353,11 +365,11 @@ export class RunsEnqueueService {
         autoRetry: true,
         timeoutSeconds: input.timeoutSeconds ?? null,
         enqueueNonce,
+        executionTargetAgentId: flow.executionTargetAgentId ?? null,
       }),
     );
 
-    const queue = this.queueForTier(tier);
-    await queue.add('run', { flowRunId: run.flowRunId, enqueueNonce }, { ...JOB_OPTS, jobId: run.flowRunId });
+    await this.enqueueRun({ flowRunId: run.flowRunId, tier, enqueueNonce, executionTargetAgentId: flow.executionTargetAgentId });
     this.log.log(`enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`);
 
     await this.events.sendMessage('run.partial_enqueued', {
