@@ -46,6 +46,14 @@ import { jiraCredentialSchema, jiraTestCredentials } from '@kineticflux/runner/d
 import { linearCredentialSchema, linearTestCredentials } from '@kineticflux/runner/dist/connectors/linear';
 import { redisStreamsCredentialSchema, redisStreamsTestCredentials } from '@kineticflux/runner/dist/connectors/redis-streams';
 import { rabbitmqCredentialSchema, rabbitmqTestCredentials } from '@kineticflux/runner/dist/connectors/rabbitmq';
+import { mistralCredentialSchema, mistralTestCredentials } from '@kineticflux/runner/dist/connectors/mistral';
+import { geminiCredentialSchema, geminiTestCredentials } from '@kineticflux/runner/dist/connectors/gemini';
+import { azureOpenaiCredentialSchema, azureOpenaiTestCredentials } from '@kineticflux/runner/dist/connectors/azure-openai';
+import { awsBedrockCredentialSchema, awsBedrockTestCredentials } from '@kineticflux/runner/dist/connectors/aws-bedrock';
+import { pineconeCredentialSchema, pineconeTestCredentials } from '@kineticflux/runner/dist/connectors/pinecone';
+import { mailchimpCredentialSchema, mailchimpTestCredentials } from '@kineticflux/runner/dist/connectors/mailchimp';
+import { klaviyoCredentialSchema, klaviyoTestCredentials } from '@kineticflux/runner/dist/connectors/klaviyo';
+import { mailgunCredentialSchema, mailgunTestCredentials } from '@kineticflux/runner/dist/connectors/mailgun';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -129,6 +137,14 @@ export class ConnectorRegistryService {
     ['linear', { schema: linearCredentialSchema, testAdapter: linearTestCredentials as unknown as TestAdapter }],
     ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: redisStreamsTestWithSsrfGate }],
     ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: rabbitmqTestWithSsrfGate }],
+    ['mistral', { schema: mistralCredentialSchema, testAdapter: mistralTestCredentials as unknown as TestAdapter }],
+    ['gemini', { schema: geminiCredentialSchema, testAdapter: geminiTestCredentials as unknown as TestAdapter }],
+    ['azure-openai', { schema: azureOpenaiCredentialSchema, testAdapter: azureOpenaiTestCredentials as unknown as TestAdapter }],
+    ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: awsBedrockTestCredentials as unknown as TestAdapter }],
+    ['pinecone', { schema: pineconeCredentialSchema, testAdapter: pineconeTestCredentials as unknown as TestAdapter }],
+    ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: mailchimpTestCredentials as unknown as TestAdapter }],
+    ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: klaviyoTestCredentials as unknown as TestAdapter }],
+    ['mailgun', { schema: mailgunCredentialSchema, testAdapter: mailgunTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
