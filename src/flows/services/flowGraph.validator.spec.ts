@@ -1274,3 +1274,65 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     expect(loopErrs).toEqual([]);
   });
 });
+
+describe('FlowGraphValidator — sanitizeForTemplate', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('strips secret values from known components', () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.full', { sReq: 'hello', sec: 'secret-ref-1', sfile: 'secret-ref-2' })];
+    const result = v.sanitizeForTemplate(g);
+    expect(result.nodes).toHaveLength(1);
+    const data = result.nodes[0].data as Record<string, unknown>;
+    expect(data.sReq).toBe('hello');
+    expect(data.sec).toBeUndefined();
+    expect(data.sfile).toBeUndefined();
+  });
+
+  it('removes nodes with unknown componentId', () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.producer'), node('b', 'nonexistent.component')];
+    const result = v.sanitizeForTemplate(g);
+    expect(result.nodes).toHaveLength(1);
+    expect(result.nodes[0].id).toBe('a');
+  });
+
+  it('removes edges referencing removed nodes', () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.producer'), node('b', 'nonexistent.component'), node('c', 'test.full')];
+    g.edges = [
+      { id: 'e1', source: 'a', target: 'b', sourceHandle: 'out', targetHandle: 'hand' },
+      { id: 'e2', source: 'b', target: 'c', sourceHandle: 'out', targetHandle: 'hand' },
+      { id: 'e3', source: 'a', target: 'c', sourceHandle: 'out', targetHandle: 'hand' },
+    ];
+    const result = v.sanitizeForTemplate(g);
+    expect(result.nodes).toHaveLength(2);
+    expect(result.edges).toHaveLength(1);
+    expect(result.edges[0].id).toBe('e3');
+  });
+
+  it('passes through graphs with no stale nodes unchanged (edges array identity)', () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.producer')];
+    g.edges = [];
+    const result = v.sanitizeForTemplate(g);
+    expect(result.nodes).toHaveLength(1);
+    expect(result.edges).toBe(g.edges);
+  });
+
+  it('sanitized graph passes structural validation', () => {
+    const g = emptyGraph();
+    g.nodes = [
+      node('a', 'test.producer'),
+      node('b', 'nonexistent.stale'),
+      node('c', 'test.full', { sReq: 'val', sec: 'ref-1' }),
+    ];
+    g.edges = [
+      { id: 'e1', source: 'a', target: 'b', sourceHandle: 'out', targetHandle: 'x' },
+      { id: 'e2', source: 'a', target: 'c', sourceHandle: 'out', targetHandle: 'hand' },
+    ];
+    const sanitized = v.sanitizeForTemplate(g);
+    const errors = v.validateStructure(sanitized);
+    expect(errors).toEqual([]);
+  });
+});

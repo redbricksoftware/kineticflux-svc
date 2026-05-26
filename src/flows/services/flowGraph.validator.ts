@@ -27,19 +27,27 @@ export class FlowGraphValidator {
    * Users re-configure secrets after the flow is created.
    */
   sanitizeForTemplate(graph: FlowGraph): FlowGraph {
-    const nodes = graph.nodes.map((node) => {
-      const componentId = (node.data as ComponentNodeData)?.componentId;
-      const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
-      if (!manifest) return node;
-      const secretInputNames = manifest.inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name);
-      if (secretInputNames.length === 0) return node;
-      const data = { ...(node.data as Record<string, unknown>) };
-      for (const name of secretInputNames) {
-        delete data[name];
-      }
-      return { ...node, data };
-    });
-    return { ...graph, nodes };
+    const removedNodeIds = new Set<string>();
+    const nodes = graph.nodes
+      .filter((node) => {
+        const componentId = (node.data as ComponentNodeData)?.componentId;
+        const known = typeof componentId === 'string' && this.manifestById.has(componentId);
+        if (!known) removedNodeIds.add(node.id);
+        return known;
+      })
+      .map((node) => {
+        const componentId = (node.data as ComponentNodeData)?.componentId;
+        const manifest = this.manifestById.get(componentId as string)!;
+        const secretInputNames = manifest.inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name);
+        if (secretInputNames.length === 0) return node;
+        const data = { ...(node.data as Record<string, unknown>) };
+        for (const name of secretInputNames) {
+          delete data[name];
+        }
+        return { ...node, data };
+      });
+    const edges = removedNodeIds.size > 0 ? graph.edges.filter((e) => !removedNodeIds.has(e.source) && !removedNodeIds.has(e.target)) : graph.edges;
+    return { ...graph, nodes, edges };
   }
 
   /**
