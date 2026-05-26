@@ -879,6 +879,20 @@ export class ConnectorInstanceService {
       return;
     }
 
+    // Schema-driven validation: connectors with a registered credential schema
+    // validate against the schema's field definitions rather than the per-auth-type
+    // DTO. The canvas auth modal sends both vault-bound (password) and metadata-bound
+    // (text) fields in credsJson — the per-auth-type DTOs only declare vault fields
+    // and would reject legitimate metadata fields via forbidNonWhitelisted.
+    // Additionally, auth types shared across vendors with different field sets
+    // (e.g. AWS_ACCESS_KEY for SQS vs Bedrock) have DTOs that reflect one vendor's
+    // shape and would reject another's.
+    const registeredSchema = this.connectorRegistry.tryGetSchema(connector.vendor);
+    if (registeredSchema) {
+      this.validateCredsViaSchema(registeredSchema, connector.vendor, credsJson);
+      return;
+    }
+
     switch (authType) {
       case ConnectorAuthTypeENUM.SFTP: {
         const instance = plainToInstance(SftpCredentialsDTO, credsJson);
@@ -1483,6 +1497,41 @@ export class ConnectorInstanceService {
         return OllamaCredentialsDTO;
       default:
         return null;
+    }
+  }
+
+  /**
+   * Schema-driven credential validation. Checks that all required fields are
+   * present, no unknown fields are included, and field types match (string vs
+   * number). Mirrors ConnectorRegistryService.validateFieldsShape but runs at
+   * save time (not just test time).
+   */
+  private validateCredsViaSchema(schema: CredentialSchemaDTO, vendor: string, credsJson: Record<string, unknown>): void {
+    const byKey = new Map(schema.fields.map((f) => [f.key, f]));
+    const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
+
+    for (const key of Object.keys(credsJson)) {
+      if (!byKey.has(key)) {
+        errors.push({ property: key, constraints: { unknown: `'${key}' is not a declared field for '${vendor}'` } });
+      }
+    }
+
+    for (const field of schema.fields) {
+      const value = credsJson[field.key];
+      const isRequired = field.requiredWhen === undefined ? field.required : false;
+      if (isRequired && (value === undefined || value === null || value === '')) {
+        errors.push({ property: field.key, constraints: { required: `'${field.key}' is required` } });
+      }
+      if (value !== undefined && value !== null && value !== '') {
+        const expected = field.type === 'number' ? 'number' : 'string';
+        if (typeof value !== expected) {
+          errors.push({ property: field.key, constraints: { type: `'${field.key}' must be a ${expected}` } });
+        }
+      }
+    }
+
+    if (errors.length > 0) {
+      throw new BadRequestException({ message: `Invalid credentials for '${vendor}'`, errors });
     }
   }
 
