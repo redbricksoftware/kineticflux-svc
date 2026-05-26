@@ -65,7 +65,7 @@ export class PartitionRunArtifact1782000000000 implements MigrationInterface {
     // -------------------------------------------------------------------------
     await queryRunner.query(`
       CREATE TABLE "run_artifact" (
-        "runArtifactId"       uuid                  NOT NULL,
+        "runArtifactId"       uuid                  NOT NULL DEFAULT uuidv7(),
         "organizationId"      uuid                  NOT NULL,
         "flowRunId"           uuid                  NOT NULL,
         "vertexId"            varchar(64)           NOT NULL,
@@ -226,7 +226,7 @@ export class PartitionRunArtifact1782000000000 implements MigrationInterface {
     // Recreate plain (non-partitioned) table with original single-column PK
     await queryRunner.query(`
       CREATE TABLE "run_artifact" (
-        "runArtifactId"       uuid                  NOT NULL,
+        "runArtifactId"       uuid                  NOT NULL DEFAULT uuidv7(),
         "organizationId"      uuid                  NOT NULL,
         "flowRunId"           uuid                  NOT NULL,
         "vertexId"            varchar(64)           NOT NULL,

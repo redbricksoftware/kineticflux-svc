@@ -4,6 +4,7 @@ import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dt
 import { AuthModule } from '../auth/auth.module';
 import { TokenSvcModule } from '../token-svc/token-svc.module';
 import { PlatformModule } from '../platform/platform.module';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 import { MembershipController } from './controllers/membership.controller';
 import { OrganizationController } from './controllers/organization.controller';
 import { MembershipService } from './services/membership.service';
@@ -13,7 +14,7 @@ const ENTITIES = [Organization, RoleMembership, Role, User];
 
 @Module({
   imports: [AuthModule, TokenSvcModule, PlatformModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  providers: [OrganizationService, MembershipService],
+  providers: [KFEventEmitterV2, OrganizationService, MembershipService],
   controllers: [OrganizationController, MembershipController],
   exports: [MembershipService, OrganizationService],
 })

@@ -6,6 +6,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;
@@ -51,6 +52,7 @@ export class OrganizationService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly platformAuditLog: PlatformAuditLogService,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async list(user: RequestUser, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
@@ -173,8 +175,28 @@ export class OrganizationService {
     const previousExternalOrgId = currentOrg.externalOrgId ?? null;
     const externalOrgIdChanged = dto.externalOrgId !== undefined && previousExternalOrgId !== (dto.externalOrgId ?? null);
 
+    if (!actorPlatformRole) {
+      actorPlatformRole = deriveActorPlatformRole(actor);
+    }
+    const auditRole = actorPlatformRole ?? 'ORG_ADMIN';
+
+    const changedFields = Object.keys(patch);
+
     await this.dataSource.transaction(async (mgr) => {
       await mgr.update(Organization, { organizationId }, patch);
+
+      await this.platformAuditLog.auditPlatformAction(
+        {
+          actorUserId: actor.sub,
+          actorRole: auditRole,
+          action: 'organization.updated',
+          targetOrgId: organizationId,
+          targetResourceType: 'organization',
+          targetResourceId: organizationId,
+          metadata: { fields: changedFields, organizationId },
+        },
+        mgr,
+      );
 
       if (externalOrgIdChanged) {
         await this.platformAuditLog.auditPlatformAction(
@@ -190,6 +212,12 @@ export class OrganizationService {
           mgr,
         );
       }
+    });
+
+    this.events.emit('organization.updated', {
+      organizationId,
+      fields: changedFields,
+      actorUserId: actor.sub,
     });
 
     return this.get(organizationId);
