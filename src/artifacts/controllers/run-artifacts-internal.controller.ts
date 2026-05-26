@@ -67,10 +67,12 @@ export class RunArtifactsInternalController {
     // FK rather than trusting any field in the request body. A compromised
     // runner / leaked SVC_INTERNAL_TOKEN must not be able to forge artifact
     // rows attributed to a different organization.
-    const run = await this.flowRunReadRepo.findOne({
-      where: { flowRunId },
-      select: ['flowRunId', 'organizationId'],
-    });
+    const run = await this.flowRunReadRepo
+      .createQueryBuilder('r')
+      .comment('@cross-org: internal runner→svc endpoint resolves orgId from flowRunId; no org context available')
+      .select(['r.flowRunId', 'r.organizationId'])
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .getOne();
     if (!run) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }

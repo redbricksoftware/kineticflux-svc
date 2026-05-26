@@ -25,7 +25,12 @@ describe('RunArtifactsInternalController — guard wiring', () => {
           // Read replica injected for org-id resolution (audit svc-H2).
           provide: getRepositoryToken(FlowRun, 'read'),
           useValue: {
-            findOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
+            createQueryBuilder: jest.fn().mockReturnValue({
+              comment: jest.fn().mockReturnThis(),
+              select: jest.fn().mockReturnThis(),
+              where: jest.fn().mockReturnThis(),
+              getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
+            }),
           },
         },
       ],
