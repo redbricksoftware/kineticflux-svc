@@ -520,6 +520,10 @@ export class FlowRunVertexResultService {
               ELSE "appliedEventSeqs"
             END
           WHERE "flowRunVertexResultId" = $29
+            AND "organizationId" = $1::uuid
+            AND "flowRunId" = $2::uuid
+            AND "vertexId" = $3::text
+            AND ("iterationIndex" = $5::integer OR ($5::integer IS NULL AND "iterationIndex" IS NULL))
             AND ("eventSeq" <= $18::bigint OR $23::bigint > 0)
           `,
           [...upsertParams, existingRows[0].flowRunVertexResultId],
@@ -717,20 +721,47 @@ export class FlowRunVertexResultService {
       .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
       .getOne();
 
+    const payloadFields = {
+      ...(dto.inputPayload != null ? { inputPayload: dto.inputPayload as any } : {}),
+      ...(dto.outputPayload != null ? { outputPayload: dto.outputPayload as any } : {}),
+    };
+
     if (existing) {
-      await this.repo.update(existing.flowRunVertexResultId, {
-        inputPayload: dto.inputPayload ?? undefined,
-        outputPayload: dto.outputPayload ?? undefined,
-      });
+      await this.repo.update(existing.flowRunVertexResultId, payloadFields);
     } else {
-      await this.repo.save(this.repo.create({
-        flowRunId,
-        organizationId: run.organizationId,
-        vertexId: dto.vertexId,
-        iterationIndex: dto.iterationIndex,
-        inputPayload: dto.inputPayload ?? null,
-        outputPayload: dto.outputPayload ?? null,
-      }));
+      // Row doesn't exist yet — the event consumer hasn't processed the
+      // vertex-started Redis event. Create a stub row so the payload isn't
+      // lost; the consumer's upsertWithCost will UPDATE it when it arrives.
+      try {
+        await this.repo.insert({
+          flowRunId,
+          organizationId: run.organizationId,
+          vertexId: dto.vertexId,
+          iterationIndex: dto.iterationIndex,
+          componentId: '',
+          status: VertexResultStatusENUM.BUILDING,
+          eventSeq: '0',
+          ...payloadFields,
+        } as QueryDeepPartialEntity<FlowRunVertexResult>);
+      } catch (err: any) {
+        if (err?.code === '23505') {
+          // Unique-violation: the event consumer created the row between our
+          // SELECT and INSERT. Re-fetch and merge the payload.
+          const retry = await this.repo
+            .createQueryBuilder('r')
+            .comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.')
+            .select(['r.flowRunVertexResultId'])
+            .where('r.flowRunId = :flowRunId', { flowRunId })
+            .andWhere('r.vertexId = :vertexId', { vertexId: dto.vertexId })
+            .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
+            .getOne();
+          if (retry) {
+            await this.repo.update(retry.flowRunVertexResultId, payloadFields);
+          }
+        } else {
+          throw err;
+        }
+      }
     }
 
     return { organizationId: run.organizationId };

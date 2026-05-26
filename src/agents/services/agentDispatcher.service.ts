@@ -180,6 +180,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       // We must exclude null executionTargetAgentId (those are for the regular runner)
       let qb = this.flowRunsRead
         .createQueryBuilder('run')
+        .comment('@cross-org: system sweep marks stale agent-targeted runs as FAILED across all orgs')
         .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId'])
         .where('run.status = :status', { status: RunStatusENUM.QUEUED })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')

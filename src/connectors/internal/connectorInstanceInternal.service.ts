@@ -865,6 +865,10 @@ export class ConnectorInstanceInternalService {
       throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     }
 
+    if (!instance.enabled) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} is disabled`);
+    }
+
     // Phase 4: read instance.authType first (multi-auth path), fall back to
     // connector.authType (single-auth back-compat). Both single-auth instances
     // ship with instance.authType === null so behavior is unchanged.

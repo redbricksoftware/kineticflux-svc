@@ -57,6 +57,7 @@ import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/dist/connect
 import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-oauth2-credentials.dto';
 import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/redis-connection-credentials.dto';
 import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/rabbitmq-userpass-credentials.dto';
+import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/ollama-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
@@ -174,7 +175,9 @@ export class ConnectorInstanceService {
     let resolvedSecretRefId: string | null = dto.secretRefId ?? null;
     let resolvedMetadata: Record<string, unknown> | null = dto.metadata ?? null;
 
-    const isNoneVaultlessMode = connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+    const isNoneVaultlessMode =
+      (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) ||
+      effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
     if (dto.credsJson !== undefined && !isNoneVaultlessMode) {
       const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
@@ -292,7 +295,9 @@ export class ConnectorInstanceService {
 
       const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
 
-      const isNoneVaultlessMode = connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+      const isNoneVaultlessMode =
+        (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) ||
+        effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
       // Schema-driven fast-path eligibility. Vendors without a registered
       // schema (Slack, Stripe, Salesforce, Google, generic_http auth modes
@@ -402,7 +407,9 @@ export class ConnectorInstanceService {
       // narrowing TypeScript inferred at the if-statement.
       const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : dto.credsJson;
 
-      const isNoneVaultlessMode = connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE;
+      const isNoneVaultlessMode =
+        (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) ||
+        effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
       if (isNoneVaultlessMode) {
         // Switching to NONE mode (or persisting a NONE update): no Vault write.
@@ -1260,6 +1267,17 @@ export class ConnectorInstanceService {
         this.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
         break;
       }
+      case ConnectorAuthTypeENUM.OLLAMA_CONNECTION: {
+        const instance = plainToInstance(OllamaCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Ollama credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1461,6 +1479,8 @@ export class ConnectorInstanceService {
         return RedisConnectionCredentialsDTO;
       case ConnectorAuthTypeENUM.RABBITMQ_USERPASS:
         return RabbitMqUserpassCredentialsDTO;
+      case ConnectorAuthTypeENUM.OLLAMA_CONNECTION:
+        return OllamaCredentialsDTO;
       default:
         return null;
     }

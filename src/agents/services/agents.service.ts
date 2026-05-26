@@ -277,8 +277,8 @@ export class AgentsService {
       lastDisconnectedAt: a.lastDisconnectedAt ?? undefined,
       runsMaxConcurrent: a.runsMaxConcurrent,
       egressIpAllowlist: a.egressIpAllowlist ?? undefined,
-      createdDate: a.createdDate,
-      updatedDate: a.updatedDate,
+      createdDate: a.createdDate!,
+      updatedDate: a.updatedDate!,
     };
   }
 }

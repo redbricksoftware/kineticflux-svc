@@ -214,11 +214,17 @@ describe('ConnectorInstanceInternalService', () => {
       );
     });
 
-    // --- not found ---
+    // --- not found / disabled ---
 
     it('throws NotFoundException when ConnectorInstance does not exist', async () => {
       const { svc } = build({ instance: null });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws BadRequestException when ConnectorInstance is disabled', async () => {
+      const instance = buildS3Instance({ enabled: false });
+      const { svc } = build({ instance });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws NotFoundException when SecretRef does not exist', async () => {

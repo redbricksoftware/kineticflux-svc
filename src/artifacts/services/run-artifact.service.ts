@@ -286,7 +286,7 @@ export class RunArtifactService {
       .where('a.organizationId = :organizationId', { organizationId })
       .andWhere('a.flowRunId = :flowRunId', { flowRunId })
       .andWhere("a.vertexId = 'run'")
-      .andWhere("a.metadataJson->>'kind' = 'step-trace'")
+      .andWhere(`a."metadataJson"->>'kind' = 'step-trace'`)
       .getOne();
     return row !== null;
   }

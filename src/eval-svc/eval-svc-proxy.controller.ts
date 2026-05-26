@@ -51,18 +51,12 @@ export class EvalSvcProxyController {
     this.sseMaxDurationMs = cfg.sseMaxDurationMs;
   }
 
-  /**
-   * Wildcard catch-all: forward every method + sub-path to eval-svc.
-   *
-   * The :path* glob is expressed as a NestJS wildcard. Express passes the
-   * matched segment(s) in req.params[0].
-   */
   @ApiOperation({ summary: 'Pass-through proxy to eval-svc (PLATFORM_ADMIN only)' })
   @ApiResponse({ status: 200, description: 'Response from eval-svc (shape varies by route).' })
   @ApiResponse({ status: 202, description: 'Accepted (e.g. POST /test-cases/:id/run).' })
   @ApiResponse({ status: 204, description: 'No content (DELETE).' })
   @ApiResponse({ status: 429, description: 'SSE connection cap exceeded.' })
-  @All('*')
+  @All('*path')
   async proxyAll(@Req() req: Request, @Res() res: Response): Promise<void> {
     // Strip the /admin/eval-svc prefix to get the downstream path.
     // req.path on a catch-all includes the leading slash.
