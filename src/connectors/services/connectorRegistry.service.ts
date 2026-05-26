@@ -54,6 +54,14 @@ import { pineconeCredentialSchema, pineconeTestCredentials } from '@kineticflux/
 import { mailchimpCredentialSchema, mailchimpTestCredentials } from '@kineticflux/runner/dist/connectors/mailchimp';
 import { klaviyoCredentialSchema, klaviyoTestCredentials } from '@kineticflux/runner/dist/connectors/klaviyo';
 import { mailgunCredentialSchema, mailgunTestCredentials } from '@kineticflux/runner/dist/connectors/mailgun';
+import { freshdeskCredentialSchema, freshdeskTestCredentials } from '@kineticflux/runner/dist/connectors/freshdesk';
+import { bamboohrCredentialSchema, bamboohrTestCredentials } from '@kineticflux/runner/dist/connectors/bamboohr';
+import { activecampaignCredentialSchema, activecampaignTestCredentials } from '@kineticflux/runner/dist/connectors/activecampaign';
+import { datadogCredentialSchema, datadogTestCredentials } from '@kineticflux/runner/dist/connectors/datadog';
+import { oktaCredentialSchema, oktaTestCredentials } from '@kineticflux/runner/dist/connectors/okta';
+import { mongodbCredentialSchema, mongodbTestCredentials } from '@kineticflux/runner/dist/connectors/mongodb';
+import { dropboxCredentialSchema, dropboxTestCredentials } from '@kineticflux/runner/dist/connectors/dropbox';
+import { asanaCredentialSchema, asanaTestCredentials } from '@kineticflux/runner/dist/connectors/asana';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -145,6 +153,14 @@ export class ConnectorRegistryService {
     ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: mailchimpTestCredentials as unknown as TestAdapter }],
     ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: klaviyoTestCredentials as unknown as TestAdapter }],
     ['mailgun', { schema: mailgunCredentialSchema, testAdapter: mailgunTestCredentials as unknown as TestAdapter }],
+    ['freshdesk', { schema: freshdeskCredentialSchema, testAdapter: freshdeskTestCredentials as unknown as TestAdapter }],
+    ['bamboohr', { schema: bamboohrCredentialSchema, testAdapter: bamboohrTestCredentials as unknown as TestAdapter }],
+    ['activecampaign', { schema: activecampaignCredentialSchema, testAdapter: activecampaignTestCredentials as unknown as TestAdapter }],
+    ['datadog', { schema: datadogCredentialSchema, testAdapter: datadogTestCredentials as unknown as TestAdapter }],
+    ['okta', { schema: oktaCredentialSchema, testAdapter: oktaTestCredentials as unknown as TestAdapter }],
+    ['mongodb', { schema: mongodbCredentialSchema, testAdapter: mongodbTestCredentials as unknown as TestAdapter }],
+    ['dropbox', { schema: dropboxCredentialSchema, testAdapter: dropboxTestCredentials as unknown as TestAdapter }],
+    ['asana', { schema: asanaCredentialSchema, testAdapter: asanaTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
