@@ -62,6 +62,8 @@ import { oktaCredentialSchema, oktaTestCredentials } from '@kineticflux/runner/d
 import { mongodbCredentialSchema, mongodbTestCredentials } from '@kineticflux/runner/dist/connectors/mongodb';
 import { dropboxCredentialSchema, dropboxTestCredentials } from '@kineticflux/runner/dist/connectors/dropbox';
 import { asanaCredentialSchema, asanaTestCredentials } from '@kineticflux/runner/dist/connectors/asana';
+import { confluenceCredentialSchema, confluenceTestCredentials } from '@kineticflux/runner/dist/connectors/confluence';
+import { awsLambdaCredentialSchema, awsLambdaTestCredentials } from '@kineticflux/runner/dist/connectors/aws-lambda';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -161,6 +163,8 @@ export class ConnectorRegistryService {
     ['mongodb', { schema: mongodbCredentialSchema, testAdapter: mongodbTestCredentials as unknown as TestAdapter }],
     ['dropbox', { schema: dropboxCredentialSchema, testAdapter: dropboxTestCredentials as unknown as TestAdapter }],
     ['asana', { schema: asanaCredentialSchema, testAdapter: asanaTestCredentials as unknown as TestAdapter }],
+    ['confluence', { schema: confluenceCredentialSchema, testAdapter: confluenceTestCredentials as unknown as TestAdapter }],
+    ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: awsLambdaTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

@@ -806,6 +806,28 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.asana.com/docs',
     deprecationNote: null,
   },
+  {
+    vendor: 'confluence',
+    displayName: 'Confluence',
+    category: ConnectorCategoryENUM.DEVTOOLS,
+    icon: 'FileText',
+    authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.JIRA_API_TOKEN],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.atlassian.com/cloud/confluence/rest/v2/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'aws-lambda',
+    displayName: 'AWS Lambda',
+    category: ConnectorCategoryENUM.AMAZON,
+    icon: 'Zap',
+    authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.AWS_ACCESS_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.aws.amazon.com/lambda/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
