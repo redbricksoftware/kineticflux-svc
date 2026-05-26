@@ -12,7 +12,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service';
-import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO, UsageBalancesDTO } from '../dto';
+import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto';
 
 /** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
  *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
@@ -71,21 +71,12 @@ export class OrgTokenSvcController {
 
   @Get('balances')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Current accrued balances per period' })
+  @ApiOperation({ summary: 'Current budget verdict including remaining balances per period' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: UsageBalancesDTO })
-  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<UsageBalancesDTO> {
+  @ApiOkResponse({ type: BudgetVerdictDTO })
+  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<BudgetVerdictDTO> {
     await this.assertOrgKnown(orgId);
-    // Derive balances from a budget-check with no estimate — token-svc returns
-    // remaining + period boundaries; we only return the balances slice the
-    // library needs.
-    const verdict = await this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
-    return {
-      day: verdict.remaining.day,
-      week: verdict.remaining.week,
-      month: verdict.remaining.month,
-      year: verdict.remaining.year,
-    };
+    return this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
   }
 
   @Get('usage')
