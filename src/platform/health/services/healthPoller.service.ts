@@ -43,10 +43,7 @@ export class HealthPollerService {
 
   async runOnce(): Promise<void> {
     const acquired = await this.redis.set(LOCK_KEY, this.podId, 'PX', LOCK_TTL_MS, 'NX');
-    if (acquired !== 'OK') {
-      this.log.debug('lock not acquired; skipping cycle');
-      return;
-    }
+    if (acquired !== 'OK') return;
     const probes = this.registry.all();
     const results = await Promise.all(
       probes.map(async (probe) => {
@@ -55,7 +52,10 @@ export class HealthPollerService {
           status: 'down' as const,
           errorSummary: (err as Error).message.slice(0, 200),
         }));
-        this.log.log('kf_health_probe_duration_ms', { entityId: probe.id, status: res.status, durationMs: Date.now() - start });
+        const durationMs = Date.now() - start;
+        if (res.status !== 'up') {
+          this.log.log('kf_health_probe_duration_ms', { entityId: probe.id, status: res.status, durationMs });
+        }
         return [probe, res] as const;
       }),
     );
