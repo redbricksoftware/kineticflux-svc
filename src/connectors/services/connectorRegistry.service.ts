@@ -135,6 +135,22 @@ import { treasuredataCredentialSchema, treasuredataTestCredentials } from '@kine
 import { zohoBooksCredentialSchema, zohoBooksTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-books';
 import { connectwiseCredentialSchema, connectwiseTestCredentials } from '@kineticflux/runner/dist/connectors/connectwise';
 import { elasticsearchCredentialSchema, elasticsearchTestCredentials } from '@kineticflux/runner/dist/connectors/elasticsearch';
+import { splunkCredentialSchema, splunkTestCredentials } from '@kineticflux/runner/dist/connectors/splunk';
+import { shopwareCredentialSchema, shopwareTestCredentials } from '@kineticflux/runner/dist/connectors/shopware';
+import { mondayCredentialSchema, mondayTestCredentials } from '@kineticflux/runner/dist/connectors/monday';
+import { youtubeCredentialSchema, youtubeTestCredentials } from '@kineticflux/runner/dist/connectors/youtube';
+import { webflowCredentialSchema, webflowTestCredentials } from '@kineticflux/runner/dist/connectors/webflow';
+import { contentfulCredentialSchema, contentfulTestCredentials } from '@kineticflux/runner/dist/connectors/contentful';
+import { todoistCredentialSchema, todoistTestCredentials } from '@kineticflux/runner/dist/connectors/todoist';
+import { sentryCredentialSchema, sentryTestCredentials } from '@kineticflux/runner/dist/connectors/sentry';
+import { frontCredentialSchema, frontTestCredentials } from '@kineticflux/runner/dist/connectors/front';
+import { digitaloceanCredentialSchema, digitaloceanTestCredentials } from '@kineticflux/runner/dist/connectors/digitalocean';
+import { cloudflareCredentialSchema, cloudflareTestCredentials } from '@kineticflux/runner/dist/connectors/cloudflare';
+import { postmarkCredentialSchema, postmarkTestCredentials } from '@kineticflux/runner/dist/connectors/postmark';
+import { vercelCredentialSchema, vercelTestCredentials } from '@kineticflux/runner/dist/connectors/vercel';
+import { circleciCredentialSchema, circleciTestCredentials } from '@kineticflux/runner/dist/connectors/circleci';
+import { renderCredentialSchema, renderTestCredentials } from '@kineticflux/runner/dist/connectors/render';
+import { bitlyCredentialSchema, bitlyTestCredentials } from '@kineticflux/runner/dist/connectors/bitly';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -307,6 +323,22 @@ export class ConnectorRegistryService {
     ['zoho-books', { schema: zohoBooksCredentialSchema, testAdapter: zohoBooksTestCredentials as unknown as TestAdapter }],
     ['connectwise', { schema: connectwiseCredentialSchema, testAdapter: connectwiseTestCredentials as unknown as TestAdapter }],
     ['elasticsearch', { schema: elasticsearchCredentialSchema, testAdapter: elasticsearchTestCredentials as unknown as TestAdapter }],
+    ['splunk', { schema: splunkCredentialSchema, testAdapter: splunkTestCredentials as unknown as TestAdapter }],
+    ['shopware', { schema: shopwareCredentialSchema, testAdapter: shopwareTestCredentials as unknown as TestAdapter }],
+    ['monday', { schema: mondayCredentialSchema, testAdapter: mondayTestCredentials as unknown as TestAdapter }],
+    ['youtube', { schema: youtubeCredentialSchema, testAdapter: youtubeTestCredentials as unknown as TestAdapter }],
+    ['webflow', { schema: webflowCredentialSchema, testAdapter: webflowTestCredentials as unknown as TestAdapter }],
+    ['contentful', { schema: contentfulCredentialSchema, testAdapter: contentfulTestCredentials as unknown as TestAdapter }],
+    ['todoist', { schema: todoistCredentialSchema, testAdapter: todoistTestCredentials as unknown as TestAdapter }],
+    ['sentry', { schema: sentryCredentialSchema, testAdapter: sentryTestCredentials as unknown as TestAdapter }],
+    ['front', { schema: frontCredentialSchema, testAdapter: frontTestCredentials as unknown as TestAdapter }],
+    ['digitalocean', { schema: digitaloceanCredentialSchema, testAdapter: digitaloceanTestCredentials as unknown as TestAdapter }],
+    ['cloudflare', { schema: cloudflareCredentialSchema, testAdapter: cloudflareTestCredentials as unknown as TestAdapter }],
+    ['postmark', { schema: postmarkCredentialSchema, testAdapter: postmarkTestCredentials as unknown as TestAdapter }],
+    ['vercel', { schema: vercelCredentialSchema, testAdapter: vercelTestCredentials as unknown as TestAdapter }],
+    ['circleci', { schema: circleciCredentialSchema, testAdapter: circleciTestCredentials as unknown as TestAdapter }],
+    ['render', { schema: renderCredentialSchema, testAdapter: renderTestCredentials as unknown as TestAdapter }],
+    ['bitly', { schema: bitlyCredentialSchema, testAdapter: bitlyTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
