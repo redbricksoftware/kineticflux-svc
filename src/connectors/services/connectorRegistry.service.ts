@@ -92,6 +92,13 @@ import { freshserviceCredentialSchema, freshserviceTestCredentials } from '@kine
 import { auth0CredentialSchema, auth0TestCredentials } from '@kineticflux/runner/dist/connectors/auth0';
 import { newrelicCredentialSchema, newrelicTestCredentials } from '@kineticflux/runner/dist/connectors/newrelic';
 import { greenhouseCredentialSchema, greenhouseTestCredentials } from '@kineticflux/runner/dist/connectors/greenhouse';
+import { bitbucketCredentialSchema, bitbucketTestCredentials } from '@kineticflux/runner/dist/connectors/bitbucket';
+import { gitlabCredentialSchema, gitlabTestCredentials } from '@kineticflux/runner/dist/connectors/gitlab';
+import { zohoCrmCredentialSchema, zohoCrmTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-crm';
+import { woocommerceCredentialSchema, woocommerceTestCredentials } from '@kineticflux/runner/dist/connectors/woocommerce';
+import { outreachCredentialSchema, outreachTestCredentials } from '@kineticflux/runner/dist/connectors/outreach';
+import { pandadocCredentialSchema, pandadocTestCredentials } from '@kineticflux/runner/dist/connectors/pandadoc';
+import { recurlyCredentialSchema, recurlyTestCredentials } from '@kineticflux/runner/dist/connectors/recurly';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -221,6 +228,13 @@ export class ConnectorRegistryService {
     ['auth0', { schema: auth0CredentialSchema, testAdapter: auth0TestCredentials as unknown as TestAdapter }],
     ['newrelic', { schema: newrelicCredentialSchema, testAdapter: newrelicTestCredentials as unknown as TestAdapter }],
     ['greenhouse', { schema: greenhouseCredentialSchema, testAdapter: greenhouseTestCredentials as unknown as TestAdapter }],
+    ['bitbucket', { schema: bitbucketCredentialSchema, testAdapter: bitbucketTestCredentials as unknown as TestAdapter }],
+    ['gitlab', { schema: gitlabCredentialSchema, testAdapter: gitlabTestCredentials as unknown as TestAdapter }],
+    ['zoho-crm', { schema: zohoCrmCredentialSchema, testAdapter: zohoCrmTestCredentials as unknown as TestAdapter }],
+    ['woocommerce', { schema: woocommerceCredentialSchema, testAdapter: woocommerceTestCredentials as unknown as TestAdapter }],
+    ['outreach', { schema: outreachCredentialSchema, testAdapter: outreachTestCredentials as unknown as TestAdapter }],
+    ['pandadoc', { schema: pandadocCredentialSchema, testAdapter: pandadocTestCredentials as unknown as TestAdapter }],
+    ['recurly', { schema: recurlyCredentialSchema, testAdapter: recurlyTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
