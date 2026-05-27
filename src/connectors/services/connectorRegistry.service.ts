@@ -106,6 +106,13 @@ import { pendoCredentialSchema, pendoTestCredentials } from '@kineticflux/runner
 import { algoliaCredentialSchema, algoliaTestCredentials } from '@kineticflux/runner/dist/connectors/algolia';
 import { launchdarklyCredentialSchema, launchdarklyTestCredentials } from '@kineticflux/runner/dist/connectors/launchdarkly';
 import { hunterCredentialSchema, hunterTestCredentials } from '@kineticflux/runner/dist/connectors/hunter';
+import { copperCredentialSchema, copperTestCredentials } from '@kineticflux/runner/dist/connectors/copper';
+import { constantcontactCredentialSchema, constantcontactTestCredentials } from '@kineticflux/runner/dist/connectors/constantcontact';
+import { formstackCredentialSchema, formstackTestCredentials } from '@kineticflux/runner/dist/connectors/formstack';
+import { jumpcloudCredentialSchema, jumpcloudTestCredentials } from '@kineticflux/runner/dist/connectors/jumpcloud';
+import { leverCredentialSchema, leverTestCredentials } from '@kineticflux/runner/dist/connectors/lever';
+import { workableCredentialSchema, workableTestCredentials } from '@kineticflux/runner/dist/connectors/workable';
+import { smartrecruitersCredentialSchema, smartrecruitersTestCredentials } from '@kineticflux/runner/dist/connectors/smartrecruiters';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -249,6 +256,13 @@ export class ConnectorRegistryService {
     ['algolia', { schema: algoliaCredentialSchema, testAdapter: algoliaTestCredentials as unknown as TestAdapter }],
     ['launchdarkly', { schema: launchdarklyCredentialSchema, testAdapter: launchdarklyTestCredentials as unknown as TestAdapter }],
     ['hunter', { schema: hunterCredentialSchema, testAdapter: hunterTestCredentials as unknown as TestAdapter }],
+    ['copper', { schema: copperCredentialSchema, testAdapter: copperTestCredentials as unknown as TestAdapter }],
+    ['constantcontact', { schema: constantcontactCredentialSchema, testAdapter: constantcontactTestCredentials as unknown as TestAdapter }],
+    ['formstack', { schema: formstackCredentialSchema, testAdapter: formstackTestCredentials as unknown as TestAdapter }],
+    ['jumpcloud', { schema: jumpcloudCredentialSchema, testAdapter: jumpcloudTestCredentials as unknown as TestAdapter }],
+    ['lever', { schema: leverCredentialSchema, testAdapter: leverTestCredentials as unknown as TestAdapter }],
+    ['workable', { schema: workableCredentialSchema, testAdapter: workableTestCredentials as unknown as TestAdapter }],
+    ['smartrecruiters', { schema: smartrecruitersCredentialSchema, testAdapter: smartrecruitersTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
