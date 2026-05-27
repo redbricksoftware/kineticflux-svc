@@ -113,6 +113,13 @@ import { jumpcloudCredentialSchema, jumpcloudTestCredentials } from '@kineticflu
 import { leverCredentialSchema, leverTestCredentials } from '@kineticflux/runner/dist/connectors/lever';
 import { workableCredentialSchema, workableTestCredentials } from '@kineticflux/runner/dist/connectors/workable';
 import { smartrecruitersCredentialSchema, smartrecruitersTestCredentials } from '@kineticflux/runner/dist/connectors/smartrecruiters';
+import { chartmogulCredentialSchema, chartmogulTestCredentials } from '@kineticflux/runner/dist/connectors/chartmogul';
+import { codaCredentialSchema, codaTestCredentials } from '@kineticflux/runner/dist/connectors/coda';
+import { telegramCredentialSchema, telegramTestCredentials } from '@kineticflux/runner/dist/connectors/telegram';
+import { aircallCredentialSchema, aircallTestCredentials } from '@kineticflux/runner/dist/connectors/aircall';
+import { serpapiCredentialSchema, serpapiTestCredentials } from '@kineticflux/runner/dist/connectors/serpapi';
+import { quickbaseCredentialSchema, quickbaseTestCredentials } from '@kineticflux/runner/dist/connectors/quickbase';
+import { unbounceCredentialSchema, unbounceTestCredentials } from '@kineticflux/runner/dist/connectors/unbounce';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -263,6 +270,13 @@ export class ConnectorRegistryService {
     ['lever', { schema: leverCredentialSchema, testAdapter: leverTestCredentials as unknown as TestAdapter }],
     ['workable', { schema: workableCredentialSchema, testAdapter: workableTestCredentials as unknown as TestAdapter }],
     ['smartrecruiters', { schema: smartrecruitersCredentialSchema, testAdapter: smartrecruitersTestCredentials as unknown as TestAdapter }],
+    ['chartmogul', { schema: chartmogulCredentialSchema, testAdapter: chartmogulTestCredentials as unknown as TestAdapter }],
+    ['coda', { schema: codaCredentialSchema, testAdapter: codaTestCredentials as unknown as TestAdapter }],
+    ['telegram', { schema: telegramCredentialSchema, testAdapter: telegramTestCredentials as unknown as TestAdapter }],
+    ['aircall', { schema: aircallCredentialSchema, testAdapter: aircallTestCredentials as unknown as TestAdapter }],
+    ['serpapi', { schema: serpapiCredentialSchema, testAdapter: serpapiTestCredentials as unknown as TestAdapter }],
+    ['quickbase', { schema: quickbaseCredentialSchema, testAdapter: quickbaseTestCredentials as unknown as TestAdapter }],
+    ['unbounce', { schema: unbounceCredentialSchema, testAdapter: unbounceTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
