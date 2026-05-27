@@ -1451,6 +1451,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.unbounce.com/',
     deprecationNote: null,
   },
+  {
+    vendor: 'jobvite',
+    displayName: 'Jobvite',
+    category: ConnectorCategoryENUM.HRIS,
+    icon: 'users',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://jobvite.com/api/documentation/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

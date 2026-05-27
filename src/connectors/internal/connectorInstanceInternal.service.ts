@@ -108,6 +108,15 @@ export interface ResolvedApiKeyCredentials {
 }
 
 /**
+ * Jobvite credential shape (authType=API_KEY). Both apiKey and apiSecret
+ * are password-typed fields and live together in the Vault payload.
+ */
+export interface ResolvedJobviteCredentials {
+  readonly apiKey: string;
+  readonly apiSecret: string;
+}
+
+/**
  * Credential shape for an Azure Blob Storage ConnectorInstance
  * (authType=AZURE_BLOB_KEY). accountName comes from metadata; accountKey
  * comes from Vault. Mirrors ResolvedS3Credentials.
@@ -621,6 +630,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // explicit `vendor: 'generic_http'` discriminator. Vendor-arm API_KEY is
   // the dispatch target whenever connector.vendor !== 'generic_http'.
   | { authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedApiKeyCredentials }
+  // Jobvite: two-field API_KEY (apiKey + apiSecret) — both password-typed,
+  // both stored in Vault. Vendor-specific arm intercepts before the generic
+  // API_KEY arm so apiSecret is not silently dropped.
+  | { vendor: 'jobvite'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedJobviteCredentials }
   // Phase 6 last-mile: vendor-specific multi-field arms for the final two
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
@@ -1011,6 +1024,13 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {
       const creds = this.materialiseAdp(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds };
+    }
+
+    if (vendor === 'jobvite' && authType === ConnectorAuthTypeENUM.API_KEY) {
+      // Jobvite stores both apiKey and apiSecret in Vault. Intercept before
+      // the generic API_KEY arm so apiSecret is not silently dropped.
+      const creds = this.materialiseJobvite(connectorInstanceId, parsed);
+      return { vendor: 'jobvite', authType: ConnectorAuthTypeENUM.API_KEY, creds };
     }
 
     if (authType === ConnectorAuthTypeENUM.API_KEY) {
@@ -1474,6 +1494,18 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
     }
     return { apiKey };
+  }
+
+  private materialiseJobvite(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedJobviteCredentials {
+    const apiKey = parsed.apiKey;
+    const apiSecret = parsed.apiSecret;
+    if (typeof apiKey !== 'string' || !apiKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
+    }
+    if (typeof apiSecret !== 'string' || !apiSecret) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiSecret`);
+    }
+    return { apiKey, apiSecret };
   }
 
   private materialiseTwilio(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedTwilioCredentials {

@@ -120,6 +120,8 @@ import { aircallCredentialSchema, aircallTestCredentials } from '@kineticflux/ru
 import { serpapiCredentialSchema, serpapiTestCredentials } from '@kineticflux/runner/dist/connectors/serpapi';
 import { quickbaseCredentialSchema, quickbaseTestCredentials } from '@kineticflux/runner/dist/connectors/quickbase';
 import { unbounceCredentialSchema, unbounceTestCredentials } from '@kineticflux/runner/dist/connectors/unbounce';
+import { orderfulCredentialSchema, orderfulTestCredentials } from '@kineticflux/runner/dist/connectors/orderful';
+import { jobviteCredentialSchema, jobviteTestCredentials } from '@kineticflux/runner/dist/connectors/jobvite';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -277,6 +279,8 @@ export class ConnectorRegistryService {
     ['serpapi', { schema: serpapiCredentialSchema, testAdapter: serpapiTestCredentials as unknown as TestAdapter }],
     ['quickbase', { schema: quickbaseCredentialSchema, testAdapter: quickbaseTestCredentials as unknown as TestAdapter }],
     ['unbounce', { schema: unbounceCredentialSchema, testAdapter: unbounceTestCredentials as unknown as TestAdapter }],
+    ['orderful', { schema: orderfulCredentialSchema, testAdapter: orderfulTestCredentials as unknown as TestAdapter }],
+    ['jobvite', { schema: jobviteCredentialSchema, testAdapter: jobviteTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
