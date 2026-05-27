@@ -71,6 +71,13 @@ import { trelloCredentialSchema, trelloTestCredentials } from '@kineticflux/runn
 import { docusignCredentialSchema, docusignTestCredentials } from '@kineticflux/runner/dist/connectors/docusign';
 import { smartsheetCredentialSchema, smartsheetTestCredentials } from '@kineticflux/runner/dist/connectors/smartsheet';
 import { iterableCredentialSchema, iterableTestCredentials } from '@kineticflux/runner/dist/connectors/iterable';
+import { salesloftCredentialSchema, salesloftTestCredentials } from '@kineticflux/runner/dist/connectors/salesloft';
+import { zuoraCredentialSchema, zuoraTestCredentials } from '@kineticflux/runner/dist/connectors/zuora';
+import { zohoDeskCredentialSchema, zohoDeskTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-desk';
+import { chargebeeCredentialSchema, chargebeeTestCredentials } from '@kineticflux/runner/dist/connectors/chargebee';
+import { facebookCredentialSchema, facebookTestCredentials } from '@kineticflux/runner/dist/connectors/facebook';
+import { harvestCredentialSchema, harvestTestCredentials } from '@kineticflux/runner/dist/connectors/harvest';
+import { pagerdutyCredentialSchema, pagerdutyTestCredentials } from '@kineticflux/runner/dist/connectors/pagerduty';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -179,6 +186,13 @@ export class ConnectorRegistryService {
     ['docusign', { schema: docusignCredentialSchema, testAdapter: docusignTestCredentials as unknown as TestAdapter }],
     ['smartsheet', { schema: smartsheetCredentialSchema, testAdapter: smartsheetTestCredentials as unknown as TestAdapter }],
     ['iterable', { schema: iterableCredentialSchema, testAdapter: iterableTestCredentials as unknown as TestAdapter }],
+    ['salesloft', { schema: salesloftCredentialSchema, testAdapter: salesloftTestCredentials as unknown as TestAdapter }],
+    ['zuora', { schema: zuoraCredentialSchema, testAdapter: zuoraTestCredentials as unknown as TestAdapter }],
+    ['zoho-desk', { schema: zohoDeskCredentialSchema, testAdapter: zohoDeskTestCredentials as unknown as TestAdapter }],
+    ['chargebee', { schema: chargebeeCredentialSchema, testAdapter: chargebeeTestCredentials as unknown as TestAdapter }],
+    ['facebook', { schema: facebookCredentialSchema, testAdapter: facebookTestCredentials as unknown as TestAdapter }],
+    ['harvest', { schema: harvestCredentialSchema, testAdapter: harvestTestCredentials as unknown as TestAdapter }],
+    ['pagerduty', { schema: pagerdutyCredentialSchema, testAdapter: pagerdutyTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
