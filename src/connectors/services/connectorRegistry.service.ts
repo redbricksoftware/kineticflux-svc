@@ -122,6 +122,19 @@ import { quickbaseCredentialSchema, quickbaseTestCredentials } from '@kineticflu
 import { unbounceCredentialSchema, unbounceTestCredentials } from '@kineticflux/runner/dist/connectors/unbounce';
 import { orderfulCredentialSchema, orderfulTestCredentials } from '@kineticflux/runner/dist/connectors/orderful';
 import { jobviteCredentialSchema, jobviteTestCredentials } from '@kineticflux/runner/dist/connectors/jobvite';
+import { qualtricsCredentialSchema, qualtricsTestCredentials } from '@kineticflux/runner/dist/connectors/qualtrics';
+import { wufooCredentialSchema, wufooTestCredentials } from '@kineticflux/runner/dist/connectors/wufoo';
+import { zerobounceCredentialSchema, zerobounceTestCredentials } from '@kineticflux/runner/dist/connectors/zerobounce';
+import { shipstationCredentialSchema, shipstationTestCredentials } from '@kineticflux/runner/dist/connectors/shipstation';
+import { maxioCredentialSchema, maxioTestCredentials } from '@kineticflux/runner/dist/connectors/maxio';
+import { docparserCredentialSchema, docparserTestCredentials } from '@kineticflux/runner/dist/connectors/docparser';
+import { canvasCredentialSchema, canvasTestCredentials } from '@kineticflux/runner/dist/connectors/canvas';
+import { magentoCredentialSchema, magentoTestCredentials } from '@kineticflux/runner/dist/connectors/magento';
+import { ironcladCredentialSchema, ironcladTestCredentials } from '@kineticflux/runner/dist/connectors/ironclad';
+import { treasuredataCredentialSchema, treasuredataTestCredentials } from '@kineticflux/runner/dist/connectors/treasuredata';
+import { zohoBooksCredentialSchema, zohoBooksTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-books';
+import { connectwiseCredentialSchema, connectwiseTestCredentials } from '@kineticflux/runner/dist/connectors/connectwise';
+import { elasticsearchCredentialSchema, elasticsearchTestCredentials } from '@kineticflux/runner/dist/connectors/elasticsearch';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -281,6 +294,19 @@ export class ConnectorRegistryService {
     ['unbounce', { schema: unbounceCredentialSchema, testAdapter: unbounceTestCredentials as unknown as TestAdapter }],
     ['orderful', { schema: orderfulCredentialSchema, testAdapter: orderfulTestCredentials as unknown as TestAdapter }],
     ['jobvite', { schema: jobviteCredentialSchema, testAdapter: jobviteTestCredentials as unknown as TestAdapter }],
+    ['qualtrics', { schema: qualtricsCredentialSchema, testAdapter: qualtricsTestCredentials as unknown as TestAdapter }],
+    ['wufoo', { schema: wufooCredentialSchema, testAdapter: wufooTestCredentials as unknown as TestAdapter }],
+    ['zerobounce', { schema: zerobounceCredentialSchema, testAdapter: zerobounceTestCredentials as unknown as TestAdapter }],
+    ['shipstation', { schema: shipstationCredentialSchema, testAdapter: shipstationTestCredentials as unknown as TestAdapter }],
+    ['maxio', { schema: maxioCredentialSchema, testAdapter: maxioTestCredentials as unknown as TestAdapter }],
+    ['docparser', { schema: docparserCredentialSchema, testAdapter: docparserTestCredentials as unknown as TestAdapter }],
+    ['canvas', { schema: canvasCredentialSchema, testAdapter: canvasTestCredentials as unknown as TestAdapter }],
+    ['magento', { schema: magentoCredentialSchema, testAdapter: magentoTestCredentials as unknown as TestAdapter }],
+    ['ironclad', { schema: ironcladCredentialSchema, testAdapter: ironcladTestCredentials as unknown as TestAdapter }],
+    ['treasuredata', { schema: treasuredataCredentialSchema, testAdapter: treasuredataTestCredentials as unknown as TestAdapter }],
+    ['zoho-books', { schema: zohoBooksCredentialSchema, testAdapter: zohoBooksTestCredentials as unknown as TestAdapter }],
+    ['connectwise', { schema: connectwiseCredentialSchema, testAdapter: connectwiseTestCredentials as unknown as TestAdapter }],
+    ['elasticsearch', { schema: elasticsearchCredentialSchema, testAdapter: elasticsearchTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
