@@ -99,6 +99,13 @@ import { woocommerceCredentialSchema, woocommerceTestCredentials } from '@kineti
 import { outreachCredentialSchema, outreachTestCredentials } from '@kineticflux/runner/dist/connectors/outreach';
 import { pandadocCredentialSchema, pandadocTestCredentials } from '@kineticflux/runner/dist/connectors/pandadoc';
 import { recurlyCredentialSchema, recurlyTestCredentials } from '@kineticflux/runner/dist/connectors/recurly';
+import { campaignMonitorCredentialSchema, campaignMonitorTestCredentials } from '@kineticflux/runner/dist/connectors/campaign-monitor';
+import { helpscoutCredentialSchema, helpscoutTestCredentials } from '@kineticflux/runner/dist/connectors/helpscout';
+import { togglCredentialSchema, togglTestCredentials } from '@kineticflux/runner/dist/connectors/toggl';
+import { pendoCredentialSchema, pendoTestCredentials } from '@kineticflux/runner/dist/connectors/pendo';
+import { algoliaCredentialSchema, algoliaTestCredentials } from '@kineticflux/runner/dist/connectors/algolia';
+import { launchdarklyCredentialSchema, launchdarklyTestCredentials } from '@kineticflux/runner/dist/connectors/launchdarkly';
+import { hunterCredentialSchema, hunterTestCredentials } from '@kineticflux/runner/dist/connectors/hunter';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -235,6 +242,13 @@ export class ConnectorRegistryService {
     ['outreach', { schema: outreachCredentialSchema, testAdapter: outreachTestCredentials as unknown as TestAdapter }],
     ['pandadoc', { schema: pandadocCredentialSchema, testAdapter: pandadocTestCredentials as unknown as TestAdapter }],
     ['recurly', { schema: recurlyCredentialSchema, testAdapter: recurlyTestCredentials as unknown as TestAdapter }],
+    ['campaign-monitor', { schema: campaignMonitorCredentialSchema, testAdapter: campaignMonitorTestCredentials as unknown as TestAdapter }],
+    ['helpscout', { schema: helpscoutCredentialSchema, testAdapter: helpscoutTestCredentials as unknown as TestAdapter }],
+    ['toggl', { schema: togglCredentialSchema, testAdapter: togglTestCredentials as unknown as TestAdapter }],
+    ['pendo', { schema: pendoCredentialSchema, testAdapter: pendoTestCredentials as unknown as TestAdapter }],
+    ['algolia', { schema: algoliaCredentialSchema, testAdapter: algoliaTestCredentials as unknown as TestAdapter }],
+    ['launchdarkly', { schema: launchdarklyCredentialSchema, testAdapter: launchdarklyTestCredentials as unknown as TestAdapter }],
+    ['hunter', { schema: hunterCredentialSchema, testAdapter: hunterTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
