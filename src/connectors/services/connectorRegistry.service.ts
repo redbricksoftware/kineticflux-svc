@@ -85,6 +85,13 @@ import { typeformCredentialSchema, typeformTestCredentials } from '@kineticflux/
 import { mixpanelCredentialSchema, mixpanelTestCredentials } from '@kineticflux/runner/dist/connectors/mixpanel';
 import { clearbitCredentialSchema, clearbitTestCredentials } from '@kineticflux/runner/dist/connectors/clearbit';
 import { driftCredentialSchema, driftTestCredentials } from '@kineticflux/runner/dist/connectors/drift';
+import { bigcommerceCredentialSchema, bigcommerceTestCredentials } from '@kineticflux/runner/dist/connectors/bigcommerce';
+import { amplitudeCredentialSchema, amplitudeTestCredentials } from '@kineticflux/runner/dist/connectors/amplitude';
+import { segmentCredentialSchema, segmentTestCredentials } from '@kineticflux/runner/dist/connectors/segment';
+import { freshserviceCredentialSchema, freshserviceTestCredentials } from '@kineticflux/runner/dist/connectors/freshservice';
+import { auth0CredentialSchema, auth0TestCredentials } from '@kineticflux/runner/dist/connectors/auth0';
+import { newrelicCredentialSchema, newrelicTestCredentials } from '@kineticflux/runner/dist/connectors/newrelic';
+import { greenhouseCredentialSchema, greenhouseTestCredentials } from '@kineticflux/runner/dist/connectors/greenhouse';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -207,6 +214,13 @@ export class ConnectorRegistryService {
     ['mixpanel', { schema: mixpanelCredentialSchema, testAdapter: mixpanelTestCredentials as unknown as TestAdapter }],
     ['clearbit', { schema: clearbitCredentialSchema, testAdapter: clearbitTestCredentials as unknown as TestAdapter }],
     ['drift', { schema: driftCredentialSchema, testAdapter: driftTestCredentials as unknown as TestAdapter }],
+    ['bigcommerce', { schema: bigcommerceCredentialSchema, testAdapter: bigcommerceTestCredentials as unknown as TestAdapter }],
+    ['amplitude', { schema: amplitudeCredentialSchema, testAdapter: amplitudeTestCredentials as unknown as TestAdapter }],
+    ['segment', { schema: segmentCredentialSchema, testAdapter: segmentTestCredentials as unknown as TestAdapter }],
+    ['freshservice', { schema: freshserviceCredentialSchema, testAdapter: freshserviceTestCredentials as unknown as TestAdapter }],
+    ['auth0', { schema: auth0CredentialSchema, testAdapter: auth0TestCredentials as unknown as TestAdapter }],
+    ['newrelic', { schema: newrelicCredentialSchema, testAdapter: newrelicTestCredentials as unknown as TestAdapter }],
+    ['greenhouse', { schema: greenhouseCredentialSchema, testAdapter: greenhouseTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
