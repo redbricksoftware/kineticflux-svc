@@ -64,6 +64,13 @@ import { dropboxCredentialSchema, dropboxTestCredentials } from '@kineticflux/ru
 import { asanaCredentialSchema, asanaTestCredentials } from '@kineticflux/runner/dist/connectors/asana';
 import { confluenceCredentialSchema, confluenceTestCredentials } from '@kineticflux/runner/dist/connectors/confluence';
 import { awsLambdaCredentialSchema, awsLambdaTestCredentials } from '@kineticflux/runner/dist/connectors/aws-lambda';
+import { surveymonkeyCredentialSchema, surveymonkeyTestCredentials } from '@kineticflux/runner/dist/connectors/surveymonkey';
+import { boxCredentialSchema, boxTestCredentials } from '@kineticflux/runner/dist/connectors/box';
+import { servicenowCredentialSchema, servicenowTestCredentials } from '@kineticflux/runner/dist/connectors/servicenow';
+import { trelloCredentialSchema, trelloTestCredentials } from '@kineticflux/runner/dist/connectors/trello';
+import { docusignCredentialSchema, docusignTestCredentials } from '@kineticflux/runner/dist/connectors/docusign';
+import { smartsheetCredentialSchema, smartsheetTestCredentials } from '@kineticflux/runner/dist/connectors/smartsheet';
+import { iterableCredentialSchema, iterableTestCredentials } from '@kineticflux/runner/dist/connectors/iterable';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -165,6 +172,13 @@ export class ConnectorRegistryService {
     ['asana', { schema: asanaCredentialSchema, testAdapter: asanaTestCredentials as unknown as TestAdapter }],
     ['confluence', { schema: confluenceCredentialSchema, testAdapter: confluenceTestCredentials as unknown as TestAdapter }],
     ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: awsLambdaTestCredentials as unknown as TestAdapter }],
+    ['surveymonkey', { schema: surveymonkeyCredentialSchema, testAdapter: surveymonkeyTestCredentials as unknown as TestAdapter }],
+    ['box', { schema: boxCredentialSchema, testAdapter: boxTestCredentials as unknown as TestAdapter }],
+    ['servicenow', { schema: servicenowCredentialSchema, testAdapter: servicenowTestCredentials as unknown as TestAdapter }],
+    ['trello', { schema: trelloCredentialSchema, testAdapter: trelloTestCredentials as unknown as TestAdapter }],
+    ['docusign', { schema: docusignCredentialSchema, testAdapter: docusignTestCredentials as unknown as TestAdapter }],
+    ['smartsheet', { schema: smartsheetCredentialSchema, testAdapter: smartsheetTestCredentials as unknown as TestAdapter }],
+    ['iterable', { schema: iterableCredentialSchema, testAdapter: iterableTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

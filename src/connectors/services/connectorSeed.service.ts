@@ -828,6 +828,90 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://docs.aws.amazon.com/lambda/',
     deprecationNote: null,
   },
+  {
+    vendor: 'surveymonkey',
+    displayName: 'SurveyMonkey',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'clipboard-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.surveymonkey.com/api/v3/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'box',
+    displayName: 'Box',
+    category: ConnectorCategoryENUM.STORAGE,
+    icon: 'cloud-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.box.com/reference/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'servicenow',
+    displayName: 'ServiceNow',
+    category: ConnectorCategoryENUM.SUPPORT,
+    icon: 'headphones-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.servicenow.com/dev.do',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'trello',
+    displayName: 'Trello',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'trello-logo',
+    // API Key + Token auth — both passed as query params. The single-field
+    // API_KEY shape does not cover a two-field key+token pair; the resolver
+    // reads both from the stored creds envelope. No OAuth v1 flow required for
+    // server-side integrations using a pre-generated token.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.atlassian.com/cloud/trello/rest/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'docusign',
+    displayName: 'DocuSign',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'file-signature-logo',
+    // Bearer token auth — access token (OAuth or integration key JWT) + accountId
+    // + baseUrl stored via the API_KEY credential shape. The resolver reads
+    // all three from the stored creds envelope.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.docusign.com/docs/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'smartsheet',
+    displayName: 'Smartsheet',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'table-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://smartsheet.redoc.ly/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'iterable',
+    displayName: 'Iterable',
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'mail',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://api.iterable.com/api/docs',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
