@@ -10,7 +10,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'adp',
     displayName: 'ADP',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
     allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
@@ -223,7 +223,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'hubspot',
     displayName: 'HubSpot',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'hubspot-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -234,7 +234,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'pipedrive',
     displayName: 'Pipedrive',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'pipedrive-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -245,7 +245,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'calendly',
     displayName: 'Calendly',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'calendly-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -271,7 +271,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'salesforce',
     displayName: 'Salesforce',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'salesforce-logo',
     authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
     allowedAuthTypes: [ConnectorAuthTypeENUM.SALESFORCE_USERPASS],
@@ -567,7 +567,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'shopify',
     displayName: 'Shopify',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.ECOMMERCE,
     icon: 'shopify-logo',
     // defaultAuthType is SHOPIFY_ACCESS_TOKEN for custom-app connections.
     // SHOPIFY_OAUTH2 is available via the OAuth popup flow (ShopifyOauthController)
@@ -732,7 +732,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'bamboohr',
     displayName: 'BambooHR',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -798,7 +798,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'asana',
     displayName: 'Asana',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'clipboard-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -864,7 +864,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'trello',
     displayName: 'Trello',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'trello-logo',
     // API Key + Token auth — both passed as query params. The single-field
     // API_KEY shape does not cover a two-field key+token pair; the resolver
@@ -879,7 +879,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'docusign',
     displayName: 'DocuSign',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.FINANCE,
     icon: 'file-signature-logo',
     // Bearer token auth — access token (OAuth or integration key JWT) + accountId
     // + baseUrl stored via the API_KEY credential shape. The resolver reads
@@ -893,7 +893,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'smartsheet',
     displayName: 'Smartsheet',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'table-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -915,7 +915,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'salesloft',
     displayName: 'SalesLoft',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -926,7 +926,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'zuora',
     displayName: 'Zuora',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.FINANCE,
     icon: 'credit-card-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -948,7 +948,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'chargebee',
     displayName: 'Chargebee',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.FINANCE,
     icon: 'credit-card-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -970,7 +970,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'harvest',
     displayName: 'Harvest',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'clock-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -992,7 +992,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'clickup',
     displayName: 'ClickUp',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'check-square-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1014,7 +1014,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'wrike',
     displayName: 'Wrike',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'layers-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1047,7 +1047,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'clearbit',
     displayName: 'Clearbit',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'search-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1069,7 +1069,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'bigcommerce',
     displayName: 'BigCommerce',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.ECOMMERCE,
     icon: 'shopping-cart-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1135,7 +1135,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'greenhouse',
     displayName: 'Greenhouse',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1168,7 +1168,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'zoho-crm',
     displayName: 'Zoho CRM',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1179,7 +1179,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'woocommerce',
     displayName: 'WooCommerce',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.ECOMMERCE,
     icon: 'shopping-cart-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1190,7 +1190,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'outreach',
     displayName: 'Outreach',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'send-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1212,7 +1212,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'recurly',
     displayName: 'Recurly',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.FINANCE,
     icon: 'credit-card-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1245,7 +1245,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'toggl',
     displayName: 'Toggl',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'clock-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1289,7 +1289,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'hunter',
     displayName: 'Hunter',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'mail',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1300,7 +1300,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'copper',
     displayName: 'Copper',
-    category: ConnectorCategoryENUM.OTHER,
+    category: ConnectorCategoryENUM.CRM_SALES,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1344,7 +1344,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'lever',
     displayName: 'Lever',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1355,7 +1355,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'workable',
     displayName: 'Workable',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
@@ -1366,7 +1366,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'smartrecruiters',
     displayName: 'SmartRecruiters',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'users-logo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
