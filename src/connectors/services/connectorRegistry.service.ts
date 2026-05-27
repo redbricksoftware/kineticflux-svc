@@ -78,6 +78,13 @@ import { chargebeeCredentialSchema, chargebeeTestCredentials } from '@kineticflu
 import { facebookCredentialSchema, facebookTestCredentials } from '@kineticflux/runner/dist/connectors/facebook';
 import { harvestCredentialSchema, harvestTestCredentials } from '@kineticflux/runner/dist/connectors/harvest';
 import { pagerdutyCredentialSchema, pagerdutyTestCredentials } from '@kineticflux/runner/dist/connectors/pagerduty';
+import { clickupCredentialSchema, clickupTestCredentials } from '@kineticflux/runner/dist/connectors/clickup';
+import { eventbriteCredentialSchema, eventbriteTestCredentials } from '@kineticflux/runner/dist/connectors/eventbrite';
+import { wrikeCredentialSchema, wrikeTestCredentials } from '@kineticflux/runner/dist/connectors/wrike';
+import { typeformCredentialSchema, typeformTestCredentials } from '@kineticflux/runner/dist/connectors/typeform';
+import { mixpanelCredentialSchema, mixpanelTestCredentials } from '@kineticflux/runner/dist/connectors/mixpanel';
+import { clearbitCredentialSchema, clearbitTestCredentials } from '@kineticflux/runner/dist/connectors/clearbit';
+import { driftCredentialSchema, driftTestCredentials } from '@kineticflux/runner/dist/connectors/drift';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -193,6 +200,13 @@ export class ConnectorRegistryService {
     ['facebook', { schema: facebookCredentialSchema, testAdapter: facebookTestCredentials as unknown as TestAdapter }],
     ['harvest', { schema: harvestCredentialSchema, testAdapter: harvestTestCredentials as unknown as TestAdapter }],
     ['pagerduty', { schema: pagerdutyCredentialSchema, testAdapter: pagerdutyTestCredentials as unknown as TestAdapter }],
+    ['clickup', { schema: clickupCredentialSchema, testAdapter: clickupTestCredentials as unknown as TestAdapter }],
+    ['eventbrite', { schema: eventbriteCredentialSchema, testAdapter: eventbriteTestCredentials as unknown as TestAdapter }],
+    ['wrike', { schema: wrikeCredentialSchema, testAdapter: wrikeTestCredentials as unknown as TestAdapter }],
+    ['typeform', { schema: typeformCredentialSchema, testAdapter: typeformTestCredentials as unknown as TestAdapter }],
+    ['mixpanel', { schema: mixpanelCredentialSchema, testAdapter: mixpanelTestCredentials as unknown as TestAdapter }],
+    ['clearbit', { schema: clearbitCredentialSchema, testAdapter: clearbitTestCredentials as unknown as TestAdapter }],
+    ['drift', { schema: driftCredentialSchema, testAdapter: driftTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
