@@ -1,6 +1,7 @@
 // svc/src/agents/controllers/agentRegister.controller.ts
 import { Body, Controller, Post, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiCreatedResponse } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
 import { AgentsService } from '../services/agents.service';
 
@@ -9,6 +10,11 @@ import { AgentsService } from '../services/agents.service';
 export class AgentRegisterController {
   constructor(private readonly agents: AgentsService) {}
 
+  // Registration consumes a one-time token. Cap per-IP attempts so a leaked or
+  // guessed token can't be brute-forced and so the endpoint can't be used to
+  // hammer the argon2-hashing path. 5 attempts/min is far above any legitimate
+  // agent boot loop.
+  @Throttle({ default: { ttl: 60_000, limit: 5 } })
   @Post('register')
   @ApiOperation({ summary: 'Register an on-prem agent using a one-time token' })
   @ApiCreatedResponse({ type: AgentRegisterResponseDto })
