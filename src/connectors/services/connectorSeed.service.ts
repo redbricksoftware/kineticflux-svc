@@ -2105,6 +2105,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.salesforce.com/docs/marketing/marketing-cloud/guide/',
     deprecationNote: null,
   },
+  {
+    vendor: 'aws-redshift',
+    displayName: 'Amazon Redshift',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'Database',
+    authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.AWS_ACCESS_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.aws.amazon.com/redshift/latest/mgmt/data-api.html',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
