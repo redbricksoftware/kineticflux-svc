@@ -228,6 +228,7 @@ describe('FlowVersionService.listForFlow', () => {
     const v2 = buildVersion({ flowVersionId: 'v2', versionNumber: 2 });
 
     const mockQb = {
+      select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
@@ -246,6 +247,12 @@ describe('FlowVersionService.listForFlow', () => {
     expect(result.items).toHaveLength(2);
     expect(result.items[0].versionNumber).toBe(2);
     expect(result.items[1].versionNumber).toBe(1);
+
+    // M13: the list query must NOT hydrate the heavy `data` graph jsonb.
+    const projected = (mockQb.select as jest.Mock).mock.calls[0][0] as string[];
+    expect(projected).not.toContain('v.data');
+    expect(projected).toContain('v.versionNumber');
+    expect(projected).toContain('v.standardFields.createdDate');
   });
 
   it('sets hasMore=true when more items exist beyond limit', async () => {
@@ -253,6 +260,7 @@ describe('FlowVersionService.listForFlow', () => {
     const versions = [3, 2, 1].map((n) => buildVersion({ flowVersionId: `v${n}`, versionNumber: n }));
 
     const mockQb = {
+      select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),

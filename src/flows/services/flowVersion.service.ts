@@ -133,6 +133,11 @@ export class FlowVersionService {
 
     const qb = this.versionRead
       .createQueryBuilder('v')
+      // Project AWAY the `data` jsonb (the full flow graph — can be hundreds of
+      // KB per version). The list view (toRowDTO) never reads it; loading it for
+      // every row turns a version-history page into megabytes of graph JSON.
+      // The full payload is served by findDetailScoped(). (M13)
+      .select(['v.flowVersionId', 'v.flowId', 'v.organizationId', 'v.versionNumber', 'v.publishedAt', 'v.createdByUserId', 'v.standardFields.createdDate'])
       .where('v."flowId" = :flowId', { flowId })
       .andWhere('v."organizationId" = :organizationId', { organizationId })
       .orderBy('v."versionNumber"', 'DESC')
