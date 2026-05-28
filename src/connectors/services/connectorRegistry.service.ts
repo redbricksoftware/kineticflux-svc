@@ -159,6 +159,7 @@ import { yotpoCredentialSchema, yotpoTestCredentials } from '@kineticflux/runner
 import { awsDynamodbCredentialSchema, awsDynamodbTestCredentials } from '@kineticflux/runner/dist/connectors/aws-dynamodb';
 import { awsKinesisCredentialSchema, awsKinesisTestCredentials } from '@kineticflux/runner/dist/connectors/aws-kinesis';
 import { awsComprehendCredentialSchema, awsComprehendTestCredentials } from '@kineticflux/runner/dist/connectors/aws-comprehend';
+import { powerBiCredentialSchema, powerBiTestCredentials } from '@kineticflux/runner/dist/connectors/power-bi';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -355,6 +356,7 @@ export class ConnectorRegistryService {
     ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: awsDynamodbTestCredentials as unknown as TestAdapter }],
     ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: awsKinesisTestCredentials as unknown as TestAdapter }],
     ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: awsComprehendTestCredentials as unknown as TestAdapter }],
+    ['power-bi', { schema: powerBiCredentialSchema, testAdapter: powerBiTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

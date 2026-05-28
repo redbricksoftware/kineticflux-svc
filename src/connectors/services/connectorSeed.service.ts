@@ -521,6 +521,23 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'power-bi',
+    displayName: 'Microsoft Power BI',
+    // Microsoft cloud-giant bucket alongside m365 and azure-blob.
+    category: ConnectorCategoryENUM.MICROSOFT,
+    icon: 'bar-chart-3-logo',
+    // Same MICROSOFT_OAUTH2 envelope shape as m365 — the validate + resolve
+    // arms in connectorInstance.service.ts are vendor-agnostic — but the
+    // separate PowerBiOauthService requests tokens against the Power BI
+    // audience (https://analysis.windows.net/powerbi/api/.default) and the
+    // runner client hits api.powerbi.com/v1.0/myorg.
+    authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://learn.microsoft.com/en-us/rest/api/power-bi/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'airtable',
     displayName: 'Airtable',
     category: ConnectorCategoryENUM.DATA,
