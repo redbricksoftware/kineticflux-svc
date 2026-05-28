@@ -159,7 +159,7 @@ export class TriggerCrudService {
         organizationId,
         config: row.config ?? {},
       }).catch((err: unknown) => {
-        this.logger.warn({ err, triggerId: row.triggerId }, 'Failed to schedule poll job after create — will reconcile on next boot');
+        this.logger.warn('Failed to schedule poll job after create — will reconcile on next boot', { err, triggerId: row.triggerId });
       });
     }
 
@@ -296,11 +296,11 @@ export class TriggerCrudService {
           organizationId,
           config: saved.config ?? {},
         }).catch((err: unknown) => {
-          this.logger.warn({ err, triggerId: saved.triggerId }, 'Failed to schedule poll job after update');
+          this.logger.warn('Failed to schedule poll job after update', { err, triggerId: saved.triggerId });
         });
       } else {
         await this.pollScheduler.unscheduleTrigger(saved.triggerId).catch((err: unknown) => {
-          this.logger.warn({ err, triggerId: saved.triggerId }, 'Failed to unschedule poll job after disable');
+          this.logger.warn('Failed to unschedule poll job after disable', { err, triggerId: saved.triggerId });
         });
       }
     }
@@ -319,7 +319,7 @@ export class TriggerCrudService {
     // Remove the repeatable poll job when a POLLING trigger is deleted.
     if (row.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
       await this.pollScheduler.unscheduleTrigger(triggerId).catch((err: unknown) => {
-        this.logger.warn({ err, triggerId }, 'Failed to unschedule poll job after delete');
+        this.logger.warn('Failed to unschedule poll job after delete', { err, triggerId });
       });
     }
 

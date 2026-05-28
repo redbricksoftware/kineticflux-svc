@@ -47,7 +47,10 @@ export class ArtifactAuditEventController {
 
   @OnEvent('artifact.created')
   onArtifactCreated(payload: ArtifactCreatedPayload): void {
-    this.logger.log({
+    // M24: NestJS Logger expects (message, ...meta) — the message string must
+    // come first or the whole object is inspected as the message and the
+    // structured fields are lost. Same correction applied to every handler.
+    this.logger.log('artifact.created', {
       event: 'artifact.created',
       run_artifact_id: payload.runArtifactId,
       org_id: payload.organizationId,
@@ -61,7 +64,7 @@ export class ArtifactAuditEventController {
 
   @OnEvent('artifact.deleted')
   onArtifactDeleted(payload: ArtifactDeletedPayload): void {
-    this.logger.log({
+    this.logger.log('artifact.deleted', {
       event: 'artifact.deleted',
       run_artifact_id: payload.runArtifactId,
       org_id: payload.organizationId,
@@ -72,7 +75,7 @@ export class ArtifactAuditEventController {
 
   @OnEvent('artifact.expired')
   onArtifactExpired(payload: ArtifactExpiredPayload): void {
-    this.logger.log({
+    this.logger.log('artifact.expired', {
       event: 'artifact.expired',
       run_artifact_id: payload.runArtifactId,
       org_id: payload.organizationId,
@@ -82,7 +85,7 @@ export class ArtifactAuditEventController {
 
   @OnEvent('artifact.sweep_failed')
   onArtifactSweepFailed(payload: ArtifactSweepFailedPayload): void {
-    this.logger.warn({
+    this.logger.warn('artifact.sweep_failed', {
       event: 'artifact.sweep_failed',
       run_artifact_id: payload.runArtifactId,
       org_id: payload.organizationId,

@@ -79,7 +79,7 @@ export class FlowDeletedTriggerConsumer {
   @OnEvent('flow.deleted')
   async onFlowDeleted(payload: FlowDeletedPayload): Promise<void> {
     if (!payload?.flowId || !payload?.organizationId) {
-      this.log.warn({ event: 'flow.deleted', reason: 'payload missing flowId/organizationId — skipping trigger teardown' });
+      this.log.warn('flow.deleted payload missing flowId/organizationId — skipping trigger teardown', { event: 'flow.deleted' });
       return;
     }
 
@@ -102,7 +102,7 @@ export class FlowDeletedTriggerConsumer {
         const vendor = trigger.kind === TriggerKindENUM.WEBHOOK ? ((trigger.config as unknown as WebhookTriggerConfig | undefined)?.vendor ?? 'generic') : 'n/a';
         const ingressPath = trigger.kind === TriggerKindENUM.WEBHOOK ? `/webhooks/${trigger.flowId}/${trigger.triggerId}` : null;
 
-        this.log.log({
+        this.log.log('trigger.disabled (flow_deleted)', {
           event: 'trigger.disabled',
           reason: 'flow_deleted',
           trigger_id: trigger.triggerId,
@@ -126,7 +126,7 @@ export class FlowDeletedTriggerConsumer {
             ingressPath,
           });
         } catch (err) {
-          this.log.warn({
+          this.log.warn('trigger.disabled emit failed', {
             event: 'trigger.disabled.emit_failed',
             trigger_id: trigger.triggerId,
             error: err instanceof Error ? err.message : String(err),
