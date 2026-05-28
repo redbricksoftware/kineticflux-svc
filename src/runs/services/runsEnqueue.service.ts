@@ -226,10 +226,9 @@ export class RunsEnqueueService {
     const enqueueNonce = randomUUID();
 
     // Offload large inputs to S3 when configured, storing a $ref marker in the jsonb column.
-    let inputsToStore: object = input.inputs ?? {};
-    if (this.payloadOffload.enabled && this.payloadOffload.shouldOffload(inputsToStore)) {
-      inputsToStore = await this.payloadOffload.upload(input.organizationId, enqueueNonce, 'inputs', inputsToStore);
-    }
+    // maybeOffload (M18) serializes the payload once for both the threshold check and the
+    // upload, and returns the payload unchanged when below threshold or offload is disabled.
+    const inputsToStore: object = await this.payloadOffload.maybeOffload(input.organizationId, enqueueNonce, 'inputs', input.inputs ?? {});
 
     const run = await em.save(
       FlowRun,

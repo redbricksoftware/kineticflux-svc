@@ -31,12 +31,35 @@ export class PayloadOffloadService {
     return typeof value === 'object' && value !== null && OFFLOAD_REF_KEY in value;
   }
 
+  /**
+   * Serialize-once offload (M18). Computes the JSON string a single time and
+   * reuses it for both the threshold check and the gzip upload, instead of
+   * stringifying the payload twice (once in shouldOffload, once in upload) —
+   * which doubled CPU/allocations for the very large payloads this path exists
+   * to handle. Returns the original payload untouched when below the threshold.
+   */
+  async maybeOffload<T>(orgId: string, flowRunId: string, field: 'inputs' | 'result', payload: T): Promise<T | { [OFFLOAD_REF_KEY]: string; sizeBytes: number }> {
+    if (!this.client || !this.bucket) return payload;
+
+    const raw = JSON.stringify(payload);
+    if (Buffer.byteLength(raw) <= this.threshold) return payload;
+
+    return this.uploadSerialized(orgId, flowRunId, field, raw);
+  }
+
   async upload(orgId: string, flowRunId: string, field: 'inputs' | 'result', payload: unknown): Promise<{ [OFFLOAD_REF_KEY]: string; sizeBytes: number }> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured: PAYLOAD_OFFLOAD_BUCKET is unset');
     }
 
-    const raw = JSON.stringify(payload);
+    return this.uploadSerialized(orgId, flowRunId, field, JSON.stringify(payload));
+  }
+
+  private async uploadSerialized(orgId: string, flowRunId: string, field: 'inputs' | 'result', raw: string): Promise<{ [OFFLOAD_REF_KEY]: string; sizeBytes: number }> {
+    if (!this.client || !this.bucket) {
+      throw new Error('Payload offload not configured: PAYLOAD_OFFLOAD_BUCKET is unset');
+    }
+
     const compressed = gzipSync(raw);
     const key = `payloads/${orgId}/${flowRunId}/${field}.json.gz`;
 

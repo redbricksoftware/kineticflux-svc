@@ -59,6 +59,52 @@ describe('PayloadOffloadService', () => {
     });
   });
 
+  describe('maybeOffload (M18)', () => {
+    it('returns the payload unchanged when offload is not configured', async () => {
+      const payload = { key: 'val' };
+      await expect(service.maybeOffload('org1', 'run1', 'inputs', payload)).resolves.toBe(payload);
+    });
+
+    it('serializes the payload exactly once for the threshold check + upload', async () => {
+      // Force enabled by injecting a stub client + bucket.
+      const sent: unknown[] = [];
+      const stubClient = {
+        send: jest.fn().mockImplementation((cmd: unknown) => {
+          sent.push(cmd);
+          return Promise.resolve({});
+        }),
+      };
+      // @ts-expect-error — overriding private fields for the test
+      service.client = stubClient;
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      const large = { data: 'x'.repeat(300_000) };
+      const stringifySpy = jest.spyOn(JSON, 'stringify');
+      stringifySpy.mockClear();
+
+      const result = await service.maybeOffload('org1', 'run1', 'inputs', large);
+
+      // Exactly one JSON.stringify of the payload (no double-serialize).
+      const payloadStringifyCalls = stringifySpy.mock.calls.filter((c) => c[0] === large);
+      expect(payloadStringifyCalls).toHaveLength(1);
+      expect(result).toMatchObject({ [OFFLOAD_REF_KEY]: expect.stringContaining('s3://test-bucket/') as string });
+      expect(stubClient.send).toHaveBeenCalledTimes(1);
+
+      stringifySpy.mockRestore();
+    });
+
+    it('returns the payload unchanged when below threshold even if enabled', async () => {
+      // @ts-expect-error — overriding private fields for the test
+      service.client = { send: jest.fn() };
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      const small = { key: 'value' };
+      await expect(service.maybeOffload('org1', 'run1', 'inputs', small)).resolves.toBe(small);
+    });
+  });
+
   describe('resolve', () => {
     it('throws when bucket is not configured', async () => {
       await expect(service.resolve({ [OFFLOAD_REF_KEY]: 's3://bucket/key', sizeBytes: 100 })).rejects.toThrow(
