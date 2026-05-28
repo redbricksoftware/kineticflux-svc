@@ -104,6 +104,40 @@ describe('McpToolDispatcher', () => {
     expect(list.map((t) => t.name)).toEqual([AssistToolNameENUM.LIST_CATEGORIES]);
   });
 
+  it('listForMcp advertises real properties incl. organizationId (not additionalProperties:true)', async () => {
+    const audit = fakeAudit();
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okTool(), flowTool()] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const list = d.listForMcp();
+
+    const cat = list.find((t) => t.name === String(AssistToolNameENUM.LIST_CATEGORIES))!;
+    expect(cat.inputSchema.type).toBe('object');
+    // Real property is surfaced (not the old flattened/open-ended stub)
+    const catProps = cat.inputSchema.properties as Record<string, { type?: string; format?: string }>;
+    expect(catProps).toHaveProperty('organizationId');
+    expect(catProps.organizationId.type).toBe('string');
+    expect(cat.inputSchema.required).toContain('organizationId');
+    // Must NOT advertise an open-ended object that hides required args
+    expect(cat.inputSchema.additionalProperties).not.toBe(true);
+    // Flat single-object schema, not an allOf intersection
+    expect(cat.inputSchema).not.toHaveProperty('allOf');
+
+    const flow = list.find((t) => t.name === String(AssistToolNameENUM.LIST_USER_VARIABLES))!;
+    const flowProps = flow.inputSchema.properties as Record<string, unknown>;
+    expect(flowProps).toHaveProperty('organizationId');
+    expect(flowProps).toHaveProperty('flowId');
+    expect(flow.inputSchema.required).toEqual(expect.arrayContaining(['organizationId', 'flowId']));
+  });
+
   it('unknown tool name → MethodNotFound', async () => {
     const audit = fakeAudit();
     const m = await Test.createTestingModule({

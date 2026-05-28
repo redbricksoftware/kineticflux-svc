@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { ZodObject, ZodType } from 'zod';
+import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types';
@@ -65,18 +65,18 @@ function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakS
   return null;
 }
 
+/**
+ * Convert a tool's wrapped Zod schema into the JSON Schema advertised to MCP
+ * clients. Uses Zod 4's native `z.toJSONSchema`, which reflects the REAL
+ * property types (string/uuid/enum/etc.) and `required` set rather than the
+ * old hand-rolled stub that flattened every field to `{ type: 'string' }` and,
+ * worse, fell back to `additionalProperties: true` for any non-ZodObject —
+ * advertising an open-ended schema that hid the required `organizationId`
+ * argument from clients (and from their argument validators). `target` is
+ * pinned to draft-07 for the broadest MCP-client compatibility.
+ */
 function zodToJsonSchema(schema: ZodType<unknown>): Record<string, unknown> {
-  if (schema instanceof ZodObject) {
-    const shape = schema.shape as Record<string, ZodType<unknown>>;
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
-    for (const [key] of Object.entries(shape)) {
-      properties[key] = { type: 'string' };
-      required.push(key);
-    }
-    return { type: 'object', properties, required, additionalProperties: false };
-  }
-  return { type: 'object', additionalProperties: true };
+  return z.toJSONSchema(schema, { target: 'draft-7' });
 }
 
 @Injectable()
@@ -109,8 +109,21 @@ export class McpToolDispatcher {
       }));
   }
 
+  /**
+   * Combine a tool's canvas `inputSchema` with its MCP-only
+   * `mcpExtraInputSchema` (org/flow scoping). When both are ZodObjects we MERGE
+   * their shapes via `.extend` so the advertised JSON schema is a single flat
+   * object with one `properties` map and one `required` list — what MCP clients
+   * expect. (`.and()` produced a ZodIntersection that serializes to `allOf`,
+   * which many MCP clients don't surface as named arguments.) Strictness of the
+   * base is preserved, so unknown args are still rejected at dispatch time. We
+   * fall back to `.and()` only when `inputSchema` is not a ZodObject.
+   */
   private wrap(t: AssistToolDefinition): ZodType<unknown> {
     if (!t.mcpExtraInputSchema) return t.inputSchema;
+    if (t.inputSchema instanceof ZodObject) {
+      return t.inputSchema.extend(t.mcpExtraInputSchema.shape);
+    }
     return t.inputSchema.and(t.mcpExtraInputSchema);
   }
 
