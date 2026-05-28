@@ -1660,6 +1660,40 @@ export class ConnectorInstanceInternalService {
     return result;
   }
 
+  private materialiseZoomOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedZoomOAuth2Credentials {
+    // userId and accountId are non-secret → live on instance.metadata (written by the OAuth
+    // callback after calling GET /v2/users/me). accessToken and refreshToken (type=password)
+    // live in Vault. Merge defensively; Vault wins on any collision so a regression that
+    // double-stores a token can never leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.userId !== 'string' || !merged.userId) {
+      throw new BadRequestException(
+        `Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing userId on metadata`,
+      );
+    }
+    if (typeof merged.accountId !== 'string' || !merged.accountId) {
+      throw new BadRequestException(
+        `Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+    return {
+      userId: merged.userId,
+      accountId: merged.accountId,
+      accessToken: merged.accessToken,
+      refreshToken: merged.refreshToken,
+    };
+  }
+
   private materialiseLinearApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedLinearApiKeyCredentials {
     // The apiKey (lin_api_*) is type=password → lives entirely in Vault payload (parsed).
     // Single-field pure-Vault envelope — no metadata split needed.
