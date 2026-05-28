@@ -9,6 +9,7 @@ import { PaypalTokenService } from '../services/paypalToken.service';
 import { SfmcTokenService } from '../services/sfmcToken.service';
 import { PaylocityTokenService } from '../services/paylocityToken.service';
 import { CventTokenService } from '../services/cventToken.service';
+import { CoupaTokenService } from '../services/coupaToken.service';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -773,6 +774,29 @@ export interface ResolvedCventOAuth2Credentials {
 }
 
 /**
+ * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
+ *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
+ *   - clientId — non-secret → instance.metadata
+ *   - clientSecret — type=password → Vault (SecretRef)
+ *   - accessToken — minted JIT during resolution — NOT persisted
+ *
+ * Per-customer token endpoint:
+ *   POST https://{instanceName}.coupahost.com/oauth2/token
+ *   Authorization: Basic base64(clientId:clientSecret)
+ *   Body: grant_type=client_credentials&scope=<COUPA_DEFAULT_SCOPES>
+ * Per-customer API base: https://{instanceName}.coupahost.com/api/
+ *
+ * SSRF guard: instanceName is validated against /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/i
+ * at both the DTO layer and inside CoupaTokenService.mintToken.
+ */
+export interface ResolvedCoupaOAuth2Credentials {
+  readonly instanceName: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -1003,7 +1027,12 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Cvent OAuth2 (client_credentials): two-field envelope — clientId lives on instance.metadata
   // (non-secret); clientSecret lives in Vault. accessToken is minted JIT during resolution
   // (NOT persisted in Vault). Fixed token endpoint — NO per-tenant subdomain.
-  | { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2; creds: ResolvedCventOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2; creds: ResolvedCventOAuth2Credentials }
+  // Coupa OAuth2 (client_credentials): four-field envelope — instanceName and clientId live
+  // on instance.metadata (non-secret, instanceName drives both token URL and API base URL);
+  // clientSecret lives in Vault. accessToken is minted JIT during resolution (NOT persisted
+  // in Vault). Per-tenant token endpoint and API base URL — SSRF-guarded by instanceName regex.
+  | { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2; creds: ResolvedCoupaOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1081,6 +1110,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SFMC_OAUTH2,
   ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
   ConnectorAuthTypeENUM.CVENT_OAUTH2,
+  ConnectorAuthTypeENUM.COUPA_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1121,6 +1151,7 @@ export class ConnectorInstanceInternalService {
     private readonly sfmcToken: SfmcTokenService,
     private readonly paylocityToken: PaylocityTokenService,
     private readonly cventToken: CventTokenService,
+    private readonly coupaToken: CoupaTokenService,
   ) {}
 
   /**
@@ -1534,6 +1565,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.CVENT_OAUTH2) {
       const creds = await this.materialiseCventOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.COUPA_OAUTH2) {
+      const creds = await this.materialiseCoupaOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3048,6 +3084,58 @@ export class ConnectorInstanceInternalService {
     }
 
     return {
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
+    };
+  }
+
+  private async materialiseCoupaOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedCoupaOAuth2Credentials> {
+    // instanceName and clientId are non-secret → instance.metadata
+    // clientSecret is type=password → Vault (parsed)
+    // Merge defensively; Vault wins on collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.instanceName !== 'string' || !merged.instanceName) {
+      throw new BadRequestException(
+        `Coupa ConnectorInstance ${connectorInstanceId} is missing instanceName on metadata`,
+      );
+    }
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `Coupa ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
+      );
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(
+        `Coupa vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
+      );
+    }
+
+    // Mint a fresh access token JIT — tokens are short-lived.
+    // Never persisted in Vault; generated on every resolve call.
+    // CoupaTokenService.mintToken applies the SSRF-guard regex on instanceName
+    // before constructing any URL.
+    let accessToken: string;
+    try {
+      accessToken = await this.coupaToken.mintToken(
+        merged.instanceName,
+        merged.clientId,
+        merged.clientSecret,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new BadRequestException(
+        `Coupa token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
+      );
+    }
+
+    return {
+      instanceName: merged.instanceName,
       clientId: merged.clientId,
       clientSecret: merged.clientSecret,
       accessToken,

@@ -69,12 +69,14 @@ import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connector
 import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
 import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
 import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
+import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { MarketoTokenService } from './marketoToken.service';
 import { PaypalTokenService } from './paypalToken.service';
 import { SfmcTokenService } from './sfmcToken.service';
 import { PaylocityTokenService } from './paylocityToken.service';
 import { CventTokenService } from './cventToken.service';
+import { CoupaTokenService } from './coupaToken.service';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -113,6 +115,7 @@ export class ConnectorInstanceService {
     private readonly sfmcToken: SfmcTokenService,
     private readonly paylocityToken: PaylocityTokenService,
     private readonly cventToken: CventTokenService,
+    private readonly coupaToken: CoupaTokenService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -1497,6 +1500,32 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.COUPA_OAUTH2: {
+        // Coupa uses server-to-server client_credentials — no browser OAuth flow.
+        // Validate the three user-supplied fields: instanceName (subdomain regex, SSRF guard),
+        // clientId (length), clientSecret (length, stored in Vault only).
+        const coupaInstance = plainToInstance(CoupaOAuth2CredentialsDTO, credsJson);
+        const coupaErrors = await validate(coupaInstance, { whitelist: true, forbidNonWhitelisted: true });
+        if (coupaErrors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Coupa credentials',
+            errors: coupaErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // Verify credentials by minting a test token — proves instanceName subdomain is reachable
+        // and the clientId + clientSecret are valid.
+        const coupaTestResult = await this.coupaToken.testCredentials(
+          credsJson.instanceName as string,
+          credsJson.clientId as string,
+          credsJson.clientSecret as string,
+        );
+        if (!coupaTestResult.ok) {
+          throw new BadRequestException({
+            message: `Coupa credentials test failed: ${coupaTestResult.reason}`,
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1720,6 +1749,8 @@ export class ConnectorInstanceService {
         return PaylocityOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.CVENT_OAUTH2:
         return CventOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.COUPA_OAUTH2:
+        return CoupaOAuth2CredentialsDTO;
       default:
         return null;
     }

@@ -2132,6 +2132,23 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.cvent.com/',
     deprecationNote: null,
   },
+  {
+    vendor: 'coupa',
+    displayName: 'Coupa',
+    // OTHER category — Coupa is a leading cloud-based procurement and spend management
+    // platform for enterprise purchasing, invoicing, and supplier management.
+    // Uses per-tenant subdomain client_credentials OAuth2 — no browser flow.
+    // instanceName (subdomain) and clientId live on instance.metadata; clientSecret lives in Vault.
+    // accessToken is minted JIT during resolution. instanceName drives both the token URL
+    // and the API base URL (SSRF-guarded by regex).
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'ShoppingCart',
+    authType: ConnectorAuthTypeENUM.COUPA_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.COUPA_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://compass.coupa.com/en-us/products/product-documentation/integration-resources/integrate-with-coupa/oauth-2-0-authentication-for-the-coupa-api',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

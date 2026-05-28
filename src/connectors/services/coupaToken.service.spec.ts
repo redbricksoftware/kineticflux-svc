@@ -1,0 +1,200 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { CoupaTokenService } from './coupaToken.service';
+
+const MOCK_INSTANCE_NAME = 'acme';
+const MOCK_CLIENT_ID = 'testclientid12345678';
+const MOCK_CLIENT_SECRET = 'testsecretvalue12345678';
+const MOCK_ACCESS_TOKEN = 'mock_coupa_access_token_abc123';
+
+describe('CoupaTokenService', () => {
+  let service: CoupaTokenService;
+  let fetchSpy: jest.SpyInstance;
+
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [CoupaTokenService],
+    }).compile();
+
+    service = module.get<CoupaTokenService>(CoupaTokenService);
+
+    // Mock global fetch
+    fetchSpy = jest.spyOn(global, 'fetch');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe('mintToken', () => {
+    it('returns access token on success (happy path)', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: MOCK_ACCESS_TOKEN,
+          token_type: 'Bearer',
+          expires_in: 3600,
+        }),
+      } as Response);
+
+      const result = await service.mintToken(
+        MOCK_INSTANCE_NAME,
+        MOCK_CLIENT_ID,
+        MOCK_CLIENT_SECRET,
+      );
+
+      expect(result).toBe(MOCK_ACCESS_TOKEN);
+
+      // Verify the per-tenant token URL was called
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `https://${MOCK_INSTANCE_NAME}.coupahost.com/oauth2/token`,
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/x-www-form-urlencoded',
+          }),
+        }),
+      );
+
+      // Verify client_secret is NOT in the URL (it's in the Authorization header)
+      const [calledUrl] = fetchSpy.mock.calls[0] as [string, ...unknown[]];
+      expect(calledUrl).not.toContain(MOCK_CLIENT_SECRET);
+    });
+
+    it('throws a user-friendly error on 401 auth failure', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({
+          error: 'invalid_client',
+          error_description: 'Invalid client credentials',
+        }),
+      } as Response);
+
+      await expect(
+        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
+      ).rejects.toThrow(/invalid|credentials/i);
+    });
+
+    it('throws when instanceName fails SSRF regex (invalid subdomain)', async () => {
+      await expect(
+        service.mintToken('-bad-start', MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
+      ).rejects.toThrow(/invalid coupa instance name/i);
+
+      // No fetch should have been called (SSRF guard fires before HTTP)
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('throws on 404 (instance not found)', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({}),
+      } as Response);
+
+      await expect(
+        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
+      ).rejects.toThrow(/HTTP 404/);
+    });
+
+    it('throws on 5xx with instance-not-reachable message', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({}),
+      } as Response);
+
+      await expect(
+        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
+      ).rejects.toThrow(/cannot reach coupa/i);
+    });
+
+    it('throws on network error without exposing credentials', async () => {
+      fetchSpy.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+      await expect(
+        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
+      ).rejects.toThrow('Unable to reach Coupa token endpoint');
+    });
+  });
+
+  describe('testCredentials', () => {
+    it('returns ok: true on successful token mint', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: MOCK_ACCESS_TOKEN,
+          token_type: 'Bearer',
+        }),
+      } as Response);
+
+      const result = await service.testCredentials(
+        MOCK_INSTANCE_NAME,
+        MOCK_CLIENT_ID,
+        MOCK_CLIENT_SECRET,
+      );
+      expect(result).toEqual({ ok: true });
+    });
+
+    it('returns ok: false with auth-failed reason on 401', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'invalid_client' }),
+      } as Response);
+
+      const result = await service.testCredentials(
+        MOCK_INSTANCE_NAME,
+        MOCK_CLIENT_ID,
+        MOCK_CLIENT_SECRET,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toMatch(/authentication failed/i);
+        // Ensure client_secret is not leaked in the reason
+        expect(result.reason).not.toContain(MOCK_CLIENT_SECRET);
+      }
+    });
+
+    it('returns ok: false with instance-name reason on SSRF-guard failure', async () => {
+      const result = await service.testCredentials(
+        '-bad-',
+        MOCK_CLIENT_ID,
+        MOCK_CLIENT_SECRET,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toMatch(/instance name must contain/i);
+      }
+    });
+
+    it('returns ok: false with cannot-reach reason on network error', async () => {
+      fetchSpy.mockRejectedValueOnce(new Error('ENOTFOUND some-error'));
+
+      const result = await service.testCredentials(
+        MOCK_INSTANCE_NAME,
+        MOCK_CLIENT_ID,
+        MOCK_CLIENT_SECRET,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).not.toContain(MOCK_CLIENT_SECRET);
+      }
+    });
+
+    it('returns ok: false without leaking clientSecret in any error path', async () => {
+      fetchSpy.mockRejectedValueOnce(new Error(`credential: ${MOCK_CLIENT_SECRET}`));
+
+      const result = await service.testCredentials(
+        MOCK_INSTANCE_NAME,
+        MOCK_CLIENT_ID,
+        MOCK_CLIENT_SECRET,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).not.toContain(MOCK_CLIENT_SECRET);
+      }
+    });
+  });
+});
