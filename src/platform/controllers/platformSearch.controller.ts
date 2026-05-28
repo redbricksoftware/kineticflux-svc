@@ -1,5 +1,6 @@
 import { Controller, Get, Logger, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
@@ -23,6 +24,10 @@ export class PlatformSearchController {
     private readonly audit: PlatformAuditLogService,
   ) {}
 
+  // Cross-org trigram search is comparatively expensive; cap it per-IP so a
+  // platform admin's leaked token (or a typo loop in the console) can't hammer
+  // the DB. 30/min is far above any interactive search cadence. (R-10.7)
+  @Throttle({ default: { ttl: 60_000, limit: 30 } })
   @Get()
   @ApiOperation({ summary: 'Global cross-org search (UUID / email / external-org-id exact + trigram free-text)' })
   async search(@Query('q') q: string, @Query('limit') limit?: string, @Req() req?: any) {
