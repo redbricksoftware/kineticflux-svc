@@ -9,17 +9,18 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;
   let emitter: { sendMessage: jest.Mock };
-  let runsRead: { findOne: jest.Mock };
+  let runsRepo: { findOne: jest.Mock };
 
   beforeEach(async () => {
     emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    runsRead = { findOne: jest.fn() };
+    runsRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [InternalRunTerminalController],
       providers: [
         { provide: KFEventEmitterV2, useValue: emitter },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsRead },
+        // M10: bound to the PRIMARY writer (default token), not the 'read' replica.
+        { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
       ],
     })
       .overrideGuard(InternalRunnerGuard)
@@ -62,7 +63,7 @@ describe('InternalRunTerminalController', () => {
   }
 
   it('emits run.failed for status FAILED', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row());
+    runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', {
       organizationId,
@@ -75,25 +76,25 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('emits run.completed for status SUCCEEDED', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row());
+    runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('SUCCEEDED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
   });
 
   it('emits run.timedOut for status TIMED_OUT', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row());
+    runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('TIMED_OUT'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.timedOut', expect.any(Object));
   });
 
   it('emits run.cancelled for status CANCELLED', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row());
+    runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('CANCELLED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
   });
 
   it('returns 404 when the FlowRun does not exist', async () => {
-    runsRead.findOne.mockResolvedValueOnce(null);
+    runsRepo.findOne.mockResolvedValueOnce(null);
     await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
       status: 404,
     });
@@ -106,7 +107,7 @@ describe('InternalRunTerminalController', () => {
     // (no event emitted) as the previous 400 path. See bridge spec §5 step 4 for the
     // contract change rationale and meta task #22 for the dev-only org-filter-guard
     // crash that motivated it.
-    runsRead.findOne.mockResolvedValueOnce(null);
+    runsRepo.findOne.mockResolvedValueOnce(null);
     await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
       status: 404,
     });
@@ -114,7 +115,7 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('forwards optional fields as null when omitted', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as FlowRun['flow'] }));
+    runsRepo.findOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as FlowRun['flow'] }));
     await controller.postTerminal(flowRunId, {
       organizationId,
       flowId,
@@ -137,7 +138,7 @@ describe('InternalRunTerminalController', () => {
     // controller MUST resolve flowId and flowName from the DB row.
     const realFlowId = '22222222-2222-2222-2222-222222222222';
     const realFlowName = 'Real Customer Flow';
-    runsRead.findOne.mockResolvedValueOnce(
+    runsRepo.findOne.mockResolvedValueOnce(
       row({ flowId: realFlowId, flow: { flowId: realFlowId, name: realFlowName } as FlowRun['flow'] }),
     );
 
@@ -160,13 +161,22 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('uses relations: { flow: true } so flowName joins from Flow.name (audit svc-Vuln-3)', async () => {
-    runsRead.findOne.mockResolvedValueOnce(row());
+    runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
-    expect(runsRead.findOne).toHaveBeenCalledWith(
+    expect(runsRepo.findOne).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ flowRunId, organizationId }),
         relations: expect.objectContaining({ flow: true }),
       }),
     );
+  });
+
+  it('reads the terminal row from the PRIMARY writer so a lagging replica does not 404 (M10)', async () => {
+    // The repo is bound to the default (writer) token, not 'read'. The runner
+    // writes the terminal row then immediately POSTs here; reading from the
+    // writer guarantees the just-written row is visible and the event fires.
+    runsRepo.findOne.mockResolvedValueOnce(row());
+    await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.any(Object));
   });
 });

@@ -24,7 +24,12 @@ export class InternalRunTerminalController {
   private readonly log = new Logger(InternalRunTerminalController.name);
 
   constructor(
-    @InjectRepository(FlowRun, 'read') private readonly runsRead: Repository<FlowRun>,
+    // SECURITY/CORRECTNESS (audit M10): read from the PRIMARY writer, not the
+    // 'read' replica. The runner has just written the terminal FlowRun row and
+    // immediately POSTs here; a lagging replica may not yet see that write,
+    // which would 404 and silently drop the terminal event. Same
+    // read-modify-write-on-replica anti-pattern as C1.
+    @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -38,7 +43,7 @@ export class InternalRunTerminalController {
     // flowName values (e.g. `<script>alert(1)</script>`) into the event
     // payload, which downstream consumers may render. Same DB-row-of-truth
     // pattern that artifacts H2 uses (run-artifacts-internal.controller.ts).
-    const row = await this.runsRead.findOne({
+    const row = await this.runsRepo.findOne({
       where: { flowRunId, organizationId: body.organizationId },
       relations: { flow: true },
     });
