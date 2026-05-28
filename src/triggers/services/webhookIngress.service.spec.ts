@@ -1,5 +1,5 @@
 import { GoneException, UnauthorizedException } from '@nestjs/common';
-import { WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service';
 
 const baseArgs: WebhookIngressArgs = {
@@ -275,5 +275,82 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     });
     const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', () => {
+  function nonNoneTrigger(signingSecretRefId: string | null) {
+    return {
+      triggerId: TRIGGER_ID,
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      enabled: true,
+      vertexId: 'v-1',
+      config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256 },
+      signingSecretRefId,
+    };
+  }
+
+  it('rejects with 401 when a non-NONE strategy has no signingSecretRefId (never verifies against empty secret)', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger(null)) },
+      signatures: { verify: verifyMock },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).getStatus()).toBe(401);
+    // Critical: verification must NOT run with an empty secret.
+    expect(verifyMock).not.toHaveBeenCalled();
+  });
+
+  it('records an ERROR delivery (not SIGNATURE_INVALID) when the secret is unresolvable', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger(null)) },
+      delivery,
+    });
+    await svc.ingress(baseArgs).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 401 }));
+  });
+
+  it('rejects when the signingSecretRef row is missing (soft-deleted / dangling)', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger('sr-gone')) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue(null) },
+      signatures: { verify: verifyMock },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect(verifyMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects when the resolved secret is an empty string', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger('sr-empty')) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-empty', vaultPath: 'kf/data/x' }) },
+      vault: { read: jest.fn().mockResolvedValue('') },
+      signatures: { verify: verifyMock },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect(verifyMock).not.toHaveBeenCalled();
+  });
+
+  it('proceeds to verification when a non-NONE strategy has a usable secret', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger('sr-ok')) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok', vaultPath: 'kf/data/x' }) },
+      vault: { read: jest.fn().mockResolvedValue('real-secret') },
+      signatures: { verify: verifyMock },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const result = await svc.ingress(baseArgs);
+    expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.HMAC_SHA256, expect.objectContaining({ secret: 'real-secret' }));
+    expect(result.status).toBe('QUEUED');
   });
 });

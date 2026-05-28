@@ -271,6 +271,29 @@ export class WebhookIngressService {
         }
       }
 
+      // A non-NONE strategy with no usable secret (no signingSecretRefId, a
+      // missing/soft-deleted ref, or a ref that resolved to an empty string)
+      // MUST hard-fail. Proceeding would call verify() with secret='' — the
+      // Foundation verifier fails closed on that, but we must not even reach
+      // it: an empty-secret "verification" is a misconfiguration, not a
+      // signature mismatch, and should be recorded as ERROR + rejected 401.
+      if (!secret) {
+        await this.recordReject({
+          organizationId: trigger.organizationId,
+          triggerId: trigger.triggerId,
+          flowId: trigger.flowId,
+          result: WebhookDeliveryResultENUM.ERROR,
+          status: 401,
+          startedAt,
+          sigHeaderRaw,
+          bodyHash,
+          sourceIp: args.sourceIp,
+          userAgent: args.userAgent,
+          errorMessage: 'Signature strategy requires a signing secret, but none could be resolved.',
+        });
+        throw new UnauthorizedException({ error: 'unauthorized' });
+      }
+
       const verifyResult = this.signatures.verify(cfg.signatureStrategy, {
         secret,
         rawBody: args.rawBody,
