@@ -595,6 +595,33 @@ export interface ResolvedJiraOAuth2Credentials {
 }
 
 /**
+ * Xero OAuth2 credentials (authType=XERO_OAUTH2). Three-field envelope:
+ * tenantId is non-secret (UUID, lives on instance.metadata from the /connections
+ * endpoint post-token-exchange); accessToken and refreshToken are the OAuth2
+ * handshake tokens (live in Vault via SecretRef).
+ * Mirrors XeroOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedXeroOAuth2Credentials {
+  readonly tenantId: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
+ * QuickBooks Online OAuth2 credentials (authType=QUICKBOOKS_OAUTH2). Three-field envelope:
+ * realmId is non-secret (Intuit company ID, 6–20 digits, lives on instance.metadata
+ * from the OAuth callback query param); accessToken and refreshToken are the OAuth2
+ * handshake tokens (live in Vault via SecretRef). Access tokens expire in ~1 hour;
+ * refresh tokens are ~100-day rolling (each use issues a new refresh token).
+ * Mirrors QuickbooksOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedQuickbooksOAuth2Credentials {
+  readonly realmId: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -756,6 +783,16 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Jira OAuth2: three-field envelope — cloudId lives on instance.metadata (UUID);
   // accessToken and refreshToken live in Vault (OAuth2 handshake-minted).
   | { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2; creds: ResolvedJiraOAuth2Credentials }
+  // Xero OAuth2: three-field envelope — tenantId lives on instance.metadata (UUID,
+  // discovered from /connections post-token-exchange); accessToken and refreshToken
+  // live in Vault (OAuth2 handshake-minted). Access tokens expire in 30 min;
+  // refresh tokens are 60-day rolling and single-use.
+  | { authType: ConnectorAuthTypeENUM.XERO_OAUTH2; creds: ResolvedXeroOAuth2Credentials }
+  // QuickBooks Online OAuth2: three-field envelope — realmId (Intuit company ID, digits)
+  // lives on instance.metadata (from OAuth callback query param); accessToken and
+  // refreshToken live in Vault (OAuth2 handshake-minted). Access tokens expire in ~1 hour;
+  // refresh tokens are ~100-day rolling and rotate on each use.
+  | { authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2; creds: ResolvedQuickbooksOAuth2Credentials }
   // Linear API key: single-field pure-Vault envelope — the personal API key
   // (lin_api_*) lives entirely in Vault. Bearer token auth.
   | { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY; creds: ResolvedLinearApiKeyCredentials }
@@ -830,6 +867,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
   ConnectorAuthTypeENUM.JIRA_API_TOKEN,
   ConnectorAuthTypeENUM.JIRA_OAUTH2,
+  ConnectorAuthTypeENUM.XERO_OAUTH2,
+  ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
   ConnectorAuthTypeENUM.LINEAR_API_KEY,
   ConnectorAuthTypeENUM.LINEAR_OAUTH2,
   ConnectorAuthTypeENUM.REDIS_CONNECTION,
@@ -1209,6 +1248,16 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.XERO_OAUTH2) {
+      const creds = this.materialiseXeroOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.XERO_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2) {
+      const creds = this.materialiseQuickbooksOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds };
+    }
+
     if (authType === ConnectorAuthTypeENUM.LINEAR_API_KEY) {
       const creds = this.materialiseLinearApiKey(connectorInstanceId, parsed);
       return { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY, creds };
@@ -1480,6 +1529,53 @@ export class ConnectorInstanceInternalService {
       );
     }
     return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+  }
+
+  private materialiseXeroOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedXeroOAuth2Credentials {
+    // tenantId is non-secret → lives on instance.metadata (written by the OAuth callback
+    // after calling GET /connections). accessToken and refreshToken (type=password)
+    // live in Vault. Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.tenantId !== 'string' || !merged.tenantId) {
+      throw new BadRequestException(
+        `Xero OAuth2 ConnectorInstance ${connectorInstanceId} is missing tenantId on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+    return { tenantId: merged.tenantId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+  }
+
+  private materialiseQuickbooksOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedQuickbooksOAuth2Credentials {
+    // realmId is non-secret → lives on instance.metadata (written by the OAuth callback
+    // from the Intuit query param). accessToken and refreshToken (type=password) live
+    // in Vault. Merge defensively; Vault wins on any collision so a regression that
+    // double-stores a token can never leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.realmId !== 'string' || !merged.realmId) {
+      throw new BadRequestException(
+        `QuickBooks Online OAuth2 ConnectorInstance ${connectorInstanceId} is missing realmId on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+    return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
   }
 
   private materialiseLinearApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedLinearApiKeyCredentials {

@@ -1936,6 +1936,39 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://docs.aws.amazon.com/comprehend/',
     deprecationNote: null,
   },
+  {
+    vendor: 'xero',
+    displayName: 'Xero',
+    // FINANCE category — Xero is a cloud accounting platform alongside Stripe,
+    // DocuSign, Zuora, Chargebee, and Zoho Books.
+    category: ConnectorCategoryENUM.FINANCE,
+    icon: 'Calculator',
+    // Single auth mode: OAuth2 authorization-code flow against Xero identity server.
+    // tenantId (Xero organisation UUID) is stored on instance.metadata after the
+    // /connections endpoint resolves it post-token-exchange.
+    authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.XERO_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.xero.com/documentation/api/accounting/overview',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'quickbooks',
+    displayName: 'QuickBooks Online',
+    // FINANCE category — QuickBooks Online is the dominant SMB cloud accounting platform.
+    // Sits alongside Stripe, Zuora, Chargebee, and Zoho Books in the finance bucket.
+    category: ConnectorCategoryENUM.FINANCE,
+    icon: 'Calculator',
+    // Single auth mode: OAuth2 authorization-code flow against Intuit identity server
+    // (appcenter.intuit.com). realmId (Intuit company ID) is returned as a query param
+    // in the OAuth callback and stored on instance.metadata; accessToken + refreshToken
+    // live in Vault. Token exchange uses HTTP Basic auth (NOT body params).
+    authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/account',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

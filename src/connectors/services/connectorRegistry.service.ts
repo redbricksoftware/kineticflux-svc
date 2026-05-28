@@ -162,6 +162,8 @@ import { awsKinesisCredentialSchema, awsKinesisTestCredentials } from '@kineticf
 import { awsComprehendCredentialSchema, awsComprehendTestCredentials } from '@kineticflux/runner/dist/connectors/aws-comprehend';
 import { powerBiCredentialSchema, powerBiTestCredentials } from '@kineticflux/runner/dist/connectors/power-bi';
 import { dynamics365CredentialSchema, dynamics365TestCredentials } from '@kineticflux/runner/dist/connectors/dynamics365';
+import { xeroCredentialSchema, xeroTestCredentials } from '@kineticflux/runner/dist/connectors/xero';
+import { quickbooksCredentialSchema, quickbooksTestCredentials } from '@kineticflux/runner/dist/connectors/quickbooks';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -361,6 +363,8 @@ export class ConnectorRegistryService {
     ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: awsComprehendTestCredentials as unknown as TestAdapter }],
     ['power-bi', { schema: powerBiCredentialSchema, testAdapter: powerBiTestCredentials as unknown as TestAdapter }],
     ['dynamics365', { schema: dynamics365CredentialSchema, testAdapter: dynamics365TestCredentials as unknown as TestAdapter }],
+    ['xero', { schema: xeroCredentialSchema, testAdapter: xeroTestCredentials as unknown as TestAdapter }],
+    ['quickbooks', { schema: quickbooksCredentialSchema, testAdapter: quickbooksTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

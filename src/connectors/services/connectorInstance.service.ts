@@ -58,6 +58,8 @@ import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connect
 import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/redis-connection-credentials.dto';
 import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/rabbitmq-userpass-credentials.dto';
 import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/ollama-credentials.dto';
+import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/xero-oauth2-credentials.dto';
+import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/quickbooks-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
@@ -1233,6 +1235,28 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.XERO_OAUTH2: {
+        const instance = plainToInstance(XeroOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Xero OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2: {
+        const instance = plainToInstance(QuickbooksOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid QuickBooks Online OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       case ConnectorAuthTypeENUM.LINEAR_API_KEY: {
         const instance = plainToInstance(LinearApiKeyCredentialsDTO, credsJson);
         const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
@@ -1485,6 +1509,10 @@ export class ConnectorInstanceService {
         return JiraApiTokenCredentialsDTO;
       case ConnectorAuthTypeENUM.JIRA_OAUTH2:
         return JiraOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.XERO_OAUTH2:
+        return XeroOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2:
+        return QuickbooksOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_API_KEY:
         return LinearApiKeyCredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_OAUTH2:

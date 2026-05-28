@@ -1,0 +1,237 @@
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { createHmac } from 'node:crypto';
+import { Repository } from 'typeorm';
+import { XeroOauthService } from './xeroOauth.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const TENANT_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+const ENV_KEYS = [
+  'XERO_OAUTH_CLIENT_ID',
+  'XERO_OAUTH_CLIENT_SECRET',
+  'XERO_OAUTH_STATE_SECRET',
+  'XERO_OAUTH_REDIRECT_URI',
+] as const;
+const ENV_BACKUP: Record<string, string | undefined> = {};
+
+function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = {}) {
+  for (const k of ENV_KEYS) ENV_BACKUP[k] = process.env[k];
+  process.env.XERO_OAUTH_CLIENT_ID = overrides.XERO_OAUTH_CLIENT_ID ?? 'xero-client-id';
+  process.env.XERO_OAUTH_CLIENT_SECRET = overrides.XERO_OAUTH_CLIENT_SECRET ?? 'xero-client-secret';
+  process.env.XERO_OAUTH_STATE_SECRET = overrides.XERO_OAUTH_STATE_SECRET ?? 'a'.repeat(64);
+  process.env.XERO_OAUTH_REDIRECT_URI =
+    overrides.XERO_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/xero/oauth/callback';
+}
+
+function restoreEnv() {
+  for (const k of ENV_KEYS) {
+    if (ENV_BACKUP[k] === undefined) delete process.env[k];
+    else process.env[k] = ENV_BACKUP[k];
+  }
+}
+
+function build() {
+  const connectorRead = {
+    findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'xero' }),
+  } as unknown as Repository<Connector>;
+
+  const instanceWrite = {
+    create: jest
+      .fn()
+      .mockImplementation((d: Partial<ConnectorInstance>) => ({
+        ...d,
+        connectorInstanceId: 'new-instance-id',
+      })),
+    save: jest
+      .fn()
+      .mockImplementation((e: ConnectorInstance) =>
+        Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' }),
+      ),
+  } as unknown as Repository<ConnectorInstance>;
+
+  const secretRefRead = {} as Repository<SecretRef>;
+
+  const secretRefService = {
+    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Xero OAuth — ${TENANT_ID}` }),
+  } as unknown as SecretRefService;
+
+  const events = {
+    sendMessage: jest.fn().mockResolvedValue(undefined),
+    emit: jest.fn().mockReturnValue(true),
+  } as unknown as KFEventEmitterV2;
+
+  const redis = {
+    set: jest.fn().mockResolvedValue('OK'),
+  };
+
+  const svc = new XeroOauthService(
+    connectorRead,
+    instanceWrite,
+    secretRefRead,
+    secretRefService,
+    events,
+    redis as never,
+  );
+  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
+}
+
+// ─── Helpers to mint a valid state token ──────────────────────────────────────
+
+function mintState(payload: { organizationId: string; userId: string; nonce?: string; expiresAt?: number }): string {
+  const stateSecret = process.env.XERO_OAUTH_STATE_SECRET!;
+  const body = Buffer.from(
+    JSON.stringify({
+      organizationId: payload.organizationId,
+      userId: payload.userId,
+      nonce: payload.nonce ?? 'test-nonce-hex-here-1234',
+      expiresAt: payload.expiresAt ?? Date.now() + 9 * 60 * 1000,
+    }),
+  ).toString('base64url');
+  const sig = createHmac('sha256', stateSecret).update(body).digest('hex');
+  return `${body}.${sig}`;
+}
+
+describe('XeroOauthService', () => {
+  beforeEach(() => setEnv());
+  afterEach(() => restoreEnv());
+
+  // ─── isConfigured ──────────────────────────────────────────────────────────
+
+  describe('isConfigured', () => {
+    it('returns true when all four env vars are set', () => {
+      const { svc } = build();
+      expect(svc.isConfigured()).toBe(true);
+    });
+
+    it.each(ENV_KEYS)('returns false when %s is missing', (key) => {
+      delete process.env[key];
+      const { svc } = build();
+      expect(svc.isConfigured()).toBe(false);
+    });
+  });
+
+  // ─── buildAuthorizeUrl ─────────────────────────────────────────────────────
+
+  describe('buildAuthorizeUrl', () => {
+    it('returns a URL pointing to login.xero.com/identity/connect/authorize', () => {
+      const { svc } = build();
+      const url = svc.buildAuthorizeUrl(ORG, USER);
+      expect(url).toContain('https://login.xero.com/identity/connect/authorize');
+    });
+
+    it('includes the required OAuth params', () => {
+      const { svc } = build();
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      expect(url.searchParams.get('response_type')).toBe('code');
+      expect(url.searchParams.get('client_id')).toBe('xero-client-id');
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://kineticflux.test/connectors/xero/oauth/callback',
+      );
+      expect(url.searchParams.get('scope')).toContain('offline_access');
+      expect(url.searchParams.get('scope')).toContain('accounting.transactions');
+      expect(url.searchParams.get('state')).toBeTruthy();
+    });
+
+    it('throws ServiceUnavailableException when not configured', () => {
+      restoreEnv();
+      for (const k of ENV_KEYS) delete process.env[k];
+      const { svc } = build();
+      expect(() => svc.buildAuthorizeUrl(ORG, USER)).toThrow(ServiceUnavailableException);
+    });
+  });
+
+  // ─── completeCallback — state validation ───────────────────────────────────
+
+  describe('completeCallback — state validation', () => {
+    it('throws BadRequestException when state is missing', async () => {
+      const { svc } = build();
+      await expect(svc.completeCallback('some-code', '')).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException when state signature is wrong', async () => {
+      const { svc } = build();
+      const tamperedState = mintState({ organizationId: ORG, userId: USER }) + 'tampered';
+      await expect(svc.completeCallback('code', tamperedState)).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException when state is expired', async () => {
+      const { svc } = build();
+      const expiredState = mintState({ organizationId: ORG, userId: USER, expiresAt: Date.now() - 1000 });
+      await expect(svc.completeCallback('code', expiredState)).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException (OAUTH_STATE_REPLAYED) when nonce already claimed', async () => {
+      const { svc, redis } = build();
+      // Simulate nonce already claimed: Redis set returns null (NX failed)
+      redis.set.mockResolvedValue(null);
+      const validState = mintState({ organizationId: ORG, userId: USER });
+
+      // Mock fetch so exchange doesn't fail before we get to the Redis check
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
+      }) as jest.Mock;
+
+      await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
+        response: { code: 'OAUTH_STATE_REPLAYED' },
+      });
+
+      delete (global as any).fetch;
+    });
+  });
+
+  // ─── tenantId UUID validation ──────────────────────────────────────────────
+
+  describe('tenant ID validation', () => {
+    it('rejects invalid UUID format from /connections', async () => {
+      const { svc } = build();
+      const validState = mintState({ organizationId: ORG, userId: USER });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          // exchangeCode
+          ok: true,
+          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
+        })
+        .mockResolvedValueOnce({
+          // fetchTenantId — returns malformed tenantId
+          ok: true,
+          json: async () => [{ tenantId: 'not-a-uuid', tenantType: 'ORGANISATION' }],
+        }) as jest.Mock;
+
+      await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
+        response: { code: 'XERO_OAUTH_INVALID_TENANT_ID' },
+      });
+
+      delete (global as any).fetch;
+    });
+
+    it('throws XERO_OAUTH_NO_TENANTS when no ORGANISATION-type tenants', async () => {
+      const { svc } = build();
+      const validState = mintState({ organizationId: ORG, userId: USER });
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => [{ tenantId: TENANT_ID, tenantType: 'PRACTICE' }],
+        }) as jest.Mock;
+
+      await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
+        response: { code: 'XERO_OAUTH_NO_TENANTS' },
+      });
+
+      delete (global as any).fetch;
+    });
+  });
+});

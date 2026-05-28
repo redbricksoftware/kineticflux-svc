@@ -80,7 +80,7 @@ describe('ConnectorSeedService', () => {
           'generic_http',
         ]),
       );
-      expect(saved).toHaveLength(28);
+      expect(saved).toHaveLength(ConnectorSeedService.knownVendors.length);
     });
 
     it('is idempotent: calling twice creates each vendor only once', async () => {
@@ -132,7 +132,7 @@ describe('ConnectorSeedService', () => {
           'generic_http',
         ]),
       );
-      expect(saved).toHaveLength(26);
+      expect(saved).toHaveLength(ConnectorSeedService.knownVendors.length - 2);
     });
 
     it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
