@@ -321,26 +321,51 @@ export class SecretRefService {
           const innerBlobPacked = packAesGcm(innerBlob);
           const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
+          // Capture the current KV version BEFORE overwriting it, so we can
+          // restore it if the row save fails. Without this, a save failure
+          // leaves the KV holding ciphertext encrypted under the NEW DEK while
+          // the row still references the OLD wrappedDek — resolve() could then
+          // never unwrap the value (H4). 404 means there is no prior version to
+          // restore (first write), which is fine — nothing to roll back to.
+          let priorKvVersion: number | null = null;
+          try {
+            priorKvVersion = (await this.vault.kvReadVersion(ref.vaultPath)).version;
+          } catch {
+            // No prior version (404) or transient read failure — nothing to roll
+            // back to. Leave priorKvVersion null so the catch below is a no-op.
+          }
+
           await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
 
           ref.wrappedDek = wrappedDek;
           ref.kekVersion = orgVault.kekVersion;
           ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
 
-          // Audit DEK_WRAP for the value update.
-          await this.secretAccessLogWrite.save({
-            organizationId,
-            secretRefId,
-            actorType: SecretAccessActorTypeENUM.USER,
-            actorId: actorUserId,
-            source: SecretAccessSourceENUM.SVC,
-            action: SecretAccessActionENUM.DEK_WRAP,
-            succeeded: true,
-          });
+          try {
+            // Audit DEK_WRAP for the value update.
+            await this.secretAccessLogWrite.save({
+              organizationId,
+              secretRefId,
+              actorType: SecretAccessActorTypeENUM.USER,
+              actorId: actorUserId,
+              source: SecretAccessSourceENUM.SVC,
+              action: SecretAccessActionENUM.DEK_WRAP,
+              succeeded: true,
+            });
 
-          const saved = await this.repo.save(ref);
-          await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
-          return saved;
+            const saved = await this.repo.save(ref);
+            await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+            return saved;
+          } catch (err) {
+            // Compensating restore: roll the KV back to the version that the
+            // still-current row's wrappedDek can unwrap. Best-effort — swallow
+            // restore failures so a Vault hiccup during cleanup doesn't mask the
+            // original error. Mirrors createPhase2's compensating-cleanup intent.
+            if (priorKvVersion !== null) {
+              await this.vault.kvRollback(ref.vaultPath, priorKvVersion).catch(() => {});
+            }
+            throw err;
+          }
         });
       } else {
         // Phase 1 fallback: overwrite plaintext in Vault KV via legacy write.

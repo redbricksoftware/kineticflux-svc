@@ -55,6 +55,7 @@ type VaultClientMock = {
   tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
   kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
   kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
+  kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
 };
 
 function makeVaultMock(): VaultClientMock {
@@ -67,6 +68,7 @@ function makeVaultMock(): VaultClientMock {
     tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
     kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
     kvReadVersion: jest.fn().mockResolvedValue({ value: 'stub-ct', version: 1 }),
+    kvRollback: jest.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -543,6 +545,44 @@ describe('SecretRefService', () => {
       const saveCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
       const dekWrapLog = saveCalls.find(([entry]) => entry.action === SecretAccessActionENUM.DEK_WRAP);
       expect(dekWrapLog).toBeDefined();
+    });
+
+    it('restores the prior KV version when the row save fails after kvWriteVersion (H4)', async () => {
+      const activeVault = makeActiveVault();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault as any);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0xab),
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-existing-id',
+        organizationId: ORG_ID,
+        organization: undefined as any,
+        name: 'my-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-existing-id`,
+        isActive: true,
+        standardFields: undefined as any,
+        wrappedDek: 'vault:v1:old-wrapped-dek',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef as any);
+      h.repos.secretRefRead.findOne.mockResolvedValue(existingRef as any);
+
+      // Prior KV version is 7; the new write bumps it; then the row save fails.
+      h.vault.kvReadVersion.mockResolvedValueOnce({ value: 'old-ct', version: 7 });
+      h.vault.kvWriteVersion.mockResolvedValue({ version: 8 });
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(h.service.update(ORG_ID, 'ref-existing-id', { value: 'new-secret-value' }, USER_ID)).rejects.toThrow('db down');
+
+      // The KV was rolled back to the version the still-current wrappedDek can unwrap.
+      expect(h.vault.kvRollback).toHaveBeenCalledTimes(1);
+      expect(h.vault.kvRollback).toHaveBeenCalledWith(existingRef.vaultPath, 7);
     });
 
     it('skips Vault write when only name is updated', async () => {
