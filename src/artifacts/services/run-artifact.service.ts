@@ -12,6 +12,11 @@ const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
 export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;
 const MAX_METADATA_BYTES = 8 * 1024; // 8 KB
 const DEFAULT_PASSIVE_RETENTION_DAYS = 365;
+// Hard cap on rows returned by listForRun (M21). A single run can emit one
+// artifact per loop iteration, so an unbounded find() plus one signed-URL mint
+// per row is an unbounded fan-out. 200 covers every realistic UI list while
+// bounding S3 presign work and response size.
+const MAX_LIST_FOR_RUN = 200;
 
 /**
  * Core service for RunArtifact CRUD + sweep.
@@ -117,10 +122,18 @@ export class RunArtifactService {
    * Includes fresh signed URLs for S3 rows.
    */
   async listForRun(orgId: string, flowRunId: string): Promise<RunArtifactResponseDTO[]> {
+    // M21: cap the fan-out. take = MAX + 1 so we can detect (and log) truncation
+    // without a second COUNT query.
     const rows = await this.artifactRead.find({
       where: { organizationId: orgId, flowRunId },
       order: { createdAt: 'ASC' },
+      take: MAX_LIST_FOR_RUN + 1,
     });
+
+    if (rows.length > MAX_LIST_FOR_RUN) {
+      this.logger.warn(`listForRun for run ${flowRunId} hit the ${MAX_LIST_FOR_RUN}-row cap — returning the oldest ${MAX_LIST_FOR_RUN}`);
+      rows.length = MAX_LIST_FOR_RUN;
+    }
 
     return Promise.all(rows.map((r) => this.toResponse(orgId, r)));
   }

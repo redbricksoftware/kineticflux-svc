@@ -235,6 +235,24 @@ describe('RunArtifactService', () => {
       expect(signedUrlService.mint).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ runArtifactId: ARTIFACT_ID }));
       expect(result[0].signedUrl).toBe('https://signed.url');
     });
+
+    // M21: the query must request at most MAX + 1 rows (the +1 lets the service
+    // detect truncation) so a run with thousands of per-iteration artifacts
+    // can't trigger an unbounded find() + signed-URL fan-out.
+    it('caps the find() take so the fan-out is bounded (M21)', async () => {
+      (readRepo.find as jest.Mock).mockResolvedValue([]);
+      await service.listForRun(ORG_A, RUN_ID);
+      const arg = (readRepo.find as jest.Mock).mock.calls[0][0] as { take?: number };
+      expect(arg.take).toBe(201);
+    });
+
+    it('truncates the returned rows to the cap when over the limit (M21)', async () => {
+      const overCap = Array.from({ length: 201 }, (_, i) => makeArtifact({ runArtifactId: `art-${i}` }));
+      (readRepo.find as jest.Mock).mockResolvedValue(overCap);
+      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+      const result = await service.listForRun(ORG_A, RUN_ID);
+      expect(result).toHaveLength(200);
+    });
   });
 
   // -------------------------------------------------------------------------
