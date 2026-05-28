@@ -26,8 +26,45 @@ export class RunsQueryService {
     return row;
   }
 
+  /**
+   * Scalar columns the Logs list view needs. We deliberately project AWAY the
+   * heavy jsonb columns (`inputs`, `flowSnapshot`, `result`, `vertexConfigHashes`,
+   * `seedOutputs`, `error`) — a flowSnapshot alone can be hundreds of KB, and a
+   * 50-row page would otherwise ship megabytes of graph JSON nobody renders.
+   * Full payloads are available via `get(orgId, flowRunId)`.
+   */
+  private static readonly LIST_COLUMNS: ReadonlyArray<keyof FlowRun> = [
+    'flowRunId',
+    'organizationId',
+    'flowId',
+    'parentFlowRunId',
+    'flowVersionId',
+    'triggerId',
+    'status',
+    'triggeredBy',
+    'actorUserId',
+    'priorityTier',
+    'kind',
+    'targetVertexId',
+    'attempt',
+    'maxRetries',
+    'autoRetry',
+    'timeoutSeconds',
+    'workerId',
+    'startedAt',
+    'finishedAt',
+    'heartbeatAt',
+    'enqueuedAt',
+    'enqueueNonce',
+    'rescueAttempt',
+    'executionTargetAgentId',
+    'retryAvailableAt',
+    'totalCostMicros',
+  ];
+
   async list(organizationId: string, q: ListRunsQueryDTO): Promise<FlowRun[]> {
     const qb = this.runsReadRepo.createQueryBuilder('run');
+    qb.select(RunsQueryService.LIST_COLUMNS.map((c) => `run.${c}`));
     qb.andWhere('run.organizationId = :orgId', { orgId: organizationId });
 
     if (q.flowId) {

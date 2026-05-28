@@ -62,14 +62,19 @@ describe('RunsQueryService', () => {
     expect((out as any).flowVersionNumber).toBeUndefined();
   });
 
-  it('list() applies flowId, status, exhausted, limit, offset', async () => {
-    const qb: jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> = {
+  function makeListQb(): jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> {
+    return {
+      select: jest.fn().mockReturnThis() as never,
       andWhere: jest.fn().mockReturnThis() as never,
       orderBy: jest.fn().mockReturnThis() as never,
       take: jest.fn().mockReturnThis() as never,
       skip: jest.fn().mockReturnThis() as never,
       getMany: jest.fn().mockResolvedValue([]),
     };
+  }
+
+  it('list() applies flowId, status, exhausted, limit, offset', async () => {
+    const qb = makeListQb();
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
 
     await service.list('org-1', {
@@ -90,14 +95,27 @@ describe('RunsQueryService', () => {
     expect(qb.skip).toHaveBeenCalledWith(50);
   });
 
+  it('list() projects scalar columns and excludes heavy jsonb blobs', async () => {
+    const qb = makeListQb();
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+
+    await service.list('org-1', {});
+
+    expect(qb.select).toHaveBeenCalledTimes(1);
+    const projected = (qb.select as jest.Mock).mock.calls[0][0] as string[];
+    // Scalars the Logs list renders are present.
+    expect(projected).toContain('run.flowRunId');
+    expect(projected).toContain('run.status');
+    expect(projected).toContain('run.enqueuedAt');
+    expect(projected).toContain('run.totalCostMicros');
+    // Heavy jsonb columns are NOT shipped on the list page.
+    for (const heavy of ['run.inputs', 'run.flowSnapshot', 'run.result', 'run.vertexConfigHashes', 'run.seedOutputs', 'run.error']) {
+      expect(projected).not.toContain(heavy);
+    }
+  });
+
   it('list() defaults limit to 50 when omitted', async () => {
-    const qb: jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> = {
-      andWhere: jest.fn().mockReturnThis() as never,
-      orderBy: jest.fn().mockReturnThis() as never,
-      take: jest.fn().mockReturnThis() as never,
-      skip: jest.fn().mockReturnThis() as never,
-      getMany: jest.fn().mockResolvedValue([]),
-    };
+    const qb = makeListQb();
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
 
     await service.list('org-1', {});
@@ -106,13 +124,7 @@ describe('RunsQueryService', () => {
   });
 
   it('list() ignores exhausted=true when status is not FAILED', async () => {
-    const qb: jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> = {
-      andWhere: jest.fn().mockReturnThis() as never,
-      orderBy: jest.fn().mockReturnThis() as never,
-      take: jest.fn().mockReturnThis() as never,
-      skip: jest.fn().mockReturnThis() as never,
-      getMany: jest.fn().mockResolvedValue([]),
-    };
+    const qb = makeListQb();
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
 
     await service.list('org-1', {
