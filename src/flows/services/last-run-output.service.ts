@@ -25,12 +25,19 @@ export class LastRunOutputService {
     }
 
     // outputPayload has select:false on the entity — must use QueryBuilder with explicit .select()
+    //
+    // A loop vertex produces ONE row per iteration, keyed
+    // (flowRunId, vertexId, iterationIndex). Without an explicit order, getOne()
+    // would return an arbitrary iteration. Order by iterationIndex DESC so the
+    // "last run output" is deterministically the final iteration. (M14)
     const result = await this.readResults
       .createQueryBuilder('vr')
       .select(['vr.flowRunVertexResultId', 'vr.outputPayload'])
       .where('vr.flowRunId = :flowRunId', { flowRunId: run.flowRunId })
       .andWhere('vr.vertexId = :vertexId', { vertexId })
       .andWhere('vr.organizationId = :orgId', { orgId })
+      .orderBy('vr.iterationIndex', 'DESC')
+      .limit(1)
       .getOne();
 
     if (!result) {

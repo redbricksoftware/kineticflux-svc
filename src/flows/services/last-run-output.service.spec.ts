@@ -17,12 +17,16 @@ const makeReadResultsRepo = (result: Partial<FlowRunVertexResult> | null) => {
     select: jest.fn(),
     where: jest.fn(),
     andWhere: jest.fn(),
+    orderBy: jest.fn(),
+    limit: jest.fn(),
     getOne: jest.fn().mockResolvedValue(result),
   };
   // Make fluent chaining work
   qb.select.mockReturnValue(qb);
   qb.where.mockReturnValue(qb);
   qb.andWhere.mockReturnValue(qb);
+  qb.orderBy.mockReturnValue(qb);
+  qb.limit.mockReturnValue(qb);
   return {
     createQueryBuilder: jest.fn().mockReturnValue(qb),
     _qb: qb,
@@ -108,6 +112,18 @@ describe('LastRunOutputService', () => {
     const qb = readResultsRepo._qb;
     const andWhereCalls = qb.andWhere.mock.calls.map((c: unknown[]) => c[0]);
     expect(andWhereCalls).toContain('vr.vertexId = :vertexId');
+  });
+
+  it('orders by iterationIndex DESC limit 1 so a loop vertex returns its final iteration (M14)', async () => {
+    const fakeRun: Partial<FlowRun> = { flowRunId: RUN_ID, finishedAt: new Date('2026-05-24T12:00:00Z') };
+    const fakeResult: Partial<FlowRunVertexResult> = { flowRunVertexResultId: 'vr-last', outputPayload: { iter: 'last' } };
+    const { svc, readResultsRepo } = await buildService(fakeRun, fakeResult);
+
+    await svc.getLastRunOutput(ORG, FLOW_ID, VERTEX_ID);
+
+    const qb = readResultsRepo._qb;
+    expect(qb.orderBy).toHaveBeenCalledWith('vr.iterationIndex', 'DESC');
+    expect(qb.limit).toHaveBeenCalledWith(1);
   });
 
   it('handles null outputPayload on result row', async () => {
