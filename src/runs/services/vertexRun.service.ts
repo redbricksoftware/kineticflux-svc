@@ -2,7 +2,7 @@ import { Executor, Graph, defaultRegistry, mapFlowDataToEngineGraph, type Vertex
 import { Flow, FlowVersion, uuidv7 } from '@kineticflux/shared-dto';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 
 @Injectable()
 export class VertexRunService {
@@ -14,8 +14,11 @@ export class VertexRunService {
   ) {}
 
   async runVertex(organizationId: string, flowId: string, vertexId: string, inputs: object, actorUserId?: string): Promise<VertexRunResult> {
+    // M15: exclude soft-deleted flows — a vertex rerun must not execute against
+    // a flow the user has deleted. Matches the enqueue path's deletedAt IsNull()
+    // semantics (runsEnqueue.service.ts).
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId, organizationId },
+      where: { flowId, organizationId, deletedAt: IsNull() },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${flowId}`);
 
