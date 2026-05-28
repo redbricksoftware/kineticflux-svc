@@ -25,7 +25,12 @@ function refreshCookieOptions(maxAgeMs: number): CookieOptions {
     // the same origin (or a sibling subdomain via cross-site cookies), so the
     // login UX is unaffected.
     sameSite: 'strict',
-    secure: process.env.NODE_ENV === 'production',
+    // L3 (tracker 9.2): mark Secure in every HTTPS-served environment, not only
+    // production. Staging runs over HTTPS too, so a `secure` flag gated on
+    // production alone would have left the refresh cookie sendable over plain
+    // HTTP in staging. Local dev (NODE_ENV=development or unset — start:dev sets
+    // none) serves over http, so it stays non-Secure there.
+    secure: process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging',
     path: '/auth',
     maxAge: maxAgeMs,
   };
