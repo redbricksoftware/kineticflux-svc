@@ -289,7 +289,10 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       ...overrides,
     };
     seededRefs.push(ref);
+    // The rotation rewrap loop reads the rewrap set from the writer (CRIT fix);
+    // other read paths use the replica. Seed both so either reader sees the row.
     secretRefRead.find.mockResolvedValue([...seededRefs] as any);
+    secretRefWrite.find.mockResolvedValue([...seededRefs] as any);
     return ref;
   }
 

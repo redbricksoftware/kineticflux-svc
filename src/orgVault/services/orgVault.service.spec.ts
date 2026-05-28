@@ -16,6 +16,7 @@
  * blocks below (or to their own files that mirror the same structure).
  */
 
+import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec';
 
 describe('OrgVaultService', () => {
@@ -631,8 +632,10 @@ describe('OrgVaultService', () => {
         wrappedDek: undefined,
       });
 
-      // Make secretRefRead.find only return PHASE2 refs (none here)
+      // The rewrap query filters migrationState=PHASE2; this PHASE1 ref is not in
+      // the rewrap set. The rewrap set is loaded from the writer (CRIT fix).
       h.repos.secretRefRead.find.mockResolvedValue([] as any);
+      h.repos.secretRefWrite.find.mockResolvedValue([] as any);
 
       await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
 
@@ -657,8 +660,9 @@ describe('OrgVaultService', () => {
         updateOrder.push(JSON.stringify({ where, data }));
         return { affected: 1 };
       });
-      h.repos.secretRefRead.find.mockImplementation(async () => {
-        updateOrder.push('secretRefRead.find');
+      // Rewrap set is loaded from the writer (CRIT fix), so track the writer read.
+      h.repos.secretRefWrite.find.mockImplementation(async () => {
+        updateOrder.push('rewrapSet.find');
         return [];
       });
 
@@ -671,10 +675,30 @@ describe('OrgVaultService', () => {
       expect(pendingUpdate![1].pendingCanaryCiphertext).toBeDefined();
       expect(typeof pendingUpdate![1].pendingCanaryCiphertext).toBe('string');
 
-      // Pending update must have fired BEFORE secretRefRead.find
+      // Pending update must have fired BEFORE the rewrap-set read
       const pendingUpdateIdx = updateOrder.findIndex((entry) => entry.includes('pendingKekVersion'));
-      const findIdx = updateOrder.indexOf('secretRefRead.find');
+      const findIdx = updateOrder.indexOf('rewrapSet.find');
       expect(pendingUpdateIdx).toBeLessThan(findIdx);
+    });
+
+    // -----------------------------------------------------------------------
+    // CRIT: rewrap set is loaded from the PRIMARY WRITER, not the read replica
+    // (a replica miss would orphan a just-committed ref after finalizeRotation).
+    // -----------------------------------------------------------------------
+    it('loads the rewrap set from the writer repo, never the read replica', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      // Simulate replica lag: the replica returns nothing, the writer has the row(s).
+      h.repos.secretRefRead.find.mockResolvedValue([] as any);
+      h.repos.secretRefWrite.find.mockResolvedValue([] as any);
+
+      await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+      // The rewrap-set selection must go through the writer, never the replica.
+      const writerFindCalls = (h.repos.secretRefWrite.find as jest.Mock).mock.calls as Array<[any]>;
+      const rewrapRead = writerFindCalls.find(([arg]) => arg?.where?.migrationState === SecretRefMigrationStateENUM.PHASE2);
+      expect(rewrapRead).toBeDefined();
+      expect(rewrapRead![0].where.organizationId).toBe(ORG_ID);
     });
 
     // -----------------------------------------------------------------------
@@ -942,7 +966,8 @@ describe('OrgVaultService', () => {
 
       // 2 refs already at new kekVersion (2) — should NOT be returned by the query
       // (the service queries WHERE kekVersion < pendingKekVersion, so mock returns only the 3 stragglers)
-      h.repos.secretRefRead.find.mockResolvedValue([straggler1, straggler2, straggler3] as any);
+      // Rewrap set is loaded from the writer (CRIT fix).
+      h.repos.secretRefWrite.find.mockResolvedValue([straggler1, straggler2, straggler3] as any);
 
       h.vaultClient.transitDecrypt.mockResolvedValue(Buffer.from(innerBlob, 'utf8'));
       h.vaultClient.transitEncrypt.mockResolvedValue('vault:v2:REWRAPPED');
@@ -956,8 +981,8 @@ describe('OrgVaultService', () => {
       expect(updatedIds).toContain('ref-straggler-1');
       expect(updatedIds).toContain('ref-straggler-2');
       expect(updatedIds).toContain('ref-straggler-3');
-      // Verify find was called with kekVersion < pendingKekVersion
-      const findCalls = (h.repos.secretRefRead.find as jest.Mock).mock.calls as Array<[any]>;
+      // Verify find was called with kekVersion < pendingKekVersion (on the writer)
+      const findCalls = (h.repos.secretRefWrite.find as jest.Mock).mock.calls as Array<[any]>;
       expect(findCalls.length).toBeGreaterThan(0);
       const findWhere = findCalls[0][0]?.where;
       expect(findWhere?.organizationId).toBe(ORG_ID);

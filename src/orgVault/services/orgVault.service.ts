@@ -657,8 +657,12 @@ export class OrgVaultService {
     let total = 0;
 
     try {
+      // Rotation rewrap MUST read the rewrap set from the primary writer, not the
+      // read replica: replica lag could exclude a just-committed PHASE2 ref, and
+      // finalizeRotation then retires the old Transit key version, leaving that
+      // ref's wrappedDek permanently undecryptable.
       // Count total PHASE2 refs that need rewrapping.
-      total = await this.secretRefRead.count({
+      total = await this.secretRefWrite.count({
         where: {
           organizationId: orgId,
           migrationState: SecretRefMigrationStateENUM.PHASE2,
@@ -669,8 +673,8 @@ export class OrgVaultService {
       // Publish rotation.started.
       this.vaultEventBus.publish(orgId, 'rotation.started', { operationId, total });
 
-      // Load all refs to rewrap.
-      const refs = await this.secretRefRead.find({
+      // Load all refs to rewrap (writer, see note above).
+      const refs = await this.secretRefWrite.find({
         where: {
           organizationId: orgId,
           migrationState: SecretRefMigrationStateENUM.PHASE2,
@@ -1661,7 +1665,10 @@ export class OrgVaultService {
    * Called by both rotate() and resumeRotation().
    */
   private async rewrapPhase2Refs(orgId: string, orgVault: OrganizationVault, kOld: Buffer, kNew: Buffer, targetKekVersion: number): Promise<void> {
-    const refs = await this.secretRefRead.find({
+    // Read the rewrap set from the primary writer, NOT the read replica: a replica
+    // miss here permanently bricks a just-committed ref once finalizeRotation retires
+    // the old Transit key version (see runRotationTask for the full rationale).
+    const refs = await this.secretRefWrite.find({
       where: {
         organizationId: orgId,
         migrationState: SecretRefMigrationStateENUM.PHASE2,
