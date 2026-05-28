@@ -538,6 +538,24 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'dynamics365',
+    displayName: 'Microsoft Dynamics 365',
+    // Microsoft cloud-giant bucket alongside m365 and power-bi.
+    category: ConnectorCategoryENUM.MICROSOFT,
+    icon: 'building-2-logo',
+    // Same MICROSOFT_OAUTH2 envelope shape as m365 + power-bi, but the resolver
+    // additionally carries `dataverseUrl` through from instance.metadata.
+    // Dataverse tokens are environment-scoped, so dataverseUrl drives both the
+    // OAuth scope (`${dataverseUrl}/.default`) and the Web API base URL
+    // (`${dataverseUrl}/api/data/v9.2`). Dynamics365OauthService captures it
+    // on /start and persists it to metadata on callback.
+    authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/overview',
+    deprecationNote: null,
+  },
+  {
     vendor: 'airtable',
     displayName: 'Airtable',
     category: ConnectorCategoryENUM.DATA,

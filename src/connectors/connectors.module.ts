@@ -21,6 +21,7 @@ import { JiraOauthController } from './controllers/jiraOauth.controller';
 import { LinearOauthController } from './controllers/linearOauth.controller';
 import { MicrosoftOauthController } from './m365/microsoft-oauth.controller';
 import { PowerBiOauthController } from './controllers/powerBiOauth.controller';
+import { Dynamics365OauthController } from './controllers/dynamics365Oauth.controller';
 import { CredentialSchemaController } from './controllers/credentialSchema.controller';
 import { CredentialTestController } from './controllers/credentialTest.controller';
 import { ConnectorCatalogService } from './services/connectorCatalog.service';
@@ -36,6 +37,7 @@ import { IntercomOauthService } from './services/intercomOauth.service';
 import { ShopifyOauthService } from './services/shopifyOauth.service';
 import { MicrosoftOauthService } from './services/microsoftOauth.service';
 import { PowerBiOauthService } from './services/powerBiOauth.service';
+import { Dynamics365OauthService } from './services/dynamics365Oauth.service';
 import { JiraOauthService } from './services/jiraOauth.service';
 import { LinearOauthService } from './services/linearOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
@@ -44,7 +46,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, PowerBiOauthController, JiraOauthController, LinearOauthController, CredentialSchemaController, CredentialTestController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, PowerBiOauthController, Dynamics365OauthController, JiraOauthController, LinearOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,
     ConnectorInstanceService,
@@ -59,6 +61,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     ShopifyOauthService,
     MicrosoftOauthService,
     PowerBiOauthService,
+    Dynamics365OauthService,
     JiraOauthService,
     LinearOauthService,
     ConnectorRegistryService,
@@ -75,6 +78,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, JiraOauthService, LinearOauthService, ConnectorRegistryService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, ConnectorRegistryService],
 })
 export class ConnectorsModule {}

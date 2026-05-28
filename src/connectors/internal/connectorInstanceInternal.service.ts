@@ -402,6 +402,9 @@ export interface ResolvedGitHubAppCredentials {
  * tenantId and clientId are non-sensitive — live on instance.metadata.
  * clientSecret, accessToken, and refreshToken are the Vault-backed secrets.
  * grantedScopes is optional metadata (space-separated string).
+ * dataverseUrl is optional metadata used only by the dynamics365 vendor
+ * (per-org Web API base URL + OAuth scope source). m365 and power-bi
+ * vendors leave it unset.
  */
 export interface ResolvedMicrosoftOAuth2Credentials {
   readonly tenantId: string;
@@ -410,6 +413,7 @@ export interface ResolvedMicrosoftOAuth2Credentials {
   readonly accessToken: string;
   readonly refreshToken: string;
   readonly grantedScopes?: string;
+  readonly dataverseUrl?: string;
 }
 
 /**
@@ -1989,11 +1993,19 @@ export class ConnectorInstanceInternalService {
       refreshToken: merged.refreshToken,
     };
 
+    let enriched: ResolvedMicrosoftOAuth2Credentials = result;
+
     if (typeof merged.grantedScopes === 'string' && merged.grantedScopes) {
-      return { ...result, grantedScopes: merged.grantedScopes };
+      enriched = { ...enriched, grantedScopes: merged.grantedScopes };
     }
 
-    return result;
+    // dataverseUrl flows through for the dynamics365 vendor only (instance
+    // metadata field). m365 and power-bi instances leave it unset.
+    if (typeof merged.dataverseUrl === 'string' && merged.dataverseUrl) {
+      enriched = { ...enriched, dataverseUrl: merged.dataverseUrl };
+    }
+
+    return enriched;
   }
 
   // ─── Snowflake materialisers ─────────────────────────────────────────────
