@@ -417,15 +417,24 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 }
 
 /**
- * Stream entry id is `<ms>-<seq>`; eventSeq is the ms portion. Strictly
- * monotonic within a Redis stream (entries are time-ordered with a sequence
- * counter for same-millisecond ties). Returned as a string for safe bigint
- * round-trip through Postgres.
+ * Stream entry id is `<ms>-<seq>`. The previous implementation used only the
+ * `<ms>` portion, so two entries produced in the same millisecond (`100-0`,
+ * `100-1`) collapsed to the SAME eventSeq — destroying the within-ms ordering
+ * and letting the GREATEST() / `<=` upsert guard drop the later event.
+ *
+ * Fold both parts into a single strictly-monotonic bigint: `ms * 1e5 + seq`.
+ * Redis ms (~1.7e12) * 1e5 ≈ 1.7e17, comfortably inside int64 (9.2e18), and
+ * the per-ms `seq` never approaches 1e5 (that would be 100M entries/sec).
+ * Returned as a string for safe pg-bigint round-trip through Postgres.
  */
+const EVENT_SEQ_MS_MULTIPLIER = 100000n;
+
 export function parseEventSeqFromStreamId(id: string): string {
   const dash = id.indexOf('-');
-  if (dash === -1) return id;
-  return id.slice(0, dash);
+  if (dash === -1) return (BigInt(id) * EVENT_SEQ_MS_MULTIPLIER).toString();
+  const ms = id.slice(0, dash);
+  const seq = id.slice(dash + 1);
+  return (BigInt(ms) * EVENT_SEQ_MS_MULTIPLIER + BigInt(seq)).toString();
 }
 
 function classifyMeteringError(err: unknown): string {

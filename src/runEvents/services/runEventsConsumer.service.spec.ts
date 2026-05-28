@@ -47,13 +47,26 @@ function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromE
 }
 
 describe('parseEventSeqFromStreamId', () => {
-  it('extracts the ms portion of a Redis stream id', () => {
-    expect(parseEventSeqFromStreamId('1714972800123-0')).toBe('1714972800123');
-    expect(parseEventSeqFromStreamId('1714972800123-99')).toBe('1714972800123');
+  it('folds ms*1e5 + seq into a single bigint string', () => {
+    expect(parseEventSeqFromStreamId('1714972800123-0')).toBe('171497280012300000');
+    expect(parseEventSeqFromStreamId('1714972800123-99')).toBe('171497280012300099');
   });
 
-  it('returns the input when no dash is present (defensive)', () => {
-    expect(parseEventSeqFromStreamId('123')).toBe('123');
+  it('is strictly monotonic for same-ms entries (M11 — no within-ms collapse)', () => {
+    const a = BigInt(parseEventSeqFromStreamId('100-0'));
+    const b = BigInt(parseEventSeqFromStreamId('100-1'));
+    expect(b).toBeGreaterThan(a);
+  });
+
+  it('keeps later-ms entries above earlier-ms entries even across seq counters', () => {
+    // ms=100 seq=99999 must still be < ms=101 seq=0
+    const earlier = BigInt(parseEventSeqFromStreamId('100-99999'));
+    const later = BigInt(parseEventSeqFromStreamId('101-0'));
+    expect(later).toBeGreaterThan(earlier);
+  });
+
+  it('handles a missing dash defensively (still scaled by the ms multiplier)', () => {
+    expect(parseEventSeqFromStreamId('123')).toBe('12300000');
   });
 });
 
@@ -211,7 +224,7 @@ describe('RunEventsConsumerService.processEntry', () => {
 
     await svc.processEntry('1714972800123-0', ['event', eventJson]);
 
-    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-started' }), '1714972800123', undefined);
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-started' }), '171497280012300000', undefined);
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1714972800123-0');
   });
 
