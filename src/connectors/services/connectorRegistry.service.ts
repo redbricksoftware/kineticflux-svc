@@ -156,6 +156,9 @@ import { braintreeCredentialSchema, braintreeTestCredentials } from '@kineticflu
 import { orttoCredentialSchema, orttoTestCredentials } from '@kineticflux/runner/dist/connectors/ortto';
 import { qualarooCredentialSchema, qualarooTestCredentials } from '@kineticflux/runner/dist/connectors/qualaroo';
 import { yotpoCredentialSchema, yotpoTestCredentials } from '@kineticflux/runner/dist/connectors/yotpo';
+import { awsDynamodbCredentialSchema, awsDynamodbTestCredentials } from '@kineticflux/runner/dist/connectors/aws-dynamodb';
+import { awsKinesisCredentialSchema, awsKinesisTestCredentials } from '@kineticflux/runner/dist/connectors/aws-kinesis';
+import { awsComprehendCredentialSchema, awsComprehendTestCredentials } from '@kineticflux/runner/dist/connectors/aws-comprehend';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -349,6 +352,9 @@ export class ConnectorRegistryService {
     ['ortto', { schema: orttoCredentialSchema, testAdapter: orttoTestCredentials as unknown as TestAdapter }],
     ['qualaroo', { schema: qualarooCredentialSchema, testAdapter: qualarooTestCredentials as unknown as TestAdapter }],
     ['yotpo', { schema: yotpoCredentialSchema, testAdapter: yotpoTestCredentials as unknown as TestAdapter }],
+    ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: awsDynamodbTestCredentials as unknown as TestAdapter }],
+    ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: awsKinesisTestCredentials as unknown as TestAdapter }],
+    ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: awsComprehendTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
