@@ -22,13 +22,30 @@ function makeRepoMock() {
     query: jest.fn().mockResolvedValue([]),
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
-    createQueryBuilder: jest.fn(() => ({
-      delete: jest.fn().mockReturnThis(),
-      from: jest.fn().mockReturnThis(),
-      comment: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      execute: jest.fn().mockResolvedValue({ affected: 0 }),
-    })),
+    createQueryBuilder: jest.fn(() => {
+      const calls: { whereClauses: Array<{ clause: string; params?: unknown }>; setValue?: unknown } = { whereClauses: [] };
+      const qb: any = {
+        calls,
+        delete: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        from: jest.fn().mockReturnThis(),
+        comment: jest.fn().mockReturnThis(),
+        set: jest.fn((v: unknown) => {
+          calls.setValue = v;
+          return qb;
+        }),
+        where: jest.fn((clause: string, params?: unknown) => {
+          calls.whereClauses.push({ clause, params });
+          return qb;
+        }),
+        andWhere: jest.fn((clause: string, params?: unknown) => {
+          calls.whereClauses.push({ clause, params });
+          return qb;
+        }),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      return qb;
+    }),
   };
 }
 
@@ -269,6 +286,24 @@ describe('FlowRunVertexResultService', () => {
       expect(sql).toContain('WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint');
       expect(params[0]).toBe('org-1');
       expect(params[17]).toBe('100');
+    });
+  });
+
+  describe('setUsageEventId (M7)', () => {
+    it('scopes the update to the single iteration row whose appliedEventSeqs contains the eventSeq', async () => {
+      await svc.setUsageEventId('r1', 'v1', 42, 'usage-evt-1');
+
+      expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+      const qb = writeRepo.createQueryBuilder.mock.results[0].value;
+      expect(qb.update).toHaveBeenCalled();
+      expect(qb.calls.setValue).toEqual({ usageEventId: 'usage-evt-1' });
+      const clauses = qb.calls.whereClauses;
+      // Must filter by flowRunId AND vertexId AND the eventSeq membership — NOT
+      // a bare (flowRunId, vertexId) that would hit every loop iteration row.
+      expect(clauses.some((c: any) => c.clause.includes('flowRunId') && c.params.flowRunId === 'r1')).toBe(true);
+      expect(clauses.some((c: any) => c.clause.includes('vertexId') && c.params.vertexId === 'v1')).toBe(true);
+      expect(clauses.some((c: any) => c.clause.includes('appliedEventSeqs') && c.params.eventSeq === 42)).toBe(true);
+      expect(qb.execute).toHaveBeenCalled();
     });
   });
 

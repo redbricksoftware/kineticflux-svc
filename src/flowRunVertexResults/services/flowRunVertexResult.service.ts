@@ -615,9 +615,15 @@ export class FlowRunVertexResultService {
   /**
    * Backfill `usageEventId` on a vertex result row after a successful retry.
    * Uses the writer repo (default injection) — this is a mutation.
+   *
+   * A `(flowRunId, vertexId)` pair can have MANY rows — one per loop iteration,
+   * keyed `(flowRunId, vertexId, iterationIndex)`. A blanket update on just the
+   * pair would mis-attribute the retried usage event to every iteration. The
+   * exact iteration that absorbed this event recorded its `eventSeq` in the
+   * `appliedEventSeqs` array, so we target that single row via `= ANY(...)`.
    */
   async setUsageEventId(flowRunId: string, vertexId: string, eventSeq: number, usageEventId: string): Promise<void> {
-    await this.repo.update({ flowRunId, vertexId }, { usageEventId });
+    await this.repo.createQueryBuilder().update().set({ usageEventId }).where('"flowRunId" = :flowRunId', { flowRunId }).andWhere('"vertexId" = :vertexId', { vertexId }).andWhere(':eventSeq = ANY("appliedEventSeqs")', { eventSeq }).execute();
   }
 
   /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
