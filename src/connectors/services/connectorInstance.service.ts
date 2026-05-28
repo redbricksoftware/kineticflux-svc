@@ -62,7 +62,11 @@ import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connector
 import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/quickbooks-oauth2-credentials.dto';
 import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linkedin-oauth2-credentials.dto';
 import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/zoom-oauth2-credentials.dto';
+import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/marketo-oauth2-credentials.dto';
+import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/paypal-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
+import { MarketoTokenService } from './marketoToken.service';
+import { PaypalTokenService } from './paypalToken.service';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -96,6 +100,8 @@ export class ConnectorInstanceService {
     private readonly secretRefService: SecretRefService,
     private readonly googleOauth: GoogleOauthService,
     private readonly connectorRegistry: ConnectorRegistryService,
+    private readonly marketoToken: MarketoTokenService,
+    private readonly paypalToken: PaypalTokenService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -1281,6 +1287,32 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.MARKETO_OAUTH2: {
+        // Marketo uses server-to-server client_credentials — no browser OAuth flow.
+        // Validate the three user-supplied fields: munchkinId (format-validated),
+        // clientId (length), clientSecret (length, stored in Vault only).
+        const instance = plainToInstance(MarketoOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Marketo credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // Verify the credentials by minting a test token + probing leads/describe.
+        // This confirms both the munchkinId resolves and the client credentials are valid.
+        const testResult = await this.marketoToken.testCredentials(
+          credsJson.munchkinId as string,
+          credsJson.clientId as string,
+          credsJson.clientSecret as string,
+        );
+        if (!testResult.ok) {
+          throw new BadRequestException({
+            message: `Marketo credentials test failed: ${testResult.reason}`,
+          });
+        }
+        break;
+      }
       case ConnectorAuthTypeENUM.LINEAR_API_KEY: {
         const instance = plainToInstance(LinearApiKeyCredentialsDTO, credsJson);
         const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
@@ -1338,6 +1370,20 @@ export class ConnectorInstanceService {
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }
+        break;
+      }
+      case ConnectorAuthTypeENUM.PAYPAL_OAUTH2: {
+        const instance = plainToInstance(PaypalOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid PayPal credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // Validate by minting a test token — proves clientId + clientSecret are valid
+        // for the chosen environment. Token is discarded after validation.
+        await this.paypalToken.mintToken(instance.environment, instance.clientId, instance.clientSecret);
         break;
       }
       default:
@@ -1541,6 +1587,8 @@ export class ConnectorInstanceService {
         return LinkedinOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.ZOOM_OAUTH2:
         return ZoomOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.MARKETO_OAUTH2:
+        return MarketoOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_API_KEY:
         return LinearApiKeyCredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_OAUTH2:

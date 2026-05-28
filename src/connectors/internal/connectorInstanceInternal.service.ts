@@ -4,6 +4,8 @@ import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service';
+import { MarketoTokenService } from '../services/marketoToken.service';
+import { PaypalTokenService } from '../services/paypalToken.service';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -653,6 +655,36 @@ export interface ResolvedZoomOAuth2Credentials {
 }
 
 /**
+ * Marketo Engage OAuth2 (client_credentials) credentials. Four-field envelope:
+ * munchkinId (per-customer Marketo identifier, determines API base URL, non-secret)
+ * and clientId live on instance.metadata; clientSecret lives in Vault.
+ * accessToken is minted JIT during resolution — NOT persisted in Vault.
+ * Tokens are 1-hour lived; re-minted on every flow run.
+ * API base: `https://{munchkinId}.mktorest.com/rest/v1/`
+ */
+export interface ResolvedMarketoOAuth2Credentials {
+  readonly munchkinId: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
+ * PayPal client-credentials OAuth2 (authType=PAYPAL_OAUTH2). Four-field envelope:
+ * environment ('sandbox' | 'live') and clientId are non-secret (live on
+ * instance.metadata); clientSecret lives in Vault. accessToken is minted JIT
+ * during resolution — NOT persisted in Vault. Tokens are valid ~9 hours;
+ * re-minted on every flow run via HTTP Basic against the PayPal token endpoint.
+ * API base: sandbox=https://api-m.sandbox.paypal.com  live=https://api-m.paypal.com
+ */
+export interface ResolvedPaypalOAuth2Credentials {
+  readonly environment: 'sandbox' | 'live';
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -845,7 +877,19 @@ export type ResolvedConnectorCredentialsEnvelope =
   // instance.metadata (discovered from GET /v2/users/me post-token-exchange);
   // accessToken and refreshToken live in Vault (OAuth2 handshake-minted). Access tokens
   // expire in 1 hour; refresh tokens are 90-day rolling and single-use.
-  | { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2; creds: ResolvedZoomOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2; creds: ResolvedZoomOAuth2Credentials }
+  // Marketo OAuth2 (client_credentials): three-field envelope — munchkinId and clientId
+  // live on instance.metadata (non-secret, user-supplied in modal); clientSecret lives in
+  // Vault. accessToken is minted JIT during resolution (NOT persisted in Vault) using
+  // GET /identity/oauth/token?grant_type=client_credentials&client_id=...&client_secret=...
+  // Tokens are 1-hour lived; re-minted on every flow run.
+  | { authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2; creds: ResolvedMarketoOAuth2Credentials }
+  // PayPal OAuth2 (client_credentials): four-field envelope — environment ('sandbox'|'live')
+  // and clientId live on instance.metadata (non-secret, user-supplied in modal); clientSecret
+  // lives in Vault. accessToken is minted JIT during resolution (NOT persisted in Vault) via
+  // HTTP Basic (clientId:clientSecret) against the PayPal token endpoint. Tokens are ~9h lived;
+  // re-minted on every flow run.
+  | { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2; creds: ResolvedPaypalOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -916,6 +960,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.LINEAR_OAUTH2,
   ConnectorAuthTypeENUM.REDIS_CONNECTION,
   ConnectorAuthTypeENUM.RABBITMQ_USERPASS,
+  ConnectorAuthTypeENUM.MARKETO_OAUTH2,
+  ConnectorAuthTypeENUM.PAYPAL_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -951,6 +997,8 @@ export class ConnectorInstanceInternalService {
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly vault: VaultClient,
     private readonly connectorRegistry: ConnectorRegistryService,
+    private readonly marketoToken: MarketoTokenService,
+    private readonly paypalToken: PaypalTokenService,
   ) {}
 
   /**
@@ -1329,6 +1377,16 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.RABBITMQ_USERPASS) {
       const creds = this.materialiseRabbitMqUserpass(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.MARKETO_OAUTH2) {
+      const creds = await this.materialiseMarketoOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.PAYPAL_OAUTH2) {
+      const creds = await this.materialisePaypalOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -2459,6 +2517,127 @@ export class ConnectorInstanceInternalService {
       vhost,
       ssl,
       ...(caCert !== undefined ? { caCert } : {}),
+    };
+  }
+
+  /**
+   * Materialise Marketo OAuth2 (client_credentials) credentials.
+   *
+   * Vault payload: `{ clientSecret }` — only the secret is persisted.
+   * Instance metadata: `{ munchkinId, clientId }` — non-secret identifiers.
+   *
+   * The accessToken is minted JIT via GET /identity/oauth/token on every
+   * resolution call. It is NOT stored in Vault. Tokens are 1-hour lived and
+   * are generated fresh for every flow run.
+   *
+   * The Vault payload and instance.metadata are merged defensively — Vault
+   * wins on any collision so a regression that double-stores the secret
+   * can never leak the metadata copy.
+   */
+  private async materialiseMarketoOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedMarketoOAuth2Credentials> {
+    // munchkinId and clientId are non-secret → live on instance.metadata
+    // clientSecret is type=password → lives in Vault (parsed payload)
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.munchkinId !== 'string' || !merged.munchkinId) {
+      throw new BadRequestException(
+        `Marketo ConnectorInstance ${connectorInstanceId} is missing munchkinId on metadata`,
+      );
+    }
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `Marketo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
+      );
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(
+        `Marketo vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
+      );
+    }
+
+    // Mint a fresh access token JIT — valid for ~1 hour (Marketo spec).
+    // Never persisted in Vault; generated on every resolve call.
+    let accessToken: string;
+    try {
+      accessToken = await this.marketoToken.mintToken(
+        merged.munchkinId,
+        merged.clientId,
+        merged.clientSecret,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new BadRequestException(
+        `Marketo token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
+      );
+    }
+
+    return {
+      munchkinId: merged.munchkinId,
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
+    };
+  }
+
+  /**
+   * PayPal OAuth2 (client_credentials) materialiser.
+   *
+   * environment ('sandbox'|'live') and clientId are non-secret → live on instance.metadata.
+   * clientSecret (type=password) lives in Vault via SecretRef.
+   * accessToken is minted JIT via HTTP Basic — NOT persisted in Vault.
+   *
+   * Merge defensively: Vault wins on any collision so a regression that double-stores
+   * a secret can never leak the metadata copy.
+   */
+  private async materialisePaypalOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedPaypalOAuth2Credentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (
+      typeof merged.environment !== 'string' ||
+      (merged.environment !== 'sandbox' && merged.environment !== 'live')
+    ) {
+      throw new BadRequestException(
+        `PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "live")`,
+      );
+    }
+    const environment = merged.environment as 'sandbox' | 'live';
+
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing \`clientId\` on metadata`,
+      );
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(
+        `PayPal OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing \`clientSecret\``,
+      );
+    }
+
+    // Mint a fresh access token JIT — valid for ~9 hours (PayPal spec).
+    // Never persisted in Vault; generated on every resolve call.
+    let accessToken: string;
+    try {
+      accessToken = await this.paypalToken.mintToken(environment, merged.clientId, merged.clientSecret);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new BadRequestException(
+        `PayPal token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
+      );
+    }
+
+    return {
+      environment,
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
     };
   }
 }

@@ -166,6 +166,8 @@ import { xeroCredentialSchema, xeroTestCredentials } from '@kineticflux/runner/d
 import { quickbooksCredentialSchema, quickbooksTestCredentials } from '@kineticflux/runner/dist/connectors/quickbooks';
 import { linkedinCredentialSchema, linkedinTestCredentials } from '@kineticflux/runner/dist/connectors/linkedin';
 import { zoomCredentialSchema, zoomTestCredentials } from '@kineticflux/runner/dist/connectors/zoom';
+import { marketoCredentialSchema, marketoTestCredentials } from '@kineticflux/runner/dist/connectors/marketo';
+import { paypalCredentialSchema, paypalTestCredentials } from '@kineticflux/runner/dist/connectors/paypal';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -369,6 +371,8 @@ export class ConnectorRegistryService {
     ['quickbooks', { schema: quickbooksCredentialSchema, testAdapter: quickbooksTestCredentials as unknown as TestAdapter }],
     ['linkedin', { schema: linkedinCredentialSchema, testAdapter: linkedinTestCredentials as unknown as TestAdapter }],
     ['zoom', { schema: zoomCredentialSchema, testAdapter: zoomTestCredentials as unknown as TestAdapter }],
+    ['marketo', { schema: marketoCredentialSchema, testAdapter: marketoTestCredentials as unknown as TestAdapter }],
+    ['paypal', { schema: paypalCredentialSchema, testAdapter: paypalTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

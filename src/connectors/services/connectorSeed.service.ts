@@ -1987,6 +1987,25 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'marketo',
+    displayName: 'Marketo Engage',
+    // CRM_SALES category — Marketo is primarily used for lead management, email marketing
+    // automation, and CRM integration in iPaaS contexts. No MARKETING_AUTOMATION category
+    // exists in ConnectorCategoryENUM; CRM_SALES is the closest fit.
+    category: ConnectorCategoryENUM.CRM_SALES,
+    icon: 'Megaphone',
+    // Single auth mode: server-to-server OAuth2 client_credentials grant. No browser flow.
+    // The user provides munchkinId + clientId + clientSecret in the credential modal.
+    // munchkinId (per-customer base URL identifier, format 123-ABC-456) and clientId live
+    // on instance.metadata; clientSecret is stored in Vault. Access tokens are minted JIT
+    // during credential resolution — never persisted.
+    authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MARKETO_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.marketo.com/rest-api/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'linkedin',
     displayName: 'LinkedIn',
     // CRM_SALES category — LinkedIn is primarily used as a sales/marketing platform
@@ -2002,6 +2021,22 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     allowedAuthTypes: [ConnectorAuthTypeENUM.LINKEDIN_OAUTH2],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'paypal',
+    displayName: 'PayPal',
+    // FINANCE category — PayPal is a leading global payment platform alongside
+    // Stripe, Braintree, and Chargebee.
+    // Uses pure server-to-server client_credentials OAuth2 — no browser flow.
+    // environment ('sandbox'|'live') and clientId live on instance.metadata;
+    // clientSecret lives in Vault. accessToken is minted JIT during resolution.
+    category: ConnectorCategoryENUM.FINANCE,
+    icon: 'Wallet',
+    authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.PAYPAL_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.paypal.com/docs/api/orders/v2/',
     deprecationNote: null,
   },
 ];
