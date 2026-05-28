@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleENUM, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 export function repoStub<T>(rows: T[]): Repository<T> {
   return {
@@ -40,8 +41,9 @@ function makeSut(opts: { roles?: Role[]; permissions?: Permission[]; memberships
   const permReadRepo = repoStub<Permission>(perms);
   const membershipReadRepo = repoStub<RoleMembership>(memberships);
   const ds = opts.ds ?? dataSourceStub().ds;
-  const sut = new RolesAndPermissionService(roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds);
-  return { sut, roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds };
+  const events = { emit: jest.fn(() => true), sendMessage: jest.fn(async () => undefined) } as unknown as KFEventEmitterV2;
+  const sut = new RolesAndPermissionService(roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds, events);
+  return { sut, roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds, events };
 }
 
 describe('RolesAndPermissionService — read methods', () => {
@@ -325,5 +327,38 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       { role: { roleId: 'r1' }, permission: { permissionId: 'p1' } },
       { role: { roleId: 'r1' }, permission: { permissionId: 'p2' } },
     ]);
+  });
+});
+
+describe('RolesAndPermissionService — domain events (M5)', () => {
+  const customRole = { roleId: 'r1', name: 'Custom', roleENUM: null } as Role;
+
+  it('createRole emits role.created', async () => {
+    const { sut, roleRepo, events } = makeSut({});
+    (roleRepo.save as jest.Mock).mockImplementation(async (e) => ({ ...e, roleId: 'r-new' }));
+    await sut.createRole({ name: 'Viewer' });
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.created', expect.objectContaining({ roleId: 'r-new', name: 'Viewer' }));
+  });
+
+  it('updateRole emits role.updated', async () => {
+    const { sut, events } = makeSut({ roles: [customRole] });
+    await sut.updateRole('r1', { name: 'Renamed' });
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.updated', expect.objectContaining({ roleId: 'r1', name: 'Renamed' }));
+  });
+
+  it('deleteRole emits role.deleted', async () => {
+    const { sut, membershipReadRepo, events } = makeSut({ roles: [customRole] });
+    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(0);
+    await sut.deleteRole('r1');
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.deleted', { roleId: 'r1' });
+  });
+
+  it('setRolePermissions emits role.permissions.updated', async () => {
+    const { ds } = dataSourceStub();
+    const perms = [{ permissionId: 'p1', name: 'FLOW_READ' }] as Permission[];
+    const { sut, roleReadRepo, events } = makeSut({ roles: [customRole], permissions: perms, ds });
+    (roleReadRepo.findOne as jest.Mock).mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    await sut.setRolePermissions('r1', { permissionIds: ['p1'] });
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.permissions.updated', expect.objectContaining({ roleId: 'r1', permissionIds: ['p1'] }));
   });
 });

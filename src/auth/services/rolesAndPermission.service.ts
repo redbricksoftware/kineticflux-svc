@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 @Injectable()
 export class RolesAndPermissionService {
@@ -14,6 +15,7 @@ export class RolesAndPermissionService {
     @InjectRepository(RoleMembership, 'read')
     private readonly roleMembershipReadRepo: Repository<RoleMembership>,
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   listRoles(): Promise<Role[]> {
@@ -48,7 +50,10 @@ export class RolesAndPermissionService {
       description: dto.description,
       roleENUM: null,
     });
-    return this.roleRepo.save(entity);
+    const saved = await this.roleRepo.save(entity);
+    // AUDIT (audit M5): role/permission mutations must emit domain events.
+    this.events.emit('role.created', { roleId: saved.roleId, name: saved.name });
+    return saved;
   }
 
   async updateRole(roleId: string, dto: UpdateRoleDTO): Promise<Role> {
@@ -68,6 +73,7 @@ export class RolesAndPermissionService {
       patch.description = dto.description;
     }
     await this.roleRepo.update({ roleId }, patch);
+    this.events.emit('role.updated', { roleId, ...patch });
     return this.getRole(roleId);
   }
 
@@ -83,6 +89,7 @@ export class RolesAndPermissionService {
       throw new ConflictException(`Cannot delete role with ${activeCount} active membership(s)`);
     }
     await this.roleRepo.softDelete({ roleId });
+    this.events.emit('role.deleted', { roleId });
   }
 
   async setRolePermissions(roleId: string, dto: BulkSetRolePermissionsDTO): Promise<Role> {
@@ -128,6 +135,7 @@ export class RolesAndPermissionService {
     if (!reloaded) {
       throw new NotFoundException(`Role not found: ${roleId}`);
     }
+    this.events.emit('role.permissions.updated', { roleId, permissionIds: ids });
     return reloaded;
   }
 }
