@@ -279,6 +279,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     // overlapping polls, a crash between enqueue and cursor advance, or a
     // vendor that re-delivers a message will not spawn duplicate FlowRuns.
     const redis = await this.pollQueue.client;
+    let anyEnqueueFailed = false;
     for (const message of result.messages) {
       const dedupKey = `${POLL_DEDUP_KEY_PREFIX}${trigger.triggerId}:${message.id}`;
       try {
@@ -311,14 +312,20 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
         });
       } catch (err) {
         this.logger.error('Failed to enqueue flow run for poll message', { err, triggerId, organizationId, messageId: message.id });
+        anyEnqueueFailed = true;
         // The dedup marker was already claimed; release it so the next poll can
         // retry this message rather than treating the failed enqueue as "seen".
         await redis.del(dedupKey).catch(() => undefined);
       }
     }
 
-    // 7. Advance cursor if provided.
-    if (result.nextCursor !== undefined) {
+    // 7. Advance cursor if provided — but ONLY if every message enqueued
+    // successfully (M22). Advancing past a message we failed to enqueue would
+    // make the next poll start *after* it, so the vendor never re-delivers it
+    // and the released dedup marker is useless. Holding the cursor lets the
+    // next poll re-fetch from the same point; the dedup markers we DID claim
+    // keep the already-enqueued messages from being processed twice.
+    if (result.nextCursor !== undefined && !anyEnqueueFailed) {
       await this.cursorsWrite.upsert(
         {
           triggerId,
@@ -327,9 +334,11 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
         },
         ['triggerId'],
       );
+    } else if (anyEnqueueFailed) {
+      this.logger.warn('Holding poll cursor: at least one enqueue failed this cycle — will re-poll from the same cursor', { triggerId, organizationId });
     }
 
-    this.logger.log('Poll complete', { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor });
+    this.logger.log('Poll complete', { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor, cursorAdvanced: result.nextCursor !== undefined && !anyEnqueueFailed });
   }
 
   private async addRepeatableJob(triggerId: string, organizationId: string, config: Record<string, unknown>): Promise<void> {

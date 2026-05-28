@@ -374,6 +374,33 @@ describe('TriggerPollScheduler', () => {
       expect(redisClient.del).toHaveBeenCalledWith(expect.stringContaining(`${TRIGGER_ID}:m1`));
     });
 
+    // M22: a failed enqueue must hold the cursor. Advancing past the failed
+    // message would make the next poll start after it, so it is never
+    // re-delivered despite the dedup marker being released.
+    it('does NOT advance the cursor when an enqueue fails, even if nextCursor is present', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }], nextCursor: 'cursor-v2' });
+      enqueueService.enqueue = jest.fn().mockRejectedValue(new Error('budget exceeded'));
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(cursorsWrite.upsert).not.toHaveBeenCalled();
+    });
+
+    it('advances the cursor when every enqueue succeeds (M22 happy path)', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }], nextCursor: 'cursor-v2' });
+      enqueueService.enqueue = jest.fn().mockResolvedValue(undefined);
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(cursorsWrite.upsert).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, cursorValue: 'cursor-v2' }, ['triggerId']);
+    });
+
     it('enqueues anyway (at-least-once) when the dedup check itself errors', async () => {
       triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
       cursorsRead.findOne = jest.fn().mockResolvedValue(null);
