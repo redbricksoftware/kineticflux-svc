@@ -173,6 +173,7 @@ import { pinterestCredentialSchema, pinterestTestCredentials } from '@kineticflu
 import { sfmcCredentialSchema, sfmcTestCredentials } from '@kineticflux/runner/dist/connectors/sfmc';
 import { paylocityCredentialSchema, paylocityTestCredentials } from '@kineticflux/runner/dist/connectors/paylocity';
 import { awsRedshiftCredentialSchema, awsRedshiftTestCredentials } from '@kineticflux/runner/dist/connectors/aws-redshift';
+import { cventCredentialSchema, cventTestCredentials } from '@kineticflux/runner/dist/connectors/cvent';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -383,6 +384,7 @@ export class ConnectorRegistryService {
     ['sfmc', { schema: sfmcCredentialSchema, testAdapter: sfmcTestCredentials as unknown as TestAdapter }],
     ['paylocity', { schema: paylocityCredentialSchema, testAdapter: paylocityTestCredentials as unknown as TestAdapter }],
     ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: awsRedshiftTestCredentials as unknown as TestAdapter }],
+    ['cvent', { schema: cventCredentialSchema, testAdapter: cventTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

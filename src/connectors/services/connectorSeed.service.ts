@@ -2116,6 +2116,22 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://docs.aws.amazon.com/redshift/latest/mgmt/data-api.html',
     deprecationNote: null,
   },
+  {
+    vendor: 'cvent',
+    displayName: 'Cvent',
+    // OTHER category — Cvent is a leading event-management platform for planning,
+    // marketing, and managing corporate events, conferences, and trade shows.
+    // Uses pure server-to-server client_credentials OAuth2 (fixed endpoint) — no browser flow.
+    // clientId lives on instance.metadata; clientSecret lives in Vault.
+    // accessToken is minted JIT during resolution.
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'Calendar',
+    authType: ConnectorAuthTypeENUM.CVENT_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.CVENT_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.cvent.com/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

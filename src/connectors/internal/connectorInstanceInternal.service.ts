@@ -8,6 +8,7 @@ import { MarketoTokenService } from '../services/marketoToken.service';
 import { PaypalTokenService } from '../services/paypalToken.service';
 import { SfmcTokenService } from '../services/sfmcToken.service';
 import { PaylocityTokenService } from '../services/paylocityToken.service';
+import { CventTokenService } from '../services/cventToken.service';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -755,6 +756,23 @@ export interface ResolvedPaylocityOAuth2Credentials {
 }
 
 /**
+ * Cvent event-management platform OAuth2 (client_credentials grant). Two-field envelope:
+ *   - clientId — non-secret → instance.metadata
+ *   - clientSecret — type=password → Vault (SecretRef)
+ *   - accessToken — minted JIT via POST to fixed token endpoint — NOT persisted
+ *
+ * Fixed token endpoint (same for all customers — NO per-tenant subdomain):
+ *   POST https://api-platform.cvent.com/ea/oauth2/token
+ *   Authorization: Basic base64(clientId:clientSecret)
+ *   Body: grant_type=client_credentials&scope=read_event_basic read_attendee_basic
+ */
+export interface ResolvedCventOAuth2Credentials {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -981,7 +999,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // on instance.metadata (non-secret, user-supplied in modal); clientSecret lives in Vault.
   // accessToken is minted JIT during resolution (NOT persisted in Vault) via HTTP Basic against
   // the fixed token endpoint. There is no per-customer subdomain.
-  | { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2; creds: ResolvedPaylocityOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2; creds: ResolvedPaylocityOAuth2Credentials }
+  // Cvent OAuth2 (client_credentials): two-field envelope — clientId lives on instance.metadata
+  // (non-secret); clientSecret lives in Vault. accessToken is minted JIT during resolution
+  // (NOT persisted in Vault). Fixed token endpoint — NO per-tenant subdomain.
+  | { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2; creds: ResolvedCventOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1058,6 +1080,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
   ConnectorAuthTypeENUM.SFMC_OAUTH2,
   ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
+  ConnectorAuthTypeENUM.CVENT_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1097,6 +1120,7 @@ export class ConnectorInstanceInternalService {
     private readonly paypalToken: PaypalTokenService,
     private readonly sfmcToken: SfmcTokenService,
     private readonly paylocityToken: PaylocityTokenService,
+    private readonly cventToken: CventTokenService,
   ) {}
 
   /**
@@ -1505,6 +1529,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2) {
       const creds = await this.materialisePaylocityOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.CVENT_OAUTH2) {
+      const creds = await this.materialiseCventOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -2970,6 +2999,55 @@ export class ConnectorInstanceInternalService {
 
     return {
       companyId: merged.companyId,
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
+    };
+  }
+
+  /**
+   * Cvent client_credentials OAuth2 materialiser.
+   *
+   * clientId is non-secret and lives on instance.metadata (written at credential-save
+   * time by splitViaSchema). clientSecret (type=password) lives in Vault.
+   * accessToken is minted JIT — NOT persisted.
+   *
+   * Fixed token endpoint (same for all customers — NO per-tenant subdomain):
+   *   POST https://api-platform.cvent.com/ea/oauth2/token
+   *   Authorization: Basic base64(clientId:clientSecret)
+   *   Body: grant_type=client_credentials&scope=read_event_basic read_attendee_basic
+   */
+  private async materialiseCventOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedCventOAuth2Credentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `Cvent ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
+      );
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(
+        `Cvent vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
+      );
+    }
+
+    // Mint a fresh access token JIT — tokens are short-lived.
+    // Never persisted in Vault; generated on every resolve call.
+    let accessToken: string;
+    try {
+      accessToken = await this.cventToken.mintToken(merged.clientId, merged.clientSecret);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new BadRequestException(
+        `Cvent token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
+      );
+    }
+
+    return {
       clientId: merged.clientId,
       clientSecret: merged.clientSecret,
       accessToken,

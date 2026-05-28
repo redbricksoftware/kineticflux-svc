@@ -68,11 +68,13 @@ import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connect
 import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/pinterest-oauth2-credentials.dto';
 import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
 import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
+import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { MarketoTokenService } from './marketoToken.service';
 import { PaypalTokenService } from './paypalToken.service';
 import { SfmcTokenService } from './sfmcToken.service';
 import { PaylocityTokenService } from './paylocityToken.service';
+import { CventTokenService } from './cventToken.service';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -110,6 +112,7 @@ export class ConnectorInstanceService {
     private readonly paypalToken: PaypalTokenService,
     private readonly sfmcToken: SfmcTokenService,
     private readonly paylocityToken: PaylocityTokenService,
+    private readonly cventToken: CventTokenService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -1470,6 +1473,30 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.CVENT_OAUTH2: {
+        // Cvent uses server-to-server client_credentials — no browser OAuth flow.
+        // Validate the two user-supplied fields: clientId (length) and
+        // clientSecret (length, stored in Vault only).
+        const instance = plainToInstance(CventOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Cvent credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // Verify credentials by minting a test token — proves clientId + clientSecret are valid.
+        const cventTestResult = await this.cventToken.testCredentials(
+          credsJson.clientId as string,
+          credsJson.clientSecret as string,
+        );
+        if (!cventTestResult.ok) {
+          throw new BadRequestException({
+            message: `Cvent credentials test failed: ${cventTestResult.reason}`,
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1691,6 +1718,8 @@ export class ConnectorInstanceService {
         return SfmcOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2:
         return PaylocityOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.CVENT_OAUTH2:
+        return CventOAuth2CredentialsDTO;
       default:
         return null;
     }
