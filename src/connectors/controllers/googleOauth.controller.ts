@@ -15,6 +15,11 @@ import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
 // would lock out the legitimate flow.
 const GOOGLE_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 
+// Allowlist of OAuth2 error codes Google may return on the callback. Anything
+// outside this set is collapsed to 'unknown_error' so a crafted ?error string
+// can't be reflected into the popup close page (R-10.5).
+const GOOGLE_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set(['access_denied', 'invalid_request', 'unauthorized_client', 'unsupported_response_type', 'invalid_scope', 'server_error', 'temporarily_unavailable', 'admin_policy_enforced', 'org_internal']);
+
 @ApiTags('Connectors — Google OAuth')
 @Controller()
 export class GoogleOauthController {
@@ -85,11 +90,17 @@ export class GoogleOauthController {
       // with ?error=access_denied (no code). Surface that cleanly so the
       // modal can show a "permission denied" message instead of a generic
       // OAuth failure.
+      //
+      // R-10.5: never reflect an arbitrary `?error` string back into the close
+      // page. Map only the OAuth2 spec error codes Google actually sends to a
+      // fixed message; anything else collapses to 'unknown_error' so a crafted
+      // URL can't plant arbitrary text in the popup.
       if (errorParam) {
+        const message = errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : GOOGLE_OAUTH_ERROR_CODES.has(errorParam) ? `Google OAuth error: ${errorParam}` : 'unknown_error';
         res
           .status(HttpStatus.OK)
           .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : errorParam }));
+          .send(buildCloseHtml({ ok: false, message }));
         return;
       }
       if (!code || !state) {
