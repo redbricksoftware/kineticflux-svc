@@ -83,6 +83,11 @@ function repoStub<T>(rows: T[], qbResults: Array<QbResult<T>> = []): Repository<
     if (r) Object.assign(r, patch);
     return { affected: r ? 1 : 0 };
   });
+  out.increment = jest.fn(async (where: any, column: string, by: number) => {
+    const r: any = rows.find((row: any) => Object.entries(where).every(([k, v]) => row[k] === v));
+    if (r) r[column] = (r[column] ?? 0) + by;
+    return { affected: r ? 1 : 0 };
+  });
   out.createQueryBuilder = jest.fn(() => {
     const next = qbResults.shift() ?? { rows, total: rows.length };
     const qb = makeQb<T>(next);
@@ -301,6 +306,33 @@ describe('AdminUserService', () => {
     expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', isAccountActive: false });
   });
 
+  it('update bumps tokenVersion when deactivating an account (H1)', async () => {
+    const u: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true, tokenVersion: 3 } as User;
+    const { sut, userRepo } = build([u]);
+
+    await sut.update('u1', { isAccountActive: false });
+
+    expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
+  });
+
+  it('update does NOT bump tokenVersion on a name-only patch', async () => {
+    const u: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true, tokenVersion: 3 } as User;
+    const { sut, userRepo } = build([u]);
+
+    await sut.update('u1', { name: 'Renamed' });
+
+    expect(userRepo.increment).not.toHaveBeenCalled();
+  });
+
+  it('update does NOT bump tokenVersion when re-activating an account', async () => {
+    const u: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: false, tokenVersion: 3 } as User;
+    const { sut, userRepo } = build([u]);
+
+    await sut.update('u1', { isAccountActive: true });
+
+    expect(userRepo.increment).not.toHaveBeenCalled();
+  });
+
   it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {
     const u: User = { userId: 'u1' } as User;
     const { sut } = build([u]);
@@ -359,6 +391,22 @@ describe('AdminUserService', () => {
         deactivatedAt: expect.any(Date),
       }),
     );
+  });
+
+  it('revokePlatformRole bumps the target user tokenVersion (H1)', async () => {
+    const u: User = { userId: 'u1', tokenVersion: 5 } as User;
+    const m: RoleMembership = {
+      roleMembershipId: 'rm1',
+      userId: 'u1',
+      roleId: 'r-platform',
+      organizationId: undefined,
+      isActive: true,
+    };
+    const { sut, userRepo } = build([u], [m]);
+
+    await sut.revokePlatformRole('u1', 'rm1');
+
+    expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
   });
 
   it('revokePlatformRole 404 when membership not found or org-scoped', async () => {

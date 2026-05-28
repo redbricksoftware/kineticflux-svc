@@ -201,6 +201,13 @@ export class AdminUserService {
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
     await this.userRepo.update({ userId }, patch);
+    // Deactivating an account must invalidate its outstanding access tokens —
+    // findActiveById already filters inactive users, but bumping tokenVersion
+    // makes the cutover explicit and forces a refresh round-trip for every
+    // device immediately (H1).
+    if (dto.isAccountActive === false) {
+      await this.userRepo.increment({ userId }, 'tokenVersion', 1);
+    }
     const refreshed = await this.userReadRepo.findOne({ where: { userId } });
     if (!refreshed) throw new NotFoundException(`User not found: ${userId}`);
     return toUserSummary(refreshed);
@@ -250,5 +257,11 @@ export class AdminUserService {
       throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
     await this.membershipRepo.update({ roleMembershipId, userId, organizationId: IsNull() }, { isActive: false, deactivatedAt: new Date() });
+    // Revoking a platform role must take effect on the user's NEXT request, not
+    // when their current access token happens to expire. Bumping tokenVersion
+    // forces a refresh (which re-derives permissions without the revoked role).
+    // Refresh tokens carry a per-user tokenVersion check too, so the user is not
+    // logged out — they just lose the privileged claims (H1).
+    await this.userRepo.increment({ userId }, 'tokenVersion', 1);
   }
 }
