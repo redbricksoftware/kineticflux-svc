@@ -56,21 +56,38 @@ export class RunsCancelService {
     }
 
     let nextStatus = previousStatus;
+    let transitioned = false;
     if (previousStatus === RunStatusENUM.QUEUED) {
-      // Worker hasn't picked it up — write the terminal state ourselves.
-      await this.runsRepo.update({ flowRunId, organizationId }, { status: RunStatusENUM.CANCELLED, finishedAt: new Date() });
-      nextStatus = RunStatusENUM.CANCELLED;
+      // Worker hasn't picked it up — write the terminal state ourselves, but
+      // guard on status=QUEUED so we never clobber a row the worker advanced to
+      // RUNNING between our read and this write (H2 TOCTOU). affected===0 means
+      // the worker won the race and now owns the terminal outcome.
+      const res = await this.runsRepo.update({ flowRunId, organizationId, status: RunStatusENUM.QUEUED }, { status: RunStatusENUM.CANCELLED, finishedAt: new Date() });
+      if (res.affected && res.affected > 0) {
+        nextStatus = RunStatusENUM.CANCELLED;
+        transitioned = true;
+      } else {
+        // Lost the race: the run is RUNNING (or already terminal). Don't write,
+        // don't emit — the worker + terminal bridge own the outcome.
+        nextStatus = RunStatusENUM.RUNNING;
+      }
     }
     // For RUNNING the worker writes CANCELLED on observing the abort.
 
-    await this.events.sendMessage('run.cancelled', {
-      organizationId,
-      flowId: run.flowId,
-      flowName: run.flow?.name ?? null,
-      flowRunId,
-      errorType: null,
-      errorMessage: null,
-    });
+    // Only emit run.cancelled when THIS service performed the QUEUED→CANCELLED
+    // transition. For the RUNNING path (and the lost-race path above) the
+    // terminal-event bridge emits the terminal event when the worker finishes —
+    // emitting here too would double-emit (M12).
+    if (transitioned) {
+      await this.events.sendMessage('run.cancelled', {
+        organizationId,
+        flowId: run.flowId,
+        flowName: run.flow?.name ?? null,
+        flowRunId,
+        errorType: null,
+        errorMessage: null,
+      });
+    }
 
     return { flowRunId, status: nextStatus };
   }

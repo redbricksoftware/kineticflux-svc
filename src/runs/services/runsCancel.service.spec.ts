@@ -102,7 +102,7 @@ describe('RunsCancelService', () => {
 
     expect(runsRepo.update).toHaveBeenCalledTimes(1);
     const [where, patch] = runsRepo.update.mock.calls[0];
-    expect(where).toEqual({ flowRunId: 'fr-1', organizationId: 'org-1' });
+    expect(where).toEqual({ flowRunId: 'fr-1', organizationId: 'org-1', status: RunStatusENUM.QUEUED });
     expect(patch.status).toBe(RunStatusENUM.CANCELLED);
     expect(patch.finishedAt).toBeInstanceOf(Date);
 
@@ -118,7 +118,7 @@ describe('RunsCancelService', () => {
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
   });
 
-  it('cancels a RUNNING run: publishes + removes job, does NOT update DB, emits event', async () => {
+  it('cancels a RUNNING run: publishes + removes job, does NOT update DB, does NOT emit (worker owns terminal — M12)', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
 
     const result = await service.cancel('org-1', 'fr-1');
@@ -127,16 +127,28 @@ describe('RunsCancelService', () => {
     expect(queues['runs-default'].remove).toHaveBeenCalledWith('fr-1');
     expect(runsRepo.update).not.toHaveBeenCalled();
 
-    expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
-      organizationId: 'org-1',
-      flowId: 'flow-1',
-      flowName: 'Test Flow',
-      flowRunId: 'fr-1',
-      errorType: null,
-      errorMessage: null,
-    });
+    // The terminal-event bridge emits run.cancelled when the worker observes the
+    // abort and writes CANCELLED — emitting here too would double-emit (M12).
+    expect(events.sendMessage).not.toHaveBeenCalled();
 
     // Status returned reflects current DB state (worker will transition).
+    expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
+  });
+
+  it('QUEUED run the worker just took to RUNNING (affected===0): no clobber, no emit (H2 TOCTOU)', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+    // The guarded update matches zero rows because the worker advanced the row
+    // to RUNNING between our read and write.
+    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as never);
+
+    const result = await service.cancel('org-1', 'fr-1');
+
+    // We attempted the guarded write...
+    expect(runsRepo.update).toHaveBeenCalledTimes(1);
+    const [where] = runsRepo.update.mock.calls[0];
+    expect(where).toEqual({ flowRunId: 'fr-1', organizationId: 'org-1', status: RunStatusENUM.QUEUED });
+    // ...but did not emit, and report the run as RUNNING (worker owns it).
+    expect(events.sendMessage).not.toHaveBeenCalled();
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
   });
 
