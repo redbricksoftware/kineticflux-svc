@@ -17,6 +17,7 @@ describe('PlatformDriftService', () => {
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
       addOrderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue(rows),
     };
   }
@@ -102,5 +103,34 @@ describe('PlatformDriftService', () => {
     const result = await svc.listDrift({ limit: 2, cursor: null, minVersionsBehind: 1 });
     expect(result.items).toHaveLength(2);
     expect(result.nextCursor).toBe('o|f1|v');
+  });
+
+  it('pushes a LIMIT into the flow query and stops computing drift once the page is full', async () => {
+    // 10 flows available, page size 3. Each flow yields one drifted vertex, so
+    // the page fills after the 3rd flow and we must NOT compute drift for the
+    // remaining 7 — the old impl loaded + drifted every flow on every request.
+    const qb = makeQb(
+      Array.from({ length: 10 }, (_, i) => ({
+        flowId: `f${i}`,
+        flowName: `F${i}`,
+        organizationId: 'o',
+        organizationName: 'N',
+        externalOrgId: null,
+      })),
+    );
+    flows.createQueryBuilder.mockReturnValue(qb);
+    drift.computeDrift.mockImplementation(async (_org, _flow) => ({
+      flowVersionId: 'v',
+      computedAt: '',
+      drift: [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }],
+    }));
+
+    const result = await svc.listDrift({ limit: 3, cursor: null, minVersionsBehind: 1 });
+
+    expect(qb.limit).toHaveBeenCalled();
+    expect(result.items).toHaveLength(3);
+    // Bounded: never drift more flows than needed to fill the page.
+    expect(drift.computeDrift.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(result.nextCursor).toBe('o|f2|v');
   });
 });

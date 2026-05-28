@@ -21,6 +21,15 @@ interface FlowRow {
   externalOrgId: string | null;
 }
 
+/**
+ * How many flow rows to pull from SQL per batch while filling a page. Bounds the
+ * number of computeDrift() calls per request: we stop fetching as soon as the
+ * page is full, so a request never loads (or drifts) every flow in the platform.
+ * A page that yields few drifted rows may consume several batches, but each
+ * batch is a bounded, indexed keyset query.
+ */
+const FLOW_FETCH_BATCH = 50;
+
 @Injectable()
 export class PlatformDriftService {
   constructor(
@@ -30,69 +39,118 @@ export class PlatformDriftService {
 
   async listDrift(input: ListDriftInput): Promise<PlatformDriftListDTO> {
     const minBehind = input.minVersionsBehind ?? 1;
-
-    const qb = this.flows
-      .createQueryBuilder('f')
-      .innerJoin(Organization, 'o', 'o.organizationId = f.organizationId')
-      .select('f.flowId', 'flowId')
-      .addSelect('f.name', 'flowName')
-      .addSelect('f.organizationId', 'organizationId')
-      .addSelect('o.name', 'organizationName')
-      .addSelect('o.externalOrgId', 'externalOrgId')
-      .orderBy('f.organizationId', 'ASC')
-      .addOrderBy('f.flowId', 'ASC');
-
-    if (input.organizationId) {
-      qb.andWhere('f.organizationId = :oid', { oid: input.organizationId });
-    }
-
-    const flowRows = await qb.getRawMany<FlowRow>();
     const cursorParts = input.cursor ? input.cursor.split('|') : null;
 
-    const items: PlatformDriftRowDTO[] = [];
+    // Keyset start: when resuming, begin AT the cursor's flow (inclusive) so we
+    // can finish any vertices of that flow not yet emitted, then skip the
+    // already-seen vertices via the in-flow skip below.
+    let afterOrg = cursorParts ? cursorParts[0] : null;
+    let afterFlow = cursorParts ? cursorParts[1] : null;
+    const skipVertexUpTo = cursorParts ? cursorParts[2] : null;
     let skipping = !!cursorParts;
+
+    const items: PlatformDriftRowDTO[] = [];
     let hasMore = false;
 
-    outer: for (const fr of flowRows) {
-      let perFlow;
-      try {
-        perFlow = await this.drift.computeDrift(fr.organizationId, fr.flowId);
-      } catch {
-        continue;
+    // On the first resumed batch, include the cursor's boundary flow (GTE) so we
+    // can drain its remaining vertices; on every later batch, advance past the
+    // last flow seen (GT). `inclusiveBoundary` flips after the first batch.
+    let inclusiveBoundary = !!cursorParts;
+
+    // Pull flows in bounded keyset batches; stop as soon as the page is full.
+    // The previous implementation loaded ALL flows (no LIMIT) and computed drift
+    // for every one on every request — O(all flows) per page.
+    batches: for (;;) {
+      const qb = this.flows
+        .createQueryBuilder('f')
+        .innerJoin(Organization, 'o', 'o.organizationId = f.organizationId')
+        .select('f.flowId', 'flowId')
+        .addSelect('f.name', 'flowName')
+        .addSelect('f.organizationId', 'organizationId')
+        .addSelect('o.name', 'organizationName')
+        .addSelect('o.externalOrgId', 'externalOrgId')
+        .orderBy('f.organizationId', 'ASC')
+        .addOrderBy('f.flowId', 'ASC')
+        .limit(FLOW_FETCH_BATCH);
+
+      if (input.organizationId) {
+        qb.andWhere('f.organizationId = :oid', { oid: input.organizationId });
       }
 
-      for (const d of perFlow.drift) {
-        const versionsBehind = d.liveVersion - d.stampedVersion;
+      // Keyset predicate on (organizationId, flowId). GTE on the boundary flow
+      // for the first resumed batch, GT thereafter.
+      if (afterOrg !== null && afterFlow !== null) {
+        const cmp = inclusiveBoundary ? '>=' : '>';
+        qb.andWhere(`(f.organizationId > :ao OR (f.organizationId = :ao AND f.flowId ${cmp} :af))`, { ao: afterOrg, af: afterFlow });
+      }
 
-        if (versionsBehind < minBehind) continue;
-        if (input.componentName && !d.componentId.includes(input.componentName)) continue;
+      const flowRows = await qb.getRawMany<FlowRow>();
+      if (flowRows.length === 0) break;
 
-        if (skipping && cursorParts) {
-          const [cOrg, cFlow, cVx] = cursorParts;
-          const rowKey = `${fr.organizationId}|${fr.flowId}|${d.vertexId}`;
-          const cursorKey = `${cOrg}|${cFlow}|${cVx}`;
-          if (rowKey.localeCompare(cursorKey) <= 0) continue;
-          skipping = false;
-        }
-
+      for (const fr of flowRows) {
+        // Page already full from a prior flow in this batch — stop before paying
+        // for another computeDrift() we'd only discard. (We only learn the page
+        // is full mid-flow when a single flow's drift overflows it; this guard
+        // covers the common case where flow boundaries align with the page.)
         if (items.length === input.limit) {
           hasMore = true;
-          break outer;
+          break batches;
         }
 
-        items.push({
-          organizationId: fr.organizationId,
-          organizationName: fr.organizationName,
-          externalOrgId: fr.externalOrgId,
-          flowId: fr.flowId,
-          flowName: fr.flowName,
-          vertexId: d.vertexId,
-          componentName: d.componentId,
-          currentVersion: d.stampedVersion,
-          latestVersion: d.liveVersion,
-          versionsBehind,
-        });
+        let perFlow;
+        try {
+          perFlow = await this.drift.computeDrift(fr.organizationId, fr.flowId);
+        } catch {
+          continue;
+        }
+
+        for (const d of perFlow.drift) {
+          const versionsBehind = d.liveVersion - d.stampedVersion;
+
+          if (versionsBehind < minBehind) continue;
+          if (input.componentName && !d.componentId.includes(input.componentName)) continue;
+
+          // Skip vertices already emitted on a prior page. Only applies inside
+          // the cursor's boundary flow; once we pass it, skipping is done.
+          if (skipping) {
+            const rowKey = `${fr.organizationId}|${fr.flowId}|${d.vertexId}`;
+            const cursorKey = `${afterOrg}|${afterFlow}|${skipVertexUpTo}`;
+            if (rowKey.localeCompare(cursorKey) <= 0) continue;
+            skipping = false;
+          }
+
+          if (items.length === input.limit) {
+            hasMore = true;
+            break batches;
+          }
+
+          items.push({
+            organizationId: fr.organizationId,
+            organizationName: fr.organizationName,
+            externalOrgId: fr.externalOrgId,
+            flowId: fr.flowId,
+            flowName: fr.flowName,
+            vertexId: d.vertexId,
+            componentName: d.componentId,
+            currentVersion: d.stampedVersion,
+            latestVersion: d.liveVersion,
+            versionsBehind,
+          });
+        }
       }
+
+      // Last flow in this batch becomes the keyset boundary for the next batch.
+      // Advance PAST it via GT semantics (inclusiveBoundary=false) so we never
+      // recompute it. GTE-on-boundary only applies to the very first resumed
+      // batch, to drain the cursor flow's remaining vertices.
+      const last = flowRows[flowRows.length - 1];
+      afterOrg = last.organizationId;
+      afterFlow = last.flowId;
+      inclusiveBoundary = false; // every later batch is strictly GT the last flow
+      skipping = false; // in-flow skip only applies to the very first resumed flow
+
+      // Fewer rows than a full batch means we've reached the end of the flows.
+      if (flowRows.length < FLOW_FETCH_BATCH) break;
     }
 
     const nextCursor = hasMore && items.length > 0 ? `${items[items.length - 1].organizationId}|${items[items.length - 1].flowId}|${items[items.length - 1].vertexId}` : null;
