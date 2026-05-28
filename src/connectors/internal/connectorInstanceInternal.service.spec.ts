@@ -196,7 +196,17 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, secretRefRead } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID } }));
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true } }));
+    });
+
+    it('refuses to resolve credentials for a soft-deleted / rotated-out SecretRef (H3)', async () => {
+      // The instance still points at the ref, but the ref is inactive — the
+      // isActive:true filter makes findOne return null, so resolve must 404
+      // rather than decrypt a retired secret.
+      const { svc, secretRefRead, vault } = build({ secretRef: null });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ isActive: true }) }));
+      expect(vault.read).not.toHaveBeenCalled();
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {

@@ -1239,8 +1239,11 @@ export class ConnectorInstanceInternalService {
     // though secretRefId is a PK — the dev MissingOrgFilterError guard requires
     // every tenant-scoped query to scope by orgId (defense-in-depth so a stale
     // / cross-org id can never leak a secret).
+    // Filter `isActive: true` so a soft-deleted / rotated-out SecretRef can
+    // never be decrypted for a run (H3). This matches SecretRefService.resolve()
+    // semantics — an inactive ref is treated as not-found.
     const secretRef = await this.secretRefRead.findOne({
-      where: { secretRefId: instance.secretRefId, organizationId: instance.organizationId },
+      where: { secretRefId: instance.secretRefId, organizationId: instance.organizationId, isActive: true },
     });
     if (!secretRef) {
       throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
@@ -1668,9 +1671,7 @@ export class ConnectorInstanceInternalService {
       projectId: merged.projectId,
       serviceAccountJson: merged.serviceAccountJson,
     };
-    return typeof merged.location === 'string' && merged.location
-      ? { ...result, location: merged.location }
-      : result;
+    return typeof merged.location === 'string' && merged.location ? { ...result, location: merged.location } : result;
   }
 
   private materialiseZendesk(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedZendeskApiTokenCredentials {
@@ -1698,14 +1699,10 @@ export class ConnectorInstanceInternalService {
     // the token can't leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.subdomain !== 'string' || !merged.subdomain) {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Zendesk OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Zendesk OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     return { subdomain: merged.subdomain, accessToken: merged.accessToken };
   }
@@ -1777,14 +1774,10 @@ export class ConnectorInstanceInternalService {
     // double-stores the token can't leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.shop !== 'string' || !merged.shop) {
-      throw new BadRequestException(
-        `Shopify ConnectorInstance ${connectorInstanceId} is missing shop on metadata`,
-      );
+      throw new BadRequestException(`Shopify ConnectorInstance ${connectorInstanceId} is missing shop on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Shopify access token vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Shopify access token vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     return { shop: merged.shop, accessToken: merged.accessToken };
   }
@@ -1796,14 +1789,10 @@ export class ConnectorInstanceInternalService {
     // Merge defensively; Vault wins on any collision.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.shop !== 'string' || !merged.shop) {
-      throw new BadRequestException(
-        `Shopify OAuth2 ConnectorInstance ${connectorInstanceId} is missing shop on metadata`,
-      );
+      throw new BadRequestException(`Shopify OAuth2 ConnectorInstance ${connectorInstanceId} is missing shop on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Shopify OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Shopify OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     return { shop: merged.shop, accessToken: merged.accessToken };
   }
@@ -1832,19 +1821,13 @@ export class ConnectorInstanceInternalService {
     // live in Vault. Merge defensively; Vault wins on any collision.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.cloudId !== 'string' || !merged.cloudId) {
-      throw new BadRequestException(
-        `Jira OAuth2 ConnectorInstance ${connectorInstanceId} is missing cloudId on metadata`,
-      );
+      throw new BadRequestException(`Jira OAuth2 ConnectorInstance ${connectorInstanceId} is missing cloudId on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
     return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
   }
@@ -1855,19 +1838,13 @@ export class ConnectorInstanceInternalService {
     // live in Vault. Merge defensively; Vault wins on any collision.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.tenantId !== 'string' || !merged.tenantId) {
-      throw new BadRequestException(
-        `Xero OAuth2 ConnectorInstance ${connectorInstanceId} is missing tenantId on metadata`,
-      );
+      throw new BadRequestException(`Xero OAuth2 ConnectorInstance ${connectorInstanceId} is missing tenantId on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
     return { tenantId: merged.tenantId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
   }
@@ -1879,19 +1856,13 @@ export class ConnectorInstanceInternalService {
     // double-stores a token can never leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.realmId !== 'string' || !merged.realmId) {
-      throw new BadRequestException(
-        `QuickBooks Online OAuth2 ConnectorInstance ${connectorInstanceId} is missing realmId on metadata`,
-      );
+      throw new BadRequestException(`QuickBooks Online OAuth2 ConnectorInstance ${connectorInstanceId} is missing realmId on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
     return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
   }
@@ -1904,14 +1875,10 @@ export class ConnectorInstanceInternalService {
     // double-stores a token can never leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.personId !== 'string' || !merged.personId) {
-      throw new BadRequestException(
-        `LinkedIn OAuth2 ConnectorInstance ${connectorInstanceId} is missing personId on metadata`,
-      );
+      throw new BadRequestException(`LinkedIn OAuth2 ConnectorInstance ${connectorInstanceId} is missing personId on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `LinkedIn OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`LinkedIn OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     // refreshToken is optional — standard sign-in OAuth2 does not issue refresh tokens.
     // MDP partners may receive one; include it when present.
@@ -1932,24 +1899,16 @@ export class ConnectorInstanceInternalService {
     // double-stores a token can never leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.userId !== 'string' || !merged.userId) {
-      throw new BadRequestException(
-        `Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing userId on metadata`,
-      );
+      throw new BadRequestException(`Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing userId on metadata`);
     }
     if (typeof merged.accountId !== 'string' || !merged.accountId) {
-      throw new BadRequestException(
-        `Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`,
-      );
+      throw new BadRequestException(`Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
     return {
       userId: merged.userId,
@@ -2069,9 +2028,7 @@ export class ConnectorInstanceInternalService {
     const password = requireFieldFromMerged(connectorInstanceId, schema, merged, 'password');
 
     if (!['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512'].includes(saslMechanism)) {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId}: saslMechanism '${saslMechanism}' is not a valid value`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: saslMechanism '${saslMechanism}' is not a valid value`);
     }
 
     // ssl is stored as a string 'true'/'false' from the select field; coerce to boolean.
@@ -2741,45 +2698,29 @@ export class ConnectorInstanceInternalService {
    * wins on any collision so a regression that double-stores the secret
    * can never leak the metadata copy.
    */
-  private async materialiseMarketoOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedMarketoOAuth2Credentials> {
+  private async materialiseMarketoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedMarketoOAuth2Credentials> {
     // munchkinId and clientId are non-secret → live on instance.metadata
     // clientSecret is type=password → lives in Vault (parsed payload)
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.munchkinId !== 'string' || !merged.munchkinId) {
-      throw new BadRequestException(
-        `Marketo ConnectorInstance ${connectorInstanceId} is missing munchkinId on metadata`,
-      );
+      throw new BadRequestException(`Marketo ConnectorInstance ${connectorInstanceId} is missing munchkinId on metadata`);
     }
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `Marketo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`Marketo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `Marketo vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
-      );
+      throw new BadRequestException(`Marketo vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
 
     // Mint a fresh access token JIT — valid for ~1 hour (Marketo spec).
     // Never persisted in Vault; generated on every resolve call.
     let accessToken: string;
     try {
-      accessToken = await this.marketoToken.mintToken(
-        merged.munchkinId,
-        merged.clientId,
-        merged.clientSecret,
-      );
+      accessToken = await this.marketoToken.mintToken(merged.munchkinId, merged.clientId, merged.clientSecret);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `Marketo token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
-      );
+      throw new BadRequestException(`Marketo token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     return {
@@ -2800,32 +2741,19 @@ export class ConnectorInstanceInternalService {
    * Merge defensively: Vault wins on any collision so a regression that double-stores
    * a secret can never leak the metadata copy.
    */
-  private async materialisePaypalOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedPaypalOAuth2Credentials> {
+  private async materialisePaypalOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedPaypalOAuth2Credentials> {
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
-    if (
-      typeof merged.environment !== 'string' ||
-      (merged.environment !== 'sandbox' && merged.environment !== 'live')
-    ) {
-      throw new BadRequestException(
-        `PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "live")`,
-      );
+    if (typeof merged.environment !== 'string' || (merged.environment !== 'sandbox' && merged.environment !== 'live')) {
+      throw new BadRequestException(`PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "live")`);
     }
     const environment = merged.environment as 'sandbox' | 'live';
 
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing \`clientId\` on metadata`,
-      );
+      throw new BadRequestException(`PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing \`clientId\` on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `PayPal OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing \`clientSecret\``,
-      );
+      throw new BadRequestException(`PayPal OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing \`clientSecret\``);
     }
 
     // Mint a fresh access token JIT — valid for ~9 hours (PayPal spec).
@@ -2835,9 +2763,7 @@ export class ConnectorInstanceInternalService {
       accessToken = await this.paypalToken.mintToken(environment, merged.clientId, merged.clientSecret);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `PayPal token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
-      );
+      throw new BadRequestException(`PayPal token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     return {
@@ -2859,29 +2785,19 @@ export class ConnectorInstanceInternalService {
    * QUIRK: Pinterest does NOT expose a stable numeric user id. username CAN CHANGE
    * if the user renames their Pinterest account. Treat it as a display hint only.
    */
-  private materialisePinterestOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedPinterestOAuth2Credentials {
+  private materialisePinterestOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedPinterestOAuth2Credentials {
     // Merge defensively; Vault wins on any collision so a regression that
     // double-stores a token can never leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.username !== 'string' || !merged.username) {
-      throw new BadRequestException(
-        `Pinterest OAuth2 ConnectorInstance ${connectorInstanceId} is missing username on metadata`,
-      );
+      throw new BadRequestException(`Pinterest OAuth2 ConnectorInstance ${connectorInstanceId} is missing username on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
 
     return {
@@ -2902,42 +2818,25 @@ export class ConnectorInstanceInternalService {
    *
    * Merge defensively; Vault wins on any collision.
    */
-  private materialiseRingcentralOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedRingcentralOAuth2Credentials {
+  private materialiseRingcentralOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedRingcentralOAuth2Credentials {
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
-    if (
-      typeof merged.environment !== 'string' ||
-      !['sandbox', 'production'].includes(merged.environment)
-    ) {
-      throw new BadRequestException(
-        `RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "production")`,
-      );
+    if (typeof merged.environment !== 'string' || !['sandbox', 'production'].includes(merged.environment)) {
+      throw new BadRequestException(`RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "production")`);
     }
     const environment = merged.environment as 'sandbox' | 'production';
 
     if (typeof merged.accountId !== 'string' || !merged.accountId) {
-      throw new BadRequestException(
-        `RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`,
-      );
+      throw new BadRequestException(`RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`);
     }
     if (typeof merged.extensionId !== 'string' || !merged.extensionId) {
-      throw new BadRequestException(
-        `RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing extensionId on metadata`,
-      );
+      throw new BadRequestException(`RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing extensionId on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
 
     return {
@@ -2960,27 +2859,17 @@ export class ConnectorInstanceInternalService {
    * Merge defensively: Vault wins on any collision so a regression that double-stores
    * a secret can never leak the metadata copy.
    */
-  private async materialiseSfmcOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedSfmcOAuth2Credentials> {
+  private async materialiseSfmcOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedSfmcOAuth2Credentials> {
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.subdomain !== 'string' || !merged.subdomain) {
-      throw new BadRequestException(
-        `SFMC ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`,
-      );
+      throw new BadRequestException(`SFMC ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`);
     }
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `SFMC ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`SFMC ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `SFMC vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
-      );
+      throw new BadRequestException(`SFMC vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
 
     // Mint a fresh access token JIT — also returns restInstanceUrl.
@@ -2988,16 +2877,10 @@ export class ConnectorInstanceInternalService {
     let accessToken: string;
     let restInstanceUrl: string;
     try {
-      ({ accessToken, restInstanceUrl } = await this.sfmcToken.mintToken(
-        merged.subdomain,
-        merged.clientId,
-        merged.clientSecret,
-      ));
+      ({ accessToken, restInstanceUrl } = await this.sfmcToken.mintToken(merged.subdomain, merged.clientId, merged.clientSecret));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `SFMC token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
-      );
+      throw new BadRequestException(`SFMC token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     return {
@@ -3022,27 +2905,17 @@ export class ConnectorInstanceInternalService {
    *   Authorization: Basic base64(clientId:clientSecret)
    *   Body: grant_type=client_credentials&scope=WebLinkAPI
    */
-  private async materialisePaylocityOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedPaylocityOAuth2Credentials> {
+  private async materialisePaylocityOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedPaylocityOAuth2Credentials> {
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.companyId !== 'string' || !merged.companyId) {
-      throw new BadRequestException(
-        `Paylocity ConnectorInstance ${connectorInstanceId} is missing companyId on metadata`,
-      );
+      throw new BadRequestException(`Paylocity ConnectorInstance ${connectorInstanceId} is missing companyId on metadata`);
     }
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `Paylocity ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`Paylocity ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `Paylocity vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
-      );
+      throw new BadRequestException(`Paylocity vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
 
     // Mint a fresh access token JIT — tokens are short-lived.
@@ -3052,9 +2925,7 @@ export class ConnectorInstanceInternalService {
       accessToken = await this.paylocityToken.mintToken(merged.clientId, merged.clientSecret);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `Paylocity token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
-      );
+      throw new BadRequestException(`Paylocity token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     return {
@@ -3077,22 +2948,14 @@ export class ConnectorInstanceInternalService {
    *   Authorization: Basic base64(clientId:clientSecret)
    *   Body: grant_type=client_credentials&scope=read_event_basic read_attendee_basic
    */
-  private async materialiseCventOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedCventOAuth2Credentials> {
+  private async materialiseCventOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedCventOAuth2Credentials> {
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `Cvent ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`Cvent ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `Cvent vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
-      );
+      throw new BadRequestException(`Cvent vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
 
     // Mint a fresh access token JIT — tokens are short-lived.
@@ -3102,9 +2965,7 @@ export class ConnectorInstanceInternalService {
       accessToken = await this.cventToken.mintToken(merged.clientId, merged.clientSecret);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `Cvent token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
-      );
+      throw new BadRequestException(`Cvent token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     return {
@@ -3114,30 +2975,20 @@ export class ConnectorInstanceInternalService {
     };
   }
 
-  private async materialiseCoupaOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedCoupaOAuth2Credentials> {
+  private async materialiseCoupaOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedCoupaOAuth2Credentials> {
     // instanceName and clientId are non-secret → instance.metadata
     // clientSecret is type=password → Vault (parsed)
     // Merge defensively; Vault wins on collision.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.instanceName !== 'string' || !merged.instanceName) {
-      throw new BadRequestException(
-        `Coupa ConnectorInstance ${connectorInstanceId} is missing instanceName on metadata`,
-      );
+      throw new BadRequestException(`Coupa ConnectorInstance ${connectorInstanceId} is missing instanceName on metadata`);
     }
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `Coupa ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`Coupa ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `Coupa vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
-      );
+      throw new BadRequestException(`Coupa vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
 
     // Mint a fresh access token JIT — tokens are short-lived.
@@ -3146,16 +2997,10 @@ export class ConnectorInstanceInternalService {
     // before constructing any URL.
     let accessToken: string;
     try {
-      accessToken = await this.coupaToken.mintToken(
-        merged.instanceName,
-        merged.clientId,
-        merged.clientSecret,
-      );
+      accessToken = await this.coupaToken.mintToken(merged.instanceName, merged.clientId, merged.clientSecret);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `Coupa token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
-      );
+      throw new BadRequestException(`Coupa token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     return {
@@ -3166,25 +3011,17 @@ export class ConnectorInstanceInternalService {
     };
   }
 
-  private materialiseAzureCosmos(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedAzureCosmosCredentials {
+  private materialiseAzureCosmos(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAzureCosmosCredentials {
     // endpoint is type=text in the credential schema → instance.metadata (non-sensitive).
     // key is type=password → Vault payload (parsed). Vault wins on collision so a
     // regression that double-stores the key can never leak the metadata copy.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.endpoint !== 'string' || !merged.endpoint) {
-      throw new BadRequestException(
-        `Azure Cosmos DB ConnectorInstance ${connectorInstanceId} is missing endpoint on metadata`,
-      );
+      throw new BadRequestException(`Azure Cosmos DB ConnectorInstance ${connectorInstanceId} is missing endpoint on metadata`);
     }
     if (typeof merged.key !== 'string' || !merged.key) {
-      throw new BadRequestException(
-        `Azure Cosmos DB vault secret for ConnectorInstance ${connectorInstanceId} is missing key`,
-      );
+      throw new BadRequestException(`Azure Cosmos DB vault secret for ConnectorInstance ${connectorInstanceId} is missing key`);
     }
 
     return {
