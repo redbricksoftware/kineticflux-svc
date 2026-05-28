@@ -36,7 +36,7 @@ const makeFlowRun = (overrides: Partial<FlowRun> = {}): FlowRun =>
 describe('AgentDispatcherService', () => {
   let svc: AgentDispatcherService;
   let flowRunsWrite: jest.Mocked<{ update: jest.Mock; createQueryBuilder: jest.Mock }>;
-  let flowRunsRead: jest.Mocked<{ find: jest.Mock; createQueryBuilder: jest.Mock }>;
+  let flowRunsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let events: jest.Mocked<KFEventEmitterV2>;
 
   // QueryBuilder chain mock for sweepOfflineRuns
@@ -61,10 +61,11 @@ describe('AgentDispatcherService', () => {
     };
     flowRunsRead = {
       find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue({ executionTargetAgentId: 'agent-1' }),
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
 
-    events = { emit: jest.fn() } as unknown as jest.Mocked<KFEventEmitterV2>;
+    events = { emit: jest.fn() };
 
     // Provide a DataSource that does NOT establish a real pg connection
     const fakeDriverPool = {
@@ -319,6 +320,74 @@ describe('AgentDispatcherService', () => {
 
       const written = (res.write as jest.Mock).mock.calls[0]?.[0] as string | undefined;
       expect(written).toContain('run-pending');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // slot release on terminal / retry (H10)
+  // ---------------------------------------------------------------------------
+
+  describe('onRunTerminal / onRunRetrying — slot release', () => {
+    it('frees a slot on a terminal event so a previously-full agent can dispatch again', async () => {
+      const res = makeRes() as unknown as Response;
+      svc.registerConnection('agent-1', 1, res); // max 1
+
+      // Fill the single slot.
+      expect(svc.dispatchToAgent('agent-1', 'run-a')).toBe(true);
+      // Now at capacity — a second dispatch is refused.
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
+
+      // run-a reaches terminal; the handler resolves agent-1 and releases.
+      flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
+      await svc.onRunTerminal({ flowRunId: 'run-a', organizationId: 'org-1' });
+
+      // Slot is free again — the next dispatch succeeds.
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(true);
+    });
+
+    it('resolves the agent org-scoped via findOne', async () => {
+      const res = makeRes() as unknown as Response;
+      svc.registerConnection('agent-1', 1, res);
+      svc.dispatchToAgent('agent-1', 'run-a');
+
+      flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
+      await svc.onRunTerminal({ flowRunId: 'run-a', organizationId: 'org-1' });
+
+      expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { flowRunId: 'run-a', organizationId: 'org-1' } }));
+    });
+
+    it('does nothing for a non-agent run (executionTargetAgentId null)', async () => {
+      const res = makeRes() as unknown as Response;
+      svc.registerConnection('agent-1', 1, res);
+      svc.dispatchToAgent('agent-1', 'run-a'); // fill the slot
+
+      flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: null });
+      await svc.onRunTerminal({ flowRunId: 'run-x', organizationId: 'org-1' });
+
+      // Slot NOT released — agent still at capacity.
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
+    });
+
+    it('does nothing when payload is missing flowRunId/organizationId (no read)', async () => {
+      await svc.onRunTerminal({});
+      expect(flowRunsRead.findOne).not.toHaveBeenCalled();
+    });
+
+    it('releases the slot on run.retrying so retries do not leak capacity', async () => {
+      const res = makeRes() as unknown as Response;
+      svc.registerConnection('agent-1', 1, res);
+      svc.dispatchToAgent('agent-1', 'run-a'); // fill
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
+
+      flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
+      await svc.onRunRetrying({ flowRunId: 'run-a', organizationId: 'org-1' });
+
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(true);
+    });
+
+    it('does not throw out of the handler when the read fails', async () => {
+      flowRunsRead.findOne.mockRejectedValueOnce(new Error('db down'));
+      await expect(svc.onRunTerminal({ flowRunId: 'run-a', organizationId: 'org-1' })).resolves.toBeUndefined();
     });
   });
 });

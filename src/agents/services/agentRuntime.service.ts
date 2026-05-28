@@ -2,25 +2,11 @@
 import { Injectable, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import {
-  FlowRun,
-  Flow,
-  FlowVersion,
-  RunStatusENUM,
-  RunSnapshotDto,
-  RunSnapshotFlowRunDto,
-  RunSnapshotFlowDto,
-  RunSnapshotActorContextDto,
-  RunTerminalDto,
-} from '@kineticflux/shared-dto';
+import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunSnapshotDto, RunSnapshotFlowRunDto, RunSnapshotFlowDto, RunSnapshotActorContextDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import type { AgentContext } from './agentAuth.service';
 
-const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
-  RunStatusENUM.SUCCEEDED,
-  RunStatusENUM.FAILED,
-  RunStatusENUM.TIMED_OUT,
-]);
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
 const RETRY_BASE_DELAY_S = parseInt(process.env.WORKER_AGENT_RETRY_BASE_DELAY_S ?? '30', 10);
 const RETRY_CEILING_S = parseInt(process.env.WORKER_AGENT_RETRY_CEILING_S ?? '1800', 10);
@@ -120,21 +106,16 @@ export class AgentRuntimeService {
         workerId: `agent:${agentCtx.agentId}`,
         heartbeatAt: () => 'now()',
       })
-      .where(
-        '"flowRunId" = :flowRunId AND status = :queued AND "executionTargetAgentId" = :agentId AND "organizationId" = :orgId',
-        {
-          flowRunId,
-          queued: RunStatusENUM.QUEUED,
-          agentId: agentCtx.agentId,
-          orgId: agentCtx.organizationId,
-        },
-      )
+      .where('"flowRunId" = :flowRunId AND status = :queued AND "executionTargetAgentId" = :agentId AND "organizationId" = :orgId', {
+        flowRunId,
+        queued: RunStatusENUM.QUEUED,
+        agentId: agentCtx.agentId,
+        orgId: agentCtx.organizationId,
+      })
       .execute();
 
     if (result.affected === 0) {
-      throw new ConflictException(
-        `FlowRun ${flowRunId} could not be claimed — not QUEUED or already taken`,
-      );
+      throw new ConflictException(`FlowRun ${flowRunId} could not be claimed — not QUEUED or already taken`);
     }
   }
 
@@ -157,26 +138,17 @@ export class AgentRuntimeService {
     }
 
     if (flowRun.status !== RunStatusENUM.RUNNING) {
-      throw new GoneException(
-        `FlowRun ${flowRunId} is no longer RUNNING (status: ${flowRun.status})`,
-      );
+      throw new GoneException(`FlowRun ${flowRunId} is no longer RUNNING (status: ${flowRun.status})`);
     }
 
-    await this.flowRuns.update(
-      { flowRunId, organizationId: agentCtx.organizationId },
-      { heartbeatAt: new Date() },
-    );
+    await this.flowRuns.update({ flowRunId, organizationId: agentCtx.organizationId }, { heartbeatAt: new Date() });
   }
 
   // ---------------------------------------------------------------------------
   // applyTerminal
   // ---------------------------------------------------------------------------
 
-  async applyTerminal(
-    flowRunId: string,
-    agentCtx: AgentContext,
-    dto: RunTerminalDto,
-  ): Promise<void> {
+  async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: RunTerminalDto): Promise<void> {
     const flowRun = await this.flowRunsRead.findOne({
       where: {
         flowRunId,
@@ -194,9 +166,7 @@ export class AgentRuntimeService {
       return;
     }
 
-    const shouldRetry =
-      (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) &&
-      flowRun.attempt < flowRun.maxRetries;
+    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries;
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)
@@ -218,6 +188,16 @@ export class AgentRuntimeService {
           heartbeatAt: null,
         },
       );
+
+      // The run leaves the agent (back to QUEUED) but does NOT reach terminal,
+      // so no run.completed/failed fires. Emit run.retrying so the dispatcher
+      // releases the agent's concurrency slot — the sweep will re-dispatch this
+      // QUEUED run later and re-claim a slot. Without this the slot stayed
+      // incremented across every retry and the agent leaked capacity.
+      this.events.emit('run.retrying', {
+        flowRunId,
+        organizationId: flowRun.organizationId,
+      });
       return;
     }
 

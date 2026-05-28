@@ -76,9 +76,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     if (!slot) return false;
 
     if (slot.inFlight >= slot.max) {
-      this.logger.debug(
-        `Agent ${agentId} at capacity (inFlight=${slot.inFlight}/${slot.max}), skip dispatch for run ${flowRunId}`,
-      );
+      this.logger.debug(`Agent ${agentId} at capacity (inFlight=${slot.inFlight}/${slot.max}), skip dispatch for run ${flowRunId}`);
       return false;
     }
 
@@ -135,10 +133,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   async sweep(): Promise<void> {
     const connectedIds = Array.from(this.connections.keys());
 
-    await Promise.all([
-      this.sweepPendingRuns(connectedIds),
-      this.sweepOfflineRuns(connectedIds),
-    ]);
+    await Promise.all([this.sweepPendingRuns(connectedIds), this.sweepOfflineRuns(connectedIds)]);
   }
 
   private async sweepPendingRuns(connectedIds: string[]): Promise<void> {
@@ -198,7 +193,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           {
             status: RunStatusENUM.FAILED,
             finishedAt: new Date(),
-            error: { type: 'agent_offline', message: 'Agent was offline for too long' } as object,
+            error: { type: 'agent_offline', message: 'Agent was offline for too long' },
           },
         );
 
@@ -210,10 +205,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           actorUserId: run.actorUserId ?? null,
         });
 
-        this.logger.warn(
-          `Run ${run.flowRunId} failed — agent offline beyond ${OFFLINE_TIMEOUT_S}s threshold`,
-          { flowRunId: run.flowRunId, org_id: run.organizationId },
-        );
+        this.logger.warn(`Run ${run.flowRunId} failed — agent offline beyond ${OFFLINE_TIMEOUT_S}s threshold`, { flowRunId: run.flowRunId, org_id: run.organizationId });
       }
     } catch (err) {
       this.logger.error('sweepOfflineRuns failed', { err });
@@ -227,6 +219,60 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   @OnEvent('agent.revoked')
   onAgentRevoked(payload: { agentId: string }): void {
     this.revokeAgentConnection(payload.agentId, 'agent revoked');
+  }
+
+  /**
+   * Release the agent concurrency slot when a dispatched run reaches a terminal
+   * state. dispatchToAgent() increments slot.inFlight; without this handler the
+   * slot was never returned, so an agent permanently lost capacity after each
+   * run and eventually stopped accepting dispatches (its inFlight stayed pinned
+   * at max). Terminal events carry only flowRunId/organizationId, so we resolve
+   * the owning agent from the FlowRun row.
+   *
+   * Bound to every terminal event the platform emits — completed (incl. the
+   * offline-sweep FAILED above), failed, cancelled, and timedOut. Idempotent:
+   * releaseSlot() no-ops when inFlight is already 0 or the agent disconnected.
+   */
+  @OnEvent('run.completed')
+  @OnEvent('run.failed')
+  @OnEvent('run.cancelled')
+  @OnEvent('run.timedOut')
+  async onRunTerminal(payload: { flowRunId?: string; organizationId?: string }): Promise<void> {
+    const agentId = await this.resolveAgentForRun(payload.flowRunId, payload.organizationId);
+    if (agentId) this.releaseSlot(agentId);
+  }
+
+  /**
+   * A run that an agent reported as transiently failed is requeued for retry
+   * (RUNNING→QUEUED) rather than reaching terminal, so no run.* terminal event
+   * fires. Release the slot here so the agent doesn't leak capacity across
+   * retries; the sweep re-dispatches the QUEUED run and re-claims a slot.
+   */
+  @OnEvent('run.retrying')
+  async onRunRetrying(payload: { flowRunId?: string; organizationId?: string }): Promise<void> {
+    const agentId = await this.resolveAgentForRun(payload.flowRunId, payload.organizationId);
+    if (agentId) this.releaseSlot(agentId);
+  }
+
+  /**
+   * Resolve the agent a run was dispatched to, scoped by organizationId so a
+   * terminal event can never release a slot for another org's run. Returns null
+   * for non-agent runs (regular runner, executionTargetAgentId IS NULL), missing
+   * payload fields, or any read error — release is best-effort and must never
+   * throw out of an event handler.
+   */
+  private async resolveAgentForRun(flowRunId?: string, organizationId?: string): Promise<string | null> {
+    if (!flowRunId || !organizationId) return null;
+    try {
+      const run = await this.flowRunsRead.findOne({
+        where: { flowRunId, organizationId },
+        select: ['executionTargetAgentId'],
+      });
+      return run?.executionTargetAgentId ?? null;
+    } catch (err) {
+      this.logger.warn('resolveAgentForRun failed', { err, flowRunId });
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------------------
