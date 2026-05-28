@@ -5,6 +5,7 @@ import { Repository, DataSource } from 'typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunSnapshotDto, RunSnapshotFlowRunDto, RunSnapshotFlowDto, RunSnapshotActorContextDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import type { AgentContext } from './agentAuth.service';
+import { mapStatusToEventName } from '../../runs/runStatusEvent.util';
 
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
@@ -212,7 +213,13 @@ export class AgentRuntimeService {
       },
     );
 
-    this.events.emit('run.completed', {
+    // Emit the event that MATCHES the outcome. Previously this hardcoded
+    // run.completed for every agent terminal, so a FAILED/TIMED_OUT agent run
+    // fired run.completed — misleading every consumer that branches on success
+    // vs failure (notifications, retry policy, audit). dto.status is one of the
+    // terminal RunStatusENUM values (SUCCEEDED/FAILED/TIMED_OUT), which map 1:1
+    // onto TerminalStatusString.
+    this.events.emit(mapStatusToEventName(dto.status), {
       flowRunId,
       flowId: flowRun.flowId,
       organizationId: flowRun.organizationId,

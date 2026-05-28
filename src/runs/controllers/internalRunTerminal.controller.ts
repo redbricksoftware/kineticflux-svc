@@ -2,9 +2,10 @@ import { Body, Controller, HttpCode, Logger, NotFoundException, Param, ParseUUID
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload, TerminalStatusString } from '@kineticflux/shared-dto';
+import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { mapStatusToEventName } from '../runStatusEvent.util';
 
 /**
  * Internal endpoint posted by the runner-worker after writing a terminal
@@ -57,18 +58,5 @@ export class InternalRunTerminalController {
 
     this.log.log(`terminal POST: flowRunId=${flowRunId} status=${body.status} → emit ${eventName}`);
     await this.events.sendMessage(eventName, payload);
-  }
-}
-
-function mapStatusToEventName(status: TerminalStatusString): string {
-  switch (status) {
-    case 'FAILED':
-      return 'run.failed';
-    case 'SUCCEEDED':
-      return 'run.completed';
-    case 'TIMED_OUT':
-      return 'run.timedOut';
-    case 'CANCELLED':
-      return 'run.cancelled';
   }
 }

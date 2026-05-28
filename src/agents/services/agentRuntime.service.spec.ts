@@ -89,7 +89,7 @@ describe('AgentRuntimeService', () => {
       findOne: jest.fn(),
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
-    events = { emit: jest.fn() } as unknown as jest.Mocked<KFEventEmitterV2>;
+    events = { emit: jest.fn() };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -219,10 +219,7 @@ describe('AgentRuntimeService', () => {
 
       await expect(svc.heartbeat('run-1', agentCtx)).resolves.toBeUndefined();
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith(
-        { flowRunId: 'run-1', organizationId: 'org-1' },
-        expect.objectContaining({ heartbeatAt: expect.any(Date) }),
-      );
+      expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ heartbeatAt: expect.any(Date) }));
     });
 
     it('queries the read replica for the run', async () => {
@@ -310,9 +307,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('schedules auto-retry when FAILED and attempt < maxRetries', async () => {
-      flowRunsRead.findOne.mockResolvedValue(
-        makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }),
-      );
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
@@ -325,30 +320,29 @@ describe('AgentRuntimeService', () => {
           workerId: null,
         }),
       );
-      // Should NOT emit run.completed on a retry
-      expect(events.emit).not.toHaveBeenCalled();
+      // Must NOT emit a terminal event on a retry, but DOES emit run.retrying
+      // so the dispatcher releases the agent's concurrency slot.
+      expect(events.emit).not.toHaveBeenCalledWith('run.completed', expect.anything());
+      expect(events.emit).not.toHaveBeenCalledWith('run.failed', expect.anything());
+      expect(events.emit).toHaveBeenCalledWith('run.retrying', expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }));
     });
 
     it('writes terminal FAILED when attempt === maxRetries (no more retries)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(
-        makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }),
-      );
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith(
-        { flowRunId: 'run-1', organizationId: 'org-1' },
-        expect.objectContaining({ status: RunStatusENUM.FAILED }),
+      expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ status: RunStatusENUM.FAILED }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'run.failed',
+        expect.objectContaining({
+          status: RunStatusENUM.FAILED,
+        }),
       );
-      expect(events.emit).toHaveBeenCalledWith('run.completed', expect.objectContaining({
-        status: RunStatusENUM.FAILED,
-      }));
     });
 
     it('schedules retry for TIMED_OUT when attempt < maxRetries', async () => {
-      flowRunsRead.findOne.mockResolvedValue(
-        makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 2 }),
-      );
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 2 }));
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.TIMED_OUT });
 
@@ -361,12 +355,19 @@ describe('AgentRuntimeService', () => {
       );
     });
 
+    it('emits run.timedOut on a terminal TIMED_OUT when retries exhausted (H13)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 2 }));
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.TIMED_OUT });
+
+      expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
+      expect(events.emit).toHaveBeenCalledWith('run.timedOut', expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
+    });
+
     it('throws NotFoundException when run not found', async () => {
       flowRunsRead.findOne.mockResolvedValue(null);
 
-      await expect(svc.applyTerminal('run-1', agentCtx, successDto)).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
+      await expect(svc.applyTerminal('run-1', agentCtx, successDto)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('includes org_id scope in all reads', async () => {
