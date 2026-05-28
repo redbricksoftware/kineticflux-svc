@@ -62,7 +62,12 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
 
     // Always use req.path (the actual URL path), not req.route?.path (which
     // is the middleware mount pattern like "/{*path}" in NestJS 11 / Express 5).
-    const routePath = req.path;
+    // Normalize before matching: lowercase the path and strip any trailing
+    // slash so a case- or trailing-slash variant of an exempt route (e.g.
+    // `/platform/impersonate/end/` or `/Auth/Logout`) can't bypass the exempt
+    // set and silently carry the impersonation context into a write. The
+    // method stays as-is — Express already upper-cases it. (R-10.8)
+    const routePath = req.path.toLowerCase().replace(/\/+$/, '') || '/';
     if (IMPERSONATION_EXEMPT_ROUTES.has(`${req.method} ${routePath}`)) {
       req.impersonation = null;
       return next();

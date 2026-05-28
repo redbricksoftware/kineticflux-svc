@@ -60,6 +60,19 @@ describe('ImpersonationContextMiddleware', () => {
     expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
   });
 
+  it('treats a trailing-slash / mixed-case variant of an exempt route as exempt (R-10.8)', async () => {
+    const deps = makeRepos();
+    const mw = await build(deps);
+    const next = jest.fn();
+    // `/Platform/Impersonate/End/` differs from the exempt key only by case and
+    // a trailing slash — normalization must still match so the impersonation
+    // context is cleared and no session lookup happens.
+    const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'POST', path: '/Platform/Impersonate/End/', route: { path: '/{*path}' } };
+    await mw.use(req, {} as any, next);
+    expect(req.impersonation).toBeNull();
+    expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
   it('attaches impersonation context when an active session exists', async () => {
     const deps = makeRepos();
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
