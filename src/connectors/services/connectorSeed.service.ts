@@ -710,6 +710,27 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'vertex-ai',
+    displayName: 'Google Vertex AI',
+    // GOOGLE cloud-giant category — Vertex sits alongside GCS / BigQuery /
+    // Pub/Sub. Distinguishes from the API-key `gemini` (LLM category) vendor:
+    // vertex-ai is region-scoped service-account auth for enterprise Google
+    // Cloud deployments and supports Model Garden partner models too.
+    category: ConnectorCategoryENUM.GOOGLE,
+    icon: 'brain-logo',
+    // Three-field service-account credential (projectId + serviceAccountJson +
+    // location). projectId and location live in ConnectorInstance.metadata;
+    // serviceAccountJson (type: 'file') routes to Vault via
+    // splitCredsByClassification. Shares the GOOGLE_SERVICE_ACCOUNT auth type
+    // with GCS / BigQuery / Pub/Sub — the resolved envelope now carries an
+    // optional `location` field that vertex-ai requires at use-time.
+    authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://cloud.google.com/vertex-ai/docs',
+    deprecationNote: null,
+  },
+  {
     vendor: 'pinecone',
     displayName: 'Pinecone',
     category: ConnectorCategoryENUM.DATA,

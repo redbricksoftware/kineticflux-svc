@@ -50,6 +50,7 @@ import { mistralCredentialSchema, mistralTestCredentials } from '@kineticflux/ru
 import { geminiCredentialSchema, geminiTestCredentials } from '@kineticflux/runner/dist/connectors/gemini';
 import { azureOpenaiCredentialSchema, azureOpenaiTestCredentials } from '@kineticflux/runner/dist/connectors/azure-openai';
 import { awsBedrockCredentialSchema, awsBedrockTestCredentials } from '@kineticflux/runner/dist/connectors/aws-bedrock';
+import { vertexAiCredentialSchema, vertexAiTestCredentials } from '@kineticflux/runner/dist/connectors/vertex-ai';
 import { pineconeCredentialSchema, pineconeTestCredentials } from '@kineticflux/runner/dist/connectors/pinecone';
 import { mailchimpCredentialSchema, mailchimpTestCredentials } from '@kineticflux/runner/dist/connectors/mailchimp';
 import { klaviyoCredentialSchema, klaviyoTestCredentials } from '@kineticflux/runner/dist/connectors/klaviyo';
@@ -248,6 +249,7 @@ export class ConnectorRegistryService {
     ['gemini', { schema: geminiCredentialSchema, testAdapter: geminiTestCredentials as unknown as TestAdapter }],
     ['azure-openai', { schema: azureOpenaiCredentialSchema, testAdapter: azureOpenaiTestCredentials as unknown as TestAdapter }],
     ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: awsBedrockTestCredentials as unknown as TestAdapter }],
+    ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: vertexAiTestCredentials as unknown as TestAdapter }],
     ['pinecone', { schema: pineconeCredentialSchema, testAdapter: pineconeTestCredentials as unknown as TestAdapter }],
     ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: mailchimpTestCredentials as unknown as TestAdapter }],
     ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: klaviyoTestCredentials as unknown as TestAdapter }],

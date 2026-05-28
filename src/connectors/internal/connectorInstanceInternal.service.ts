@@ -332,6 +332,12 @@ export interface ResolvedZendeskOAuth2Credentials {
 export interface ResolvedGoogleServiceAccountCredentials {
   readonly projectId: string;
   readonly serviceAccountJson: string;
+  /**
+   * GCP region for region-scoped APIs (e.g., Vertex AI's `aiplatform.googleapis.com`).
+   * Optional because GCS / BigQuery / Pub/Sub do not require it; vertex-ai
+   * components validate presence at use-time and throw if missing.
+   */
+  readonly location?: string;
 }
 
 /**
@@ -1280,7 +1286,7 @@ export class ConnectorInstanceInternalService {
   }
 
   private materialiseGoogleServiceAccount(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedGoogleServiceAccountCredentials {
-    // projectId is type=text in the credential schema → instance.metadata.
+    // projectId + location are type=text in the credential schema → instance.metadata.
     // serviceAccountJson is type=file in the credential schema → Vault payload (parsed).
     // Merge defensively; Vault wins on collision so a regression that double-stores
     // the JSON can't leak the metadata copy.
@@ -1291,7 +1297,13 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.serviceAccountJson !== 'string' || !merged.serviceAccountJson) {
       throw new BadRequestException(`GCS vault secret for ConnectorInstance ${connectorInstanceId} is missing serviceAccountJson`);
     }
-    return { projectId: merged.projectId, serviceAccountJson: merged.serviceAccountJson };
+    const result: ResolvedGoogleServiceAccountCredentials = {
+      projectId: merged.projectId,
+      serviceAccountJson: merged.serviceAccountJson,
+    };
+    return typeof merged.location === 'string' && merged.location
+      ? { ...result, location: merged.location }
+      : result;
   }
 
   private materialiseZendesk(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedZendeskApiTokenCredentials {
