@@ -5,8 +5,8 @@ import {
   HttpStatus,
   InternalServerErrorException,
   Logger,
-  NotFoundException,
   Param,
+  ParseUUIDPipe,
   Post,
   Req,
   UnauthorizedException,
@@ -84,7 +84,7 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
  * On valid signature + matching eventType: enqueues a FlowRun via
  * RunsEnqueueService and returns 204.
  * On signature mismatch or expired timestamp: 401.
- * On unknown triggerId: 404.
+ * On unknown triggerId: 401 (uniform with signature failure — no enumeration).
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
  * delivery, no work to do — Zendesk expects 2xx to stop retrying).
  */
@@ -115,12 +115,11 @@ export class ZendeskEventsTriggerController {
   @ApiHeader({ name: 'x-zendesk-webhook-signature-timestamp', required: true, description: 'ISO 8601 timestamp of the delivery.' })
   @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid or timestamp outside replay window.' })
-  @ApiResponse({ status: 404, description: 'Unknown triggerId.' })
 
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async ingress(
-    @Param('triggerId') triggerId: string,
+    @Param('triggerId', ParseUUIDPipe) triggerId: string,
     @Req() req: RawBodyRequest<Request>,
     @Headers('x-zendesk-webhook-signature') signature: string,
     @Headers('x-zendesk-webhook-signature-timestamp') timestamp: string,
@@ -134,16 +133,20 @@ export class ZendeskEventsTriggerController {
 
     // Resolve the trigger row. Public path — we look up by triggerId only
     // (no orgId in the URL). The signing secret is the auth layer.
+    // Uniform 401 on unknown/non-matching triggers — a 404 here would let an
+    // attacker enumerate which triggerIds exist. The signing secret is the
+    // auth boundary; absence of a matching trigger is indistinguishable from a
+    // bad signature to an unauthenticated caller.
     const trigger = await this.triggersRead.findOne({ where: { triggerId } });
     if (!trigger) {
-      throw new NotFoundException({ error: 'not_found' });
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     // Zendesk triggers are identified by having a config.eventType field.
     // A generic KF webhook trigger does not carry this field.
     const cfg = trigger.config as ZendeskTriggerConfig;
     if (!cfg?.['eventType']) {
-      throw new NotFoundException({ error: 'not_found' });
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     // Resolve signing secret.

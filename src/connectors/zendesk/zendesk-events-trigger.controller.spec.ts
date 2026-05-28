@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException } from '@nestjs/common';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service';
@@ -175,7 +175,9 @@ describe('ZendeskEventsTriggerController', () => {
   // -------------------------------------------------------------------------
 
   describe('unknown trigger', () => {
-    it('throws NotFoundException when trigger row does not exist', async () => {
+    // R-0.3: unknown/non-matching triggers return a uniform 401 (not 404) so an
+    // unauthenticated caller cannot enumerate which triggerIds exist.
+    it('throws UnauthorizedException when trigger row does not exist', async () => {
       triggersRead.findOne.mockResolvedValue(null);
 
       const body = ticketCreatedBody();
@@ -184,11 +186,11 @@ describe('ZendeskEventsTriggerController', () => {
 
       await expect(
         controller.ingress(TRIGGER_ID, req, signature, NOW_ISO),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
-    it('throws NotFoundException when trigger config has no eventType (wrong trigger kind)', async () => {
+    it('throws UnauthorizedException when trigger config has no eventType (wrong trigger kind)', async () => {
       // A generic KF webhook trigger lacks the `eventType` config field.
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: {} }));
 
@@ -198,7 +200,7 @@ describe('ZendeskEventsTriggerController', () => {
 
       await expect(
         controller.ingress(TRIGGER_ID, req, signature, NOW_ISO),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
   });

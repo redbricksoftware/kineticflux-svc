@@ -5,8 +5,8 @@ import {
   HttpStatus,
   InternalServerErrorException,
   Logger,
-  NotFoundException,
   Param,
+  ParseUUIDPipe,
   Post,
   Req,
   UnauthorizedException,
@@ -93,7 +93,7 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  * On valid signature + matching eventType: enqueues a FlowRun via
  * RunsEnqueueService and returns 204.
  * On signature mismatch: 401.
- * On unknown triggerId: 404.
+ * On unknown triggerId: 401 (uniform with signature failure — no enumeration).
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
  * delivery, no work to do — GitHub expects 2xx to stop retrying).
  */
@@ -123,13 +123,12 @@ export class GitHubWebhookTriggerController {
   @ApiHeader({ name: 'X-Hub-Signature-256', required: true, description: 'HMAC-SHA256 signature as sha256=<hex>.' })
   @ApiHeader({ name: 'X-GitHub-Event', required: true, description: 'GitHub event type (push, pull_request, issues, etc.).' })
   @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
-  @ApiResponse({ status: 401, description: 'Signature invalid.' })
-  @ApiResponse({ status: 404, description: 'Unknown triggerId.' })
+  @ApiResponse({ status: 401, description: 'Signature invalid or unknown trigger.' })
 
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async ingress(
-    @Param('triggerId') triggerId: string,
+    @Param('triggerId', ParseUUIDPipe) triggerId: string,
     @Req() req: RawBodyRequest<Request>,
     @Headers('x-hub-signature-256') signature: string,
     @Headers('x-github-event') githubEvent: string,
@@ -147,14 +146,18 @@ export class GitHubWebhookTriggerController {
 
     // Resolve the trigger row. Public path — we look up by triggerId only
     // (no orgId in the URL). The signing secret is the auth layer.
+    // Uniform 401 on unknown/non-matching triggers — a 404 here would let an
+    // attacker enumerate which triggerIds exist. The signing secret is the
+    // auth boundary; absence of a matching trigger is indistinguishable from a
+    // bad signature to an unauthenticated caller.
     const trigger = await this.triggersRead.findOne({ where: { triggerId } });
     if (!trigger) {
-      throw new NotFoundException({ error: 'not_found' });
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     const cfg = trigger.config as GitHubTriggerConfig;
     if (!cfg?.['eventType']) {
-      throw new NotFoundException({ error: 'not_found' });
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     // Resolve signing secret.
