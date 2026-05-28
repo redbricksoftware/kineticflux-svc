@@ -670,6 +670,22 @@ export interface ResolvedMarketoOAuth2Credentials {
 }
 
 /**
+ * RingCentral OAuth2 (authType=RINGCENTRAL_OAUTH2). Five-field envelope:
+ * environment ('sandbox'|'production'), accountId, and extensionId are non-secret
+ * (live on instance.metadata, discovered via /restapi/v1.0/account/~/extension/~
+ * immediately after the OAuth callback); accessToken and refreshToken live in Vault
+ * via SecretRef. Access tokens expire in ~1 hour; refresh tokens are ~7 days (rolling).
+ * v1 deferred-refresh: stale token forces re-connect via the OAuth modal.
+ */
+export interface ResolvedRingcentralOAuth2Credentials {
+  readonly environment: 'sandbox' | 'production';
+  readonly accountId: string;
+  readonly extensionId: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
  * PayPal client-credentials OAuth2 (authType=PAYPAL_OAUTH2). Four-field envelope:
  * environment ('sandbox' | 'live') and clientId are non-secret (live on
  * instance.metadata); clientSecret lives in Vault. accessToken is minted JIT
@@ -682,6 +698,24 @@ export interface ResolvedPaypalOAuth2Credentials {
   readonly clientId: string;
   readonly clientSecret: string;
   readonly accessToken: string;
+}
+
+/**
+ * Pinterest OAuth2 credentials (authType=PINTEREST_OAUTH2). Three-field envelope:
+ * username is non-secret (discovered via GET /v5/user_account post-token-exchange,
+ * stored on instance.metadata). accessToken and refreshToken live in Vault via SecretRef.
+ *
+ * QUIRK: Pinterest does NOT expose a stable numeric user id. `username` is the
+ * only identifier and CAN CHANGE if the user renames their account. Treat it as
+ * a display hint; do NOT use as a stable foreign key.
+ *
+ * Access tokens: ~30 days. Refresh tokens: ~1 year (rolling) with continuous_refresh=true.
+ * v1 deferred-refresh: stale tokens force re-connect via modal.
+ */
+export interface ResolvedPinterestOAuth2Credentials {
+  readonly username: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
 }
 
 /**
@@ -889,7 +923,18 @@ export type ResolvedConnectorCredentialsEnvelope =
   // lives in Vault. accessToken is minted JIT during resolution (NOT persisted in Vault) via
   // HTTP Basic (clientId:clientSecret) against the PayPal token endpoint. Tokens are ~9h lived;
   // re-minted on every flow run.
-  | { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2; creds: ResolvedPaypalOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2; creds: ResolvedPaypalOAuth2Credentials }
+  // RingCentral OAuth2 (authorization-code): five-field envelope — environment ('sandbox'|'production'),
+  // accountId, and extensionId live on instance.metadata (discovered from
+  // GET /restapi/v1.0/account/~/extension/~ post-token-exchange); accessToken and refreshToken
+  // live in Vault (OAuth2 handshake-minted). Access tokens expire in ~1 hour; refresh tokens ~7 days (rolling).
+  | { authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2; creds: ResolvedRingcentralOAuth2Credentials }
+  // Pinterest OAuth2 (authorization-code): three-field envelope — username lives on
+  // instance.metadata (discovered from GET /v5/user_account post-token-exchange); accessToken
+  // and refreshToken live in Vault (OAuth2 handshake-minted with continuous_refresh=true).
+  // QUIRK: Pinterest does not expose a stable numeric user id; username CAN CHANGE on rename.
+  // Access tokens ~30 days; refresh tokens ~1 year rolling.
+  | { authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2; creds: ResolvedPinterestOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -962,6 +1007,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.RABBITMQ_USERPASS,
   ConnectorAuthTypeENUM.MARKETO_OAUTH2,
   ConnectorAuthTypeENUM.PAYPAL_OAUTH2,
+  ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
+  ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1387,6 +1434,16 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.PAYPAL_OAUTH2) {
       const creds = await this.materialisePaypalOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2) {
+      const creds = this.materialiseRingcentralOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.PINTEREST_OAUTH2) {
+      const creds = this.materialisePinterestOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -2638,6 +2695,107 @@ export class ConnectorInstanceInternalService {
       clientId: merged.clientId,
       clientSecret: merged.clientSecret,
       accessToken,
+    };
+  }
+
+  /**
+   * Pinterest OAuth2 (authorization-code) materialiser.
+   *
+   * username is non-secret and lives on instance.metadata (written by the OAuth
+   * callback from GET /v5/user_account post-token-exchange).
+   * accessToken and refreshToken (both type=password) live in Vault.
+   * For authz-code: tokens pass through directly — NOT minted JIT.
+   *
+   * QUIRK: Pinterest does NOT expose a stable numeric user id. username CAN CHANGE
+   * if the user renames their Pinterest account. Treat it as a display hint only.
+   */
+  private materialisePinterestOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedPinterestOAuth2Credentials {
+    // Merge defensively; Vault wins on any collision so a regression that
+    // double-stores a token can never leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.username !== 'string' || !merged.username) {
+      throw new BadRequestException(
+        `Pinterest OAuth2 ConnectorInstance ${connectorInstanceId} is missing username on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+
+    return {
+      username: merged.username,
+      accessToken: merged.accessToken,
+      refreshToken: merged.refreshToken,
+    };
+  }
+
+  /**
+   * RingCentral OAuth2 (authorization-code) materialiser.
+   *
+   * environment ('sandbox'|'production'), accountId, and extensionId are non-secret
+   * → live on instance.metadata (written by the OAuth callback after calling
+   * GET /restapi/v1.0/account/~/extension/~).
+   * accessToken and refreshToken (both type=password) live in Vault.
+   * For authz-code: tokens pass through directly — NOT minted JIT.
+   *
+   * Merge defensively; Vault wins on any collision.
+   */
+  private materialiseRingcentralOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedRingcentralOAuth2Credentials {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (
+      typeof merged.environment !== 'string' ||
+      !['sandbox', 'production'].includes(merged.environment)
+    ) {
+      throw new BadRequestException(
+        `RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "production")`,
+      );
+    }
+    const environment = merged.environment as 'sandbox' | 'production';
+
+    if (typeof merged.accountId !== 'string' || !merged.accountId) {
+      throw new BadRequestException(
+        `RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`,
+      );
+    }
+    if (typeof merged.extensionId !== 'string' || !merged.extensionId) {
+      throw new BadRequestException(
+        `RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing extensionId on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+
+    return {
+      environment,
+      accountId: merged.accountId,
+      extensionId: merged.extensionId,
+      accessToken: merged.accessToken,
+      refreshToken: merged.refreshToken,
     };
   }
 }

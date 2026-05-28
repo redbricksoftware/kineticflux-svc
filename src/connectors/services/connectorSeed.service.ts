@@ -2039,6 +2039,39 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.paypal.com/docs/api/orders/v2/',
     deprecationNote: null,
   },
+  {
+    vendor: 'ringcentral',
+    displayName: 'RingCentral',
+    // COMMUNICATIONS category — RingCentral is a cloud UCaaS platform (voice, SMS, video,
+    // messaging) alongside Zoom, Slack, Twilio.
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'Phone',
+    // Single auth mode: OAuth2 authorization-code flow. Environment toggle (sandbox|production)
+    // persisted on metadata; accountId + extensionId discovered via
+    // GET /restapi/v1.0/account/~/extension/~ post-token-exchange. accessToken + refreshToken
+    // live in Vault. Token exchange uses HTTP Basic auth (clientId:clientSecret).
+    authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.ringcentral.com/api-reference',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'pinterest',
+    displayName: 'Pinterest',
+    // OTHER category — no SOCIAL category exists; Pinterest is a visual discovery
+    // platform (boards, pins). Authorization-code OAuth2 with HTTP Basic on token
+    // exchange and continuous_refresh=true for rolling refresh tokens.
+    // username (non-secret) lives on instance.metadata; accessToken + refreshToken
+    // live in Vault. QUIRK: Pinterest has no stable user id — username can change.
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'Image',
+    authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.PINTEREST_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.pinterest.com/docs/api/v5/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

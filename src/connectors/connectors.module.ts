@@ -51,12 +51,16 @@ import { LinkedinOauthService } from './services/linkedinOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 import { MarketoTokenService } from './services/marketoToken.service';
 import { PaypalTokenService } from './services/paypalToken.service';
+import { PinterestOauthController } from './controllers/pinterestOauth.controller';
+import { PinterestOauthService } from './services/pinterestOauth.service';
+import { RingcentralOauthController } from './controllers/ringcentralOauth.controller';
+import { RingcentralOauthService } from './services/ringcentralOauth.service';
 
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, PowerBiOauthController, Dynamics365OauthController, JiraOauthController, LinearOauthController, XeroOauthController, QuickbooksOauthController, ZoomOauthController, LinkedinOauthController, CredentialSchemaController, CredentialTestController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, PowerBiOauthController, Dynamics365OauthController, JiraOauthController, LinearOauthController, XeroOauthController, QuickbooksOauthController, ZoomOauthController, LinkedinOauthController, PinterestOauthController, RingcentralOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,
     ConnectorInstanceService,
@@ -81,6 +85,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     ConnectorRegistryService,
     MarketoTokenService,
     PaypalTokenService,
+    PinterestOauthService,
+    RingcentralOauthService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -94,6 +100,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, ConnectorRegistryService, MarketoTokenService, PaypalTokenService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, PinterestOauthService, RingcentralOauthService, ConnectorRegistryService, MarketoTokenService, PaypalTokenService],
 })
 export class ConnectorsModule {}

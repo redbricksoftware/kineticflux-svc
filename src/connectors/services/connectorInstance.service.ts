@@ -64,6 +64,8 @@ import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/conne
 import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/zoom-oauth2-credentials.dto';
 import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/marketo-oauth2-credentials.dto';
 import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/paypal-oauth2-credentials.dto';
+import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/ringcentral-oauth2-credentials.dto';
+import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/pinterest-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { MarketoTokenService } from './marketoToken.service';
 import { PaypalTokenService } from './paypalToken.service';
@@ -1386,6 +1388,32 @@ export class ConnectorInstanceService {
         await this.paypalToken.mintToken(instance.environment, instance.clientId, instance.clientSecret);
         break;
       }
+      case ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2: {
+        // RingCentral uses authorization-code OAuth2 — no token-mint step here.
+        // Callback already completed the code exchange and stored tokens in Vault.
+        const instance = plainToInstance(RingcentralOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid RingCentral OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.PINTEREST_OAUTH2: {
+        // Pinterest uses authorization-code OAuth2 — no token-mint step here.
+        // Callback already completed the code exchange and stored tokens in Vault.
+        const instance = plainToInstance(PinterestOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Pinterest OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1599,6 +1627,10 @@ export class ConnectorInstanceService {
         return RabbitMqUserpassCredentialsDTO;
       case ConnectorAuthTypeENUM.OLLAMA_CONNECTION:
         return OllamaCredentialsDTO;
+      case ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2:
+        return RingcentralOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.PINTEREST_OAUTH2:
+        return PinterestOAuth2CredentialsDTO;
       default:
         return null;
     }
