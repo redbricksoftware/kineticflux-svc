@@ -30,13 +30,26 @@ export interface PollResult {
   nextCursor?: string;
 }
 
-export type PollFunction = (
-  config: TriggerPollConfig,
-  creds: unknown,
-  cursor?: string,
-) => Promise<PollResult>;
+export type PollFunction = (config: TriggerPollConfig, creds: unknown, cursor?: string) => Promise<PollResult>;
 
 export const TRIGGER_POLL_QUEUE = 'trigger-poll';
+
+/**
+ * Redis key prefix for per-message poll dedup markers. A SET NX on
+ * `${POLL_DEDUP_KEY_PREFIX}${triggerId}:${messageId}` gates enqueue so a poll
+ * that re-fetches the same message (overlapping polls, a crash before the
+ * cursor advanced, or a vendor that re-delivers) does not create duplicate
+ * FlowRuns. Env-overridable so a shared dev Redis can be namespaced.
+ */
+export const POLL_DEDUP_KEY_PREFIX = process.env.POLL_DEDUP_KEY_PREFIX ?? 'kf:poll-dedup:';
+
+/**
+ * TTL (seconds) for a poll dedup marker. Must comfortably exceed the longest
+ * plausible poll interval so a message seen on poll N is still deduped on poll
+ * N+1; capped so the keyspace self-cleans. 24h covers MAX_POLL_INTERVAL_MS
+ * (5m) with wide margin.
+ */
+export const POLL_DEDUP_TTL_SECONDS = 86_400;
 
 /** Default poll interval in milliseconds. */
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
@@ -124,10 +137,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
         config: r.trigger_config ?? {},
       }));
     } catch (err) {
-      this.logger.error(
-        'Failed to load active POLLING triggers for reconciliation',
-        { err, context: 'reconcileRepeatableJobs' },
-      );
+      this.logger.error('Failed to load active POLLING triggers for reconciliation', { err, context: 'reconcileRepeatableJobs' });
       return;
     }
 
@@ -166,9 +176,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       }
     }
 
-    this.logger.log(
-      `Poll job reconciliation complete: ${activeTriggers.length} active triggers, ${existingJobs.length} existing jobs`,
-    );
+    this.logger.log(`Poll job reconciliation complete: ${activeTriggers.length} active triggers, ${existingJobs.length} existing jobs`);
   }
 
   /**
@@ -217,15 +225,12 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       return;
     }
 
-    const config = trigger.config as Record<string, unknown>;
+    const config = trigger.config;
     const vendor = config['vendor'] as string | undefined;
     const componentName = config['componentName'] as string | undefined;
 
     if (!vendor || !componentName) {
-      this.logger.warn(
-        'POLLING trigger config missing vendor or componentName — skipping',
-        { triggerId, organizationId, config },
-      );
+      this.logger.warn('POLLING trigger config missing vendor or componentName — skipping', { triggerId, organizationId, config });
       return;
     }
 
@@ -236,10 +241,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       try {
         creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId);
       } catch (err) {
-        this.logger.error(
-          'Failed to resolve connector credentials for poll trigger',
-          { err, triggerId, organizationId, connectorInstanceId },
-        );
+        this.logger.error('Failed to resolve connector credentials for poll trigger', { err, triggerId, organizationId, connectorInstanceId });
         return;
       }
     }
@@ -261,16 +263,9 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     // 5. Execute poll.
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      result = await pollFn(
-        { vendor, componentName, config },
-        creds,
-        cursor,
-      );
+      result = await pollFn({ vendor, componentName, config }, creds, cursor);
     } catch (err) {
-      this.logger.error(
-        'Poll function threw an error',
-        { err, triggerId, organizationId, pollKey },
-      );
+      this.logger.error('Poll function threw an error', { err, triggerId, organizationId, pollKey });
       return;
     }
 
@@ -279,8 +274,26 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       return;
     }
 
-    // 6. Enqueue one flow run per message.
+    // 6. Enqueue one flow run per message, deduped per (trigger, message).
+    // A Redis SET NX marker makes re-fetching the same message idempotent:
+    // overlapping polls, a crash between enqueue and cursor advance, or a
+    // vendor that re-delivers a message will not spawn duplicate FlowRuns.
+    const redis = await this.pollQueue.client;
     for (const message of result.messages) {
+      const dedupKey = `${POLL_DEDUP_KEY_PREFIX}${trigger.triggerId}:${message.id}`;
+      try {
+        // NX => only sets (returns 'OK') the first time; null on a repeat.
+        const claimed = await redis.set(dedupKey, '1', 'EX', POLL_DEDUP_TTL_SECONDS, 'NX');
+        if (claimed !== 'OK') {
+          this.logger.debug('Skipping already-seen poll message', { triggerId, organizationId, messageId: message.id });
+          continue;
+        }
+      } catch (err) {
+        // If the dedup check itself fails, fall through and enqueue: at-least-once
+        // delivery is safer than silently dropping a message on a Redis hiccup.
+        this.logger.warn('Poll dedup check failed; enqueuing without dedup', { err, triggerId, messageId: message.id });
+      }
+
       try {
         await this.enqueue.enqueue({
           organizationId,
@@ -297,10 +310,10 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
           priorityTier: RunPriorityTierENUM.DEFAULT,
         });
       } catch (err) {
-        this.logger.error(
-          'Failed to enqueue flow run for poll message',
-          { err, triggerId, organizationId, messageId: message.id },
-        );
+        this.logger.error('Failed to enqueue flow run for poll message', { err, triggerId, organizationId, messageId: message.id });
+        // The dedup marker was already claimed; release it so the next poll can
+        // retry this message rather than treating the failed enqueue as "seen".
+        await redis.del(dedupKey).catch(() => undefined);
       }
     }
 
@@ -316,29 +329,18 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       );
     }
 
-    this.logger.log(
-      'Poll complete',
-      { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor },
-    );
+    this.logger.log('Poll complete', { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor });
   }
 
-  private async addRepeatableJob(
-    triggerId: string,
-    organizationId: string,
-    config: Record<string, unknown>,
-  ): Promise<void> {
+  private async addRepeatableJob(triggerId: string, organizationId: string, config: Record<string, unknown>): Promise<void> {
     const rawInterval = typeof config['pollIntervalMs'] === 'number' ? config['pollIntervalMs'] : DEFAULT_POLL_INTERVAL_MS;
     const every = Math.min(MAX_POLL_INTERVAL_MS, Math.max(MIN_POLL_INTERVAL_MS, rawInterval));
 
-    await this.pollQueue.add(
-      triggerId,
-      { triggerId, organizationId } satisfies PollJobData,
-      {
-        repeat: { every },
-        jobId: `poll:${triggerId}`,
-        removeOnComplete: { age: 3600 },
-        removeOnFail: { age: 86400 },
-      },
-    );
+    await this.pollQueue.add(triggerId, { triggerId, organizationId } satisfies PollJobData, {
+      repeat: { every },
+      jobId: `poll:${triggerId}`,
+      removeOnComplete: { age: 3600 },
+      removeOnFail: { age: 86400 },
+    });
   }
 }
