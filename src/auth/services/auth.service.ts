@@ -117,9 +117,17 @@ export class AuthService {
     const matched = await this.findSessionByJti(payload.sub, payload.jti);
     if (!matched) throw new UnauthorizedException();
 
-    await this.sessionRepo.delete({
+    // SECURITY (audit M3): refresh-token rotation must be single-use. Two
+    // requests presenting the same refresh token can both pass the lookup
+    // above (read-then-delete is not atomic), and naively both would mint a
+    // fresh session — a stolen-and-replayed token would silently succeed.
+    // `delete` on the PK is atomic in Postgres, so exactly one concurrent
+    // caller observes affected===1; the loser sees 0 and is rejected. This
+    // makes the rotation a compare-and-swap on the session row.
+    const deleted = await this.sessionRepo.delete({
       refreshTokenSessionId: matched.refreshTokenSessionId,
     });
+    if (deleted.affected !== 1) throw new UnauthorizedException();
     return this.buildSession(user);
   }
 

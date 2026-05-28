@@ -51,7 +51,18 @@ function repoStub<T>(rows: T[]): Repository<T> & {
     return entity;
   });
   out.create = jest.fn((dto: any) => ({ ...dto }));
-  out.delete = jest.fn(async () => ({ affected: 0 }));
+  // Row-aware delete so the M3 "only one of two concurrent refreshes wins"
+  // contract is exercised: the first delete of a matching row removes it and
+  // reports affected:1; a second concurrent delete of the now-gone row reports
+  // affected:0. A delete with no `where` (or no match) reports affected:0.
+  out.delete = jest.fn(async (where?: any) => {
+    if (!where) return { affected: 0 };
+    const before = rows.length;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (matches(rows[i], where)) rows.splice(i, 1);
+    }
+    return { affected: before - rows.length };
+  });
   out.update = jest.fn(async () => ({ affected: 1 }));
   // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
   const dqb: any = { execute: jest.fn(async () => ({ affected: 0, raw: [] })) };
@@ -196,6 +207,23 @@ describe('AuthService.refresh', () => {
     expect(sessionRepo.delete).toHaveBeenCalledWith({
       refreshTokenSessionId: 's1',
     });
+  });
+
+  it('only one of two concurrent refreshes of the same token succeeds (M3)', async () => {
+    const session = {
+      refreshTokenSessionId: 's1',
+      jtiSha256: hashJti('theJti'),
+      user: { userId: 'u1' },
+    } as RefreshTokenSession;
+    const { sut } = build([session]);
+
+    const [a, b] = await Promise.allSettled([sut.refresh({ sub: 'u1', jti: 'theJti' }), sut.refresh({ sub: 'u1', jti: 'theJti' })]);
+
+    const fulfilled = [a, b].filter((r) => r.status === 'fulfilled');
+    const rejected = [a, b].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws Unauthorized when no session matches', async () => {
