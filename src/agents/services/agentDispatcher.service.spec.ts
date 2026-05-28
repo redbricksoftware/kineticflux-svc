@@ -41,6 +41,7 @@ describe('AgentDispatcherService', () => {
 
   // QueryBuilder chain mock for sweepOfflineRuns
   let qbMock: {
+    comment: jest.Mock;
     select: jest.Mock;
     where: jest.Mock;
     andWhere: jest.Mock;
@@ -49,6 +50,9 @@ describe('AgentDispatcherService', () => {
 
   beforeEach(async () => {
     qbMock = {
+      // sweepOfflineRuns chains .comment(...) right after createQueryBuilder;
+      // without it the mock chain breaks and getMany() is never reached.
+      comment: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
@@ -274,7 +278,7 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('sweepOfflineRuns', () => {
-    it('marks timed-out offline runs as FAILED and emits run.completed', async () => {
+    it('marks timed-out offline runs as FAILED and emits run.failed', async () => {
       const offlineRun = makeFlowRun({
         flowRunId: 'run-offline',
         executionTargetAgentId: 'agent-offline',
@@ -294,7 +298,7 @@ describe('AgentDispatcherService', () => {
         }),
       );
       expect(events.emit).toHaveBeenCalledWith(
-        'run.completed',
+        'run.failed',
         expect.objectContaining({
           flowRunId: 'run-offline',
           status: RunStatusENUM.FAILED,

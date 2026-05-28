@@ -5,6 +5,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { mapStatusToEventName } from '../../runs/runStatusEvent.util';
 import type { Response } from 'express';
 
 const SWEEP_INTERVAL_S = parseInt(process.env.WORKER_AGENT_SWEEP_INTERVAL_S ?? '30', 10);
@@ -197,7 +198,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           },
         );
 
-        this.events.emit('run.completed', {
+        // The sweep marks these runs FAILED, so emit run.failed (not the
+        // hardcoded run.completed it used before) — otherwise consumers that
+        // branch on success vs failure treated an offline-agent failure as a
+        // successful run.
+        this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
           flowRunId: run.flowRunId,
           flowId: run.flowId,
           organizationId: run.organizationId,
