@@ -1,0 +1,129 @@
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { Job } from 'bullmq';
+import { WebhookDeliveryProcessor } from './webhookDelivery.processor';
+import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import * as networkModule from '@kineticflux/shared-dto/network';
+
+jest.mock('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync: jest.fn(),
+  signWebhookBody: jest.fn(() => 'sha256=deadbeef'),
+}));
+
+const network = networkModule as unknown as {
+  assertPublicUrlAsync: jest.Mock;
+  signWebhookBody: jest.Mock;
+};
+
+function makeJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDeliveryJobData> {
+  return {
+    data: {
+      deliveryId: 'd1',
+      flowRunId: 'r1',
+      flowId: 'f1',
+      organizationId: 'org1',
+      webhookUrl: 'https://example.com/hook',
+      webhookSecretRefId: null,
+      body: {
+        event: 'run.terminal',
+        flowId: 'f1',
+        flowRunId: 'r1',
+        status: 'SUCCEEDED',
+        attempt: 1,
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        error: null,
+        totalCostMicros: '0',
+        triggeredBy: 'WEBHOOK',
+        timestamp: '2026-05-28T00:00:00Z',
+      },
+      ...overrides,
+    },
+  } as Job<WebhookDeliveryJobData>;
+}
+
+describe('WebhookDeliveryProcessor', () => {
+  let processor: WebhookDeliveryProcessor;
+  const mockDeliveryRepo = { save: jest.fn().mockResolvedValue(undefined), create: jest.fn((v) => v) };
+  const mockSecretRefService = { resolve: jest.fn() };
+  const fetchMock = jest.fn();
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    mockDeliveryRepo.save.mockResolvedValue(undefined);
+    mockDeliveryRepo.create.mockImplementation((v) => v);
+    network.assertPublicUrlAsync.mockResolvedValue(undefined);
+    network.signWebhookBody.mockReturnValue('sha256=deadbeef');
+    global.fetch = fetchMock;
+    fetchMock.mockResolvedValue({ ok: true, status: 202, text: async () => '' });
+
+    const module = await Test.createTestingModule({
+      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefService, useValue: mockSecretRefService }],
+    }).compile();
+    processor = module.get(WebhookDeliveryProcessor);
+  });
+
+  it('validates the URL with assertPublicUrlAsync (SSRF, every env)', async () => {
+    await processor.process(makeJob());
+    expect(network.assertPublicUrlAsync).toHaveBeenCalledWith('https://example.com/hook', 'webhookUrl');
+  });
+
+  it('fails closed and records ERROR when SSRF check rejects', async () => {
+    network.assertPublicUrlAsync.mockRejectedValueOnce(new Error('private IP'));
+    await expect(processor.process(makeJob())).rejects.toThrow('private IP');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 0 }));
+  });
+
+  it('does not sign when no secret ref is configured', async () => {
+    await processor.process(makeJob({ webhookSecretRefId: null }));
+    expect(mockSecretRefService.resolve).not.toHaveBeenCalled();
+    expect(network.signWebhookBody).not.toHaveBeenCalled();
+    const [url, opts] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://example.com/hook');
+    expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBeUndefined();
+  });
+
+  it('resolves the secret and sets X-KF-Signature when a secret ref is configured', async () => {
+    mockSecretRefService.resolve.mockResolvedValueOnce('topsecret');
+    await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
+    expect(mockSecretRefService.resolve).toHaveBeenCalledWith('org1', 'sr-1');
+    expect(network.signWebhookBody).toHaveBeenCalledWith(expect.any(String), 'topsecret');
+    const [, opts] = fetchMock.mock.calls[0];
+    expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBe('sha256=deadbeef');
+  });
+
+  it('fails closed (records ERROR, throws, no fetch) when signing secret is unresolvable', async () => {
+    mockSecretRefService.resolve.mockRejectedValueOnce(new Error('not found'));
+    await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toThrow(/unresolvable/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR }));
+  });
+
+  it('fails closed when signing secret resolves empty', async () => {
+    mockSecretRefService.resolve.mockResolvedValueOnce('');
+    await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toThrow(/resolved empty/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('records ACCEPTED with the signature header on a 2xx response', async () => {
+    mockSecretRefService.resolve.mockResolvedValueOnce('topsecret');
+    await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: WebhookDeliveryResultENUM.ACCEPTED,
+        sigHeader: 'sha256=deadbeef',
+        direction: 'outbound',
+      }),
+    );
+  });
+
+  it('records ERROR and throws on a non-2xx response (BullMQ retries)', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'boom' });
+    await expect(processor.process(makeJob())).rejects.toThrow('Webhook returned 500');
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
+  });
+});

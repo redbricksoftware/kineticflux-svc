@@ -103,7 +103,7 @@ export class WebhookOutboundDispatcherService {
     await this.queue.add('deliver', jobPayload, {
       jobId: deliveryId,
       attempts: 5,
-      backoff: { type: 'custom' },
+      backoff: { type: 'exponential', delay: 2000 },
       removeOnComplete: { age: 86400 },
       removeOnFail: { age: 604800 },
     });

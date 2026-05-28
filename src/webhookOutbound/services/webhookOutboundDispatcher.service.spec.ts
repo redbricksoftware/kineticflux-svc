@@ -84,7 +84,7 @@ describe('WebhookOutboundDispatcherService', () => {
       }),
       expect.objectContaining({
         attempts: 5,
-        backoff: { type: 'custom' },
+        backoff: { type: 'exponential', delay: 2000 },
       }),
     );
   });
