@@ -175,6 +175,7 @@ import { paylocityCredentialSchema, paylocityTestCredentials } from '@kineticflu
 import { awsRedshiftCredentialSchema, awsRedshiftTestCredentials } from '@kineticflux/runner/dist/connectors/aws-redshift';
 import { cventCredentialSchema, cventTestCredentials } from '@kineticflux/runner/dist/connectors/cvent';
 import { coupaCredentialSchema, coupaTestCredentials } from '@kineticflux/runner/dist/connectors/coupa';
+import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineticflux/runner/dist/connectors/azure-cosmos-db';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -387,6 +388,7 @@ export class ConnectorRegistryService {
     ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: awsRedshiftTestCredentials as unknown as TestAdapter }],
     ['cvent', { schema: cventCredentialSchema, testAdapter: cventTestCredentials as unknown as TestAdapter }],
     ['coupa', { schema: coupaCredentialSchema, testAdapter: coupaTestCredentials as unknown as TestAdapter }],
+    ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: azureCosmosTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

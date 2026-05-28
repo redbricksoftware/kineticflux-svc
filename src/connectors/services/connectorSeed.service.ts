@@ -2149,6 +2149,25 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://compass.coupa.com/en-us/products/product-documentation/integration-resources/integrate-with-coupa/oauth-2-0-authentication-for-the-coupa-api',
     deprecationNote: null,
   },
+  {
+    vendor: 'azure-cosmos-db',
+    displayName: 'Azure Cosmos DB',
+    // DATA category — Microsoft Azure Cosmos DB is a globally distributed,
+    // multi-model NoSQL database for modern app development (formerly DocumentDB).
+    // Uses account master-key auth — the @azure/cosmos SDK signs requests locally
+    // with HMAC-SHA256; no OAuth flow, no JIT token mint.
+    // endpoint is non-sensitive and lives on instance.metadata;
+    // key (master key) is type=password and lives in Vault via SecretRef.
+    // SSRF guard enforced at test-credential time: endpoint must match
+    // ^https://[A-Za-z0-9][A-Za-z0-9-]{0,62}\.documents\.azure\.com(:\d{1,5})?/?$
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'Database',
+    authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.AZURE_COSMOS_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://learn.microsoft.com/en-us/azure/cosmos-db/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

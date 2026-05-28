@@ -70,6 +70,7 @@ import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/cre
 import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
 import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
 import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
+import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { MarketoTokenService } from './marketoToken.service';
 import { PaypalTokenService } from './paypalToken.service';
@@ -1500,6 +1501,19 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY: {
+        // Cosmos DB master-key auth — no browser OAuth flow, no JIT token mint.
+        // Validate endpoint (https://<account>.documents.azure.com:443/) and key (base64).
+        const cosmosInstance = plainToInstance(AzureCosmosKeyCredentialsDTO, credsJson);
+        const cosmosErrors = await validate(cosmosInstance, { whitelist: true, forbidNonWhitelisted: true });
+        if (cosmosErrors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Azure Cosmos DB credentials',
+            errors: cosmosErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       case ConnectorAuthTypeENUM.COUPA_OAUTH2: {
         // Coupa uses server-to-server client_credentials — no browser OAuth flow.
         // Validate the three user-supplied fields: instanceName (subdomain regex, SSRF guard),
@@ -1751,6 +1765,8 @@ export class ConnectorInstanceService {
         return CventOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.COUPA_OAUTH2:
         return CoupaOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY:
+        return AzureCosmosKeyCredentialsDTO;
       default:
         return null;
     }

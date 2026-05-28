@@ -133,6 +133,18 @@ export interface ResolvedAzureBlobCredentials {
 }
 
 /**
+ * Credential shape for an Azure Cosmos DB ConnectorInstance
+ * (authType=AZURE_COSMOS_KEY). endpoint is non-sensitive and lives on
+ * instance.metadata; key is the Vault-backed master key.
+ * The `@azure/cosmos` SDK signs outbound requests locally using HMAC-SHA256 —
+ * no JIT token mint.
+ */
+export interface ResolvedAzureCosmosCredentials {
+  readonly endpoint: string;
+  readonly key: string;
+}
+
+/**
  * Credential shape for a Salesforce ConnectorInstance
  * (authType=SALESFORCE_USERPASS). loginUrl is non-sensitive (stitched in
  * from metadata); username/password/securityToken come from Vault.
@@ -1032,7 +1044,13 @@ export type ResolvedConnectorCredentialsEnvelope =
   // on instance.metadata (non-secret, instanceName drives both token URL and API base URL);
   // clientSecret lives in Vault. accessToken is minted JIT during resolution (NOT persisted
   // in Vault). Per-tenant token endpoint and API base URL — SSRF-guarded by instanceName regex.
-  | { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2; creds: ResolvedCoupaOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2; creds: ResolvedCoupaOAuth2Credentials }
+  // Azure Cosmos DB master-key auth: endpoint is non-sensitive (lives on instance.metadata);
+  // key is the account master key (type=password, lives in Vault via SecretRef). The
+  // @azure/cosmos SDK signs outbound requests locally using HMAC-SHA256 — no JIT token mint.
+  // SSRF guard enforced at test-credential time: endpoint must match
+  // /^https:\/\/[A-Za-z0-9][A-Za-z0-9-]{0,62}\.documents\.azure\.com(:\d{1,5})?\/?$/
+  | { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY; creds: ResolvedAzureCosmosCredentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1111,6 +1129,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
   ConnectorAuthTypeENUM.CVENT_OAUTH2,
   ConnectorAuthTypeENUM.COUPA_OAUTH2,
+  ConnectorAuthTypeENUM.AZURE_COSMOS_KEY,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1570,6 +1589,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.COUPA_OAUTH2) {
       const creds = await this.materialiseCoupaOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.AZURE_COSMOS_KEY) {
+      const creds = this.materialiseAzureCosmos(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3139,6 +3163,33 @@ export class ConnectorInstanceInternalService {
       clientId: merged.clientId,
       clientSecret: merged.clientSecret,
       accessToken,
+    };
+  }
+
+  private materialiseAzureCosmos(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedAzureCosmosCredentials {
+    // endpoint is type=text in the credential schema → instance.metadata (non-sensitive).
+    // key is type=password → Vault payload (parsed). Vault wins on collision so a
+    // regression that double-stores the key can never leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.endpoint !== 'string' || !merged.endpoint) {
+      throw new BadRequestException(
+        `Azure Cosmos DB ConnectorInstance ${connectorInstanceId} is missing endpoint on metadata`,
+      );
+    }
+    if (typeof merged.key !== 'string' || !merged.key) {
+      throw new BadRequestException(
+        `Azure Cosmos DB vault secret for ConnectorInstance ${connectorInstanceId} is missing key`,
+      );
+    }
+
+    return {
+      endpoint: merged.endpoint,
+      key: merged.key,
     };
   }
 }
