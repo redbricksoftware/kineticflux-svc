@@ -4,8 +4,28 @@ import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as argon2 from 'argon2';
-import { createHash } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import * as ipaddr from 'ipaddr.js';
+
+/**
+ * Non-secret lookup index for a bearer token (H12 / MIG-5).
+ *
+ * Produces a deterministic, keyed HMAC of the token so the auth path can find
+ * the matching agent row by an indexed equality predicate
+ * (`agents.tokenLookupKey`) instead of an O(N) argon2 scan over every active
+ * agent. The HMAC key (`AGENT_TOKEN_LOOKUP_SECRET`) keeps the index from being
+ * a plain unsalted hash an attacker could pre-compute, while remaining
+ * non-reversible and carrying no per-token secret material at rest. This is NOT
+ * a substitute for `sessionTokenHash` (the argon2 verifier) — it only narrows
+ * the candidate set to a single row before the real verify.
+ *
+ * Both token issuance (agents.service) and the auth path (verifyBearer) MUST
+ * derive the key the same way, so this is exported and used by both.
+ */
+export function deriveLookupKey(token: string): string {
+  const key = process.env.AGENT_TOKEN_LOOKUP_SECRET ?? process.env.JWT_ACCESS_SECRET ?? '';
+  return createHmac('sha256', key).update(token).digest('hex');
+}
 
 export type AgentContext = {
   agentId: string;
@@ -37,47 +57,54 @@ export class AgentAuthService {
 
     // Cross-org lookup — uses DataSource.manager directly to bypass org-filter guard.
     // This is the auth lookup: we don't know the org until we resolve the token.
-    const agents = await this.ds.manager.find(Agent, {
-      where: { status: AgentStatusENUM.ACTIVE },
-      select: [
-        'agentId', 'organizationId', 'status',
-        'sessionTokenHash', 'runsMaxConcurrent', 'egressIpAllowlist',
-      ],
+    //
+    // H12: narrow to a single candidate by the indexed tokenLookupKey equality
+    // predicate (partial index `ix_agents_token_lookup WHERE status = 'ACTIVE'`)
+    // instead of scanning every active agent and running argon2.verify against
+    // each row. The lookup key is a keyed HMAC of the bearer token, deterministic
+    // across issuance and verification. We then argon2-verify exactly once, so a
+    // bogus token costs one (or zero) argon2 verifications, not O(N).
+    const lookupKey = deriveLookupKey(token);
+
+    const a = await this.ds.manager.findOne(Agent, {
+      where: { status: AgentStatusENUM.ACTIVE, tokenLookupKey: lookupKey },
+      select: ['agentId', 'organizationId', 'status', 'sessionTokenHash', 'runsMaxConcurrent', 'egressIpAllowlist'],
     });
 
-    for (const a of agents) {
-      if (!a.sessionTokenHash) continue;
-      let ok: boolean;
-      try {
-        ok = await argon2.verify(a.sessionTokenHash, token);
-      } catch {
-        continue;
-      }
-      if (!ok) continue;
-
-      if (a.status !== AgentStatusENUM.ACTIVE) {
-        throw new UnauthorizedException('agent revoked');
-      }
-
-      this.checkIp(a.egressIpAllowlist ?? null, sourceIp);
-
-      const ctx: AgentContext = {
-        agentId: a.agentId,
-        organizationId: a.organizationId,
-        status: a.status,
-        runsMaxConcurrent: a.runsMaxConcurrent,
-      };
-
-      this.cache.set(cacheKey, {
-        ctx,
-        allowlist: a.egressIpAllowlist ?? null,
-        expiresAt: Date.now() + TTL_MS,
-      });
-      this.agentToCacheKey.set(a.agentId, cacheKey);
-      return ctx;
+    if (!a || !a.sessionTokenHash) {
+      throw new UnauthorizedException('invalid token');
     }
 
-    throw new UnauthorizedException('invalid token');
+    let ok: boolean;
+    try {
+      ok = await argon2.verify(a.sessionTokenHash, token);
+    } catch {
+      throw new UnauthorizedException('invalid token');
+    }
+    if (!ok) {
+      throw new UnauthorizedException('invalid token');
+    }
+
+    if (a.status !== AgentStatusENUM.ACTIVE) {
+      throw new UnauthorizedException('agent revoked');
+    }
+
+    this.checkIp(a.egressIpAllowlist ?? null, sourceIp);
+
+    const ctx: AgentContext = {
+      agentId: a.agentId,
+      organizationId: a.organizationId,
+      status: a.status,
+      runsMaxConcurrent: a.runsMaxConcurrent,
+    };
+
+    this.cache.set(cacheKey, {
+      ctx,
+      allowlist: a.egressIpAllowlist ?? null,
+      expiresAt: Date.now() + TTL_MS,
+    });
+    this.agentToCacheKey.set(a.agentId, cacheKey);
+    return ctx;
   }
 
   invalidate(agentId: string): void {

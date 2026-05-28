@@ -2,12 +2,12 @@
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
-import { AgentAuthService, AgentContext } from './agentAuth.service';
+import { AgentAuthService, AgentContext, deriveLookupKey } from './agentAuth.service';
 import * as argon2 from 'argon2';
 
 describe('AgentAuthService', () => {
   let svc: AgentAuthService;
-  let mockManager: { find: jest.Mock };
+  let mockManager: { findOne: jest.Mock; find: jest.Mock };
 
   const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     ({
@@ -16,18 +16,16 @@ describe('AgentAuthService', () => {
       name: 'Test Agent',
       status: AgentStatusENUM.ACTIVE,
       sessionTokenHash: null,
+      tokenLookupKey: null,
       runsMaxConcurrent: 5,
       egressIpAllowlist: null,
       ...overrides,
     }) as Agent;
 
   beforeEach(async () => {
-    mockManager = { find: jest.fn() };
+    mockManager = { findOne: jest.fn(), find: jest.fn() };
     const module = await Test.createTestingModule({
-      providers: [
-        AgentAuthService,
-        { provide: DataSource, useValue: { manager: mockManager } },
-      ],
+      providers: [AgentAuthService, { provide: DataSource, useValue: { manager: mockManager } }],
     }).compile();
     svc = module.get(AgentAuthService);
   });
@@ -37,55 +35,88 @@ describe('AgentAuthService', () => {
   });
 
   it('rejects when no agent matches', async () => {
-    mockManager.find.mockResolvedValue([]);
+    mockManager.findOne.mockResolvedValue(null);
     await expect(svc.verifyBearer('a'.repeat(64), '1.2.3.4')).rejects.toThrow();
+  });
+
+  it('looks the candidate up by indexed tokenLookupKey, not an O(N) scan', async () => {
+    const token = 'g'.repeat(64);
+    const hash = await argon2.hash(token, { type: argon2.argon2id });
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
+
+    await svc.verifyBearer(token, '1.2.3.4');
+
+    // never falls back to find()-all
+    expect(mockManager.find).not.toHaveBeenCalled();
+    expect(mockManager.findOne).toHaveBeenCalledTimes(1);
+    const callArg = mockManager.findOne.mock.calls[0][1] as {
+      where: { status: AgentStatusENUM; tokenLookupKey: string };
+    };
+    expect(callArg.where.status).toBe(AgentStatusENUM.ACTIVE);
+    expect(callArg.where.tokenLookupKey).toBe(deriveLookupKey(token));
+  });
+
+  it('does NOT scan all agents for a bogus token (DoS guard)', async () => {
+    // No candidate row matches the indexed tokenLookupKey → the method rejects
+    // without ever loading the full active-agent set. Because the candidate set
+    // is a single findOne result (never a find()-all), argon2.verify runs at
+    // most once per request — an attacker cannot drive O(N) argon2 cost.
+    mockManager.findOne.mockResolvedValue(null);
+
+    await expect(svc.verifyBearer('z'.repeat(64), '1.2.3.4')).rejects.toThrow();
+
+    expect(mockManager.find).not.toHaveBeenCalled();
+    expect(mockManager.findOne).toHaveBeenCalledTimes(1);
   });
 
   it('rejects revoked agents', async () => {
     const token = 'b'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });
-    mockManager.find.mockResolvedValue([
-      makeAgent({ status: AgentStatusENUM.REVOKED, sessionTokenHash: hash }),
-    ]);
+    mockManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.REVOKED, sessionTokenHash: hash }));
     await expect(svc.verifyBearer(token, '1.2.3.4')).rejects.toThrow(/revoked/i);
   });
 
   it('returns agent context on valid token', async () => {
     const token = 'c'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });
-    mockManager.find.mockResolvedValue([makeAgent({ sessionTokenHash: hash })]);
-    const ctx = await svc.verifyBearer(token, '1.2.3.4');
-    expect(ctx).toEqual(
-      expect.objectContaining({ agentId: 'a-1', organizationId: 'org-1' }),
-    );
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
+    const ctx: AgentContext = await svc.verifyBearer(token, '1.2.3.4');
+    expect(ctx).toEqual(expect.objectContaining({ agentId: 'a-1', organizationId: 'org-1' }));
   });
 
   it('caches positive results — second call skips DB', async () => {
     const token = 'd'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });
-    mockManager.find.mockResolvedValue([makeAgent({ sessionTokenHash: hash })]);
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
     await svc.verifyBearer(token, '1.2.3.4');
     await svc.verifyBearer(token, '1.2.3.4');
-    expect(mockManager.find).toHaveBeenCalledTimes(1);
+    expect(mockManager.findOne).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates cache entry by agentId', async () => {
     const token = 'e'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });
-    mockManager.find.mockResolvedValue([makeAgent({ sessionTokenHash: hash })]);
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
     await svc.verifyBearer(token, '1.2.3.4');
     svc.invalidate('a-1');
     await svc.verifyBearer(token, '1.2.3.4');
-    expect(mockManager.find).toHaveBeenCalledTimes(2);
+    expect(mockManager.findOne).toHaveBeenCalledTimes(2);
   });
 
   it('enforces IP allowlist when set', async () => {
     const token = 'f'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });
-    mockManager.find.mockResolvedValue([
-      makeAgent({ sessionTokenHash: hash, egressIpAllowlist: ['10.0.0.0/8'] }),
-    ]);
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash, egressIpAllowlist: ['10.0.0.0/8'] }));
     await expect(svc.verifyBearer(token, '8.8.8.8')).rejects.toThrow(/ip/i);
     await expect(svc.verifyBearer(token, '10.0.0.5')).resolves.toBeTruthy();
+  });
+
+  it('deriveLookupKey is deterministic and keyed (not a plain hash of the token)', () => {
+    const token = 'k'.repeat(64);
+    const k1 = deriveLookupKey(token);
+    const k2 = deriveLookupKey(token);
+    expect(k1).toBe(k2);
+    expect(k1).toMatch(/^[0-9a-f]{64}$/);
+    expect(k1).not.toBe(token);
   });
 });

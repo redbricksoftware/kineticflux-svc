@@ -4,18 +4,9 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Not, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import * as argon2 from 'argon2';
-import {
-  Agent,
-  AgentStatusENUM,
-  Flow,
-  CreateAgentDto,
-  AgentResponseDto,
-  AgentRegistrationResponseDto,
-  AgentRegisterRequestDto,
-  AgentRegisterResponseDto,
-} from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentResponseDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AgentAuthService } from './agentAuth.service';
+import { AgentAuthService, deriveLookupKey } from './agentAuth.service';
 
 const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';
 const OTT_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
@@ -103,9 +94,7 @@ export class AgentsService {
       where: { organizationId: orgId, executionTargetAgentId: agentId },
     });
     if (refs > 0) {
-      throw new ConflictException(
-        `Cannot delete agent: ${refs} flow(s) reference it. Update those flows first.`,
-      );
+      throw new ConflictException(`Cannot delete agent: ${refs} flow(s) reference it. Update those flows first.`);
     }
 
     await this.agents.delete({ agentId, organizationId: orgId });
@@ -121,27 +110,24 @@ export class AgentsService {
   // Token management
   // -----------------------------------------------------------------------
 
-  async regenerateRegistrationToken(
-    orgId: string,
-    agentId: string,
-    actorUserId: string,
-  ): Promise<AgentRegistrationResponseDto> {
+  async regenerateRegistrationToken(orgId: string, agentId: string, actorUserId: string): Promise<AgentRegistrationResponseDto> {
     const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
     if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
     if (agent.status !== AgentStatusENUM.PENDING_REGISTRATION) {
-      throw new ConflictException(
-        `Registration token can only be regenerated when status is PENDING_REGISTRATION. Current status: ${agent.status}`,
-      );
+      throw new ConflictException(`Registration token can only be regenerated when status is PENDING_REGISTRATION. Current status: ${agent.status}`);
     }
 
     const ott = generateToken();
     const hash = await argon2.hash(ott, { type: argon2.argon2id });
     const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
 
-    await this.agents.update({ agentId }, {
-      registrationTokenHash: hash,
-      registrationTokenExpiresAt: expiry,
-    });
+    await this.agents.update(
+      { agentId },
+      {
+        registrationTokenHash: hash,
+        registrationTokenExpiresAt: expiry,
+      },
+    );
 
     this.events.emit('agent.created', {
       agentId,
@@ -162,10 +148,14 @@ export class AgentsService {
     const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
     if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
 
-    await this.agents.update({ agentId }, {
-      status: AgentStatusENUM.REVOKED,
-      sessionTokenHash: null,
-    });
+    await this.agents.update(
+      { agentId },
+      {
+        status: AgentStatusENUM.REVOKED,
+        sessionTokenHash: null,
+        tokenLookupKey: null,
+      },
+    );
     this.auth.invalidate(agentId);
 
     this.events.emit('agent.revoked', {
@@ -175,24 +165,24 @@ export class AgentsService {
     });
   }
 
-  async rotateSessionToken(
-    orgId: string,
-    agentId: string,
-    actorUserId: string,
-  ): Promise<{ sessionToken: string }> {
+  async rotateSessionToken(orgId: string, agentId: string, actorUserId: string): Promise<{ sessionToken: string }> {
     const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
     if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
     if (agent.status !== AgentStatusENUM.ACTIVE) {
-      throw new ConflictException(
-        `Session token can only be rotated when agent is ACTIVE. Current status: ${agent.status}`,
-      );
+      throw new ConflictException(`Session token can only be rotated when agent is ACTIVE. Current status: ${agent.status}`);
     }
 
     const sessionToken = generateToken();
     const hash = await argon2.hash(sessionToken, { type: argon2.argon2id });
 
     this.auth.invalidate(agentId);
-    await this.agents.update({ agentId }, { sessionTokenHash: hash });
+    await this.agents.update(
+      { agentId },
+      {
+        sessionTokenHash: hash,
+        tokenLookupKey: deriveLookupKey(sessionToken),
+      },
+    );
 
     this.events.emit('agent.sessionrotated', {
       agentId,
@@ -239,14 +229,18 @@ export class AgentsService {
     const sessionToken = generateToken();
     const sessionHash = await argon2.hash(sessionToken, { type: argon2.argon2id });
 
-    await this.agents.update({ agentId: dto.agentId }, {
-      status: AgentStatusENUM.ACTIVE,
-      registrationTokenHash: null,
-      registrationTokenExpiresAt: null,
-      sessionTokenHash: sessionHash,
-      lastConnectedFromIp: sourceIp,
-      lastConnectedAt: new Date(),
-    });
+    await this.agents.update(
+      { agentId: dto.agentId },
+      {
+        status: AgentStatusENUM.ACTIVE,
+        registrationTokenHash: null,
+        registrationTokenExpiresAt: null,
+        sessionTokenHash: sessionHash,
+        tokenLookupKey: deriveLookupKey(sessionToken),
+        lastConnectedFromIp: sourceIp,
+        lastConnectedAt: new Date(),
+      },
+    );
 
     this.events.emit('agent.registered', {
       agentId: agent.agentId,

@@ -7,7 +7,7 @@ import { Agent, AgentStatusENUM, Flow, CreateAgentDto } from '@kineticflux/share
 import * as argon2 from 'argon2';
 import { AgentsService } from './agents.service';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AgentAuthService } from './agentAuth.service';
+import { AgentAuthService, deriveLookupKey } from './agentAuth.service';
 
 // Argon2 is slow — replace with a fast in-test stub
 jest.mock('argon2', () => ({
@@ -131,11 +131,14 @@ describe('AgentsService', () => {
 
       await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'u-1');
 
-      expect(events.emit).toHaveBeenCalledWith('agent.created', expect.objectContaining({
-        agentId: 'evt-agent',
-        organizationId: 'org-1',
-        actor: expect.objectContaining({ userId: 'u-1' }),
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'agent.created',
+        expect.objectContaining({
+          agentId: 'evt-agent',
+          organizationId: 'org-1',
+          actor: expect.objectContaining({ userId: 'u-1' }),
+        }),
+      );
     });
   });
 
@@ -182,9 +185,11 @@ describe('AgentsService', () => {
     it('uses read repo and scopes by org + agentId', async () => {
       agentsRead.findOne.mockResolvedValue(makeAgent());
       await svc.findOne('org-1', 'agent-1');
-      expect(agentsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({
-        where: expect.objectContaining({ agentId: 'agent-1', organizationId: 'org-1' }),
-      }));
+      expect(agentsRead.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ agentId: 'agent-1', organizationId: 'org-1' }),
+        }),
+      );
     });
 
     it('throws NotFoundException when not found', async () => {
@@ -242,6 +247,22 @@ describe('AgentsService', () => {
       const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
       expect(updateArg.sessionTokenHash).toMatch(/^hashed:/);
       expect(updateArg.sessionTokenHash).not.toBe(result.sessionToken);
+    });
+
+    it('populates the tokenLookupKey index on register (H12)', async () => {
+      const agent = makeAgent({
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: validHash,
+        registrationTokenExpiresAt: futureExpiry,
+      });
+      dsManager.findOne.mockResolvedValue(agent);
+      agentsWrite.update.mockResolvedValue({});
+
+      const result = await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
+
+      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      expect(updateArg.tokenLookupKey).toEqual(deriveLookupKey(result.sessionToken));
+      expect(updateArg.tokenLookupKey).not.toBe(result.sessionToken);
     });
 
     it('clears registration token fields on success', async () => {
@@ -307,11 +328,14 @@ describe('AgentsService', () => {
 
       await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
 
-      expect(events.emit).toHaveBeenCalledWith('agent.registered', expect.objectContaining({
-        agentId: 'agent-1',
-        organizationId: 'org-1',
-        sourceIp: '10.0.0.1',
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'agent.registered',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          organizationId: 'org-1',
+          sourceIp: '10.0.0.1',
+        }),
+      );
     });
   });
 
@@ -365,6 +389,7 @@ describe('AgentsService', () => {
       const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
       expect(updateArg.status).toBe(AgentStatusENUM.REVOKED);
       expect(updateArg.sessionTokenHash).toBeNull();
+      expect(updateArg.tokenLookupKey).toBeNull();
     });
 
     it('calls auth.invalidate with the agentId', async () => {
@@ -382,11 +407,14 @@ describe('AgentsService', () => {
 
       await svc.revoke('org-1', 'agent-1', 'u-1');
 
-      expect(events.emit).toHaveBeenCalledWith('agent.revoked', expect.objectContaining({
-        agentId: 'agent-1',
-        organizationId: 'org-1',
-        actor: expect.objectContaining({ userId: 'u-1' }),
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'agent.revoked',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          organizationId: 'org-1',
+          actor: expect.objectContaining({ userId: 'u-1' }),
+        }),
+      );
     });
 
     it('throws NotFoundException when agent not found', async () => {
@@ -410,14 +438,20 @@ describe('AgentsService', () => {
       const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
       expect(updateArg.sessionTokenHash).toMatch(/^hashed:/);
       expect(updateArg.sessionTokenHash).not.toBe(result.sessionToken);
+      expect(updateArg.tokenLookupKey).toEqual(deriveLookupKey(result.sessionToken));
     });
 
     it('calls auth.invalidate before writing the new hash', async () => {
       agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
       agentsWrite.update.mockResolvedValue({});
       const callOrder: string[] = [];
-      auth.invalidate.mockImplementation(() => { callOrder.push('invalidate'); });
-      agentsWrite.update.mockImplementation(async () => { callOrder.push('update'); return {}; });
+      auth.invalidate.mockImplementation(() => {
+        callOrder.push('invalidate');
+      });
+      agentsWrite.update.mockImplementation(async () => {
+        callOrder.push('update');
+        return {};
+      });
 
       await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
 
@@ -435,11 +469,14 @@ describe('AgentsService', () => {
 
       await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
 
-      expect(events.emit).toHaveBeenCalledWith('agent.sessionrotated', expect.objectContaining({
-        agentId: 'agent-1',
-        organizationId: 'org-1',
-        actor: expect.objectContaining({ userId: 'u-1' }),
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'agent.sessionrotated',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          organizationId: 'org-1',
+          actor: expect.objectContaining({ userId: 'u-1' }),
+        }),
+      );
     });
   });
 
@@ -473,11 +510,14 @@ describe('AgentsService', () => {
 
       await svc.delete('org-1', 'agent-1', 'u-1');
 
-      expect(events.emit).toHaveBeenCalledWith('agent.deleted', expect.objectContaining({
-        agentId: 'agent-1',
-        organizationId: 'org-1',
-        actor: expect.objectContaining({ userId: 'u-1' }),
-      }));
+      expect(events.emit).toHaveBeenCalledWith(
+        'agent.deleted',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          organizationId: 'org-1',
+          actor: expect.objectContaining({ userId: 'u-1' }),
+        }),
+      );
     });
 
     it('throws NotFoundException when agent not found', async () => {
