@@ -20,6 +20,7 @@ import { SessionCleanupCronService } from './services/sessionCleanup.cron.servic
 import { UserService } from './services/user.service';
 import { AccessTokenStrategy, ACCESS_TOKEN_SECRET_INJECT } from './strategies/accessToken.strategy';
 import { RefreshTokenStrategy, REFRESH_TOKEN_SECRET_INJECT } from './strategies/refreshToken.strategy';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 
 const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
 
@@ -38,6 +39,7 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
     PermissionsRESTGuard,
     RbacSeedService,
     SuperAdminSeedService,
+    KFEventEmitterV2,
     {
       provide: ACCESS_TOKEN_SECRET_INJECT,
       inject: [ConfigService],

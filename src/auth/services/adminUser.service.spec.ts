@@ -3,6 +3,7 @@ import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
 import { AdminUserService } from './adminUser.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 jest.mock('bcrypt', () => ({
   hash: jest.fn(async (plain: string) => `bc(${plain})`),
@@ -118,8 +119,9 @@ describe('AdminUserService', () => {
     const roleReadRepo = repoStub<Role>(adminRoles);
     const membershipRepo = repoStub<RoleMembership>([]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, membershipQbResults);
-    const sut = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo);
-    return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo };
+    const events = { emit: jest.fn(() => true), sendMessage: jest.fn(async () => undefined) } as unknown as KFEventEmitterV2;
+    const sut = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, events);
+    return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo, events };
   }
 
   it('list returns paginated envelope with default page/pageSize', async () => {
@@ -442,5 +444,45 @@ describe('AdminUserService', () => {
     expect(findOneCall.where.organizationId).toBeDefined();
     // IsNull() → an Object whose @instanceof tag classifies it as a FindOperator.
     expect(typeof findOneCall.where.organizationId).toBe('object');
+  });
+
+  // ── M4: admin user mutations emit domain events ────────────────────────────
+
+  it('create emits user.created', async () => {
+    const { sut, userRepo, events } = build();
+    userRepo.save = jest.fn(async (e: any) => ({ ...e, userId: 'u-new' })) as any;
+
+    await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'longenough' });
+
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.created', expect.objectContaining({ userId: 'u-new', emailOrUserName: 'new@b' }));
+  });
+
+  it('update emits user.updated', async () => {
+    const u: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true } as User;
+    const { sut, events } = build([u]);
+
+    await sut.update('u1', { name: 'A2' });
+
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.updated', expect.objectContaining({ userId: 'u1' }));
+  });
+
+  it('grantPlatformRole emits user.platformRole.granted', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const { sut, membershipRepo, events } = build([u], []);
+    membershipRepo.save = jest.fn(async (e: any) => ({ ...e, roleMembershipId: 'rm-new' })) as any;
+
+    await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
+
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platformRole.granted', expect.objectContaining({ userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN, roleMembershipId: 'rm-new' }));
+  });
+
+  it('revokePlatformRole emits user.platformRole.revoked', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const m: RoleMembership = { roleMembershipId: 'rm1', userId: 'u1', roleId: 'r-platform', organizationId: undefined, isActive: true };
+    const { sut, events } = build([u], [m]);
+
+    await sut.revokePlatformRole('u1', 'rm1');
+
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platformRole.revoked', expect.objectContaining({ userId: 'u1', roleMembershipId: 'rm1', roleId: 'r-platform' }));
   });
 });

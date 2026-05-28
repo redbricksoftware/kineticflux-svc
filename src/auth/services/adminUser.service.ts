@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 // SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
@@ -66,6 +67,7 @@ export class AdminUserService {
     private readonly membershipRepo: Repository<RoleMembership>,
     @InjectRepository(RoleMembership, 'read')
     private readonly membershipReadRepo: Repository<RoleMembership>,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async list(query: ListUsersQueryDTO = {}): Promise<ListUsersResponseDTO> {
@@ -192,6 +194,9 @@ export class AdminUserService {
       tokenVersion: 0,
     });
     const saved = await this.userRepo.save(entity);
+    // SECURITY/AUDIT (audit M4): admin user mutations must emit domain events so
+    // the platform audit log and downstream consumers see who/what changed.
+    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName });
     return toUserSummary(saved);
   }
 
@@ -210,6 +215,7 @@ export class AdminUserService {
     }
     const refreshed = await this.userReadRepo.findOne({ where: { userId } });
     if (!refreshed) throw new NotFoundException(`User not found: ${userId}`);
+    this.events.emit('user.updated', { userId, isAccountActive: refreshed.isAccountActive });
     return toUserSummary(refreshed);
   }
 
@@ -243,7 +249,9 @@ export class AdminUserService {
       organizationId: null as unknown as undefined,
       isActive: true,
     });
-    return this.membershipRepo.save(created);
+    const savedMembership = await this.membershipRepo.save(created);
+    this.events.emit('user.platformRole.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId });
+    return savedMembership;
   }
 
   async revokePlatformRole(userId: string, roleMembershipId: string): Promise<void> {
@@ -263,5 +271,6 @@ export class AdminUserService {
     // Refresh tokens carry a per-user tokenVersion check too, so the user is not
     // logged out — they just lose the privileged claims (H1).
     await this.userRepo.increment({ userId }, 'tokenVersion', 1);
+    this.events.emit('user.platformRole.revoked', { userId, roleMembershipId, roleId: m.roleId });
   }
 }
