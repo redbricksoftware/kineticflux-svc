@@ -47,12 +47,15 @@ export class RunArtifactService {
   async createBatch(orgId: string, flowRunId: string, records: CreateRunArtifactDTO[]): Promise<RunArtifact[]> {
     const now = new Date();
     const rows: Partial<RunArtifact>[] = records.map((dto) => {
-      // Enforce metadata 8 KB cap
+      // Enforce metadata 8 KB cap. When over the cap, store an explicit
+      // truncation marker rather than null — a silent null is indistinguishable
+      // from "no metadata", hiding the fact that data was dropped (M17).
       let metadataJson: Record<string, unknown> | null = null;
       if (dto.metadata) {
         const raw = JSON.stringify(dto.metadata);
         if (raw.length > MAX_METADATA_BYTES) {
-          this.logger.warn(`Artifact metadata for vertex ${dto.vertexId} exceeds 8 KB cap — truncating`);
+          this.logger.warn(`Artifact metadata for vertex ${dto.vertexId} exceeds 8 KB cap (${raw.length} bytes) — storing truncation marker`);
+          metadataJson = { truncated: true, originalBytes: raw.length };
         } else {
           metadataJson = dto.metadata;
         }

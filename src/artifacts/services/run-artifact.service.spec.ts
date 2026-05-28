@@ -150,6 +150,52 @@ describe('RunArtifactService', () => {
       await service.createBatch(ORG_A, RUN_ID, [dto as never, { ...dto } as never]);
       expect(events.emit).toHaveBeenCalledTimes(2);
     });
+
+    it('stores a truncation marker (not null) when metadata exceeds the 8 KB cap (M17)', async () => {
+      const oversized = { blob: 'x'.repeat(9000) };
+      const dto = {
+        flowRunId: RUN_ID,
+        vertexId: 'v1',
+        destinationKind: DestinationKindENUM.S3,
+        destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
+        destination: { kind: 'S3' as const, connectorInstanceId: 'ci-1', bucketKey: 'k' },
+        filename: 'out.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 500,
+        checksum: 'abc',
+        metadata: oversized,
+      };
+      (writeRepo.save as jest.Mock).mockResolvedValue([makeArtifact()]);
+
+      await service.createBatch(ORG_A, RUN_ID, [dto]);
+
+      const savedRows = (writeRepo.save as jest.Mock).mock.calls[0][0] as Array<{ metadataJson: unknown }>;
+      expect(savedRows[0].metadataJson).toMatchObject({ truncated: true });
+      // Must NOT be silently dropped to null.
+      expect(savedRows[0].metadataJson).not.toBeNull();
+    });
+
+    it('stores metadata as-is when under the 8 KB cap (M17)', async () => {
+      const small = { ok: true };
+      const dto = {
+        flowRunId: RUN_ID,
+        vertexId: 'v1',
+        destinationKind: DestinationKindENUM.S3,
+        destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
+        destination: { kind: 'S3' as const, connectorInstanceId: 'ci-1', bucketKey: 'k' },
+        filename: 'out.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 500,
+        checksum: 'abc',
+        metadata: small,
+      };
+      (writeRepo.save as jest.Mock).mockResolvedValue([makeArtifact()]);
+
+      await service.createBatch(ORG_A, RUN_ID, [dto]);
+
+      const savedRows = (writeRepo.save as jest.Mock).mock.calls[0][0] as Array<{ metadataJson: unknown }>;
+      expect(savedRows[0].metadataJson).toEqual(small);
+    });
   });
 
   // -------------------------------------------------------------------------
