@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client';
+import { isTransientMintError } from './mintErrorClassifier';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service';
 import { MarketoTokenService } from '../services/marketoToken.service';
 import { PaypalTokenService } from '../services/paypalToken.service';
@@ -2698,6 +2699,26 @@ export class ConnectorInstanceInternalService {
    * wins on any collision so a regression that double-stores the secret
    * can never leak the metadata copy.
    */
+  /**
+   * Classify a JIT token-mint failure (M16). The token services throw a plain
+   * Error whose message encodes the failure cause:
+   *   - "Unable to reach …"          → transport/network failure (transient)
+   *   - "returned HTTP 5xx"          → upstream IdP outage           (transient)
+   *   - "returned HTTP 4xx" / other  → genuine invalid-cred / config (caller's fault)
+   *
+   * Transient failures must surface as 503 (retryable) so a downstream run
+   * retries rather than permanently failing on a momentary IdP blip; genuine
+   * credential problems stay 400. Never reuses `err` as the cause (it may carry
+   * the secret in its message) — we rebuild a redacted message upstream already.
+   */
+  private throwClassifiedMintError(vendor: string, connectorInstanceId: string, err: unknown): never {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (isTransientMintError(err)) {
+      throw new ServiceUnavailableException(`${vendor} token mint temporarily unavailable for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+    }
+    throw new BadRequestException(`${vendor} token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+  }
+
   private async materialiseMarketoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedMarketoOAuth2Credentials> {
     // munchkinId and clientId are non-secret → live on instance.metadata
     // clientSecret is type=password → lives in Vault (parsed payload)
@@ -2719,8 +2740,7 @@ export class ConnectorInstanceInternalService {
     try {
       accessToken = await this.marketoToken.mintToken(merged.munchkinId, merged.clientId, merged.clientSecret);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Marketo token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      this.throwClassifiedMintError('Marketo', connectorInstanceId, err);
     }
 
     return {
@@ -2762,8 +2782,7 @@ export class ConnectorInstanceInternalService {
     try {
       accessToken = await this.paypalToken.mintToken(environment, merged.clientId, merged.clientSecret);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`PayPal token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      this.throwClassifiedMintError('PayPal', connectorInstanceId, err);
     }
 
     return {
@@ -2879,8 +2898,7 @@ export class ConnectorInstanceInternalService {
     try {
       ({ accessToken, restInstanceUrl } = await this.sfmcToken.mintToken(merged.subdomain, merged.clientId, merged.clientSecret));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`SFMC token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      this.throwClassifiedMintError('SFMC', connectorInstanceId, err);
     }
 
     return {
@@ -2924,8 +2942,7 @@ export class ConnectorInstanceInternalService {
     try {
       accessToken = await this.paylocityToken.mintToken(merged.clientId, merged.clientSecret);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Paylocity token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      this.throwClassifiedMintError('Paylocity', connectorInstanceId, err);
     }
 
     return {
@@ -2964,8 +2981,7 @@ export class ConnectorInstanceInternalService {
     try {
       accessToken = await this.cventToken.mintToken(merged.clientId, merged.clientSecret);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Cvent token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      this.throwClassifiedMintError('Cvent', connectorInstanceId, err);
     }
 
     return {
@@ -2999,8 +3015,7 @@ export class ConnectorInstanceInternalService {
     try {
       accessToken = await this.coupaToken.mintToken(merged.instanceName, merged.clientId, merged.clientSecret);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Coupa token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      this.throwClassifiedMintError('Coupa', connectorInstanceId, err);
     }
 
     return {
