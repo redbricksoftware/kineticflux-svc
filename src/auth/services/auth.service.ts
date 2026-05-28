@@ -46,6 +46,12 @@ const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
 // where the email is unknown wall-clock-equivalent to the branch where it
 // matches a real user. SECURITY (audit svc-M5).
 const DUMMY_RESET_HASH_INPUT = 'kf-dummy-reset-target-input-do-not-rely-on';
+// Pre-computed bcrypt hash (cost 12) used to keep login() constant-time on the
+// unknown-user / no-password branch: we run a real bcrypt.compare against this
+// so an attacker cannot distinguish "no such user" from "wrong password" by
+// response timing. SECURITY (audit M6). The plaintext is irrelevant — the hash
+// only exists to give compare() the same wall-clock cost as the success path.
+const DUMMY_BCRYPT_HASH = '$2b$12$M5uwdIToWPqSnV9DblS/j.SrJSsxuRKQEUUTJ8gGmUbt6MXSYiUWC';
 
 export interface BuiltSession {
   response: LoginResponseDTO;
@@ -92,7 +98,15 @@ export class AuthService {
 
   async login(dto: LoginDTO): Promise<BuiltSession> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
-    if (!user || !user.hashedPassword) throw new UnauthorizedException();
+    // SECURITY (audit M6): run a real bcrypt.compare against a dummy hash when
+    // the user is missing or has no password, so the unknown-user branch costs
+    // the same wall-clock time as a wrong-password attempt. Without this, the
+    // early `throw` on the missing branch returns measurably faster and leaks
+    // which emails are registered.
+    if (!user || !user.hashedPassword) {
+      await bcrypt.compare(dto.password, DUMMY_BCRYPT_HASH);
+      throw new UnauthorizedException();
+    }
     const ok = await bcrypt.compare(dto.password, user.hashedPassword);
     if (!ok) throw new UnauthorizedException();
     // SECURITY (audit svc-M2): if the stored hash uses a lower bcrypt cost

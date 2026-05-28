@@ -137,6 +137,25 @@ describe('AuthService.login', () => {
     await expect(sut.login({ emailOrUserName: 'no@b', password: 'x' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
+  it('runs a dummy bcrypt.compare for unknown emails (M6 timing-leak fix)', async () => {
+    const { sut, userSvc } = build();
+    userSvc.user = null;
+    fakeBcrypt.compare.mockClear();
+    await expect(sut.login({ emailOrUserName: 'nobody@x.test', password: 'p' })).rejects.toBeInstanceOf(UnauthorizedException);
+    // The constant-time guard must still invoke compare so timing matches the
+    // wrong-password path (which also calls compare exactly once).
+    expect(fakeBcrypt.compare).toHaveBeenCalledTimes(1);
+    expect(fakeBcrypt.compare).toHaveBeenCalledWith('p', expect.stringMatching(/^\$2[aby]\$12\$/));
+  });
+
+  it('runs a dummy bcrypt.compare when the user exists but has no password (OAuth-only account)', async () => {
+    const { sut, userSvc } = build();
+    userSvc.user = { ...u, hashedPassword: undefined } as User;
+    fakeBcrypt.compare.mockClear();
+    await expect(sut.login({ emailOrUserName: 'a@b', password: 'p' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(fakeBcrypt.compare).toHaveBeenCalledTimes(1);
+  });
+
   it('throws Unauthorized when password mismatches', async () => {
     const { sut, userSvc } = build();
     userSvc.user = u;
