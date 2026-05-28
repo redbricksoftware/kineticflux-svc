@@ -5,7 +5,7 @@ import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.se
 import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
 import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
 import type Redis from 'ioredis';
-import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 const w = (id: string): WorkerRowDTO => ({ workerId: id, queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null });
 const snap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({ queues: [], workers, wedgedCount: 0, recentFailures: [], generatedAt: '2026-05-23T00:00:00.000Z' });

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Queue } from 'bullmq';
-import type { QueueDepthDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { QueueDepthDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 @Injectable()
 export class QueueDepthProbe {

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRunVertexResult, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import type { ConnectorVendorRowDTO } from '@kineticflux/shared-dto/dist/health/connectorVendorHealth.dto';
+import type { ConnectorVendorRowDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { Repository } from 'typeorm';
 import { withPlatformContext } from '../../helpers/withPlatformContext';
 import { topErrorReason } from '../helpers/topErrorReason';

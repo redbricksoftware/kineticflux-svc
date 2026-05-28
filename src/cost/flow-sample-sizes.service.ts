@@ -3,9 +3,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun.enum';
-import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
-import type { CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
+import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
+import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
+import type { CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 
 interface RunResult {
   outputs?: Record<string, unknown>;

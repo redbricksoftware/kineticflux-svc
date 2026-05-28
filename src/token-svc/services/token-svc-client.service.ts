@@ -16,8 +16,8 @@ import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import type { PostAdminUsageDTO } from '../dto';
-import type { PostConnectorUsageDto } from '@kineticflux/shared-dto/dist/token-svc/postConnectorUsage.dto';
-import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/dist/cost/platformCostUsage.dto';
+import type { PostConnectorUsageDto } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
+import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 
 export interface RecordUsageAdminResponse {
   id: string;

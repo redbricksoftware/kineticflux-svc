@@ -6,7 +6,7 @@ import type { Queue } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
-import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/dist/runs/connectorApiCallWire.dto';
+import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/connectorApiCallWire.dto';
 import { computeCostMicrosLocal } from '../../cost/compute-cost-micros';
 import { PricingCacheService } from '../../cost/pricing-cache.service';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';

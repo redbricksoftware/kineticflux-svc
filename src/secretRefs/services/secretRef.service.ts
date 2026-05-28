@@ -1,9 +1,9 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { SecretAccessActionENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
-import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
-import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
+import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
+import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';

@@ -1,6 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
-import { KFHttpError } from '@kineticflux/shared-dto/dist/shared/errors/http-error';
-import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/dist/shared/enums/httpErrorCode.enum';
+import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
+import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
 import { GlobalExceptionFilter } from './exception.filter';
 
 describe('GlobalExceptionFilter', () => {

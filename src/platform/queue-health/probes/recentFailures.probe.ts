@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
-import type { RecentFailureRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { RecentFailureRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { withPlatformContext } from '../../helpers/withPlatformContext';
 
 type RawRow = { flowRunId: string; orgName: string; flowName: string; errorClass: string | null; failedAt: Date };

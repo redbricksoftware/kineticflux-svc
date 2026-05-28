@@ -1,6 +1,6 @@
 // svc/src/platform/queue-health/probes/wedgedWorkers.probe.ts
 import { Injectable } from '@nestjs/common';
-import type { WorkerRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 @Injectable()
 export class WedgedWorkersProbe {

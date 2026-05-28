@@ -28,7 +28,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import nock from 'nock';
 import { PermissionENUM, RoleENUM, SecretAccessLog } from '@kineticflux/shared-dto';
-import { ZendeskInstallation } from '@kineticflux/shared-dto/dist/connectors/zendesk-installation.entity';
+import { ZendeskInstallation } from '@kineticflux/shared-dto/connectors/zendesk-installation.entity';
 import { AppModule } from '../src/app.module';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';

@@ -1,10 +1,10 @@
 import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/dist/cost/usageRollup.dto';
-import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/dist/cost/usageBreakdown.dto';
-import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/dist/cost/topFlows.dto';
-import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/dist/shared/enums/usageBreakdownDimension.enum';
+import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
+import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
+import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
+import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator';

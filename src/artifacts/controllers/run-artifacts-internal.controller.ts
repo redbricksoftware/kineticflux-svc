@@ -3,8 +3,8 @@ import { ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiCreatedRes
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
-import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/dist/run-artifact/dto/create-run-artifact.dto';
-import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
+import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
+import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { IsArray, ValidateNested, ArrayMinSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';

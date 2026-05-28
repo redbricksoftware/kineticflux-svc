@@ -1,7 +1,7 @@
 import { Controller, Sse, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { map, Observable } from 'rxjs';
-import { PermissionENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
 import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard';
 import { PlatformAdminGuard } from '../../guards/platformAdmin.guard';

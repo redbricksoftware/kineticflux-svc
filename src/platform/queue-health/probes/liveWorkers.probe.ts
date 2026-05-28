@@ -4,8 +4,8 @@ import type Redis from 'ioredis';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun } from '@kineticflux/shared-dto';
-import type { ProcessHeartbeatPayload } from '@kineticflux/shared-dto/dist/health/processHeartbeat.dto';
-import type { WorkerRowDTO, WorkerLivenessStateValue } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { ProcessHeartbeatPayload } from '@kineticflux/shared-dto/health/processHeartbeat.dto';
+import type { WorkerRowDTO, WorkerLivenessStateValue } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider';
 import { withPlatformContext } from '../../helpers/withPlatformContext';
 

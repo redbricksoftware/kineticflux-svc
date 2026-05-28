@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, uuidv7 } from '@kineticflux/shared-dto';
-import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/dist/components/component-node.dto';
+import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types';
 
 const Input = z

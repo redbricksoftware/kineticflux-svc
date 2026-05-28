@@ -1,6 +1,6 @@
 import { CostEstimatorService } from './cost-estimator.service';
-import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
-import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { BOOTSTRAP_PRICING } from './pricing-table';
 import type { PricingCacheService } from './pricing-cache.service';
 

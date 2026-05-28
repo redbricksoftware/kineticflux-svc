@@ -1,10 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
-import type { HealthEntitySnapshotDTO } from '@kineticflux/shared-dto/dist/platform/healthEntitySnapshot.dto';
-import type { HealthTransitionDTO } from '@kineticflux/shared-dto/dist/platform/healthTransition.dto';
-import type { PlatformHealthSnapshotDTO } from '@kineticflux/shared-dto/dist/platform/platformHealth.dto';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
+import type { HealthEntitySnapshotDTO } from '@kineticflux/shared-dto/platform/healthEntitySnapshot.dto';
+import type { HealthTransitionDTO } from '@kineticflux/shared-dto/platform/healthTransition.dto';
+import type { PlatformHealthSnapshotDTO } from '@kineticflux/shared-dto/platform/platformHealth.dto';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry';
 import { HealthStateService } from './healthState.service';
 

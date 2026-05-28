@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { ConnectorVendorHealthSnapshotDTO, VendorKpiDTO } from '@kineticflux/shared-dto/dist/health/connectorVendorHealth.dto';
+import type { ConnectorVendorHealthSnapshotDTO, VendorKpiDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { VendorBreakdownProbe } from '../probes/vendorBreakdown.probe';
 import { RecentVendorFailuresProbe } from '../probes/recentVendorFailures.probe';
 

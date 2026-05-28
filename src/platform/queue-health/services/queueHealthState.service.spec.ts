@@ -1,5 +1,5 @@
 import { QueueHealthStateService } from './queueHealthState.service';
-import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 const baseSnap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({
   queues: [],

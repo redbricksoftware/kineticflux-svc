@@ -1,8 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, type DropdownInputDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
-import { parseTemplate } from '@kineticflux/shared-dto/dist/template-expressions/parser';
-import type { RefSegment } from '@kineticflux/shared-dto/dist/template-expressions/grammar';
+import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
+import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';

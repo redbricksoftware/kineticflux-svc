@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 
 @Injectable()
 export class HealthRetentionPruneCron {

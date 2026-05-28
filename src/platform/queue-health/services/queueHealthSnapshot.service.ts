@@ -1,7 +1,7 @@
 // svc/src/platform/queue-health/services/queueHealthSnapshot.service.ts
 import { Inject, Injectable } from '@nestjs/common';
 import type { Queue } from 'bullmq';
-import type { QueueHealthSnapshotDTO, QueueDepthDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { QueueHealthSnapshotDTO, QueueDepthDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { QueueDepthProbe } from '../probes/queueDepth.probe';
 import { LiveWorkersProbe } from '../probes/liveWorkers.probe';
 import { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe';

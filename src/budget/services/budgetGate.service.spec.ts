@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
 import { BudgetGate } from './budgetGate.service';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception';

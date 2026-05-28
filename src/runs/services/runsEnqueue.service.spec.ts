@@ -9,7 +9,7 @@ import { RunsEnqueueService } from './runsEnqueue.service';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
 import { BudgetGate } from '../../budget/services/budgetGate.service';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 
 const DRAFT_VERSION_ID = 'draft-version-id';
 const PUB_VERSION_ID = 'pub-version-id';

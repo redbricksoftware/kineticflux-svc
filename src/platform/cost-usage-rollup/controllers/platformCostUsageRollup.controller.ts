@@ -1,8 +1,8 @@
 // svc/src/platform/cost-usage-rollup/controllers/platformCostUsageRollup.controller.ts
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { PlatformCostUsageSnapshotDTO } from '@kineticflux/shared-dto/dist/cost/platformCostUsage.dto';
-import { PermissionENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { PlatformCostUsageSnapshotDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
+import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
 import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard';
 import { PlatformAdminGuard } from '../../guards/platformAdmin.guard';

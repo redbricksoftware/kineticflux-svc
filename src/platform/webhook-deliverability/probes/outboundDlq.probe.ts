@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
-import type { OutboundDlqRowDTO } from '@kineticflux/shared-dto/dist/health/webhookDeliverability.dto';
+import type { OutboundDlqRowDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { Repository } from 'typeorm';
 import { withPlatformContext } from '../../helpers/withPlatformContext';
 

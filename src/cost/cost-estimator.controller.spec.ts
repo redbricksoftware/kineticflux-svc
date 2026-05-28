@@ -6,10 +6,10 @@ import { CostEstimatorController } from './cost-estimator.controller';
 import { CostEstimatorService } from './cost-estimator.service';
 import { FlowSampleSizesService } from './flow-sample-sizes.service';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow } from '@kineticflux/shared-dto/dist/runs/flow.entity';
-import { FlowRunVertexResult } from '@kineticflux/shared-dto/dist/runs/flowRunVertexResult.entity';
-import { FlowRun } from '@kineticflux/shared-dto/dist/runs/flowRun.entity';
-import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun.enum';
+import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
+import { FlowRunVertexResult } from '@kineticflux/shared-dto/runs/flowRunVertexResult.entity';
+import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
+import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
 

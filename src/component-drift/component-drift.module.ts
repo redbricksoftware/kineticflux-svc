@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { FlowVersion } from '@kineticflux/shared-dto/dist/runs/flowVersion.entity';
-import { Flow } from '@kineticflux/shared-dto/dist/runs/flow.entity';
+import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
+import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { AuthModule } from '../auth/auth.module';
 import { ComponentsModule } from '../components/components.module';
 import { ComponentDriftController } from './controllers/component-drift.controller';

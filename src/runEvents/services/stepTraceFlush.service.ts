@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import type Redis from 'ioredis';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
-import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service';

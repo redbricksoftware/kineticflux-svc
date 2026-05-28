@@ -7,7 +7,7 @@ import { RunsEnqueueService } from '../services/runsEnqueue.service';
 import { VertexRunService } from '../services/vertexRun.service';
 import { FlowExecutionController } from './flowExecution.controller';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/dist/shared/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 
 describe('FlowExecutionController', () => {
   let controller: FlowExecutionController;

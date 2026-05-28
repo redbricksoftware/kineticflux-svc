@@ -4,7 +4,7 @@ import { Module } from '@nestjs/common';
 import Redis from 'ioredis';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard';

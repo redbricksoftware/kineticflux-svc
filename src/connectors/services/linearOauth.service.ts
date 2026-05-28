@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type Redis from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { LinearClient } from '@linear/sdk';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';

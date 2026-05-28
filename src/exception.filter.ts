@@ -1,6 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { isKFError } from '@kineticflux/shared-dto/dist/shared/errors/kf-error';
+import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {

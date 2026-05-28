@@ -1,7 +1,7 @@
 import { Repository } from 'typeorm';
 import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
-import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/dist/secrets/secretAccessLog.entity';
-import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretRefMigrationState.enum';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
+import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { KDerivedCacheService } from './kDerivedCache.service';
 import { MigrationSweeperService } from './migrationSweeper.service';

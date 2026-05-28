@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 export interface WorkerTransitionDelta {
   online: WorkerRowDTO[];

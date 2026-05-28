@@ -51,6 +51,7 @@ import { LinkedinOauthService } from './services/linkedinOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 import { MarketoTokenService } from './services/marketoToken.service';
 import { PaypalTokenService } from './services/paypalToken.service';
+import { SfmcTokenService } from './services/sfmcToken.service';
 import { PinterestOauthController } from './controllers/pinterestOauth.controller';
 import { PinterestOauthService } from './services/pinterestOauth.service';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller';
@@ -85,6 +86,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     ConnectorRegistryService,
     MarketoTokenService,
     PaypalTokenService,
+    SfmcTokenService,
     PinterestOauthService,
     RingcentralOauthService,
     KFEventEmitterV2,
@@ -100,6 +102,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, PinterestOauthService, RingcentralOauthService, ConnectorRegistryService, MarketoTokenService, PaypalTokenService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, PinterestOauthService, RingcentralOauthService, ConnectorRegistryService, MarketoTokenService, PaypalTokenService, SfmcTokenService],
 })
 export class ConnectorsModule {}

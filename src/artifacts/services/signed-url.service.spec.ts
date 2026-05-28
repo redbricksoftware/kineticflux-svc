@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
-import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { SignedUrlService } from './signed-url.service';
 

@@ -1,6 +1,6 @@
 import { FlowSampleSizesService } from './flow-sample-sizes.service';
-import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
-import { RunStatusENUM } from '@kineticflux/shared-dto/dist/shared/enums/flowRun.enum';
+import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
+import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 
 function makeService(runRepo: object, resultRepo: object): FlowSampleSizesService {
   return new (FlowSampleSizesService as any)(runRepo, resultRepo);

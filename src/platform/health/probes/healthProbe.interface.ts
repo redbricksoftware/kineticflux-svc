@@ -1,5 +1,5 @@
-import type { HealthStatus } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
-import type { HealthEntityKind } from '@kineticflux/shared-dto/dist/platform/healthEntitySnapshot.dto';
+import type { HealthStatus } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
+import type { HealthEntityKind } from '@kineticflux/shared-dto/platform/healthEntitySnapshot.dto';
 
 export interface ProbeResult {
   // 'unknown' means the probe could not be performed (e.g., its required

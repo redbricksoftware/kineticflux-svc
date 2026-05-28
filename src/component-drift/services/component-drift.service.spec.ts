@@ -1,7 +1,7 @@
 import { ComponentDriftService } from './component-drift.service';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
 import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO } from '@kineticflux/shared-dto';
-import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/dist/components/component-node.dto';
+import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { NotFoundException } from '@nestjs/common';
 
 const ORG = '00000000-0000-0000-0000-000000000001';

@@ -4,7 +4,7 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagg
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun, FlowRunVertexResult, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
-import { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
+import { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';

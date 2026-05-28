@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { WebhookDeliverabilitySnapshotDTO } from '@kineticflux/shared-dto/dist/health/webhookDeliverability.dto';
+import type { WebhookDeliverabilitySnapshotDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { InboundRollupProbe } from '../probes/inboundRollup.probe';
 import { VendorBreakdownProbe } from '../probes/vendorBreakdown.probe';
 import { OutboundDlqProbe } from '../probes/outboundDlq.probe';

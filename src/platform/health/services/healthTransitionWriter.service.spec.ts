@@ -1,6 +1,6 @@
 // svc/src/platform/health/services/healthTransitionWriter.service.spec.ts
 import { Repository } from 'typeorm';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
 import { HealthSseBroadcasterService } from './healthSseBroadcaster.service';
 import { HealthTransitionWriterService } from './healthTransitionWriter.service';

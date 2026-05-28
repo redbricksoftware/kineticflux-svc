@@ -41,6 +41,6 @@ export {
   TriggerBillingExportDTO,
   BillingExportRunRowDTO,
   BillingExportPayloadDTO,
-} from '@kineticflux/shared-dto/dist/token-svc';
+} from '@kineticflux/shared-dto/token-svc/index';
 
 export * from './system.dto';

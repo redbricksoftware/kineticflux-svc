@@ -1,9 +1,9 @@
 // svc/src/cost/cost-estimator.service.ts
 import { Injectable, Optional } from '@nestjs/common';
-import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/dist/runs/flow.entity';
-import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
-import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
-import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/dist/cost/cost-estimate.dto';
+import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
+import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { propagateSizes, type SizePropagationResult } from './size-propagation';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers';
 import type { CostRangeStringified } from './handlers/types';

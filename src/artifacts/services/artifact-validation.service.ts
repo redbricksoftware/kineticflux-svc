@@ -2,8 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { FlowGraph } from '@kineticflux/shared-dto';
-import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
-import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 
 export interface ValidationResult {
   warnings: string[];

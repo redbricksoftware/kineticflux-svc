@@ -46,10 +46,10 @@ import {
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
 
-import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
-import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
-import { FlowDependencyEdge } from '@kineticflux/shared-dto/dist/dependency-graph/flowDependencyEdge.entity';
+import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
+import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
 import { AssistConversation } from './assist/entities/assist-conversation.entity';
 import { AssistMessage } from './assist/entities/assist-message.entity';

@@ -2072,6 +2072,23 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.pinterest.com/docs/api/v5/',
     deprecationNote: null,
   },
+  {
+    vendor: 'sfmc',
+    displayName: 'Salesforce Marketing Cloud',
+    // CRM_SALES category — SFMC is the leading enterprise marketing automation
+    // platform, tightly integrated with Salesforce CRM for lead nurturing, email
+    // campaigns, journey automation, and Data Extension management.
+    // Uses pure server-to-server client_credentials OAuth2 — no browser flow.
+    // subdomain (TSSD) and clientId live on instance.metadata; clientSecret lives
+    // in Vault. accessToken and restInstanceUrl are minted JIT during resolution.
+    category: ConnectorCategoryENUM.CRM_SALES,
+    icon: 'Megaphone',
+    authType: ConnectorAuthTypeENUM.SFMC_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SFMC_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.salesforce.com/docs/marketing/marketing-cloud/guide/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

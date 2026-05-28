@@ -1,6 +1,6 @@
 // T8 hasn't bumped the shared-dto SHA yet, so this subpath doesn't exist in node_modules.
 // Mock it so Jest can resolve the controller import without requiring the real dist.
-jest.mock('@kineticflux/shared-dto/dist/health/webhookDeliverability.dto', () => ({
+jest.mock('@kineticflux/shared-dto/health/webhookDeliverability.dto', () => ({
   WebhookDeliverabilitySnapshotDTO: class WebhookDeliverabilitySnapshotDTO {},
 }), { virtual: true });
 

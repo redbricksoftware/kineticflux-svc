@@ -13,7 +13,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource, Repository } from 'typeorm';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
-import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
+import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { Redis } from 'ioredis';
 import { AppModule } from '../../src/app.module';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';

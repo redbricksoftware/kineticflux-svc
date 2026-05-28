@@ -7,7 +7,7 @@ import type {
   PlatformCostUsageKpiDTO,
   PlatformCostUsageOrgRowDTO,
   PlatformCostUsageSnapshotDTO,
-} from '@kineticflux/shared-dto/dist/cost/platformCostUsage.dto';
+} from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import { withPlatformContext } from '../../helpers/withPlatformContext';
 import { mergeOrgRows } from '../helpers/mergeOrgRows';
 import { TokenSvcSpendProbe } from '../probes/tokenSvcSpend.probe';

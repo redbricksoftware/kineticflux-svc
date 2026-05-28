@@ -2,7 +2,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/dist/platform/platformHealthTransition.entity';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { uuidv7 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
 import { HealthSseBroadcasterService } from './healthSseBroadcaster.service';

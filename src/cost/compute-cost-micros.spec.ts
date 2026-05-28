@@ -1,6 +1,6 @@
 import { computeCostMicrosLocal } from './compute-cost-micros';
 import type { ModelPricing } from './pricing-table';
-import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/dist/runs/runEvent.dto';
+import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 
 const sonnet: ModelPricing = {
   inputPerMtok: 3.0,

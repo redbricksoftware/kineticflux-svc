@@ -1,6 +1,6 @@
 import { propagateSizes } from './size-propagation';
-import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/dist/runs/flow.entity';
-import type { ComponentManifestDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
+import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
 
 function node(id: string, componentId: string, data: any = {}): FlowNode {
   return { id, position: { x: 0, y: 0 }, data: { componentId, ...data } };

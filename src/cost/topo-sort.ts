@@ -1,5 +1,5 @@
 // svc/src/cost/topo-sort.ts
-import type { FlowGraph } from '@kineticflux/shared-dto/dist/runs/flow.entity';
+import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 
 export class GraphCycleError extends Error {
   constructor(public readonly cycleVertexIds: string[]) {

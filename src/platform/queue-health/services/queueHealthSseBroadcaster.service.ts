@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Subject } from 'rxjs';
-import type { QueueHealthEventDTO } from '@kineticflux/shared-dto/dist/health/queueHealth.dto';
+import type { QueueHealthEventDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 @Injectable()
 export class QueueHealthSseBroadcasterService {

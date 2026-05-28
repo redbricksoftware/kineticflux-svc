@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { FlowRun, Flow } from '@kineticflux/shared-dto';
-import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/dist/cost/topFlows.dto';
+import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 
 export interface TokenSvcTopFlowRunsResponse {
   items: Array<{ key: string; totalCostCents: string; eventCount: string }>;

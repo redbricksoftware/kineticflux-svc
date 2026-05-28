@@ -170,6 +170,7 @@ import { marketoCredentialSchema, marketoTestCredentials } from '@kineticflux/ru
 import { paypalCredentialSchema, paypalTestCredentials } from '@kineticflux/runner/dist/connectors/paypal';
 import { ringcentralCredentialSchema, ringcentralTestCredentials } from '@kineticflux/runner/dist/connectors/ringcentral';
 import { pinterestCredentialSchema, pinterestTestCredentials } from '@kineticflux/runner/dist/connectors/pinterest';
+import { sfmcCredentialSchema, sfmcTestCredentials } from '@kineticflux/runner/dist/connectors/sfmc';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -377,6 +378,7 @@ export class ConnectorRegistryService {
     ['paypal', { schema: paypalCredentialSchema, testAdapter: paypalTestCredentials as unknown as TestAdapter }],
     ['ringcentral', { schema: ringcentralCredentialSchema, testAdapter: ringcentralTestCredentials as unknown as TestAdapter }],
     ['pinterest', { schema: pinterestCredentialSchema, testAdapter: pinterestTestCredentials as unknown as TestAdapter }],
+    ['sfmc', { schema: sfmcCredentialSchema, testAdapter: sfmcTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

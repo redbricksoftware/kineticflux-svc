@@ -1,7 +1,7 @@
 // svc/src/cost/size-propagation.ts
-import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/dist/runs/flow.entity';
-import type { ComponentManifestDTO, OutputDefinitionDTO } from '@kineticflux/shared-dto/dist/components/component.dto';
-import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/dist/cost/component-cost-contract.dto';
+import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import type { ComponentManifestDTO, OutputDefinitionDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import { topoSortVertices } from './topo-sort';
 
 export interface SizePropagationResult {

@@ -49,28 +49,30 @@ import {
   IntercomOAuth2CredentialsDTO,
   splitCredsByClassification,
 } from '@kineticflux/shared-dto';
-import { ShopifyAccessTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-access-token-credentials.dto';
-import { ShopifyOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/shopify-oauth2-credentials.dto';
-import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-api-token-credentials.dto';
-import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/jira-oauth2-credentials.dto';
-import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-api-key-credentials.dto';
-import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linear-oauth2-credentials.dto';
-import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/redis-connection-credentials.dto';
-import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/rabbitmq-userpass-credentials.dto';
-import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/ollama-credentials.dto';
-import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/xero-oauth2-credentials.dto';
-import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/quickbooks-oauth2-credentials.dto';
-import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linkedin-oauth2-credentials.dto';
-import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/zoom-oauth2-credentials.dto';
-import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/marketo-oauth2-credentials.dto';
-import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/paypal-oauth2-credentials.dto';
-import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/ringcentral-oauth2-credentials.dto';
-import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/pinterest-oauth2-credentials.dto';
+import { ShopifyAccessTokenCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/shopify-access-token-credentials.dto';
+import { ShopifyOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/shopify-oauth2-credentials.dto';
+import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/jira-api-token-credentials.dto';
+import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/jira-oauth2-credentials.dto';
+import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-api-key-credentials.dto';
+import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-oauth2-credentials.dto';
+import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
+import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
+import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ollama-credentials.dto';
+import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/xero-oauth2-credentials.dto';
+import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/quickbooks-oauth2-credentials.dto';
+import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linkedin-oauth2-credentials.dto';
+import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/zoom-oauth2-credentials.dto';
+import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/marketo-oauth2-credentials.dto';
+import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paypal-oauth2-credentials.dto';
+import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ringcentral-oauth2-credentials.dto';
+import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/pinterest-oauth2-credentials.dto';
+import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { MarketoTokenService } from './marketoToken.service';
 import { PaypalTokenService } from './paypalToken.service';
+import { SfmcTokenService } from './sfmcToken.service';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
-import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
@@ -104,6 +106,7 @@ export class ConnectorInstanceService {
     private readonly connectorRegistry: ConnectorRegistryService,
     private readonly marketoToken: MarketoTokenService,
     private readonly paypalToken: PaypalTokenService,
+    private readonly sfmcToken: SfmcTokenService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -1414,6 +1417,31 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.SFMC_OAUTH2: {
+        // SFMC uses server-to-server client_credentials — no browser OAuth flow.
+        // Validate the three user-supplied fields: subdomain (TSSD, format-validated),
+        // clientId (length), clientSecret (length, stored in Vault only).
+        const instance = plainToInstance(SfmcOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid SFMC credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // Verify credentials by minting a test token — proves subdomain + client credentials are valid.
+        const testResult = await this.sfmcToken.testCredentials(
+          credsJson.subdomain as string,
+          credsJson.clientId as string,
+          credsJson.clientSecret as string,
+        );
+        if (!testResult.ok) {
+          throw new BadRequestException({
+            message: `SFMC credentials test failed: ${testResult.reason}`,
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1631,6 +1659,8 @@ export class ConnectorInstanceService {
         return RingcentralOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.PINTEREST_OAUTH2:
         return PinterestOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.SFMC_OAUTH2:
+        return SfmcOAuth2CredentialsDTO;
       default:
         return null;
     }

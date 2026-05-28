@@ -1,5 +1,5 @@
 import type { ModelPricing } from './pricing-table';
-import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/dist/runs/runEvent.dto';
+import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 
 /**
  * Pure helper: compute display-precision (1e-6 USD) cost from token counts.

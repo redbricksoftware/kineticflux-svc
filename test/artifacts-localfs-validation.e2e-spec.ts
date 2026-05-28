@@ -12,10 +12,10 @@
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §13.1, §14 Phase 3
  */
 import { ArtifactValidationService } from '../src/artifacts/services/artifact-validation.service';
-import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Runner } from '@kineticflux/shared-dto/dist/runners/runner.entity';
+import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
 
 describe('ArtifactValidationService — LocalFS flow-save validation', () => {
   let service: ArtifactValidationService;

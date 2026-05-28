@@ -5,8 +5,8 @@ import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { RunArtifact } from '@kineticflux/shared-dto/dist/run-artifact/run-artifact.entity';
-import { DestinationKindENUM } from '@kineticflux/shared-dto/dist/shared/enums';
+import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { VaultClient } from '../../secretRefs/services/vault.client';
 import { PLATFORM_S3_SENTINEL } from './run-artifact.service';
 

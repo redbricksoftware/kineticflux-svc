@@ -2,7 +2,7 @@
 import type {
   CrossOrgCostRowDTO,
   PlatformCostUsageOrgRowDTO,
-} from '@kineticflux/shared-dto/dist/cost/platformCostUsage.dto';
+} from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 
 export interface RunnerComputeRow {
   organizationId: string;
