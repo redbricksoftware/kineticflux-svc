@@ -71,6 +71,24 @@ function buildS3Connector(overrides: Partial<Connector> = {}): Connector {
   };
 }
 
+const POSTGRES_CONNECTOR_ID = 'pgpgpgpg-pppp-pppp-pppp-pppppppppppp';
+function buildPostgresConnector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: POSTGRES_CONNECTOR_ID,
+    vendor: 'postgres',
+    displayName: 'PostgreSQL',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'postgres',
+    authType: ConnectorAuthTypeENUM.POSTGRES_USERPASS,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.POSTGRES_USERPASS],
+    docsUrl: null,
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: {} as any,
+    ...overrides,
+  };
+}
+
 const GENERIC_HTTP_CONNECTOR_ID = '99999999-9999-9999-9999-999999999999';
 function buildGenericHttpConnector(overrides: Partial<Connector> = {}): Connector {
   return {
@@ -427,6 +445,46 @@ describe('ConnectorInstanceService', () => {
             connectorId: SFTP_CONNECTOR_ID,
             name: 'New SFTP',
             credsJson: { host: 'localhost', username: 'svc', authMode: 'password', password: 'p' },
+          };
+          const res = await svc.create(ORG_A, dto, ACTOR);
+          expect(res).toBeDefined();
+        });
+      });
+
+      // R-1.4 (svc arm): Postgres/MySQL/MSSQL open a raw TCP socket to the
+      // user-supplied host, so the validate-arm applies the same prod-only
+      // SSRF host blocklist used for Redis/RabbitMQ.
+      describe('SQL connector host SSRF blocklist (NODE_ENV=production)', () => {
+        const originalNodeEnv = process.env.NODE_ENV;
+        beforeEach(() => {
+          process.env.NODE_ENV = 'production';
+        });
+        afterEach(() => {
+          process.env.NODE_ENV = originalNodeEnv;
+        });
+
+        const PRIVATE_HOSTS = ['localhost', '127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1'];
+        for (const host of PRIVATE_HOSTS) {
+          it(`rejects Postgres host=${host}`, async () => {
+            const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
+            instanceWrite.findOne.mockResolvedValue(null);
+            const dto: CreateConnectorInstanceDTO = {
+              connectorId: POSTGRES_CONNECTOR_ID,
+              name: 'New Postgres',
+              credsJson: { host, port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'true' },
+            };
+            await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+          });
+        }
+
+        it('allows a private Postgres host when NODE_ENV is NOT production (dev gate)', async () => {
+          process.env.NODE_ENV = 'development';
+          const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
+          instanceWrite.findOne.mockResolvedValue(null);
+          const dto: CreateConnectorInstanceDTO = {
+            connectorId: POSTGRES_CONNECTOR_ID,
+            name: 'New Postgres',
+            credsJson: { host: '127.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'false' },
           };
           const res = await svc.create(ORG_A, dto, ACTOR);
           expect(res).toBeDefined();

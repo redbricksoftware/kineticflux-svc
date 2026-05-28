@@ -56,6 +56,9 @@ import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/cre
 import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-api-key-credentials.dto';
 import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-oauth2-credentials.dto';
 import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
+import { PostgresCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/postgres-credentials.dto';
+import { MysqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mysql-credentials.dto';
+import { MssqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mssql-credentials.dto';
 import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
 import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ollama-credentials.dto';
 import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/xero-oauth2-credentials.dto';
@@ -1538,6 +1541,45 @@ export class ConnectorInstanceService {
             message: `Coupa credentials test failed: ${coupaTestResult.reason}`,
           });
         }
+        break;
+      }
+      case ConnectorAuthTypeENUM.POSTGRES_USERPASS: {
+        const instance = plainToInstance(PostgresCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Postgres credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // SSRF guard: these connectors open a raw TCP socket to the supplied host,
+        // so the loopback / RFC-1918 / link-local / metadata blocklist applies (R-1.4).
+        this.enforceHostSsrfGuard(instance.host, 'Postgres');
+        break;
+      }
+      case ConnectorAuthTypeENUM.MYSQL_USERPASS: {
+        const instance = plainToInstance(MysqlCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid MySQL credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        this.enforceHostSsrfGuard(instance.host, 'MySQL');
+        break;
+      }
+      case ConnectorAuthTypeENUM.MSSQL_USERPASS: {
+        const instance = plainToInstance(MssqlCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid MSSQL credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // MSSQL DTO names the host field `server`, not `host`.
+        this.enforceHostSsrfGuard(instance.server, 'MSSQL');
         break;
       }
       default:
