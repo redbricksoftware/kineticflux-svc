@@ -112,88 +112,118 @@ export class SecretRefService {
    * happen outside the txn (Vault is external) — if the txn rolls back, the
    * caller is responsible for the compensating vault delete.
    */
-  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, orgVault: OrganizationVault, em?: EntityManager): Promise<SecretRef> {
-    // Probe rotation lock — fail fast. We acquire and immediately release;
-    // "acquired=false" means someone else holds it (rotation is in progress).
+  /**
+   * Run `body` while holding a SHARED rotation advisory lock for the org, so the
+   * full encrypt + Vault-KV-write + row-insert is serialized against a concurrent
+   * rotation (which takes the EXCLUSIVE lock).
+   *
+   * The previous probe-and-release pattern (try-lock then immediately unlock,
+   * then do the writes unlocked) was a TOCTOU: a writer could land after a
+   * rotation's rewrap snapshot, keep the old kekVersion, and become permanently
+   * undecryptable once finalizeRotation retired that Transit key version.
+   *
+   * Advisory locks are session-scoped, so the lock and its release MUST run on
+   * the SAME connection — we pin a dedicated QueryRunner for the lock lifetime.
+   * The non-blocking `_shared` try preserves the fail-fast UX: if rotation holds
+   * the exclusive lock, the shared try fails and we throw ROTATION_IN_PROGRESS.
+   * Concurrent writers all hold the shared lock and do not block each other.
+   */
+  private async withRotationSharedLock<T>(organizationId: string, body: () => Promise<T>): Promise<T> {
     const rotationLockKey = computeAdvisoryLockKey(organizationId, 'rotation');
-    const probe = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [rotationLockKey]);
-    if (!probe[0].acquired) {
-      throw new ConflictException('ROTATION_IN_PROGRESS — retry after rotation completes');
-    }
-    // Release immediately; we only needed to check whether it was held.
-    await this.dataSource.query('SELECT pg_advisory_unlock($1)', [rotationLockKey]);
-
-    // Require K_derived in cache — admin must run /verify-token first.
-    const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
-    if (!kDerived) {
-      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
-    }
-
-    // Generate fresh DEK, encrypt value, inner-wrap DEK, transit-encrypt inner blob.
-    const dek = crypto.randomBytes(32);
-    const valueCt = aesGcmEncrypt(Buffer.from(dto.value, 'utf8'), dek);
-    const valueCtPacked = packAesGcm(valueCt);
-    const innerBlob = aesGcmEncrypt(dek, kDerived);
-    const innerBlobPacked = packAesGcm(innerBlob);
-    const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
-
-    // Write the encrypted value blob to Vault KV (never the plaintext).
-    await this.vault.kvWriteVersion(vaultPath, valueCtPacked);
-
-    // Persist SecretRef row. When the caller passed an EntityManager, route
-    // through it so the row save joins the outer transaction (rotation path).
-    // Otherwise use the default writer repo (standalone create path).
-    const refPayload = {
-      secretRefId,
-      organizationId,
-      name: dto.name,
-      kind: dto.kind,
-      vaultPath,
-      wrappedDek,
-      kekVersion: orgVault.kekVersion,
-      migrationState: SecretRefMigrationStateENUM.PHASE2,
-      isActive: true,
-    };
+    const runner = this.dataSource.createQueryRunner();
+    await runner.connect();
     try {
-      const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
+      const probe = await runner.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock_shared($1) AS acquired', [rotationLockKey]);
+      if (!probe[0].acquired) {
+        throw new ConflictException('ROTATION_IN_PROGRESS — retry after rotation completes');
+      }
+      try {
+        return await body();
+      } finally {
+        await runner.query('SELECT pg_advisory_unlock_shared($1)', [rotationLockKey]);
+      }
+    } finally {
+      await runner.release();
+    }
+  }
 
-      // Audit DEK_WRAP. Same em routing as the row write above so audit is atomic
-      // with the row insert.
-      const auditPayload = {
-        organizationId,
-        secretRefId,
-        actorType: SecretAccessActorTypeENUM.USER,
-        actorId: actorUserId,
-        source: SecretAccessSourceENUM.SVC,
-        action: SecretAccessActionENUM.DEK_WRAP,
-        succeeded: true,
-      };
-      if (em) {
-        await em.save(SecretAccessLog, auditPayload);
-      } else {
-        await this.secretAccessLogWrite.save(auditPayload);
+  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, orgVault: OrganizationVault, em?: EntityManager): Promise<SecretRef> {
+    // Hold the shared rotation lock across the entire encrypt + KV-write + row
+    // insert so a create cannot slip between a rotation's rewrap snapshot and
+    // finalizeRotation (see withRotationSharedLock for the full rationale).
+    return this.withRotationSharedLock(organizationId, async () => {
+      // Require K_derived in cache — admin must run /verify-token first.
+      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
+      if (!kDerived) {
+        throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
       }
 
-      await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
-      return saved;
-    } catch (err) {
-      // Compensating delete so a Vault KV entry without a row doesn't linger.
-      // Mirrors createPhase1: kvWriteVersion writes to /v1/secret/data/<path>,
-      // which is the same KV v2 endpoint that vault.delete targets (DELETE on
-      // /v1/secret/data/<path> performs the standard KV v2 soft-delete of the
-      // current version). Best-effort — swallow vault failures so a vault
-      // outage during cleanup doesn't mask the original error.
-      await this.vault
-        .delete(vaultPath, {
+      // Generate fresh DEK, encrypt value, inner-wrap DEK, transit-encrypt inner blob.
+      const dek = crypto.randomBytes(32);
+      const valueCt = aesGcmEncrypt(Buffer.from(dto.value, 'utf8'), dek);
+      const valueCtPacked = packAesGcm(valueCt);
+      const innerBlob = aesGcmEncrypt(dek, kDerived);
+      const innerBlobPacked = packAesGcm(innerBlob);
+      const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+
+      // Write the encrypted value blob to Vault KV (never the plaintext).
+      await this.vault.kvWriteVersion(vaultPath, valueCtPacked);
+
+      // Persist SecretRef row. When the caller passed an EntityManager, route
+      // through it so the row save joins the outer transaction (rotation path).
+      // Otherwise use the default writer repo (standalone create path).
+      const refPayload = {
+        secretRefId,
+        organizationId,
+        name: dto.name,
+        kind: dto.kind,
+        vaultPath,
+        wrappedDek,
+        kekVersion: orgVault.kekVersion,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        isActive: true,
+      };
+      try {
+        const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
+
+        // Audit DEK_WRAP. Same em routing as the row write above so audit is atomic
+        // with the row insert.
+        const auditPayload = {
           organizationId,
           secretRefId,
-          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorType: SecretAccessActorTypeENUM.USER,
           actorId: actorUserId,
           source: SecretAccessSourceENUM.SVC,
-        })
-        .catch(() => {});
-      throw err;
-    }
+          action: SecretAccessActionENUM.DEK_WRAP,
+          succeeded: true,
+        };
+        if (em) {
+          await em.save(SecretAccessLog, auditPayload);
+        } else {
+          await this.secretAccessLogWrite.save(auditPayload);
+        }
+
+        await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+        return saved;
+      } catch (err) {
+        // Compensating delete so a Vault KV entry without a row doesn't linger.
+        // Mirrors createPhase1: kvWriteVersion writes to /v1/secret/data/<path>,
+        // which is the same KV v2 endpoint that vault.delete targets (DELETE on
+        // /v1/secret/data/<path> performs the standard KV v2 soft-delete of the
+        // current version). Best-effort — swallow vault failures so a vault
+        // outage during cleanup doesn't mask the original error.
+        await this.vault
+          .delete(vaultPath, {
+            organizationId,
+            secretRefId,
+            actorType: SecretAccessActorTypeENUM.SYSTEM,
+            actorId: actorUserId,
+            source: SecretAccessSourceENUM.SVC,
+          })
+          .catch(() => {});
+        throw err;
+      }
+    });
   }
 
   /**
@@ -274,41 +304,43 @@ export class SecretRefService {
       const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
       if (isPhase2) {
-        // Same lock-probe + K_derived lookup as create.
-        const rotationLockKey = computeAdvisoryLockKey(organizationId, 'rotation');
-        const probe = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [rotationLockKey]);
-        if (!probe[0].acquired) {
-          throw new ConflictException('ROTATION_IN_PROGRESS — retry after rotation completes');
-        }
-        await this.dataSource.query('SELECT pg_advisory_unlock($1)', [rotationLockKey]);
+        // Hold the shared rotation lock across the entire encrypt + KV-write +
+        // row save so a value update cannot land between a rotation's rewrap
+        // snapshot and finalizeRotation (TOCTOU). The previous probe-and-release
+        // ran all the writes unlocked. See withRotationSharedLock.
+        return this.withRotationSharedLock(organizationId, async () => {
+          const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
+          if (!kDerived) {
+            throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+          }
 
-        const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
-        if (!kDerived) {
-          throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
-        }
+          const dek = crypto.randomBytes(32);
+          const valueCt = aesGcmEncrypt(Buffer.from(payload.value!, 'utf8'), dek);
+          const valueCtPacked = packAesGcm(valueCt);
+          const innerBlob = aesGcmEncrypt(dek, kDerived);
+          const innerBlobPacked = packAesGcm(innerBlob);
+          const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
-        const dek = crypto.randomBytes(32);
-        const valueCt = aesGcmEncrypt(Buffer.from(payload.value, 'utf8'), dek);
-        const valueCtPacked = packAesGcm(valueCt);
-        const innerBlob = aesGcmEncrypt(dek, kDerived);
-        const innerBlobPacked = packAesGcm(innerBlob);
-        const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+          await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
 
-        await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
+          ref.wrappedDek = wrappedDek;
+          ref.kekVersion = orgVault.kekVersion;
+          ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
 
-        ref.wrappedDek = wrappedDek;
-        ref.kekVersion = orgVault.kekVersion;
-        ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
+          // Audit DEK_WRAP for the value update.
+          await this.secretAccessLogWrite.save({
+            organizationId,
+            secretRefId,
+            actorType: SecretAccessActorTypeENUM.USER,
+            actorId: actorUserId,
+            source: SecretAccessSourceENUM.SVC,
+            action: SecretAccessActionENUM.DEK_WRAP,
+            succeeded: true,
+          });
 
-        // Audit DEK_WRAP for the value update.
-        await this.secretAccessLogWrite.save({
-          organizationId,
-          secretRefId,
-          actorType: SecretAccessActorTypeENUM.USER,
-          actorId: actorUserId,
-          source: SecretAccessSourceENUM.SVC,
-          action: SecretAccessActionENUM.DEK_WRAP,
-          succeeded: true,
+          const saved = await this.repo.save(ref);
+          await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+          return saved;
         });
       } else {
         // Phase 1 fallback: overwrite plaintext in Vault KV via legacy write.

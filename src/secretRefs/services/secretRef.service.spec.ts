@@ -85,7 +85,7 @@ interface Harness {
     secretAccessLogWrite: RepoMock<SecretAccessLog>;
   };
   vault: VaultClientMock;
-  dataSource: { query: jest.MockedFunction<DataSource['query']> };
+  dataSource: { query: jest.MockedFunction<DataSource['query']>; createQueryRunner: jest.Mock };
   events: { sendMessage: jest.MockedFunction<KFEventEmitterV2['sendMessage']> };
 }
 
@@ -99,12 +99,22 @@ async function createHarness(): Promise<Harness> {
   const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
   // DataSource mock: by default lock acquisition succeeds immediately.
+  // `pg_try_advisory_lock` covers both the plain and the `_shared` variants used
+  // by the held-lock writer path (createPhase2 / update Phase 2).
+  const query = jest.fn().mockImplementation((sql: string) => {
+    if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
+    if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+    return Promise.resolve([]);
+  });
+  // The held shared lock pins a dedicated QueryRunner; route its query through
+  // the same jest mock so per-test lock overrides still take effect.
   const dataSource = {
-    query: jest.fn().mockImplementation((sql: string) => {
-      if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
-      if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
-      return Promise.resolve([]);
-    }),
+    query,
+    createQueryRunner: jest.fn().mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      query,
+    })),
   };
 
   const mod: TestingModule = await Test.createTestingModule({
@@ -309,6 +319,48 @@ describe('SecretRefService', () => {
       expect(dekWrapLog![0].succeeded).toBe(true);
       expect(dekWrapLog![0].organizationId).toBe(ORG_ID);
       expect(dekWrapLog![0].actorId).toBe(USER_ID);
+    });
+
+    it('holds the SHARED rotation lock across the Vault write + row insert (no probe-and-release)', async () => {
+      const activeVault = makeActiveVault();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault as any);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0xab),
+        kekVersion: KEK_VERSION,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      const order: string[] = [];
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock_shared')) {
+          order.push('lock');
+          return Promise.resolve([{ acquired: true }]);
+        }
+        if (sql.includes('pg_advisory_unlock_shared')) {
+          order.push('unlock');
+          return Promise.resolve([{}]);
+        }
+        return Promise.resolve([]);
+      });
+      h.vault.kvWriteVersion.mockImplementation(async () => {
+        order.push('kvWrite');
+        return { version: 1 };
+      });
+      h.repos.secretRefWrite.save.mockImplementation(async (entity: any) => {
+        order.push('rowSave');
+        return { ...entity, secretRefId: 'ref-locked' };
+      });
+
+      await h.service.create(ORG_ID, BASE_DTO, USER_ID);
+
+      // The exclusive probe-and-release `pg_advisory_lock` (non-shared) must NOT
+      // be used by the writer path any more.
+      const usedExclusiveProbe = (h.dataSource.query as jest.Mock).mock.calls.some(([sql]: [string]) => /pg_try_advisory_lock\(/.test(sql));
+      expect(usedExclusiveProbe).toBe(false);
+      // Lock acquired first; both the KV write and the row save happen while held;
+      // unlock comes last.
+      expect(order).toEqual(['lock', 'kvWrite', 'rowSave', 'unlock']);
     });
   });
 
