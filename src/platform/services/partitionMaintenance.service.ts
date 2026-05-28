@@ -31,6 +31,13 @@ export class PartitionMaintenanceService {
     await queryRunner.connect();
 
     try {
+      // Defensive: yyyy/mm derive from Date so are always well-formed today,
+      // but the values land unparameterized in DDL. Reject anything that is not
+      // exactly 4- and 2-digit so a future refactor can't open an injection.
+      if (!/^\d{4}$/.test(yyyy) || !/^\d{2}$/.test(mm)) {
+        throw new Error(`invalid partition window: yyyy=${yyyy} mm=${mm}`);
+      }
+
       for (const { table } of PARTITIONED_TABLES) {
         const partitionName = `${table}_y${yyyy}m${mm}`;
         const sql = `CREATE TABLE IF NOT EXISTS "${partitionName}" PARTITION OF "${table}" FOR VALUES FROM ('${rangeStart}') TO ('${rangeEnd}')`;

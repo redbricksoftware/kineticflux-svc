@@ -39,9 +39,15 @@ export class PartitionArchivalService {
           const partDate = new Date(Number(match[1]), Number(match[2]) - 1, 1);
           if (partDate >= cutoff) continue;
 
+          // Quote the identifier from pg_inherits before interpolating it into
+          // DDL. `name` comes from regclass::text and is matched against a strict
+          // pattern above, but DETACH/DROP take a raw identifier (not a bind
+          // param), so quote defensively (escape embedded double-quotes) to keep
+          // this injection-safe even if the source ever widens.
+          const safeName = `"${name.replace(/"/g, '""')}"`;
           this.logger.log(`Archiving partition ${name} (older than ${this.retentionMonths} months)`);
-          await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${name}`);
-          await qr.query(`DROP TABLE ${name}`);
+          await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${safeName}`);
+          await qr.query(`DROP TABLE ${safeName}`);
           this.logger.log(`Dropped partition ${name}`);
         }
       }

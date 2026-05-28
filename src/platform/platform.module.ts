@@ -36,6 +36,7 @@ import { PlatformRunsService } from './services/platformRuns.service';
 import { PlatformSearchService } from './services/platformSearch.service';
 import { MutationAuditConsumer } from './eventControllers/mutation-audit.consumer';
 import { PartitionMaintenanceService } from './services/partitionMaintenance.service';
+import { PartitionArchivalService } from './services/partitionArchival.service';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
 
 const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
@@ -59,6 +60,7 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformImpersonationSweeperService,
     MutationAuditConsumer,
     PartitionMaintenanceService,
+    PartitionArchivalService,
     KFEventEmitterV2,
     { provide: APP_GUARD, useClass: PlatformImpersonationReadOnlyGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditPlatformAccessInterceptor },
