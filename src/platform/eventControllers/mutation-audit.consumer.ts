@@ -7,15 +7,31 @@ import { PlatformAuditLog, type PlatformAuditActorRole } from '@kineticflux/shar
 /**
  * System sentinel used for actorRole when an event is emitted by an
  * automated process (token-svc proxy, webhook ingress, system sweep) that has
- * no interactive platform actor. The DB column is NOT NULL, so we must supply
- * a value; 'SUPER_ADMIN' is the highest-privilege sentinel and the column is
- * varchar(32) — any literal string ≤32 chars is accepted.
+ * NO interactive actor at all. The DB column is NOT NULL, so we must supply a
+ * value; 'SUPER_ADMIN' is the system sentinel and the column is varchar(32) —
+ * any literal string ≤32 chars is accepted.
  *
  * actorUserId for system events is '00000000-0000-0000-0000-000000000000'
  * (nil UUID), clearly machine-generated and never a real user row.
  */
 const SYSTEM_ACTOR_USER_ID = '00000000-0000-0000-0000-000000000000';
 const SYSTEM_ACTOR_ROLE: PlatformAuditActorRole = 'SUPER_ADMIN';
+
+/**
+ * Sentinel used when an event carries a real actor (actorUserId/userId/etc.)
+ * but the emitter did not thread the actor's role into the payload. Previously
+ * every such row was stamped 'SUPER_ADMIN', which falsely attributed
+ * ordinary-org mutations (e.g. an ORG_EDITOR creating a flow) to the highest
+ * privilege level — a real audit-integrity bug. Until every emitter threads the
+ * request principal's role, an honest 'UNKNOWN' is correct: it records "a user
+ * did this, role not captured" rather than fabricating SUPER_ADMIN.
+ *
+ * The `PlatformAuditActorRole` union is narrow ('PLATFORM_ADMIN' | 'SUPER_ADMIN'
+ * | 'ORG_ADMIN'); the actorRole column is a plain varchar(32) with no DB CHECK,
+ * so the wider runtime values used here ('UNKNOWN' and any role an emitter
+ * threads) persist fine and are cast at the single write() boundary.
+ */
+const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
 
 /**
  * MutationAuditConsumer subscribes to every mutation event emitted by svc via
@@ -92,7 +108,16 @@ export class MutationAuditConsumer {
       (payload['requesterUserId'] as string | undefined) ??
       (payload['createdBy'] as string | undefined) ??
       SYSTEM_ACTOR_USER_ID;
-    return { actorUserId: uid, actorRole: SYSTEM_ACTOR_ROLE };
+
+    // Role precedence:
+    //  1. The role the emitter threaded into the payload (the actor's real role).
+    //  2. 'UNKNOWN' — a real actor exists but the emitter omitted the role.
+    //  3. SYSTEM sentinel — fully automated event, no actor at all.
+    // Cast at this single boundary: the column is varchar(32) with no DB CHECK,
+    // so values outside the narrow PlatformAuditActorRole union persist fine.
+    const role = (payload['actorRole'] as string | undefined) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
+
+    return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }
 
   // ─── flow.* ─────────────────────────────────────────────────────────────────

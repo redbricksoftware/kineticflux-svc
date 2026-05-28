@@ -333,9 +333,7 @@ describe('MutationAuditConsumer', () => {
     it('swallows DB errors without throwing', async () => {
       const { consumer, auditWrite } = build();
       auditWrite.save.mockRejectedValueOnce(new Error('db down'));
-      await expect(
-        consumer.onStepTraceFlushed({ runId: RUN_ID, organizationId: ORG_A, flowId: FLOW_ID, blockCount: 1, sizeBytes: 100 }),
-      ).resolves.toBeUndefined();
+      await expect(consumer.onStepTraceFlushed({ runId: RUN_ID, organizationId: ORG_A, flowId: FLOW_ID, blockCount: 1, sizeBytes: 100 })).resolves.toBeUndefined();
     });
   });
 
@@ -651,6 +649,28 @@ describe('MutationAuditConsumer', () => {
       const { consumer, auditWrite } = build();
       await consumer.onRunEnqueued({ organizationId: ORG_A, flowRunId: RUN_ID, flowVersionId: 'v1', mode: 'FULL' });
       expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
+  // ─── actorRole resolution ─────────────────────────────────────────────────────
+
+  describe('actorRole resolution', () => {
+    it('records the actor real role from the event payload', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onFlowCreated({ organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID, actorRole: 'ORG_EDITOR' });
+      expect(saved(auditWrite).actorRole).toBe('ORG_EDITOR');
+    });
+
+    it('falls back to UNKNOWN when a real actor is present but no role is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onFlowCreated({ organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID });
+      expect(saved(auditWrite).actorRole).toBe('UNKNOWN');
+    });
+
+    it('falls back to the SYSTEM sentinel role when there is no actor at all', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onRunEnqueued({ organizationId: ORG_A, flowRunId: RUN_ID, flowVersionId: 'v1', mode: 'FULL' });
+      expect(saved(auditWrite).actorRole).toBe('SUPER_ADMIN');
     });
   });
 
