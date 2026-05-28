@@ -58,10 +58,17 @@ export class InternalRunnerGuard implements CanActivate {
       throw new UnauthorizedException('HMAC signature required');
     }
 
+    // M19: the runner signs over the request *pathname* only (see runner
+    // hmacSigner — `path` is always a clean /internal/... pathname, never a
+    // query string). Strip any query/fragment from request.url before verifying
+    // so the canonical signed value matches and an attacker cannot perturb the
+    // signed material by appending query parameters.
+    const signedPath = this.pathnameOf(request.url ?? '/');
+
     const result = verifyInternalHmac(
       expectedToken as string,
       request.method ?? 'POST',
-      request.url ?? '/',
+      signedPath,
       ts,
       sig,
     );
@@ -77,5 +84,19 @@ export class InternalRunnerGuard implements CanActivate {
   private headerStr(h: string | string[] | undefined): string | undefined {
     const raw = Array.isArray(h) ? h[0] : h;
     return raw?.trim() || undefined;
+  }
+
+  /**
+   * Returns the pathname portion of a request URL, dropping any query string
+   * or fragment. request.url is origin-relative (e.g. "/internal/...?x=1"),
+   * so parse against a dummy base.
+   */
+  private pathnameOf(url: string): string {
+    try {
+      return new URL(url, 'http://internal').pathname;
+    } catch {
+      const q = url.indexOf('?');
+      return q === -1 ? url : url.slice(0, q);
+    }
   }
 }

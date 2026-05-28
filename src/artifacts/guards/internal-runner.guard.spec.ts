@@ -99,4 +99,23 @@ describe('InternalRunnerGuard', () => {
     const ctx = buildContext(REAL_TOKEN, { ts, sig });
     expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
   });
+
+  // M19: the runner signs over the pathname only. svc must verify against the
+  // pathname, stripping any query string from request.url so the canonical
+  // signed value matches the runner's.
+  it('accepts a request whose URL has a query string when the signature is over the pathname only', () => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = signHmac(REAL_TOKEN, 'POST', DEFAULT_PATH, ts);
+    const ctx = buildContext(REAL_TOKEN, { ts, sig, url: `${DEFAULT_PATH}?cacheBust=123&x=y` });
+    expect(guard.canActivate(ctx)).toBe(true);
+  });
+
+  it('does not let an attacker alter the signed material by appending a query string', () => {
+    // Signature computed over pathname+query would NOT match, proving the guard
+    // canonicalizes to the pathname rather than trusting the raw URL.
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sigOverFullUrl = signHmac(REAL_TOKEN, 'POST', `${DEFAULT_PATH}?evil=1`, ts);
+    const ctx = buildContext(REAL_TOKEN, { ts, sig: sigOverFullUrl, url: `${DEFAULT_PATH}?evil=1` });
+    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+  });
 });
