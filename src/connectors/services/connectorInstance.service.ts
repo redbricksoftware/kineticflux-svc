@@ -60,6 +60,8 @@ import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/dist/con
 import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/ollama-credentials.dto';
 import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/xero-oauth2-credentials.dto';
 import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/quickbooks-oauth2-credentials.dto';
+import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/linkedin-oauth2-credentials.dto';
+import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/dist/connectors/credentials/zoom-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/dist/shared/enums/secretKind.enum';
@@ -1257,6 +1259,28 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.LINKEDIN_OAUTH2: {
+        const instance = plainToInstance(LinkedinOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid LinkedIn OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.ZOOM_OAUTH2: {
+        const instance = plainToInstance(ZoomOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Zoom OAuth2 credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       case ConnectorAuthTypeENUM.LINEAR_API_KEY: {
         const instance = plainToInstance(LinearApiKeyCredentialsDTO, credsJson);
         const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
@@ -1513,6 +1537,10 @@ export class ConnectorInstanceService {
         return XeroOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2:
         return QuickbooksOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.LINKEDIN_OAUTH2:
+        return LinkedinOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.ZOOM_OAUTH2:
+        return ZoomOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_API_KEY:
         return LinearApiKeyCredentialsDTO;
       case ConnectorAuthTypeENUM.LINEAR_OAUTH2:

@@ -24,6 +24,8 @@ import { PowerBiOauthController } from './controllers/powerBiOauth.controller';
 import { Dynamics365OauthController } from './controllers/dynamics365Oauth.controller';
 import { XeroOauthController } from './controllers/xeroOauth.controller';
 import { QuickbooksOauthController } from './controllers/quickbooksOauth.controller';
+import { ZoomOauthController } from './controllers/zoomOauth.controller';
+import { LinkedinOauthController } from './controllers/linkedinOauth.controller';
 import { CredentialSchemaController } from './controllers/credentialSchema.controller';
 import { CredentialTestController } from './controllers/credentialTest.controller';
 import { ConnectorCatalogService } from './services/connectorCatalog.service';
@@ -44,13 +46,15 @@ import { JiraOauthService } from './services/jiraOauth.service';
 import { XeroOauthService } from './services/xeroOauth.service';
 import { QuickbooksOauthService } from './services/quickbooksOauth.service';
 import { LinearOauthService } from './services/linearOauth.service';
+import { ZoomOauthService } from './services/zoomOauth.service';
+import { LinkedinOauthService } from './services/linkedinOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, PowerBiOauthController, Dynamics365OauthController, JiraOauthController, LinearOauthController, XeroOauthController, QuickbooksOauthController, CredentialSchemaController, CredentialTestController],
+  controllers: [ConnectorCatalogController, ConnectorInstanceController, ConnectorInstanceInternalController, SlackOauthController, GoogleOauthController, ZendeskOauthController, AirtableOauthController, NotionOauthController, IntercomOauthController, ShopifyOauthController, MicrosoftOauthController, PowerBiOauthController, Dynamics365OauthController, JiraOauthController, LinearOauthController, XeroOauthController, QuickbooksOauthController, ZoomOauthController, LinkedinOauthController, CredentialSchemaController, CredentialTestController],
   providers: [
     ConnectorCatalogService,
     ConnectorInstanceService,
@@ -70,6 +74,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     LinearOauthService,
     XeroOauthService,
     QuickbooksOauthService,
+    ZoomOauthService,
+    LinkedinOauthService,
     ConnectorRegistryService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
@@ -84,6 +90,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ConnectorRegistryService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, ConnectorRegistryService],
 })
 export class ConnectorsModule {}

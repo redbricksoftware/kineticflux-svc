@@ -622,6 +622,37 @@ export interface ResolvedQuickbooksOAuth2Credentials {
 }
 
 /**
+ * LinkedIn OAuth2 credentials (authType=LINKEDIN_OAUTH2). Three-field envelope:
+ * personId is non-secret (LinkedIn member ID, stripped from urn:li:person: URN,
+ * lives on instance.metadata from the /v2/userinfo endpoint post-token-exchange);
+ * accessToken (and optional refreshToken for MDP partners) live in Vault via SecretRef.
+ * Access tokens are ~60 days for standard sign-in; standard sign-in does NOT issue
+ * refresh tokens. refreshToken is therefore optional.
+ * Mirrors LinkedinOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedLinkedinOAuth2Credentials {
+  readonly personId: string;
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+}
+
+/**
+ * Zoom OAuth2 credentials (authType=ZOOM_OAUTH2). Four-field envelope:
+ * userId (Zoom user UUID, ~22 chars) and accountId are non-secret (live on
+ * instance.metadata from the /v2/users/me endpoint post-token-exchange);
+ * accessToken and refreshToken are the OAuth2 handshake tokens (live in Vault
+ * via SecretRef). Access tokens expire in 1 hour; refresh tokens are 90-day
+ * rolling and single-use.
+ * Mirrors ZoomOAuth2CredentialsDTO in shared-dto.
+ */
+export interface ResolvedZoomOAuth2Credentials {
+  readonly userId: string;
+  readonly accountId: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -804,7 +835,17 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.REDIS_CONNECTION; creds: ResolvedRedisConnectionCredentials }
   // RABBITMQ_USERPASS: seven-field envelope. host/port/username/vhost/ssl are
   // non-sensitive (metadata); password and caCert are type=password/pem (Vault).
-  | { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS; creds: ResolvedRabbitMqUserpassCredentials };
+  | { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS; creds: ResolvedRabbitMqUserpassCredentials }
+  // LinkedIn OAuth2: three-field envelope — personId lives on instance.metadata (member ID,
+  // stripped from urn:li:person: URN, discovered from /v2/userinfo post-token-exchange);
+  // accessToken lives in Vault (and optional refreshToken for MDP partners). Access tokens
+  // are ~60-day for standard sign-in; standard sign-in does NOT issue refresh tokens.
+  | { authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2; creds: ResolvedLinkedinOAuth2Credentials }
+  // Zoom OAuth2: four-field envelope — userId (~22-char UUID) and accountId live on
+  // instance.metadata (discovered from GET /v2/users/me post-token-exchange);
+  // accessToken and refreshToken live in Vault (OAuth2 handshake-minted). Access tokens
+  // expire in 1 hour; refresh tokens are 90-day rolling and single-use.
+  | { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2; creds: ResolvedZoomOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -869,6 +910,8 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.JIRA_OAUTH2,
   ConnectorAuthTypeENUM.XERO_OAUTH2,
   ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
+  ConnectorAuthTypeENUM.LINKEDIN_OAUTH2,
+  ConnectorAuthTypeENUM.ZOOM_OAUTH2,
   ConnectorAuthTypeENUM.LINEAR_API_KEY,
   ConnectorAuthTypeENUM.LINEAR_OAUTH2,
   ConnectorAuthTypeENUM.REDIS_CONNECTION,
@@ -1258,6 +1301,16 @@ export class ConnectorInstanceInternalService {
       return { authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds };
     }
 
+    if (authType === ConnectorAuthTypeENUM.LINKEDIN_OAUTH2) {
+      const creds = this.materialiseLinkedinOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.ZOOM_OAUTH2) {
+      const creds = this.materialiseZoomOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds };
+    }
+
     if (authType === ConnectorAuthTypeENUM.LINEAR_API_KEY) {
       const creds = this.materialiseLinearApiKey(connectorInstanceId, parsed);
       return { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY, creds };
@@ -1576,6 +1629,35 @@ export class ConnectorInstanceInternalService {
       );
     }
     return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+  }
+
+  private materialiseLinkedinOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedLinkedinOAuth2Credentials {
+    // personId is non-secret → lives on instance.metadata (written by the OAuth callback
+    // from the /v2/userinfo endpoint, urn:li:person: prefix stripped).
+    // accessToken (and optional refreshToken for MDP partners) live in Vault.
+    // Merge defensively; Vault wins on any collision so a regression that
+    // double-stores a token can never leak the metadata copy.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    if (typeof merged.personId !== 'string' || !merged.personId) {
+      throw new BadRequestException(
+        `LinkedIn OAuth2 ConnectorInstance ${connectorInstanceId} is missing personId on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `LinkedIn OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    // refreshToken is optional — standard sign-in OAuth2 does not issue refresh tokens.
+    // MDP partners may receive one; include it when present.
+    const result: ResolvedLinkedinOAuth2Credentials = {
+      personId: merged.personId,
+      accessToken: merged.accessToken,
+    };
+    if (typeof merged.refreshToken === 'string' && merged.refreshToken) {
+      return { ...result, refreshToken: merged.refreshToken };
+    }
+    return result;
   }
 
   private materialiseLinearApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedLinearApiKeyCredentials {

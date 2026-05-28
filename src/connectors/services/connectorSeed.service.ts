@@ -1969,6 +1969,41 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/account',
     deprecationNote: null,
   },
+  {
+    vendor: 'zoom',
+    displayName: 'Zoom',
+    // COMMUNICATIONS category — Zoom is a video conferencing / communication platform
+    // alongside Slack, Discord, Twilio.
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'Video',
+    // Single auth mode: OAuth2 authorization-code flow against Zoom identity server.
+    // userId (Zoom user UUID, ~22 chars) and accountId are stored on instance.metadata
+    // after GET /v2/users/me resolves them post-token-exchange; accessToken + refreshToken
+    // live in Vault. Token exchange uses HTTP Basic auth (NOT body params).
+    authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ZOOM_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.zoom.us/docs/api/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'linkedin',
+    displayName: 'LinkedIn',
+    // CRM_SALES category — LinkedIn is primarily used as a sales/marketing platform
+    // in iPaaS contexts (lead enrichment, social outreach, prospecting), not as a
+    // generic comms channel.
+    category: ConnectorCategoryENUM.CRM_SALES,
+    icon: 'Linkedin',
+    // Single auth mode: OAuth2 authorization-code flow against LinkedIn identity server.
+    // personId (LinkedIn member ID, stripped from urn:li:person: URN) is stored on
+    // instance.metadata after the /v2/userinfo endpoint resolves it post-token-exchange.
+    // Standard sign-in OAuth2 does NOT issue refresh tokens; MDP partners may receive them.
+    authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.LINKEDIN_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

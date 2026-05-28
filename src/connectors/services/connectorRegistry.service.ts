@@ -164,6 +164,8 @@ import { powerBiCredentialSchema, powerBiTestCredentials } from '@kineticflux/ru
 import { dynamics365CredentialSchema, dynamics365TestCredentials } from '@kineticflux/runner/dist/connectors/dynamics365';
 import { xeroCredentialSchema, xeroTestCredentials } from '@kineticflux/runner/dist/connectors/xero';
 import { quickbooksCredentialSchema, quickbooksTestCredentials } from '@kineticflux/runner/dist/connectors/quickbooks';
+import { linkedinCredentialSchema, linkedinTestCredentials } from '@kineticflux/runner/dist/connectors/linkedin';
+import { zoomCredentialSchema, zoomTestCredentials } from '@kineticflux/runner/dist/connectors/zoom';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -365,6 +367,8 @@ export class ConnectorRegistryService {
     ['dynamics365', { schema: dynamics365CredentialSchema, testAdapter: dynamics365TestCredentials as unknown as TestAdapter }],
     ['xero', { schema: xeroCredentialSchema, testAdapter: xeroTestCredentials as unknown as TestAdapter }],
     ['quickbooks', { schema: quickbooksCredentialSchema, testAdapter: quickbooksTestCredentials as unknown as TestAdapter }],
+    ['linkedin', { schema: linkedinCredentialSchema, testAdapter: linkedinTestCredentials as unknown as TestAdapter }],
+    ['zoom', { schema: zoomCredentialSchema, testAdapter: zoomTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
