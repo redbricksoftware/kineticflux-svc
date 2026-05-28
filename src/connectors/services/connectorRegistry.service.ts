@@ -151,6 +151,11 @@ import { vercelCredentialSchema, vercelTestCredentials } from '@kineticflux/runn
 import { circleciCredentialSchema, circleciTestCredentials } from '@kineticflux/runner/dist/connectors/circleci';
 import { renderCredentialSchema, renderTestCredentials } from '@kineticflux/runner/dist/connectors/render';
 import { bitlyCredentialSchema, bitlyTestCredentials } from '@kineticflux/runner/dist/connectors/bitly';
+import { tableauCredentialSchema, tableauTestCredentials } from '@kineticflux/runner/dist/connectors/tableau';
+import { braintreeCredentialSchema, braintreeTestCredentials } from '@kineticflux/runner/dist/connectors/braintree';
+import { orttoCredentialSchema, orttoTestCredentials } from '@kineticflux/runner/dist/connectors/ortto';
+import { qualarooCredentialSchema, qualarooTestCredentials } from '@kineticflux/runner/dist/connectors/qualaroo';
+import { yotpoCredentialSchema, yotpoTestCredentials } from '@kineticflux/runner/dist/connectors/yotpo';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 
 /**
@@ -339,6 +344,11 @@ export class ConnectorRegistryService {
     ['circleci', { schema: circleciCredentialSchema, testAdapter: circleciTestCredentials as unknown as TestAdapter }],
     ['render', { schema: renderCredentialSchema, testAdapter: renderTestCredentials as unknown as TestAdapter }],
     ['bitly', { schema: bitlyCredentialSchema, testAdapter: bitlyTestCredentials as unknown as TestAdapter }],
+    ['tableau', { schema: tableauCredentialSchema, testAdapter: tableauTestCredentials as unknown as TestAdapter }],
+    ['braintree', { schema: braintreeCredentialSchema, testAdapter: braintreeTestCredentials as unknown as TestAdapter }],
+    ['ortto', { schema: orttoCredentialSchema, testAdapter: orttoTestCredentials as unknown as TestAdapter }],
+    ['qualaroo', { schema: qualarooCredentialSchema, testAdapter: qualarooTestCredentials as unknown as TestAdapter }],
+    ['yotpo', { schema: yotpoCredentialSchema, testAdapter: yotpoTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
