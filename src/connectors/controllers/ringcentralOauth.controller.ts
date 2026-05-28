@@ -55,7 +55,7 @@ export class RingcentralOauthController {
   @Post('organizations/:orgId/connectors/ringcentral/oauth/start')
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
   @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_INSTANCE_WRITE)
+  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @Throttle(RC_OAUTH_START_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

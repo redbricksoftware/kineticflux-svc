@@ -46,7 +46,7 @@ export class PinterestOauthController {
   @Post('organizations/:orgId/connectors/pinterest/oauth/start')
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
   @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_INSTANCE_WRITE)
+  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @Throttle(PINTEREST_OAUTH_START_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
