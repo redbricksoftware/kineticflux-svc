@@ -2073,6 +2073,22 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'paylocity',
+    displayName: 'Paylocity',
+    // HRIS category — Paylocity is a leading cloud-based HR and payroll platform
+    // serving SMBs and mid-market enterprises. Uses pure server-to-server
+    // client_credentials OAuth2 (fixed endpoint) — no browser flow.
+    // companyId and clientId live on instance.metadata; clientSecret lives in Vault.
+    // accessToken is minted JIT during resolution.
+    category: ConnectorCategoryENUM.HRIS,
+    icon: 'Users',
+    authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.paylocity.com/integrations/reference/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'sfmc',
     displayName: 'Salesforce Marketing Cloud',
     // CRM_SALES category — SFMC is the leading enterprise marketing automation

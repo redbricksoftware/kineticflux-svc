@@ -7,6 +7,7 @@ import { ConnectorRegistryService } from '../services/connectorRegistry.service'
 import { MarketoTokenService } from '../services/marketoToken.service';
 import { PaypalTokenService } from '../services/paypalToken.service';
 import { SfmcTokenService } from '../services/sfmcToken.service';
+import { PaylocityTokenService } from '../services/paylocityToken.service';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -736,6 +737,24 @@ export interface ResolvedSfmcOAuth2Credentials {
 }
 
 /**
+ * Paylocity Web Link API client_credentials OAuth2. Four-field envelope:
+ *   - companyId — non-secret → instance.metadata (path param on every API call)
+ *   - clientId — non-secret → instance.metadata
+ *   - clientSecret — type=password → Vault (SecretRef)
+ *   - accessToken — minted JIT via POST to fixed token endpoint — NOT persisted
+ *
+ * There is NO per-customer subdomain. API base is always https://api.paylocity.com/api/v2/
+ * Token endpoint: https://api.paylocity.com/IdentityServer/connect/token (HTTP Basic)
+ * Scope: WebLinkAPI
+ */
+export interface ResolvedPaylocityOAuth2Credentials {
+  readonly companyId: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -957,7 +976,12 @@ export type ResolvedConnectorCredentialsEnvelope =
   // accessToken and restInstanceUrl are minted JIT during resolution (NOT persisted in Vault)
   // via POST /v2/token. Tokens are short-lived (~20min–1h); re-minted on every flow run.
   // restInstanceUrl comes from the token response and is the per-tenant REST API base URL.
-  | { authType: ConnectorAuthTypeENUM.SFMC_OAUTH2; creds: ResolvedSfmcOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.SFMC_OAUTH2; creds: ResolvedSfmcOAuth2Credentials }
+  // Paylocity OAuth2 (client_credentials): four-field envelope — companyId and clientId live
+  // on instance.metadata (non-secret, user-supplied in modal); clientSecret lives in Vault.
+  // accessToken is minted JIT during resolution (NOT persisted in Vault) via HTTP Basic against
+  // the fixed token endpoint. There is no per-customer subdomain.
+  | { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2; creds: ResolvedPaylocityOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1033,6 +1057,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
   ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
   ConnectorAuthTypeENUM.SFMC_OAUTH2,
+  ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1071,6 +1096,7 @@ export class ConnectorInstanceInternalService {
     private readonly marketoToken: MarketoTokenService,
     private readonly paypalToken: PaypalTokenService,
     private readonly sfmcToken: SfmcTokenService,
+    private readonly paylocityToken: PaylocityTokenService,
   ) {}
 
   /**
@@ -1474,6 +1500,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.SFMC_OAUTH2) {
       const creds = await this.materialiseSfmcOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.SFMC_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2) {
+      const creds = await this.materialisePaylocityOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -2886,6 +2917,62 @@ export class ConnectorInstanceInternalService {
       clientSecret: merged.clientSecret,
       accessToken,
       restInstanceUrl,
+    };
+  }
+
+  /**
+   * Paylocity client_credentials OAuth2 materialiser.
+   *
+   * companyId and clientId are non-secret and live on instance.metadata
+   * (written at credential-save time by splitViaSchema).
+   * clientSecret (type=password) lives in Vault.
+   * accessToken is minted JIT — NOT persisted.
+   *
+   * There is NO per-customer subdomain. Token endpoint:
+   *   POST https://api.paylocity.com/IdentityServer/connect/token
+   *   Authorization: Basic base64(clientId:clientSecret)
+   *   Body: grant_type=client_credentials&scope=WebLinkAPI
+   */
+  private async materialisePaylocityOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedPaylocityOAuth2Credentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.companyId !== 'string' || !merged.companyId) {
+      throw new BadRequestException(
+        `Paylocity ConnectorInstance ${connectorInstanceId} is missing companyId on metadata`,
+      );
+    }
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `Paylocity ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
+      );
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(
+        `Paylocity vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
+      );
+    }
+
+    // Mint a fresh access token JIT — tokens are short-lived.
+    // Never persisted in Vault; generated on every resolve call.
+    let accessToken: string;
+    try {
+      accessToken = await this.paylocityToken.mintToken(merged.clientId, merged.clientSecret);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new BadRequestException(
+        `Paylocity token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`,
+      );
+    }
+
+    return {
+      companyId: merged.companyId,
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
     };
   }
 }

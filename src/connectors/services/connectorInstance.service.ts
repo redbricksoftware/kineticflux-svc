@@ -67,10 +67,12 @@ import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/c
 import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ringcentral-oauth2-credentials.dto';
 import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/pinterest-oauth2-credentials.dto';
 import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
+import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
 import { MarketoTokenService } from './marketoToken.service';
 import { PaypalTokenService } from './paypalToken.service';
 import { SfmcTokenService } from './sfmcToken.service';
+import { PaylocityTokenService } from './paylocityToken.service';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
@@ -107,6 +109,7 @@ export class ConnectorInstanceService {
     private readonly marketoToken: MarketoTokenService,
     private readonly paypalToken: PaypalTokenService,
     private readonly sfmcToken: SfmcTokenService,
+    private readonly paylocityToken: PaylocityTokenService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -1442,6 +1445,31 @@ export class ConnectorInstanceService {
         }
         break;
       }
+      case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2: {
+        // Paylocity uses server-to-server client_credentials — no browser OAuth flow.
+        // Validate the three user-supplied fields: companyId (alphanumeric, path param),
+        // clientId (length), clientSecret (length, stored in Vault only).
+        const instance = plainToInstance(PaylocityOAuth2CredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid Paylocity credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        // Verify credentials by minting a test token — proves clientId + clientSecret are valid
+        // for the WebLinkAPI scope.
+        const testResult = await this.paylocityToken.testCredentials(
+          credsJson.clientId as string,
+          credsJson.clientSecret as string,
+        );
+        if (!testResult.ok) {
+          throw new BadRequestException({
+            message: `Paylocity credentials test failed: ${testResult.reason}`,
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1661,6 +1689,8 @@ export class ConnectorInstanceService {
         return PinterestOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.SFMC_OAUTH2:
         return SfmcOAuth2CredentialsDTO;
+      case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2:
+        return PaylocityOAuth2CredentialsDTO;
       default:
         return null;
     }
