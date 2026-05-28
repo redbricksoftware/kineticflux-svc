@@ -50,6 +50,7 @@ import { ZoomOauthService } from './services/zoomOauth.service';
 import { LinkedinOauthService } from './services/linkedinOauth.service';
 import { ConnectorRegistryService } from './services/connectorRegistry.service';
 import { MarketoTokenService } from './services/marketoToken.service';
+import { PaypalTokenService } from './services/paypalToken.service';
 
 const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
 
@@ -79,6 +80,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
     LinkedinOauthService,
     ConnectorRegistryService,
     MarketoTokenService,
+    PaypalTokenService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -92,6 +94,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVers
         }),
     },
   ],
-  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, ConnectorRegistryService, MarketoTokenService],
+  exports: [ConnectorCatalogService, ConnectorInstanceService, ConnectorInstanceInternalService, SlackOauthService, GoogleOauthService, ZendeskOauthService, AirtableOauthService, NotionOauthService, IntercomOauthService, ShopifyOauthService, MicrosoftOauthService, PowerBiOauthService, Dynamics365OauthService, JiraOauthService, LinearOauthService, XeroOauthService, QuickbooksOauthService, ZoomOauthService, LinkedinOauthService, ConnectorRegistryService, MarketoTokenService, PaypalTokenService],
 })
 export class ConnectorsModule {}
