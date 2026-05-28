@@ -33,7 +33,10 @@ function build() {
     save: jest.fn().mockImplementation(async (e: Partial<Alert>) => ({ ...makeAlert(), ...e, alertId: e.alertId ?? 'new-alert-id', createdAt: new Date() })),
     create: jest.fn().mockImplementation((e: Partial<Alert>) => ({ ...e })),
     update: jest.fn().mockResolvedValue({ affected: 1 }),
-  } as unknown as jest.Mocked<Pick<Repository<Alert>, 'save' | 'create' | 'update'>>;
+    // M25: debounce/recovery lookups now read from the writer so the
+    // read-then-write decision sees just-committed rows under replica lag.
+    findOne: jest.fn().mockResolvedValue(null),
+  } as unknown as jest.Mocked<Pick<Repository<Alert>, 'save' | 'create' | 'update' | 'findOne'>>;
   const readRepo = {
     findOne: jest.fn().mockResolvedValue(null),
   } as unknown as jest.Mocked<Pick<Repository<Alert>, 'findOne'>>;
@@ -48,8 +51,8 @@ function build() {
 describe('AlertService.create', () => {
   describe('fresh insert (no merge candidate)', () => {
     it('inserts a new row with count=1, firstSeenAt set, emits alert.created', async () => {
-      const { svc, writeRepo, readRepo, events } = build();
-      readRepo.findOne.mockResolvedValueOnce(null);
+      const { svc, writeRepo, events } = build();
+      writeRepo.findOne.mockResolvedValueOnce(null);
 
       await svc.create({
         organizationId: ORG_A,
@@ -80,9 +83,9 @@ describe('AlertService.create', () => {
 
   describe('merge within debounce window', () => {
     it('updates existing row, increments count, emits alert.merged (NOT alert.created)', async () => {
-      const { svc, writeRepo, readRepo, events } = build();
+      const { svc, writeRepo, events } = build();
       const existing = makeAlert({ alertId: 'alert-existing', impact: { count: 1, runsAffected: 1, firstSeenAt: '2026-05-09T11:00:00.000Z', lastSeenAt: '2026-05-09T11:00:00.000Z' } });
-      readRepo.findOne.mockResolvedValueOnce(existing);
+      writeRepo.findOne.mockResolvedValueOnce(existing);
 
       await svc.create({
         organizationId: ORG_A,
@@ -106,10 +109,10 @@ describe('AlertService.create', () => {
     });
 
     it('preserves ackAt on merge (spec §11 Q5)', async () => {
-      const { svc, writeRepo, readRepo } = build();
+      const { svc, writeRepo } = build();
       const ackedAt = new Date('2026-05-09T11:30:00.000Z');
       const existing = makeAlert({ alertId: 'alert-acked', ackAt: ackedAt, ackBy: 'user-1' });
-      readRepo.findOne.mockResolvedValueOnce(existing);
+      writeRepo.findOne.mockResolvedValueOnce(existing);
 
       await svc.create({
         organizationId: ORG_A,
@@ -128,10 +131,10 @@ describe('AlertService.create', () => {
 
   describe('forceNew / debounceMs:0 bypass merge', () => {
     it('forceNew=true inserts a fresh row even when a merge candidate exists', async () => {
-      const { svc, readRepo, events } = build();
+      const { svc, writeRepo, events } = build();
       const existing = makeAlert({ alertId: 'alert-existing' });
       // findOne is only called when not forceNew && debounceMs > 0
-      readRepo.findOne.mockResolvedValueOnce(existing);
+      writeRepo.findOne.mockResolvedValueOnce(existing);
 
       await svc.create({
         organizationId: ORG_A,
@@ -144,13 +147,13 @@ describe('AlertService.create', () => {
       });
 
       // forceNew skips findOne entirely, so it should NOT have been called.
-      expect(readRepo.findOne).not.toHaveBeenCalled();
+      expect(writeRepo.findOne).not.toHaveBeenCalled();
       expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.any(Object));
     });
 
     it('debounceMs=0 inserts a fresh row even when a merge candidate exists', async () => {
-      const { svc, readRepo, events } = build();
-      readRepo.findOne.mockResolvedValueOnce(makeAlert());
+      const { svc, writeRepo, events } = build();
+      writeRepo.findOne.mockResolvedValueOnce(makeAlert());
 
       await svc.create({
         organizationId: ORG_A,
@@ -162,16 +165,16 @@ describe('AlertService.create', () => {
         debounceMs: 0,
       });
 
-      expect(readRepo.findOne).not.toHaveBeenCalled();
+      expect(writeRepo.findOne).not.toHaveBeenCalled();
       expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.any(Object));
     });
   });
 
   describe('recovery linking', () => {
     it('with matching unresolved incident: inserts recovery with relatedAlertId, sets incident.resolvedAt, emits both events', async () => {
-      const { svc, writeRepo, readRepo, events } = build();
+      const { svc, writeRepo, events } = build();
       const incident = makeAlert({ alertId: 'incident-1', kind: AlertKindENUM.RUN_FAILED });
-      readRepo.findOne.mockResolvedValueOnce(incident);
+      writeRepo.findOne.mockResolvedValueOnce(incident);
 
       await svc.create({
         organizationId: ORG_A,
@@ -196,8 +199,8 @@ describe('AlertService.create', () => {
     });
 
     it('with NO matching incident: skips insert, returns null, no events emitted (spec §11 Q4)', async () => {
-      const { svc, writeRepo, readRepo, events } = build();
-      readRepo.findOne.mockResolvedValueOnce(null);
+      const { svc, writeRepo, events } = build();
+      writeRepo.findOne.mockResolvedValueOnce(null);
 
       const result = await svc.create({
         organizationId: ORG_A,
@@ -216,9 +219,9 @@ describe('AlertService.create', () => {
     });
 
     it('with multiple matching incidents: links to the most recent (DESC order)', async () => {
-      const { svc, writeRepo, readRepo } = build();
+      const { svc, writeRepo } = build();
       const newer = makeAlert({ alertId: 'incident-newer', createdAt: new Date('2026-05-09T11:30:00.000Z') });
-      readRepo.findOne.mockResolvedValueOnce(newer);
+      writeRepo.findOne.mockResolvedValueOnce(newer);
 
       await svc.create({
         organizationId: ORG_A,
@@ -234,13 +237,13 @@ describe('AlertService.create', () => {
       // findIncidentForRecovery; here we verify the link uses the returned incident.
       const recoveryArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
       expect(recoveryArg.relatedAlertId).toBe('incident-newer');
-      const findCall = readRepo.findOne.mock.calls[0][0] as { order: { createdAt: 'ASC' | 'DESC' } };
+      const findCall = writeRepo.findOne.mock.calls[0][0] as { order: { createdAt: 'ASC' | 'DESC' } };
       expect(findCall.order.createdAt).toBe('DESC');
     });
 
     it('org-scoping: recovery in org A never resolves an incident in org B', async () => {
-      const { svc, readRepo } = build();
-      readRepo.findOne.mockResolvedValueOnce(null);
+      const { svc, writeRepo } = build();
+      writeRepo.findOne.mockResolvedValueOnce(null);
 
       await svc.create({
         organizationId: ORG_A,
@@ -252,7 +255,7 @@ describe('AlertService.create', () => {
         recoversKind: AlertKindENUM.RUN_FAILED,
       });
 
-      const findCall = readRepo.findOne.mock.calls[0][0] as { where: { organizationId: string } };
+      const findCall = writeRepo.findOne.mock.calls[0][0] as { where: { organizationId: string } };
       expect(findCall.where.organizationId).toBe(ORG_A);
       expect(findCall.where.organizationId).not.toBe(ORG_B);
     });
@@ -260,8 +263,8 @@ describe('AlertService.create', () => {
 
   describe('debounce window', () => {
     it('uses ALERT_DEFAULT_DEBOUNCE_MS by default', async () => {
-      const { svc, readRepo } = build();
-      readRepo.findOne.mockResolvedValueOnce(null);
+      const { svc, writeRepo } = build();
+      writeRepo.findOne.mockResolvedValueOnce(null);
 
       const now = Date.now();
       await svc.create({
@@ -273,7 +276,7 @@ describe('AlertService.create', () => {
         sourceId: FLOW_ID,
       });
 
-      const findCall = readRepo.findOne.mock.calls[0][0] as { where: { createdAt: { _value: Date } } };
+      const findCall = writeRepo.findOne.mock.calls[0][0] as { where: { createdAt: { _value: Date } } };
       // The MoreThan operator wraps the Date; check it's roughly 5min ago.
       const arg = findCall.where.createdAt;
       const sinceMs = arg._value.getTime();

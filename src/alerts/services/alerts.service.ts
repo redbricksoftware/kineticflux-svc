@@ -78,9 +78,15 @@ export class AlertService {
 
   // ─── internals ────────────────────────────────────────────────────────────
 
+  // M25: the debounce/merge and recovery lookups are read-then-write decisions
+  // — the result determines whether we merge into an existing row or insert a
+  // fresh one. Reading from the replica risks not seeing a just-committed alert
+  // under replication lag, which defeats debounce (two fresh inserts within the
+  // window) and recovery resolution (a recovery missing its incident). Read
+  // from the writer so the decision sees our own latest committed writes.
   private async findMergeCandidate(input: CreateAlertInput, debounceMs: number): Promise<Alert | null> {
     const since = new Date(Date.now() - debounceMs);
-    return this.alertsReadRepo.findOne({
+    return this.alertsRepo.findOne({
       where: {
         organizationId: input.organizationId,
         kind: input.kind,
@@ -95,7 +101,7 @@ export class AlertService {
   }
 
   private async findIncidentForRecovery(organizationId: string, incidentKind: AlertKindENUM, sourceId: string | null): Promise<Alert | null> {
-    return this.alertsReadRepo.findOne({
+    return this.alertsRepo.findOne({
       where: {
         organizationId,
         kind: incidentKind,
