@@ -251,7 +251,11 @@ export class AgentsService {
     return {
       agentId: agent.agentId,
       sessionToken,
-      sseUrl: `${SSE_BASE_URL}/agents/${agent.agentId}/stream`,
+      // Must match the real route: AgentStreamController is @Controller('agent')
+      // + @Get('stream') => /agent/stream. The agent is identified by its bearer
+      // session token, not a path segment; the old /agents/:agentId/stream URL
+      // did not exist and every agent that trusted it got a 404 on connect.
+      sseUrl: `${SSE_BASE_URL}/agent/stream`,
     };
   }
 

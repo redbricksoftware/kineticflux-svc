@@ -230,7 +230,11 @@ describe('AgentsService', () => {
 
       expect(result.sessionToken).toHaveLength(64);
       expect(result.agentId).toBe('agent-1');
-      expect(result.sseUrl).toContain('agent-1');
+      // sseUrl must advertise the real route (/agent/stream), not the
+      // non-existent /agents/:agentId/stream — the agent is identified by its
+      // bearer session token, so there is no agentId path segment.
+      expect(result.sseUrl).toMatch(/\/agent\/stream$/);
+      expect(result.sseUrl).not.toContain('/agents/');
     });
 
     it('stores a hash of the session token, not plaintext', async () => {
