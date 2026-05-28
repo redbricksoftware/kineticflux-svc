@@ -12,6 +12,7 @@ import helmet from 'helmet';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './exception.filter';
+import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions';
 import { assertPostgresVersion } from './db/assertPostgresVersion';
@@ -35,6 +36,12 @@ function assertRedisNotPublic(redisUrl: string): void {
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
 if (process.env.HEALTH_REDIS_URL && process.env.HEALTH_REDIS_URL !== process.env.REDIS_URL) {
   assertRedisNotPublic(process.env.HEALTH_REDIS_URL);
+}
+// R-10.6: RUN_LEVEL=LOCAL enables TypeORM synchronize (schema auto-sync from
+// entities), which would silently diverge from migrations and can drop columns
+// in production. Refuse to boot if it leaks into a prod deploy.
+if (process.env.NODE_ENV === 'production' && process.env.RUN_LEVEL === 'LOCAL') {
+  throw new Error('FATAL: RUN_LEVEL=LOCAL must not be set in production (it enables TypeORM synchronize). Refusing to boot.');
 }
 assertVaultProductionConfig();
 assertAuthProductionConfig();
@@ -71,8 +78,7 @@ async function bootstrap() {
   if (process.env.NODE_ENV === 'production' && trustProxyRaw === undefined) {
     console.warn('[svc] WARNING: NODE_ENV=production but TRUST_PROXY is unset. Defaulting to 1 — set TRUST_PROXY explicitly to silence this warning.');
   }
-  const trustProxy = trustProxyRaw === undefined ? 1 : trustProxyRaw === 'false' ? false : Number.isNaN(Number(trustProxyRaw)) ? trustProxyRaw : Number(trustProxyRaw);
-  app.getHttpAdapter().getInstance().set('trust proxy', trustProxy);
+  app.getHttpAdapter().getInstance().set('trust proxy', resolveTrustProxy(trustProxyRaw));
   logVaultAuthMethod();
   // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.
   // Wraps both DataSources (default writer + 'read' replica). Early-returns in
@@ -90,15 +96,17 @@ async function bootstrap() {
   // no cross-origin iframe embedding. Configure CSP for an API server
   // (no script-src needed for actual page rendering since /api/docs
   // serves the only HTML and Swagger needs its own inline scripts).
+  // L1: Swagger UI is the ONLY route that renders HTML and needs inline
+  // scripts; mount a relaxed CSP scoped to /api/docs and keep the global
+  // policy strict (no 'unsafe-inline' script-src). A scoped helmet runs
+  // before the global one for that path.
   app.use(
+    '/api/docs',
     helmet({
       contentSecurityPolicy: {
         useDefaults: true,
         directives: {
           defaultSrc: ["'self'"],
-          // Swagger UI needs inline scripts and styles to render. Only
-          // /api/docs serves HTML; everything else is JSON, where CSP
-          // is moot but still defensive.
           scriptSrc: ["'self'", "'unsafe-inline'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:'],
@@ -110,22 +118,50 @@ async function bootstrap() {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
-  app.use(cookieParser());
-  // Capture raw body for webhook ingress (HMAC verifies over bytes, not the
-  // parsed JSON). The framework still parses JSON for other routes; this
-  // verify hook just retains the original Buffer on `req.rawBody`.
-  // 1MB is the per-trigger default cap; we set the parser limit slightly
-  // higher and re-check inside the ingress service.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const express = require('express');
   app.use(
-    express.json({
-      limit: '2mb',
-      verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
-        req.rawBody = Buffer.from(buf);
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: true,
+        directives: {
+          defaultSrc: ["'self'"],
+          // The API serves JSON only — no inline scripts anywhere outside
+          // /api/docs, so script-src stays strict 'self'.
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:'],
+          frameAncestors: ["'none'"],
+          objectSrc: ["'none'"],
+        },
       },
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
+  app.use(cookieParser());
+  // SECURITY (audit M1): body-size limits are split by route class.
+  //  - The global JSON parser caps at 1mb. This matches the documented
+  //    per-trigger default and bounds memory for the bulk of the API (CRUD
+  //    routes that never need a megabyte of JSON).
+  //  - Webhook/HMAC ingress routes get a wider 2mb parser mounted *before*
+  //    the global one (Express runs path-scoped middleware first), so the
+  //    larger limit wins for them. These are the only routes that legitimately
+  //    receive vendor payloads up to the documented 2mb hard cap; the ingress
+  //    service re-checks the per-trigger limit inside the handler.
+  // The `verify` hook retains the original request bytes on `req.rawBody` so
+  // HMAC signatures (which sign the raw body, not the re-serialized JSON) can
+  // be recomputed. Both parsers install it.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const express = require('express');
+  const captureRawBody = (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer): void => {
+    req.rawBody = Buffer.from(buf);
+  };
+  // Routes whose auth IS the HMAC signature over the raw body need both the raw
+  // bytes and the wider cap. Mounted ahead of the global parser so the larger
+  // limit wins for them.
+  for (const prefix of WEBHOOK_INGRESS_PREFIXES) {
+    app.use(prefix, express.json({ limit: WEBHOOK_JSON_BODY_LIMIT, verify: captureRawBody }));
+  }
+  app.use(express.json({ limit: GLOBAL_JSON_BODY_LIMIT, verify: captureRawBody }));
   app.enableCors({
     origin: resolveCorsOrigins(),
     credentials: true,
@@ -182,6 +218,18 @@ async function bootstrap() {
     });
   }
 
+  // SECURITY/RELIABILITY (audit H19): wire NestJS SIGTERM/SIGINT handling so a
+  // rolling deploy or orchestrator stop triggers onModuleDestroy /
+  // onApplicationShutdown across providers — draining the Redis-stream
+  // consumer, stopping reapers, and zeroing the KEK cache — instead of being
+  // hard-killed mid-flight. Must be enabled before listen().
+  app.enableShutdownHooks();
   await app.listen(process.env.PORT ?? 3000);
 }
-bootstrap();
+// M2: a rejected bootstrap() would otherwise become an unhandled promise
+// rejection and (depending on Node flags) leave a half-initialized process
+// limping. Fail loud and exit non-zero so the orchestrator restarts us.
+bootstrap().catch((err) => {
+  console.error('FATAL boot error', err);
+  process.exit(1);
+});
