@@ -76,6 +76,34 @@ describe('HmacSha256Strategy', () => {
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
+  it('accepts a unix-epoch-seconds timestamp (Stripe/Slack convention)', () => {
+    const tsSec = String(Math.floor(Date.now() / 1000)); // e.g. '1717689600'
+    const signed = Buffer.concat([Buffer.from(`${tsSec}.`, 'utf8'), body]);
+    const sig = signHmacSha256({ secret, body: signed });
+    const result = strategy.verify({
+      secret,
+      rawBody: body,
+      headers: { 'x-kf-signature': sig, 'x-kf-timestamp': tsSec },
+      timestampHeader: 'X-Kf-Timestamp',
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Kf-Signature',
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('rejects an epoch-seconds timestamp that is outside the replay window', () => {
+    const tsSec = String(Math.floor((Date.now() - 600_000) / 1000)); // 10 min ago
+    const result = strategy.verify({
+      secret,
+      rawBody: body,
+      headers: { 'x-kf-signature': 'sha256=ignored', 'x-kf-timestamp': tsSec },
+      timestampHeader: 'X-Kf-Timestamp',
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Kf-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'REPLAY_WINDOW_EXPIRED' });
+  });
+
   it('rejects when timestamp header is malformed', () => {
     const result = strategy.verify({
       secret,

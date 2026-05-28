@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
 import { verifyHmacSignature } from '@kineticflux/runner';
 import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy';
 
@@ -8,6 +9,11 @@ import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy
  * header is configured, it is included in the signed message as
  * `${timestamp}.${rawBody}` (langflow's outbound shape). When no timestamp
  * header is configured, the signature is over the raw body alone.
+ *
+ * Timestamp format: accepts BOTH ISO-8601 datetimes AND unix-epoch-seconds
+ * integer strings (the Stripe/Slack convention), via the Foundation
+ * `parseWebhookTimestamp` helper. `Date.parse` alone rejected epoch-seconds
+ * (e.g. '1717689600' parsed as NaN), silently failing legitimate senders.
  *
  * Replay window: timestamp must be within `replayWindowSeconds` of the
  * current clock. Outside that window we return `REPLAY_WINDOW_EXPIRED`
@@ -28,8 +34,8 @@ export class HmacSha256Strategy implements SignatureStrategy {
       if (!tsRaw) {
         return { ok: false, reason: 'SIGNATURE_INVALID' };
       }
-      const tsMs = Date.parse(tsRaw);
-      if (Number.isNaN(tsMs)) {
+      const tsMs = parseWebhookTimestamp(tsRaw);
+      if (tsMs === null) {
         return { ok: false, reason: 'SIGNATURE_INVALID' };
       }
       const driftSec = Math.abs((now() - tsMs) / 1000);
