@@ -96,6 +96,22 @@ describe('PlatformImpersonationService.start', () => {
       }),
     );
   });
+
+  it('looks up only an ACTIVE target user account (isAccountActive:true) and an ACTIVE platform membership (isActive:true) (G14)', async () => {
+    const deps = makeRepos();
+    deps.users.findOne.mockResolvedValueOnce({ userId: TARGET, emailOrUserName: 't@t', name: 'T' });
+    deps.memberships.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ userId: TARGET, organizationId: ORG, isActive: true });
+    deps.orgs.findOne.mockResolvedValueOnce({ organizationId: ORG, name: 'Acme', externalOrgId: 'ACME' });
+    const svc = await build(deps);
+
+    await svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' });
+
+    // Target user resolution must require an active account (deactivated users cannot be impersonated).
+    expect(deps.users.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: TARGET, isAccountActive: true }) }));
+    // The "is the target a platform admin?" guard must only see ACTIVE platform memberships,
+    // otherwise a stale/revoked platform-admin row could be missed or matched incorrectly.
+    expect(deps.memberships.findOne).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: expect.objectContaining({ userId: TARGET, isActive: true }) }));
+  });
 });
 
 describe('PlatformImpersonationService.end', () => {

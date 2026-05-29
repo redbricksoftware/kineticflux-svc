@@ -43,12 +43,13 @@ export class PlatformImpersonationService {
   ) {}
 
   async start(input: StartImpersonationInput): Promise<ImpersonationSession> {
-    const target = await this.users.findOne({ where: { userId: input.targetUserId } });
+    const target = await this.users.findOne({ where: { userId: input.targetUserId, isAccountActive: true } });
     if (!target) throw new NotFoundException({ code: 'TARGET_USER_NOT_FOUND' });
 
-    // Reject impersonating other platform admins.
+    // Reject impersonating other platform admins. Only ACTIVE platform memberships
+    // count — a deactivated membership row must not affect the decision (G14).
     const platformMembership = await this.memberships.findOne({
-      where: { userId: input.targetUserId, organizationId: IsNull() },
+      where: { userId: input.targetUserId, organizationId: IsNull(), isActive: true },
       relations: {
         role: true
       },

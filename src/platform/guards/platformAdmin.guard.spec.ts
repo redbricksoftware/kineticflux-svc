@@ -1,5 +1,5 @@
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { RoleMembership } from '@kineticflux/shared-dto';
 import { PlatformAdminGuard } from './platformAdmin.guard.js';
 
@@ -54,6 +54,19 @@ describe('PlatformAdminGuard', () => {
       organizationId: null,
     });
     await expect(guard.canActivate(ctxFor({ sub: 'u1' }))).resolves.toBe(true);
+  });
+
+  it('only matches an ACTIVE platform RoleMembership (isActive:true in the where) (G14)', async () => {
+    // A deactivated platform membership must not pass the guard. We assert the
+    // lookup is filtered by isActive:true so a revoked admin row (which would be
+    // isActive:false) is never returned by the query in the first place.
+    repo.findOne.mockResolvedValue({ role: { roleENUM: 'PLATFORM_ADMIN' }, organizationId: null });
+    await guard.canActivate(ctxFor({ sub: 'u1' }));
+    expect(repo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: 'u1', organizationId: IsNull(), isActive: true }),
+      }),
+    );
   });
 
   it('attaches platformRole to the request when it accepts', async () => {

@@ -18,7 +18,7 @@ export class PlatformAdminGuard implements CanActivate {
       throw new UnauthorizedException('Authentication required.');
     }
     const membership = await this.memberships.findOne({
-      where: { userId: req.user.sub, organizationId: IsNull() },
+      where: { userId: req.user.sub, organizationId: IsNull(), isActive: true },
       relations: {
         role: true
       },
