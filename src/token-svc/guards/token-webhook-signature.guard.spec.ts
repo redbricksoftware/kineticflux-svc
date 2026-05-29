@@ -1,8 +1,8 @@
 import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { TokenWebhookSignatureGuard, WEBHOOK_KIND_KEY, WebhookKind } from './token-webhook-signature.guard';
+import { TokenWebhookSignatureGuard, WEBHOOK_KIND_KEY, WebhookKind } from './token-webhook-signature.guard.js';
 import { Repository } from 'typeorm';
-import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
+import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { createHmac } from 'node:crypto';
 
 const ALERT_SECRET = 'aaa111';

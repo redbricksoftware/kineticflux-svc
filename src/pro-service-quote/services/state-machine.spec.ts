@@ -1,5 +1,5 @@
 import { QuoteStatusENUM } from '@kineticflux/shared-dto';
-import { assertValidTransition, IllegalTransitionError } from './state-machine';
+import { assertValidTransition, IllegalTransitionError } from './state-machine.js';
 
 describe('assertValidTransition', () => {
   it('allows OPEN -> IN_PROGRESS', () => {

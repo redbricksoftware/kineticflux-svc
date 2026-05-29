@@ -3,8 +3,8 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { SignedUrlService } from './signed-url.service';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SignedUrlService } from './signed-url.service.js';
 
 // Mock getSignedUrl from @aws-sdk/s3-request-presigner
 jest.mock('@aws-sdk/s3-request-presigner', () => ({

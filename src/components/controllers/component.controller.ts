@@ -2,11 +2,11 @@ import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, UseGuards } 
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { ComponentService } from '../services/component.service';
-import { LoadOptionsService, type LoadedOption } from '../services/loadOptions.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { ComponentService } from '../services/component.service.js';
+import { LoadOptionsService, type LoadedOption } from '../services/loadOptions.service.js';
 
 interface InvokeLoadOptionsBody {
   inputs: Record<string, unknown>;

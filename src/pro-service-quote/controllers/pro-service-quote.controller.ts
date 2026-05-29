@@ -1,12 +1,12 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CreateProServiceQuoteDTO, PermissionENUM, PreviewProServiceQuoteDTO, ProServiceQuoteRead, QuoteStatusENUM, UpdateProServiceQuoteDTO } from '@kineticflux/shared-dto';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { ProServiceQuoteService } from '../services/pro-service-quote.service';
-import { ActiveRequestError, IllegalTransitionError } from '../errors';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
+import { ActiveRequestError, IllegalTransitionError } from '../errors.js';
 
 @ApiTags('Pro-Service Quotes')
 @ApiBearerAuth()

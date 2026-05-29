@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { NodeTypeENUM } from '@kineticflux/shared-dto';
-import { DependencyGraphService } from '../services/dependencyGraph.service';
-import { DependencyGraphSyncService } from './dependencyGraphSync.service';
+import { DependencyGraphService } from '../services/dependencyGraph.service.js';
+import { DependencyGraphSyncService } from './dependencyGraphSync.service.js';
 
 describe('DependencyGraphSyncService', () => {
   let sync: DependencyGraphSyncService;

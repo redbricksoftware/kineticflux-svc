@@ -3,9 +3,9 @@ import { Test } from '@nestjs/testing';
 import { ConflictException, GoneException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM } from '@kineticflux/shared-dto';
-import { AgentRuntimeService } from './agentRuntime.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import type { AgentContext } from './agentAuth.service';
+import { AgentRuntimeService } from './agentRuntime.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { AgentContext } from './agentAuth.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers

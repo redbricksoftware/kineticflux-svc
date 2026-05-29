@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowEdge, FlowNode } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 const Input = z.object({ templateId: z.string().min(1) }).strict();
 const Output = z.object({

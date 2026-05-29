@@ -2,11 +2,11 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { PlatformFlowRestoreController } from './platformFlowRestore.controller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { PlatformFlowRestoreController } from './platformFlowRestore.controller.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';

@@ -23,11 +23,11 @@ import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../auth/decorators/permissions.decorator';
-import { EvalSvcProxyService } from './eval-svc-proxy.service';
-import { evalSvcConfig } from './eval-svc.config';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../auth/decorators/permissions.decorator.js';
+import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
+import { evalSvcConfig } from './eval-svc.config.js';
 
 /** Routes that should be proxied as SSE streams (keep-alive, no body buffering). */
 const SSE_PATH_PATTERN = /\/runs\/[^/]+\/events$/;

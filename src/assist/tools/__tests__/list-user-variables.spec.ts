@@ -1,5 +1,5 @@
-import { listUserVariablesTool } from '../secrets/list-user-variables.tool';
-import { AssistToolContext } from '../types';
+import { listUserVariablesTool } from '../secrets/list-user-variables.tool.js';
+import { AssistToolContext } from '../types.js';
 
 function buildCtx(orgId: string, flowId: string, listFn: jest.Mock): AssistToolContext {
   return {

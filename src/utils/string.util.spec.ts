@@ -1,4 +1,4 @@
-import { StringUtil } from './string.util';
+import { StringUtil } from './string.util.js';
 
 describe('StringUtil', () => {
   describe('isUndefinedOrBlank', () => {

@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Trigger } from '@kineticflux/shared-dto';
-import { SecretRefsModule } from '../../secretRefs/secretRefs.module';
-import { RunsModule } from '../../runs/runs.module';
-import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller';
+import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
+import { RunsModule } from '../../runs/runs.module.js';
+import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 
 /**
  * Webhook-ingress module for GitHub event triggers.

@@ -2,12 +2,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type Redis from 'ioredis';
-import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider';
-import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
+import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider.js';
+import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
-import { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
-import { QueueHealthStateService } from './queueHealthState.service';
-import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service';
+import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
+import { QueueHealthStateService } from './queueHealthState.service.js';
+import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
 
 const LOCK_KEY = 'kf:queue-health:poller-leader';
 const LOCK_TTL_MS = 12_000;

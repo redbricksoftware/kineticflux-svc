@@ -1,7 +1,7 @@
 // svc/src/platform/queue-health/queueMetricsExporter.service.spec.ts
 import { Test, TestingModule } from '@nestjs/testing';
-import { QueueMetricsExporterService } from './queueMetricsExporter.service';
-import { QueueMetricsService, QueueMetric } from './queueMetrics.service';
+import { QueueMetricsExporterService } from './queueMetricsExporter.service.js';
+import { QueueMetricsService, QueueMetric } from './queueMetrics.service.js';
 
 const mockMetrics: QueueMetric[] = [
   { queue: 'runs-default', waiting: 5, active: 2, delayed: 1, failed: 0 },

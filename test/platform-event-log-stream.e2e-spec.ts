@@ -22,9 +22,9 @@ import { Test } from '@nestjs/testing';
 import * as http from 'http';
 import { DataSource } from 'typeorm';
 import { PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service';
-import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
+import { AppModule } from '../src/app.module.js';
+import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service.js';
+import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 
 describe('Platform event-log SSE (e2e)', () => {
   let app: INestApplication;

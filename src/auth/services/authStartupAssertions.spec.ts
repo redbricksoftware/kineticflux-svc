@@ -1,4 +1,4 @@
-import { assertAuthProductionConfig } from './authStartupAssertions';
+import { assertAuthProductionConfig } from './authStartupAssertions.js';
 
 describe('assertAuthProductionConfig', () => {
   const orig = process.env;

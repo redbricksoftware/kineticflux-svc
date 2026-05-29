@@ -1,4 +1,4 @@
-import { propagateSizes } from './size-propagation';
+import { propagateSizes } from './size-propagation.js';
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
 

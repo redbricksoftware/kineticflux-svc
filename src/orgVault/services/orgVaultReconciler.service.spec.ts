@@ -1,8 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { OrgVaultReconcilerService } from './orgVaultReconciler.service';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { OrgVaultReconcilerService } from './orgVaultReconciler.service.js';
 
 interface VaultRow {
   orgVaultId: string;

@@ -19,10 +19,10 @@ import {
   UpdateAssistPlatformConfigDTO,
   uuidv7,
 } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { isBlockedSsrfHostname } from '../../connectors/internal/ssrf-guard';
-import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { isBlockedSsrfHostname } from '../../connectors/internal/ssrf-guard.js';
+import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
 export type ResolvedAssistConfig = { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null };
 

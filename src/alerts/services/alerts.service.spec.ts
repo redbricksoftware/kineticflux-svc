@@ -1,7 +1,7 @@
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AlertService, ALERT_DEFAULT_DEBOUNCE_MS } from './alerts.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { AlertService, ALERT_DEFAULT_DEBOUNCE_MS } from './alerts.service.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

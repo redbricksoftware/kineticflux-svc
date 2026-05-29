@@ -1,4 +1,4 @@
-import { assertPostgresVersion } from './assertPostgresVersion';
+import { assertPostgresVersion } from './assertPostgresVersion.js';
 import type { DataSource } from 'typeorm';
 
 const ds = (versionNum: string): DataSource =>

@@ -1,7 +1,7 @@
-import { estimateLlmHandleCost } from './llm-handle.handler';
-import { estimateToolCost } from './tool.handler';
-import { estimatePassthroughCost } from './passthrough.handler';
-import { estimateApiCallCost } from './api-call.handler';
+import { estimateLlmHandleCost } from './llm-handle.handler.js';
+import { estimateToolCost } from './tool.handler.js';
+import { estimatePassthroughCost } from './passthrough.handler.js';
+import { estimateApiCallCost } from './api-call.handler.js';
 
 const ZERO = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
 

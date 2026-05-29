@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleENUM, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { RolesAndPermissionService } from './rolesAndPermission.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { RolesAndPermissionService } from './rolesAndPermission.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 export function repoStub<T>(rows: T[]): Repository<T> {
   return {

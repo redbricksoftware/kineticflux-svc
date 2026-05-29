@@ -2,8 +2,8 @@ import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, UseG
 import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
-import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard';
-import { WebhookIngressService } from '../services/webhookIngress.service';
+import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
+import { WebhookIngressService } from '../services/webhookIngress.service.js';
 
 interface RawBodyRequest extends Request {
   /** Populated by the express.json `verify` callback in main.ts. */

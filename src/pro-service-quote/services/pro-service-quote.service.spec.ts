@@ -2,12 +2,12 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User, QuoteStatusENUM } from '@kineticflux/shared-dto';
-import { ProServiceQuoteService } from './pro-service-quote.service';
-import { ActiveRequestError } from '../errors';
-import { EstimateService } from './estimate.service';
-import { QuoteTextService } from './quote-text.service';
-import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service';
-import { WebhookService } from './webhook.service';
+import { ProServiceQuoteService } from './pro-service-quote.service.js';
+import { ActiveRequestError } from '../errors.js';
+import { EstimateService } from './estimate.service.js';
+import { QuoteTextService } from './quote-text.service.js';
+import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service.js';
+import { WebhookService } from './webhook.service.js';
 
 const repoMock = () => ({
   findOne: jest.fn(),

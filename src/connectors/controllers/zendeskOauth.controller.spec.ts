@@ -1,8 +1,8 @@
 import { validate } from 'class-validator';
 import type { Response } from 'express';
-import { ZendeskOauthController } from './zendeskOauth.controller';
-import { ZendeskOauthService } from '../services/zendeskOauth.service';
-import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto';
+import { ZendeskOauthController } from './zendeskOauth.controller.js';
+import { ZendeskOauthService } from '../services/zendeskOauth.service.js';
+import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

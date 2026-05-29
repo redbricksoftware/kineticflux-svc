@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 
 const LABELS: Record<string, string> = {
   'claude-opus-4-7': 'Claude Opus 4.7',

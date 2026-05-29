@@ -3,12 +3,12 @@ import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { MicrosoftOauthService } from '../services/microsoftOauth.service';
-import { resolveOauthTargetOrigin } from '../controllers/oauthTargetOrigin';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { MicrosoftOauthService } from '../services/microsoftOauth.service.js';
+import { resolveOauthTargetOrigin } from '../controllers/oauthTargetOrigin.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates OAuth flows.
 const MICROSOFT_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;

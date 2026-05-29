@@ -1,4 +1,4 @@
-import { PlatformHealthReadService } from './platformHealthRead.service';
+import { PlatformHealthReadService } from './platformHealthRead.service.js';
 
 describe('PlatformHealthReadService', () => {
   it('orders entities by kind then displayName', async () => {

@@ -1,4 +1,4 @@
-import { withImpersonationContext, getImpersonationContext, isInImpersonationContext } from './impersonationContext.als';
+import { withImpersonationContext, getImpersonationContext, isInImpersonationContext } from './impersonationContext.als.js';
 
 describe('impersonationContext.als', () => {
   it('returns undefined outside an active context', () => {

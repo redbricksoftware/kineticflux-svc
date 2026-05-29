@@ -1,4 +1,4 @@
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
 
 describe('resolveOauthTargetOrigin', () => {
   const orig = process.env;

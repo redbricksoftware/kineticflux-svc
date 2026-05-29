@@ -9,8 +9,8 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
-import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller';
-import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service';
+import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller.js';
+import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 
 describe('VertexPayloadsInternalController', () => {
   let controller: VertexPayloadsInternalController;

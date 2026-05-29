@@ -9,11 +9,11 @@ const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MA
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
-import { BudgetGate } from '../../budget/services/budgetGate.service';
-import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service';
-import { KFMetrics } from '../../shared/metrics/kfMetrics';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 const RECENT_RUN_LIMIT = 10;
 

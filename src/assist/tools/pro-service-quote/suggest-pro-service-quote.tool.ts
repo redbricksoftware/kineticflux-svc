@@ -1,7 +1,7 @@
 // svc/src/assist/tools/pro-service-quote/suggest-pro-service-quote.tool.ts
 import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 const Input = z
   .object({

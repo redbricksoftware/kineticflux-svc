@@ -2,12 +2,12 @@ import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, Us
 import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { AssistConversationDTO, AssistMessageDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { AssistService } from '../services/assist.service';
-import { createSseSink } from '../services/assist-stream.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AssistService } from '../services/assist.service.js';
+import { createSseSink } from '../services/assist-stream.service.js';
 
 @ApiTags('Assist')
 @ApiBearerAuth()

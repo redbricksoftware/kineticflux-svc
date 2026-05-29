@@ -1,9 +1,9 @@
-import { addNodeTool } from '../mutation/add-node.tool';
-import { addEdgeTool } from '../mutation/add-edge.tool';
-import { setFieldValueTool } from '../mutation/set-field-value.tool';
-import { applyTemplateTool } from '../mutation/apply-template.tool';
-import { looksLikeSecret } from '../mutation/secret-pattern-detector';
-import { AssistToolContext } from '../types';
+import { addNodeTool } from '../mutation/add-node.tool.js';
+import { addEdgeTool } from '../mutation/add-edge.tool.js';
+import { setFieldValueTool } from '../mutation/set-field-value.tool.js';
+import { applyTemplateTool } from '../mutation/apply-template.tool.js';
+import { looksLikeSecret } from '../mutation/secret-pattern-detector.js';
+import { AssistToolContext } from '../types.js';
 import { InputTypeENUM, type FlowNode, type FlowEdge } from '@kineticflux/shared-dto';
 
 function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext {

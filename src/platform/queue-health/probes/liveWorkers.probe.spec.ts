@@ -1,5 +1,5 @@
 // svc/src/platform/queue-health/probes/liveWorkers.probe.spec.ts
-import { LiveWorkersProbe } from './liveWorkers.probe';
+import { LiveWorkersProbe } from './liveWorkers.probe.js';
 import type Redis from 'ioredis';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';

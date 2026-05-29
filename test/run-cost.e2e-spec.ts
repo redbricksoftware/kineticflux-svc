@@ -16,12 +16,12 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import nock from 'nock';
 import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service';
-import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP } from '../src/runEvents/services/runEventsConsumer.service';
-import { FlowRunVertexResultService } from '../src/flowRunVertexResults/services/flowRunVertexResult.service';
-import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
-import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock';
+import { AppModule } from '../src/app.module.js';
+import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service.js';
+import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP } from '../src/runEvents/services/runEventsConsumer.service.js';
+import { FlowRunVertexResultService } from '../src/flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
+import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 import type { Redis } from 'ioredis';
 
 // BOOTSTRAP_PRICING for claude-sonnet-4-6: inputPerMtok=3.0, outputPerMtok=15.0

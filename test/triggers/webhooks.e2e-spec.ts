@@ -6,11 +6,11 @@ import { signHmacSha256 } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import express from 'express';
 import request from 'supertest';
-import { AppModule } from '../../src/app.module';
-import { GlobalExceptionFilter } from '../../src/exception.filter';
-import { VaultClient } from '../../src/secretRefs/services/vault.client';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { GlobalExceptionFilter } from '../../src/exception.filter.js';
+import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
 /**
  * Phase-1 webhook triggers e2e. The signature path is fully exercised

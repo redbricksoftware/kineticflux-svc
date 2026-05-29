@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { User } from '@kineticflux/shared-dto';
-import { AccessTokenStrategy, AccessTokenPayload } from './accessToken.strategy';
+import { AccessTokenStrategy, AccessTokenPayload } from './accessToken.strategy.js';
 
 class FakeUserService {
   rows: Partial<User>[] = [];

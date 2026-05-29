@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy';
+import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**
  * Explicit "no auth" strategy. Used for trusted-internal-network webhooks

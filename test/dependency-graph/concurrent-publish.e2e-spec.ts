@@ -11,15 +11,15 @@ import {
   PermissionENUM,
   RoleENUM,
 } from '@kineticflux/shared-dto';
-import { AppModule } from '../../src/app.module';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { deleteSeededOrg } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { deleteSeededOrg } from '../helpers/seedFixtures.js';
 import {
   seedFlowWithConnectorInstanceVertex,
   deleteConnectorInstance,
   type DependencyGraphFixture,
-} from './dependency-graph.test-helpers';
-import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service';
+} from './dependency-graph.test-helpers.js';
+import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service.js';
 
 /**
  * I5 — Concurrent calls to extractEdgesForFlow for the same flow serialize

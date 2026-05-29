@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import type { RunTerminalEventPayload } from '@kineticflux/shared-dto';
-import { WebhookOutboundDispatcherService } from '../services/webhookOutboundDispatcher.service';
+import { WebhookOutboundDispatcherService } from '../services/webhookOutboundDispatcher.service.js';
 
 /**
  * Subscribes to all terminal-status run events and delegates to the outbound

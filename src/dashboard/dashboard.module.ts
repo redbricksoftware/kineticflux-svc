@@ -1,16 +1,16 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { AlertsModule } from '../alerts/alerts.module';
-import { AuthModule } from '../auth/auth.module';
-import { DashboardController } from './controllers/dashboard.controller';
-import { DashboardAlertsService } from './services/dashboardAlerts.service';
-import { DashboardConnectorHealthService } from './services/dashboardConnectorHealth.service';
-import { DashboardConnectorStatusService } from './services/dashboardConnectorStatus.service';
-import { DashboardHeatmapService } from './services/dashboardHeatmap.service';
-import { DashboardKpisService } from './services/dashboardKpis.service';
-import { DashboardThroughputService } from './services/dashboardThroughput.service';
-import { DashboardTopFlowsService } from './services/dashboardTopFlows.service';
+import { AlertsModule } from '../alerts/alerts.module.js';
+import { AuthModule } from '../auth/auth.module.js';
+import { DashboardController } from './controllers/dashboard.controller.js';
+import { DashboardAlertsService } from './services/dashboardAlerts.service.js';
+import { DashboardConnectorHealthService } from './services/dashboardConnectorHealth.service.js';
+import { DashboardConnectorStatusService } from './services/dashboardConnectorStatus.service.js';
+import { DashboardHeatmapService } from './services/dashboardHeatmap.service.js';
+import { DashboardKpisService } from './services/dashboardKpis.service.js';
+import { DashboardThroughputService } from './services/dashboardThroughput.service.js';
+import { DashboardTopFlowsService } from './services/dashboardTopFlows.service.js';
 
 const ENTITIES = [Flow, FlowRun, FlowRunVertexResult];
 

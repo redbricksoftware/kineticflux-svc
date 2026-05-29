@@ -4,8 +4,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThan, Repository } from 'typeorm';
 import { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { UsageRetryJobData } from '../processors/usage-retry.processor';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { UsageRetryJobData } from '../processors/usage-retry.processor.js';
 
 /**
  * Boot-time reconciler: finds FlowRunVertexResult rows with costMicros > 0

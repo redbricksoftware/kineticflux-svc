@@ -18,12 +18,12 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, PreviewConnectorTestDTO, PreviewConnectorTestResultDTO, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
-import { ConnectorInstanceService } from '../services/connectorInstance.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
 
 // Per-IP throttle for the preview-test probe. Caps interactive SSRF surface
 // exposed by SFTP/S3 host fields. 5 req/min/IP is generous for legitimate

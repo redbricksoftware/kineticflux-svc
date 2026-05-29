@@ -1,4 +1,4 @@
-import { QueueDepthProbe } from './queueDepth.probe';
+import { QueueDepthProbe } from './queueDepth.probe.js';
 import type { Queue } from 'bullmq';
 
 function makeFakeQueue(opts: { counts: Record<string, number>; completed: Array<{ id: string; processedOn: number }> }): Queue {

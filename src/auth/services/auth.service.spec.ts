@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
-import { AuthService } from './auth.service';
+import { AuthService } from './auth.service.js';
 
 // Mirror auth.service.ts's hashJti — sha256 hex of the JTI used as the
 // indexed lookup key for refresh sessions.

@@ -1,5 +1,5 @@
 import { firstValueFrom, take, toArray } from 'rxjs';
-import { HealthSseBroadcasterService } from './healthSseBroadcaster.service';
+import { HealthSseBroadcasterService } from './healthSseBroadcaster.service.js';
 
 describe('HealthSseBroadcasterService', () => {
   it('fans out pushes to all subscribers', async () => {

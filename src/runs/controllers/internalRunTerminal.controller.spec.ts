@@ -2,9 +2,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
-import { InternalRunTerminalController } from './internalRunTerminal.controller';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { InternalRunTerminalController } from './internalRunTerminal.controller.js';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;

@@ -3,13 +3,13 @@ import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swa
 import { IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionENUM, PlatformAuditLogListDTO } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
-import { withPlatformContext } from '../helpers/withPlatformContext';
-import type { PlatformRequest } from '../helpers/platformRequest';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { withPlatformContext } from '../helpers/withPlatformContext.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 class PlatformAuditLogQueryDTO {
   @IsOptional() @IsString() cursor?: string;

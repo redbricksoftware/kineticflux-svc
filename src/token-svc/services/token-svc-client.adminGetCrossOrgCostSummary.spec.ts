@@ -1,5 +1,5 @@
 // svc/src/token-svc/services/token-svc-client.adminGetCrossOrgCostSummary.spec.ts
-import { TokenSvcClientService } from './token-svc-client.service';
+import { TokenSvcClientService } from './token-svc-client.service.js';
 
 describe('TokenSvcClientService.adminGetCrossOrgCostSummary', () => {
   function build() {

@@ -1,5 +1,5 @@
 import { signHmacSha256 } from '@kineticflux/runner';
-import { AdpSharedSecretStrategy } from './adpSharedSecret.strategy';
+import { AdpSharedSecretStrategy } from './adpSharedSecret.strategy.js';
 
 describe('AdpSharedSecretStrategy', () => {
   const secret = 'shared-secret';

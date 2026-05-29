@@ -3,9 +3,9 @@ import { Reflector } from '@nestjs/core';
 import { NotFoundException } from '@nestjs/common';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
-import { PERMISSIONS_ALL_KEY } from '../../auth/decorators/permissions.decorator';
-import { TemplateTestRunService } from '../services/templateTestRun.service';
-import { TemplateTestRunController } from './templateTestRun.controller';
+import { PERMISSIONS_ALL_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { TemplateTestRunService } from '../services/templateTestRun.service.js';
+import { TemplateTestRunController } from './templateTestRun.controller.js';
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────────
 

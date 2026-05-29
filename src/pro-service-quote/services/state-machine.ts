@@ -1,5 +1,5 @@
 import { QuoteStatusENUM } from '@kineticflux/shared-dto';
-import { IllegalTransitionError } from '../errors';
+import { IllegalTransitionError } from '../errors.js';
 
 const ALLOWED: Record<QuoteStatusENUM, QuoteStatusENUM[]> = {
   [QuoteStatusENUM.OPEN]: [QuoteStatusENUM.IN_PROGRESS, QuoteStatusENUM.CLOSED],

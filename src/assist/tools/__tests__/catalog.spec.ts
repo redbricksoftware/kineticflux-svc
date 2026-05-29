@@ -1,10 +1,10 @@
-import { listCategoriesTool } from '../catalog/list-categories.tool';
-import { searchComponentsTool } from '../catalog/search-components.tool';
-import { getComponentSchemaTool } from '../catalog/get-component-schema.tool';
-import { listCompatibleOutputsTool } from '../catalog/list-compatible-outputs.tool';
-import { getTemplateInstructionsTool } from '../catalog/get-template-instructions.tool';
+import { listCategoriesTool } from '../catalog/list-categories.tool.js';
+import { searchComponentsTool } from '../catalog/search-components.tool.js';
+import { getComponentSchemaTool } from '../catalog/get-component-schema.tool.js';
+import { listCompatibleOutputsTool } from '../catalog/list-compatible-outputs.tool.js';
+import { getTemplateInstructionsTool } from '../catalog/get-template-instructions.tool.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
-import { AssistToolContext } from '../types';
+import { AssistToolContext } from '../types.js';
 
 const fakeManifests = [
   { componentId: 'http.request', displayName: 'HTTP Request', category: 'NETWORK', inputs: [{ name: 'url', type: 'string' }], outputs: [{ name: 'body', type: 'string' }], aiSummary: 'Make HTTP requests' },

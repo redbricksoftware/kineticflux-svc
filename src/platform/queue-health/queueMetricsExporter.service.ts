@@ -1,7 +1,7 @@
 // svc/src/platform/queue-health/queueMetricsExporter.service.ts
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Gauge, Registry } from 'prom-client';
-import { QueueMetricsService } from './queueMetrics.service';
+import { QueueMetricsService } from './queueMetrics.service.js';
 
 @Injectable()
 export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestroy {

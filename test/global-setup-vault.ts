@@ -11,7 +11,7 @@
  * without Docker. The three orgVault suites will detect this and call
  * `describe.skip` cleanly.
  */
-import { startVault, type VaultHandle } from './helpers/vaultTestcontainer';
+import { startVault, type VaultHandle } from './helpers/vaultTestcontainer.js';
 
 declare global {
   var __KF_VAULT_HANDLE: VaultHandle | undefined;

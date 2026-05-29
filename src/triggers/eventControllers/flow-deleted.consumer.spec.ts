@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, FlowRun, RunStatusENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import type { Queue } from 'bullmq';
-import { FlowDeletedTriggerConsumer, type FlowDeletedPayload } from './flow-deleted.consumer';
+import { FlowDeletedTriggerConsumer, type FlowDeletedPayload } from './flow-deleted.consumer.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

@@ -3,7 +3,7 @@ import { Body, Controller, Post, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiCreatedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
-import { AgentsService } from '../services/agents.service';
+import { AgentsService } from '../services/agents.service.js';
 
 @Controller('agent')
 @ApiTags('agent-runtime')

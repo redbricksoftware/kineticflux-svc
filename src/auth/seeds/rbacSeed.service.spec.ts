@@ -1,7 +1,7 @@
 import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { RbacSeedService } from './rbacSeed.service';
+import { RbacSeedService } from './rbacSeed.service.js';
 
 function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
   const rows = [...initialRows];

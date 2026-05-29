@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { RunStatusENUM, type FlowRun } from '@kineticflux/shared-dto';
-import { projectRun, WebhookRunsService } from './webhook-runs.service';
+import { projectRun, WebhookRunsService } from './webhook-runs.service.js';
 
 const FLOW_ID = '019e1711-ef2a-7935-9374-bb1d0389b913';
 const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';

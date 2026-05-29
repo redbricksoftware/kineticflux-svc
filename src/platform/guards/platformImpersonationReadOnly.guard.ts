@@ -2,7 +2,7 @@ import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException,
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ImpersonationElevation } from '@kineticflux/shared-dto';
-import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware';
+import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MIN_REASON = 10;

@@ -1,9 +1,9 @@
 import { Body, Controller, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { OrgVaultService } from '../services/orgVault.service';
-import { ResolveSecretsDTO } from '../dtos/resolveSecrets.dto';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { OrgVaultService } from '../services/orgVault.service.js';
+import { ResolveSecretsDTO } from '../dtos/resolveSecrets.dto.js';
 
 /**
  * Internal-only endpoint for runner → svc secret resolution.

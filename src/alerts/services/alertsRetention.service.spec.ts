@@ -1,4 +1,4 @@
-import { ALERTS_RETENTION_ENABLED_ENV, AlertsRetentionService } from './alertsRetention.service';
+import { ALERTS_RETENTION_ENABLED_ENV, AlertsRetentionService } from './alertsRetention.service.js';
 
 function build() {
   const deleteExec = jest.fn().mockResolvedValue({ affected: 0 });

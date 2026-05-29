@@ -1,4 +1,4 @@
-import { extractOrgId, extractActorUserId } from './platformEventLogExtract';
+import { extractOrgId, extractActorUserId } from './platformEventLogExtract.js';
 
 describe('extractOrgId', () => {
   const uuid = '00000000-0000-0000-0000-000000000abc';

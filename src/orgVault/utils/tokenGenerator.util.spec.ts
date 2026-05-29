@@ -1,4 +1,4 @@
-import { generatePlatformOrgToken } from './tokenGenerator.util';
+import { generatePlatformOrgToken } from './tokenGenerator.util.js';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const bs58Module = require('bs58');
 const bs58 = bs58Module.default ?? bs58Module;

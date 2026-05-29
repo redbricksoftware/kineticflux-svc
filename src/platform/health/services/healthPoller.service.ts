@@ -2,11 +2,11 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import Redis from 'ioredis';
-import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider';
-import { HealthProbeRegistry } from '../probes/healthProbeRegistry';
-import type { ProbeResult } from '../probes/healthProbe.interface';
-import { HealthStateService } from './healthState.service';
-import { HealthTransitionWriterService } from './healthTransitionWriter.service';
+import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
+import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
+import type { ProbeResult } from '../probes/healthProbe.interface.js';
+import { HealthStateService } from './healthState.service.js';
+import { HealthTransitionWriterService } from './healthTransitionWriter.service.js';
 
 const LOCK_KEY = 'kf:health:poller-leader';
 const LOCK_TTL_MS = 12_000;

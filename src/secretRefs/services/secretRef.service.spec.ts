@@ -18,11 +18,11 @@ import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretR
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { VaultClient } from './vault.client';
-import { SecretRefService } from './secretRef.service';
-import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service';
-import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { VaultClient } from './vault.client.js';
+import { SecretRefService } from './secretRef.service.js';
+import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
+import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 
 // ---------------------------------------------------------------------------
 // Mock helpers

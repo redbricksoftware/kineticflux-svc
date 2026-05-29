@@ -2,8 +2,8 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
-import { AdminUserService } from './adminUser.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { AdminUserService } from './adminUser.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 jest.mock('bcrypt', () => ({
   hash: jest.fn(async (plain: string) => `bc(${plain})`),

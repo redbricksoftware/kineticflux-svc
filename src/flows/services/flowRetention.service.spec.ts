@@ -1,7 +1,7 @@
 import { Repository } from 'typeorm';
 import { Flow } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { FlowRetentionService } from './flowRetention.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { FlowRetentionService } from './flowRetention.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_A = 'cccccccc-cccc-cccc-cccc-cccccccccccc';

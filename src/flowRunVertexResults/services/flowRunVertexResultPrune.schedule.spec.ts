@@ -1,4 +1,4 @@
-import { FlowRunVertexResultPruneSchedule, clampRetentionDays } from './flowRunVertexResultPrune.schedule';
+import { FlowRunVertexResultPruneSchedule, clampRetentionDays } from './flowRunVertexResultPrune.schedule.js';
 
 describe('clampRetentionDays', () => {
   it('defaults to 90 when env var is missing or invalid', () => {

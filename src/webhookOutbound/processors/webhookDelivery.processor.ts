@@ -5,8 +5,8 @@ import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-
 import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
 import { Repository } from 'typeorm';
 import { Job } from 'bullmq';
-import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;

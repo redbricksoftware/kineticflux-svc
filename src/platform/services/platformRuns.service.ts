@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
-import { PlatformFailedRunsListDTO, PlatformFailedRunRowDTO } from '../dto/platformRuns.dto';
+import { PlatformFailedRunsListDTO, PlatformFailedRunRowDTO } from '../dto/platformRuns.dto.js';
 
 type Window = '24h' | '7d' | '30d';
 const INTERVAL: Record<Window, string> = { '24h': '24 hours', '7d': '7 days', '30d': '30 days' };

@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY, VaultPolicyProvisionerService } from './vaultPolicyProvisioner.service';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY, VaultPolicyProvisionerService } from './vaultPolicyProvisioner.service.js';
 
 describe('VaultPolicyProvisionerService', () => {
   let svc: VaultPolicyProvisionerService;

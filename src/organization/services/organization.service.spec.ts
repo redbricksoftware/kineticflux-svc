@@ -2,11 +2,11 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { EntityManager, Repository } from 'typeorm';
-import { OrganizationService } from './organization.service';
-import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
-import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
+import { OrganizationService } from './organization.service.js';
+import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
+import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 function matchWhere(row: any, where: any): boolean {
   return Object.entries(where).every(([k, v]: [string, any]) => {

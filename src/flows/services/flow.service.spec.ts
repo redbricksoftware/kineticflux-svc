@@ -1,12 +1,12 @@
 import { ConflictException, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
-import { FlowGraphValidator } from './flowGraph.validator';
-import { FlowVersionService } from './flowVersion.service';
-import { FlowService } from './flow.service';
-import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
+import { FlowGraphValidator } from './flowGraph.validator.js';
+import { FlowVersionService } from './flowVersion.service.js';
+import { FlowService } from './flow.service.js';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 
 // Inject a fake manifest with a SECRET input so the unit test can exercise the
 // rebuildBindings event-emission path without depending on runner's real manifests.

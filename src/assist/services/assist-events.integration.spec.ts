@@ -1,4 +1,4 @@
-import { ASSIST_EVENTS } from '../events/assist.events';
+import { ASSIST_EVENTS } from '../events/assist.events.js';
 
 describe('ASSIST_EVENTS', () => {
   it('uses dot-notation feature.action format per project rule', () => {

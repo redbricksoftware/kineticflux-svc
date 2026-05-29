@@ -17,10 +17,10 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
-import { TriggerPollScheduler, TRIGGER_POLL_QUEUE, PollFunction } from './triggerPollScheduler.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
+import { TriggerPollScheduler, TRIGGER_POLL_QUEUE, PollFunction } from './triggerPollScheduler.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const TRIGGER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

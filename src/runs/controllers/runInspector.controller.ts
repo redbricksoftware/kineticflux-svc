@@ -1,13 +1,13 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RunErrorDTO } from '../dto/runError.dto';
-import { RunVertexInputDTO } from '../dto/runVertexInput.dto';
-import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto';
-import { RunInspectorService } from '../services/runInspector.service';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RunErrorDTO } from '../dto/runError.dto.js';
+import { RunVertexInputDTO } from '../dto/runVertexInput.dto.js';
+import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto.js';
+import { RunInspectorService } from '../services/runInspector.service.js';
 
 @ApiTags('Runs')
 @ApiBearerAuth()

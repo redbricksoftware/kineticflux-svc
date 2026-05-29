@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { aesGcmEncrypt, aesGcmDecrypt, packAesGcm, unpackAesGcm } from './aesGcm.util';
+import { aesGcmEncrypt, aesGcmDecrypt, packAesGcm, unpackAesGcm } from './aesGcm.util.js';
 
 /**
  * Encrypts `plaintext` under `kDerived` and returns a base64 wire-format string.

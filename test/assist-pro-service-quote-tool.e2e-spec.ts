@@ -12,9 +12,9 @@
  * The full Anthropic round-trip is exercised in integration at deploy time
  * with a real API key via the smoke-test playbook.
  */
-import { ASSIST_TOOLS } from '../src/assist/tools/registry';
-import { suggestProServiceQuoteTool } from '../src/assist/tools/pro-service-quote/suggest-pro-service-quote.tool';
-import { AssistToolContext } from '../src/assist/tools/types';
+import { ASSIST_TOOLS } from '../src/assist/tools/registry.js';
+import { suggestProServiceQuoteTool } from '../src/assist/tools/pro-service-quote/suggest-pro-service-quote.tool.js';
+import { AssistToolContext } from '../src/assist/tools/types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {

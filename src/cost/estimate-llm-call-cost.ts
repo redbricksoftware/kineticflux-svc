@@ -1,5 +1,5 @@
-import type { CostRangeStringified } from './handlers/types';
-import type { ModelPricing } from './pricing-table';
+import type { CostRangeStringified } from './handlers/types.js';
+import type { ModelPricing } from './pricing-table.js';
 
 export function estimateLlmCallCost(params: { modelId: string | null; inputTokens: number; outputTokens: number; retryFactor: number; lookupPricing: (id: string) => ModelPricing | null }): CostRangeStringified {
   const { modelId, inputTokens, outputTokens, retryFactor, lookupPricing } = params;

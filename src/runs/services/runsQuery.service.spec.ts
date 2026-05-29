@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository, SelectQueryBuilder } from 'typeorm';
-import { RunsQueryService } from './runsQuery.service';
+import { RunsQueryService } from './runsQuery.service.js';
 
 describe('RunsQueryService', () => {
   let service: RunsQueryService;

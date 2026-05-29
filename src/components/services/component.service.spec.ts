@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ComponentCategoryENUM, ComponentKindENUM } from '@kineticflux/shared-dto';
-import { ComponentService } from './component.service';
-import { COMPONENT_MANIFESTS_TOKEN } from '../components.module';
+import { ComponentService } from './component.service.js';
+import { COMPONENT_MANIFESTS_TOKEN } from '../components.module.js';
 
 describe('ComponentService', () => {
   const fixture: ComponentManifestDTO[] = [

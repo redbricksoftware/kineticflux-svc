@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { assertPasswordStrength } from './passwordStrength.util';
+import { assertPasswordStrength } from './passwordStrength.util.js';
 
 describe('assertPasswordStrength (svc-findings MEDIUM-4 / R-6.3)', () => {
   it('accepts a long, high-entropy passphrase', () => {

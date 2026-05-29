@@ -1,8 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller';
-import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
+import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service.js';
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 

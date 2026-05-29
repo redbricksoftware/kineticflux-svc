@@ -3,9 +3,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { VendorRowDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { Repository } from 'typeorm';
-import { withPlatformContext } from '../../helpers/withPlatformContext';
-import { parseVendor } from '../helpers/parseVendor';
-import { UNKNOWN_VENDOR } from '../vendorMap.const';
+import { withPlatformContext } from '../../helpers/withPlatformContext.js';
+import { parseVendor } from '../helpers/parseVendor.js';
+import { UNKNOWN_VENDOR } from '../vendorMap.const.js';
 
 type RawRow = { userAgent: string | null; result: WebhookDeliveryResultENUM; n: string };
 

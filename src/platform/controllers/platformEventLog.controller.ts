@@ -5,13 +5,13 @@ import { Type } from 'class-transformer';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { PlatformEventLogDTO } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformEventLogService } from '../services/platformEventLog.service';
-import { PlatformEventLogStream } from '../services/platformEventLogStream';
-import type { PlatformRequest } from '../helpers/platformRequest';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformEventLogService } from '../services/platformEventLog.service.js';
+import { PlatformEventLogStream } from '../services/platformEventLogStream.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 class PlatformEventLogQueryDTO {
   @IsOptional() @IsString() cursor?: string;

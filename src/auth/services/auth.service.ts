@@ -19,11 +19,11 @@ import * as bcrypt from 'bcrypt';
 import { createHash, randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
-import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy';
-import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy';
-import { MailService } from '../../mail/mail.service';
-import { UserService } from './user.service';
-import { assertPasswordStrength } from '../utils/passwordStrength.util';
+import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';
+import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy.js';
+import { MailService } from '../../mail/mail.service.js';
+import { UserService } from './user.service.js';
+import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
 
 export const JWT_ACCESS_EXPIRES_IN_INJECT = 'JWT_ACCESS_EXPIRES_IN_INJECT';
 export const JWT_REFRESH_EXPIRES_IN_INJECT = 'JWT_REFRESH_EXPIRES_IN_INJECT';

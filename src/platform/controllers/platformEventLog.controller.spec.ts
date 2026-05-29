@@ -1,10 +1,10 @@
 import { Test } from '@nestjs/testing';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformEventLogController } from './platformEventLog.controller';
-import { PlatformEventLogService } from '../services/platformEventLog.service';
-import { PlatformEventLogStream } from '../services/platformEventLogStream';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformEventLogController } from './platformEventLog.controller.js';
+import { PlatformEventLogService } from '../services/platformEventLog.service.js';
+import { PlatformEventLogStream } from '../services/platformEventLogStream.js';
 
 describe('PlatformEventLogController', () => {
   let ctrl: PlatformEventLogController;

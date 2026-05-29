@@ -1,5 +1,5 @@
 // svc/src/platform/queue-health/queueMetrics.service.spec.ts
-import { QueueMetricsService } from './queueMetrics.service';
+import { QueueMetricsService } from './queueMetrics.service.js';
 import type { Queue } from 'bullmq';
 
 function makeMockQueue(counts: Record<string, number>): Queue {

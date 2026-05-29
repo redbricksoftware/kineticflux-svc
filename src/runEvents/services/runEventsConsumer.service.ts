@@ -7,12 +7,12 @@ import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
 import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/connectorApiCallWire.dto';
-import { computeCostMicrosLocal } from '../../cost/compute-cost-micros';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
-import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { STREAM_REDIS_CLIENT } from './runEvents.service';
-import { StepTraceFlushService } from './stepTraceFlush.service';
+import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
+import { StepTraceFlushService } from './stepTraceFlush.service.js';
 
 /**
  * Shared Redis Stream key — must match the runner's

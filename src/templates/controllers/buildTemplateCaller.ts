@@ -1,6 +1,6 @@
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import type { TemplateCaller } from '../services/template.service';
+import type { TemplateCaller } from '../services/template.service.js';
 
 /**
  * KNOWN-LIMITATION proxy from RoleENUM to a characteristic permission.

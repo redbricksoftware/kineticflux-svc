@@ -1,5 +1,5 @@
-import { computeCostMicrosLocal } from './compute-cost-micros';
-import type { ModelPricing } from './pricing-table';
+import { computeCostMicrosLocal } from './compute-cost-micros.js';
+import type { ModelPricing } from './pricing-table.js';
 import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 
 const sonnet: ModelPricing = {

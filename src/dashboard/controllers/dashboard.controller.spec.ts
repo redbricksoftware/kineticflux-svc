@@ -1,15 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { TimeRangeENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { DashboardAlertsService } from '../services/dashboardAlerts.service';
-import { DashboardConnectorHealthService } from '../services/dashboardConnectorHealth.service';
-import { DashboardConnectorStatusService } from '../services/dashboardConnectorStatus.service';
-import { DashboardHeatmapService } from '../services/dashboardHeatmap.service';
-import { DashboardKpisService } from '../services/dashboardKpis.service';
-import { DashboardThroughputService } from '../services/dashboardThroughput.service';
-import { DashboardTopFlowsService } from '../services/dashboardTopFlows.service';
-import { DashboardController } from './dashboard.controller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { DashboardAlertsService } from '../services/dashboardAlerts.service.js';
+import { DashboardConnectorHealthService } from '../services/dashboardConnectorHealth.service.js';
+import { DashboardConnectorStatusService } from '../services/dashboardConnectorStatus.service.js';
+import { DashboardHeatmapService } from '../services/dashboardHeatmap.service.js';
+import { DashboardKpisService } from '../services/dashboardKpis.service.js';
+import { DashboardThroughputService } from '../services/dashboardThroughput.service.js';
+import { DashboardTopFlowsService } from '../services/dashboardTopFlows.service.js';
+import { DashboardController } from './dashboard.controller.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 

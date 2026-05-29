@@ -1,4 +1,4 @@
-import { UsageRetryReconciler } from './usage-retry-reconciler.service';
+import { UsageRetryReconciler } from './usage-retry-reconciler.service.js';
 
 function makeRepo(rows: unknown[] = []) {
   return {

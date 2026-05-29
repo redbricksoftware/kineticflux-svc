@@ -1,4 +1,4 @@
-import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening';
+import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
 
 describe('resolveTrustProxy (L2 hardening)', () => {
   it('defaults to 1 hop when unset', () => {

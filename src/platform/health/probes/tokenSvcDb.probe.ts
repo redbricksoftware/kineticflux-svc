@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { HealthProbe, ProbeResult } from './healthProbe.interface';
+import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
 
 @Injectable()
 export class TokenSvcDbProbe implements HealthProbe {

@@ -1,4 +1,4 @@
-import { RedisSvcProbe } from './redisSvc.probe';
+import { RedisSvcProbe } from './redisSvc.probe.js';
 import type Redis from 'ioredis';
 
 function makeRedis(pingResult: string | Error): Redis {

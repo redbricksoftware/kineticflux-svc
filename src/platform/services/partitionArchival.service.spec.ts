@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource, QueryRunner } from 'typeorm';
-import { PartitionArchivalService } from './partitionArchival.service';
+import { PartitionArchivalService } from './partitionArchival.service.js';
 
 describe('PartitionArchivalService', () => {
   let service: PartitionArchivalService;

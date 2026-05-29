@@ -5,11 +5,11 @@ import type Redis from 'ioredis';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service';
-import { RunArtifactService } from '../../artifacts/services/run-artifact.service';
-import { STREAM_REDIS_CLIENT } from './runEvents.service';
-import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
+import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
+import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
+import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service.js';
 
 /**
  * Flushes content-block events for a completed run into a JSONL artifact.

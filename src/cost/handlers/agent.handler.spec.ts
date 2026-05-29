@@ -1,5 +1,5 @@
-import { estimateAgentCost } from './agent.handler';
-import { BOOTSTRAP_PRICING } from '../pricing-table';
+import { estimateAgentCost } from './agent.handler.js';
+import { BOOTSTRAP_PRICING } from '../pricing-table.js';
 
 describe('estimateAgentCost', () => {
   const haikuRate = BOOTSTRAP_PRICING['claude-haiku-4-5'];

@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException } from '@nestjs/common';
 import nock from 'nock';
 import * as http from 'node:http';
-import { TokenSvcClientService } from './token-svc-client.service';
+import { TokenSvcClientService } from './token-svc-client.service.js';
 
 describe('TokenSvcClientService', () => {
   const baseUrl = 'http://token-svc.test';

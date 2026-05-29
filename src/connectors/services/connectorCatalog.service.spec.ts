@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Connector } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
-import { ConnectorCatalogService } from './connectorCatalog.service';
+import { ConnectorCatalogService } from './connectorCatalog.service.js';
 
 const CONNECTOR_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const CONNECTOR_ID_2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

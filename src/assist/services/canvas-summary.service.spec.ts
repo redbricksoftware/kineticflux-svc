@@ -1,5 +1,5 @@
 // svc/src/assist/services/canvas-summary.service.spec.ts
-import { CanvasSummaryService } from './canvas-summary.service';
+import { CanvasSummaryService } from './canvas-summary.service.js';
 
 describe('CanvasSummaryService', () => {
   const svc = new CanvasSummaryService();

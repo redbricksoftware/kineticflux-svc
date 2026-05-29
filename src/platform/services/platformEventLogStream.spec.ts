@@ -1,4 +1,4 @@
-import { PlatformEventLogStream } from './platformEventLogStream';
+import { PlatformEventLogStream } from './platformEventLogStream.js';
 import { PlatformEventLogDTO } from '@kineticflux/shared-dto';
 
 function makeRow(partial: Partial<PlatformEventLogDTO> = {}): PlatformEventLogDTO {

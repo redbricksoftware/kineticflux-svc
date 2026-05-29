@@ -2,10 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import { PinterestOauthService } from './pinterestOauth.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
+import { PinterestOauthService } from './pinterestOauth.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 const mockConnectorRead = { findOne: jest.fn() };
 const mockInstanceWrite = { create: jest.fn(), save: jest.fn() };

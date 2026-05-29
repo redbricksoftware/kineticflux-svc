@@ -2,8 +2,8 @@ import { CanActivate, ExecutionContext, Injectable, Logger, SetMetadata, Unautho
 import { Reflector } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
-import { verifyWebhookSignature } from '../services/token-webhook-verifier';
+import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
+import { verifyWebhookSignature } from '../services/token-webhook-verifier.js';
 
 /** Metadata key set by the controller to tell the guard which secret to use. */
 export const WEBHOOK_KIND_KEY = 'tokenWebhookKind';

@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, Flow } from '@kineticflux/shared-dto';
-import { TopFlowsEnrichmentService } from './topFlowsEnrichment.service';
+import { TopFlowsEnrichmentService } from './topFlowsEnrichment.service.js';
 
 describe('TopFlowsEnrichmentService', () => {
   let svc: TopFlowsEnrichmentService;

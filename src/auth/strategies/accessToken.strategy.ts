@@ -2,8 +2,8 @@ import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
-import { RequestUser } from '../decorators/user.decorator';
-import { UserService } from '../services/user.service';
+import { RequestUser } from '../decorators/user.decorator.js';
+import { UserService } from '../services/user.service.js';
 
 export interface AccessTokenPayload {
   sub: string;

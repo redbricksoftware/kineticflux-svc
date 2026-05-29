@@ -176,7 +176,7 @@ import { awsRedshiftCredentialSchema, awsRedshiftTestCredentials } from '@kineti
 import { cventCredentialSchema, cventTestCredentials } from '@kineticflux/runner/dist/connectors/cvent';
 import { coupaCredentialSchema, coupaTestCredentials } from '@kineticflux/runner/dist/connectors/coupa';
 import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineticflux/runner/dist/connectors/azure-cosmos-db';
-import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
+import { isBlockedSsrfHostname } from '../internal/ssrf-guard.js';
 
 /**
  * Per-vendor test adapter contract. Each adapter runs the smallest authenticated

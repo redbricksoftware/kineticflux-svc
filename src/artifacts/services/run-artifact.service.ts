@@ -5,8 +5,8 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/run-artifact.response.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SignedUrlService } from './signed-url.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SignedUrlService } from './signed-url.service.js';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
 export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;

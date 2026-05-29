@@ -1,10 +1,10 @@
 import { Test } from '@nestjs/testing';
 import type { Request } from 'express';
-import { ASSIST_TOOLS } from '../../assist/tools/registry';
-import { AssistToolDefinition } from '../../assist/tools/types';
-import { McpService } from './mcp.service';
-import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service';
-import { McpAuditService } from './mcp-audit.service';
+import { ASSIST_TOOLS } from '../../assist/tools/registry.js';
+import { AssistToolDefinition } from '../../assist/tools/types.js';
+import { McpService } from './mcp.service.js';
+import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
+import { McpAuditService } from './mcp-audit.service.js';
 
 describe('McpService', () => {
   it('buildServer registers exactly the mcpReadOnly tools', async () => {

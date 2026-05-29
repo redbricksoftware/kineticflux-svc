@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { AssistMessageRoleENUM, AssistMessageBlock, PrimaryUuidV7Column } from '@kineticflux/shared-dto';
-import { AssistConversation } from './assist-conversation.entity';
+import { AssistConversation } from './assist-conversation.entity.js';
 
 @Entity('assist_messages')
 @Index('assist_messages_by_conversation', ['conversationId', 'createdAt'])

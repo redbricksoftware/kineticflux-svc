@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { LogMailerService } from './logMailer.service';
+import { LogMailerService } from './logMailer.service.js';
 
 describe('LogMailerService', () => {
   let svc: LogMailerService;

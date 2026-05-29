@@ -1,6 +1,6 @@
 // svc/src/agents/guards/agentBearer.guard.ts
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
-import { AgentAuthService } from '../services/agentAuth.service';
+import { AgentAuthService } from '../services/agentAuth.service.js';
 
 @Injectable()
 export class AgentBearerGuard implements CanActivate {

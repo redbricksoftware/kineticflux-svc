@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { PlatformAuditLog, PlatformAuditLogDTO } from '@kineticflux/shared-dto';
 import type { PlatformAuditActorRole } from '@kineticflux/shared-dto/platform/platformAuditLog.entity';
-import { getImpersonationContext } from '../helpers/impersonationContext.als';
+import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 export interface AuditPlatformActionInput {
   actorUserId: string;

@@ -1,4 +1,4 @@
-import { UNKNOWN_VENDOR, VENDOR_MAP } from '../vendorMap.const';
+import { UNKNOWN_VENDOR, VENDOR_MAP } from '../vendorMap.const.js';
 
 export function parseVendor(userAgent: string | null | undefined): string {
   if (!userAgent) return UNKNOWN_VENDOR;

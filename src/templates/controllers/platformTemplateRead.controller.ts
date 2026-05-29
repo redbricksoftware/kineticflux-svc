@@ -3,10 +3,10 @@ import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiPar
 import { IsBoolean, IsEnum, IsOptional, IsString } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { TemplateDetailDTO, TemplateRowDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { TemplateService } from '../services/template.service';
-import { buildTemplateCaller } from './buildTemplateCaller';
-import type { AuthedRequest } from './buildTemplateCaller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { TemplateService } from '../services/template.service.js';
+import { buildTemplateCaller } from './buildTemplateCaller.js';
+import type { AuthedRequest } from './buildTemplateCaller.js';
 
 /**
  * Read-only controller for GET /templates and GET /templates/:templateId.

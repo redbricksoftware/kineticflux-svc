@@ -2,16 +2,16 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { Category, Flow, FlowRun, FlowVersion, Template } from '@kineticflux/shared-dto';
-import { AuthModule } from '../auth/auth.module';
-import { RunsModule } from '../runs/runs.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { OrgTemplateController } from './controllers/orgTemplate.controller';
-import { PlatformTemplateController } from './controllers/platformTemplate.controller';
-import { PlatformTemplateReadController } from './controllers/platformTemplateRead.controller';
-import { TemplateTestRunController } from './controllers/templateTestRun.controller';
-import { TemplateService } from './services/template.service';
-import { TemplateTestRunService } from './services/templateTestRun.service';
-import { TemplateEventsController } from './eventControllers/template.events.controller';
+import { AuthModule } from '../auth/auth.module.js';
+import { RunsModule } from '../runs/runs.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { OrgTemplateController } from './controllers/orgTemplate.controller.js';
+import { PlatformTemplateController } from './controllers/platformTemplate.controller.js';
+import { PlatformTemplateReadController } from './controllers/platformTemplateRead.controller.js';
+import { TemplateTestRunController } from './controllers/templateTestRun.controller.js';
+import { TemplateService } from './services/template.service.js';
+import { TemplateTestRunService } from './services/templateTestRun.service.js';
+import { TemplateEventsController } from './eventControllers/template.events.controller.js';
 
 const ENTITIES = [Template, Category, Flow, FlowVersion, FlowRun];
 

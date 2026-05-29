@@ -1,5 +1,5 @@
 // svc/src/platform/cost-usage-rollup/probes/tokenSvcSpend.probe.spec.ts
-import { TokenSvcSpendProbe } from './tokenSvcSpend.probe';
+import { TokenSvcSpendProbe } from './tokenSvcSpend.probe.js';
 
 describe('TokenSvcSpendProbe', () => {
   it('delegates to TokenSvcClientService.adminGetCrossOrgCostSummary', async () => {

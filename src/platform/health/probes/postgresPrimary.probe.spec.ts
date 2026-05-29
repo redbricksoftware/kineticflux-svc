@@ -1,5 +1,5 @@
 import { DataSource } from 'typeorm';
-import { PostgresPrimaryProbe } from './postgresPrimary.probe';
+import { PostgresPrimaryProbe } from './postgresPrimary.probe.js';
 
 describe('PostgresPrimaryProbe', () => {
   it('returns up on SELECT 1 success', async () => {

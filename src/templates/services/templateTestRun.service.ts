@@ -5,9 +5,9 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
-import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { TEMPLATE_TEST_RUN_STARTED, type TemplateTestRunStartedPayload } from '../events/template.events';
+import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { TEMPLATE_TEST_RUN_STARTED, type TemplateTestRunStartedPayload } from '../events/template.events.js';
 
 export interface TemplateTestRunCaller {
   userId: string;

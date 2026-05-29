@@ -1,12 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RunsEnqueueService } from '../services/runsEnqueue.service';
-import { VertexRunService } from '../services/vertexRun.service';
-import { FlowExecutionController } from './flowExecution.controller';
-import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
+import { VertexRunService } from '../services/vertexRun.service.js';
+import { FlowExecutionController } from './flowExecution.controller.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 
 describe('FlowExecutionController', () => {

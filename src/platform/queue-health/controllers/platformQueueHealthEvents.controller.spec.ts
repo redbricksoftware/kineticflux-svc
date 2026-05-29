@@ -1,5 +1,5 @@
-import { PlatformQueueHealthEventsController } from './platformQueueHealthEvents.controller';
-import { QueueHealthSseBroadcasterService } from '../services/queueHealthSseBroadcaster.service';
+import { PlatformQueueHealthEventsController } from './platformQueueHealthEvents.controller.js';
+import { QueueHealthSseBroadcasterService } from '../services/queueHealthSseBroadcaster.service.js';
 import { firstValueFrom, take, toArray } from 'rxjs';
 
 describe('PlatformQueueHealthEventsController', () => {

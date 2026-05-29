@@ -1,4 +1,4 @@
-import { NoneStrategy } from './none.strategy';
+import { NoneStrategy } from './none.strategy.js';
 
 describe('NoneStrategy', () => {
   it('always returns ok=true', () => {

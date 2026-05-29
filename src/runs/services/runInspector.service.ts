@@ -2,9 +2,9 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowEdge, FlowNode, FlowRun, LatestVertexOutputDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { RunErrorDTO } from '../dto/runError.dto';
-import { RunVertexInputDTO } from '../dto/runVertexInput.dto';
-import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto';
+import { RunErrorDTO } from '../dto/runError.dto.js';
+import { RunVertexInputDTO } from '../dto/runVertexInput.dto.js';
+import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto.js';
 
 interface RunResult {
   outputs?: Record<string, unknown>;

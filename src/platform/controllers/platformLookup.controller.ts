@@ -1,13 +1,13 @@
 import { Controller, Get, Logger, Param, ParseUUIDPipe, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformLookupService } from '../services/platformLookup.service';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
-import type { PlatformRequest } from '../helpers/platformRequest';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformLookupService } from '../services/platformLookup.service.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 @ApiTags('Platform — Lookup')
 @ApiBearerAuth()

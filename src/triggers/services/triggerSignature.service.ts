@@ -1,10 +1,10 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy';
-import { ApiKeyStrategy } from '../strategies/apiKey.strategy';
-import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy';
-import { NoneStrategy } from '../strategies/none.strategy';
-import type { SignatureStrategy, VerifyArgs, VerifyResult } from '../strategies/signatureStrategy';
+import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy.js';
+import { ApiKeyStrategy } from '../strategies/apiKey.strategy.js';
+import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy.js';
+import { NoneStrategy } from '../strategies/none.strategy.js';
+import type { SignatureStrategy, VerifyArgs, VerifyResult } from '../strategies/signatureStrategy.js';
 
 /**
  * Routes a signature-strategy enum to its concrete verifier. New strategies

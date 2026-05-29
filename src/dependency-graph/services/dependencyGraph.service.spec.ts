@@ -2,11 +2,11 @@ import { Test } from '@nestjs/testing';
 import { DataSource, type EntityManager, type Repository } from 'typeorm';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
-import { EDGE_EXTRACTOR } from '../extractors/extractor.contract';
-import { FlowConnectorInstanceExtractor } from '../extractors/flowConnectorInstanceExtractor';
-import { FlowSecretRefExtractor } from '../extractors/flowSecretRefExtractor';
-import { DependencyGraphService } from './dependencyGraph.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { EDGE_EXTRACTOR } from '../extractors/extractor.contract.js';
+import { FlowConnectorInstanceExtractor } from '../extractors/flowConnectorInstanceExtractor.js';
+import { FlowSecretRefExtractor } from '../extractors/flowSecretRefExtractor.js';
+import { DependencyGraphService } from './dependencyGraph.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 describe('DependencyGraphService.extractEdgesForFlow', () => {
   let service: DependencyGraphService;

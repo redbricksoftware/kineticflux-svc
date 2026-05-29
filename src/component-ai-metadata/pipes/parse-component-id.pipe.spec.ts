@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { ParseComponentIdPipe } from './parse-component-id.pipe';
+import { ParseComponentIdPipe } from './parse-component-id.pipe.js';
 
 describe('ParseComponentIdPipe', () => {
   const pipe = new ParseComponentIdPipe();

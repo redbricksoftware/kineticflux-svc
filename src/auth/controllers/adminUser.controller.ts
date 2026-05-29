@@ -1,10 +1,10 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AdminUserDetailDTO, CreateUserDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../decorators/permissions.decorator';
-import { AccessTokenGuard } from '../guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../guards/permissionsREST.guard';
-import { AdminUserService } from '../services/adminUser.service';
+import { RequirePermissions } from '../decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../guards/permissionsREST.guard.js';
+import { AdminUserService } from '../services/adminUser.service.js';
 
 @ApiTags('Admin Users')
 @ApiBearerAuth()

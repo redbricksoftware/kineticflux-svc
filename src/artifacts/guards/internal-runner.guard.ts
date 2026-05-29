@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { timingSafeEqual } from 'crypto';
-import { StringUtil } from '../../utils/string.util';
-import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier';
+import { StringUtil } from '../../utils/string.util.js';
+import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 
 /**
  * Guards the `/internal/...` runner-only endpoints.

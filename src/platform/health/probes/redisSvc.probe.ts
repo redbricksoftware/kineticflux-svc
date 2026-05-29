@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import Redis from 'ioredis';
-import type { HealthProbe, ProbeResult } from './healthProbe.interface';
+import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
 
 export const REDIS_SVC_PROBE_TOKEN = Symbol('REDIS_SVC_PROBE');
 

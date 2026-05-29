@@ -1,8 +1,8 @@
-import { CostEstimatorService } from './cost-estimator.service';
+import { CostEstimatorService } from './cost-estimator.service.js';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
-import { BOOTSTRAP_PRICING } from './pricing-table';
-import type { PricingCacheService } from './pricing-cache.service';
+import { BOOTSTRAP_PRICING } from './pricing-table.js';
+import type { PricingCacheService } from './pricing-cache.service.js';
 
 function makeCache(): PricingCacheService {
   return {

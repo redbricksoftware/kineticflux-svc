@@ -1,6 +1,6 @@
 import { ExecutionContext, HttpException } from '@nestjs/common';
 import type Redis from 'ioredis';
-import { WebhookRateLimitGuard, WEBHOOK_RATE_LIMIT_PER_MIN } from './webhook-rate-limit.guard';
+import { WebhookRateLimitGuard, WEBHOOK_RATE_LIMIT_PER_MIN } from './webhook-rate-limit.guard.js';
 
 function makeCtx(triggerId: string): ExecutionContext {
   const req = { params: { triggerId } };

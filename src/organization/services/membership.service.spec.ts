@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { MembershipService } from './membership.service';
+import { MembershipService } from './membership.service.js';
 
 function matchWhere(row: any, where: any): boolean {
   return Object.entries(where).every(([k, v]: [string, any]) => {

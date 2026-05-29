@@ -1,5 +1,5 @@
 import { WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
-import { VendorBreakdownProbe } from './vendorBreakdown.probe';
+import { VendorBreakdownProbe } from './vendorBreakdown.probe.js';
 
 describe('VendorBreakdownProbe', () => {
   function makeRepo(rows: Array<{ userAgent: string | null; result: string; n: string }>) {

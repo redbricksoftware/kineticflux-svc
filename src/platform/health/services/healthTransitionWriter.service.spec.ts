@@ -1,10 +1,10 @@
 // svc/src/platform/health/services/healthTransitionWriter.service.spec.ts
 import { Repository } from 'typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
-import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
-import { HealthSseBroadcasterService } from './healthSseBroadcaster.service';
-import { HealthTransitionWriterService } from './healthTransitionWriter.service';
-import type { ComputedTransition } from './healthState.service';
+import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
+import { HealthSseBroadcasterService } from './healthSseBroadcaster.service.js';
+import { HealthTransitionWriterService } from './healthTransitionWriter.service.js';
+import type { ComputedTransition } from './healthState.service.js';
 
 function transition(overrides: Partial<ComputedTransition> = {}): ComputedTransition {
   return {

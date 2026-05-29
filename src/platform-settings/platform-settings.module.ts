@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PlatformSetting } from '@kineticflux/shared-dto';
-import { PlatformSettingsService } from './services/platform-settings.service';
-import { PlatformSettingsController } from './controllers/platform-settings.controller';
+import { PlatformSettingsService } from './services/platform-settings.service.js';
+import { PlatformSettingsController } from './controllers/platform-settings.controller.js';
 
 @Module({
   imports: [

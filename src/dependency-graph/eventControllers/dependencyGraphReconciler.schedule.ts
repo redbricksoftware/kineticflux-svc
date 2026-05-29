@@ -3,7 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
-import { DependencyGraphService } from '../services/dependencyGraph.service';
+import { DependencyGraphService } from '../services/dependencyGraph.service.js';
 
 @Injectable()
 export class DependencyGraphReconcilerSchedule {

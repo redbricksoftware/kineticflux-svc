@@ -1,4 +1,4 @@
-import { VaultProbe } from './vault.probe';
+import { VaultProbe } from './vault.probe.js';
 
 const originalEnv = process.env;
 

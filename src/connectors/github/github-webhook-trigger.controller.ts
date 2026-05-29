@@ -17,9 +17,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { verifyGitHubWebhook } from './github-webhook-verifier';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { verifyGitHubWebhook } from './github-webhook-verifier.js';
 
 interface GitHubTriggerConfig {
   eventType?: string;

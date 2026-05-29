@@ -2,15 +2,15 @@ import { Module, Provider } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ConnectorInstance, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, Organization, SecretRef } from '@kineticflux/shared-dto';
-import { AuthModule } from '../auth/auth.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { EDGE_EXTRACTOR, type EdgeExtractor } from './extractors/extractor.contract';
-import { FlowConnectorInstanceExtractor } from './extractors/flowConnectorInstanceExtractor';
-import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor';
-import { DependencyGraphService } from './services/dependencyGraph.service';
-import { DependencyGraphSyncService } from './eventControllers/dependencyGraphSync.service';
-import { DependencyGraphReconcilerSchedule } from './eventControllers/dependencyGraphReconciler.schedule';
-import { DependencyGraphRESTController } from './controllers/dependencyGraphREST.controller';
+import { AuthModule } from '../auth/auth.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { EDGE_EXTRACTOR, type EdgeExtractor } from './extractors/extractor.contract.js';
+import { FlowConnectorInstanceExtractor } from './extractors/flowConnectorInstanceExtractor.js';
+import { FlowSecretRefExtractor } from './extractors/flowSecretRefExtractor.js';
+import { DependencyGraphService } from './services/dependencyGraph.service.js';
+import { DependencyGraphSyncService } from './eventControllers/dependencyGraphSync.service.js';
+import { DependencyGraphReconcilerSchedule } from './eventControllers/dependencyGraphReconciler.schedule.js';
+import { DependencyGraphRESTController } from './controllers/dependencyGraphREST.controller.js';
 
 const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Organization, ConnectorInstance, SecretRef];
 

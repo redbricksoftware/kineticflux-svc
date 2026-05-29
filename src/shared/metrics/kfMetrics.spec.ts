@@ -1,4 +1,4 @@
-import { KFMetrics } from './kfMetrics';
+import { KFMetrics } from './kfMetrics.js';
 
 describe('KFMetrics', () => {
   it('exports all svc-side metric instruments', () => {

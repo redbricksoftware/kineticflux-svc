@@ -1,9 +1,9 @@
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
-import { RunArtifactsController } from './run-artifacts.controller';
-import { RunArtifactService } from '../services/run-artifact.service';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { RunArtifactsController } from './run-artifacts.controller.js';
+import { RunArtifactService } from '../services/run-artifact.service.js';
 
 describe('RunArtifactsController — permission metadata', () => {
   let controller: RunArtifactsController;

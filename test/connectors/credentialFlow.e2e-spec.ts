@@ -21,11 +21,11 @@ import {
   SecretRef,
   type FlowGraph,
 } from '@kineticflux/shared-dto';
-import { AppModule } from '../../src/app.module';
-import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures';
-import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker';
+import { AppModule } from '../../src/app.module.js';
+import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
+import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';
 
 const INTERNAL_TOKEN = 'e2e-credential-flow-internal-token';
 

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowEdge, FlowNode, uuidv7 } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
-import { vertexIdString } from '../zod-helpers';
+import { AssistToolDefinition } from '../types.js';
+import { vertexIdString } from '../zod-helpers.js';
 
 const Input = z
   .object({

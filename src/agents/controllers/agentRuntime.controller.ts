@@ -2,8 +2,8 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { RunTerminalDto } from '@kineticflux/shared-dto';
-import { AgentBearerGuard } from '../guards/agentBearer.guard';
-import { AgentRuntimeService } from '../services/agentRuntime.service';
+import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
+import { AgentRuntimeService } from '../services/agentRuntime.service.js';
 
 @Controller('agent/runs')
 @UseGuards(AgentBearerGuard)

@@ -2,7 +2,7 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ImpersonationElevation } from '@kineticflux/shared-dto';
-import { PlatformImpersonationReadOnlyGuard } from './platformImpersonationReadOnly.guard';
+import { PlatformImpersonationReadOnlyGuard } from './platformImpersonationReadOnly.guard.js';
 
 function ctxFor(req: any): ExecutionContext {
   return {

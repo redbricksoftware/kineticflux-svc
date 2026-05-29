@@ -2,10 +2,10 @@ import { BadRequestException, ConflictException, Inject, Injectable, NotFoundExc
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SecretFromFormDTO } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { ASSIST_EVENTS } from '../events/assist.events';
-import { AssistConversation } from '../entities/assist-conversation.entity';
-import { AssistMessage } from '../entities/assist-message.entity';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ASSIST_EVENTS } from '../events/assist.events.js';
+import { AssistConversation } from '../entities/assist-conversation.entity.js';
+import { AssistMessage } from '../entities/assist-message.entity.js';
 
 /**
  * Frontend-direct secret intake. Plaintext arrives over an explicitly

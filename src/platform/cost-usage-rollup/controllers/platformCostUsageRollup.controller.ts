@@ -3,11 +3,11 @@ import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PlatformCostUsageSnapshotDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
-import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../../guards/platformAdmin.guard';
-import { RequirePermissions } from '../../../auth/decorators/permissions.decorator';
-import { CostUsageSnapshotService } from '../services/costUsageSnapshot.service';
+import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../../guards/platformAdmin.guard.js';
+import { RequirePermissions } from '../../../auth/decorators/permissions.decorator.js';
+import { CostUsageSnapshotService } from '../services/costUsageSnapshot.service.js';
 
 @ApiTags('Platform Cost & Usage')
 @ApiBearerAuth()

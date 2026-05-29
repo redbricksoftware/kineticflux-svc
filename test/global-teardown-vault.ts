@@ -3,7 +3,7 @@
  * `global-setup-vault.ts`. Best-effort: never throws, so a stop failure
  * cannot mask real test failures in the Jest output.
  */
-import { stopVault, type VaultHandle } from './helpers/vaultTestcontainer';
+import { stopVault, type VaultHandle } from './helpers/vaultTestcontainer.js';
 
 declare global {
   var __KF_VAULT_HANDLE: VaultHandle | undefined;

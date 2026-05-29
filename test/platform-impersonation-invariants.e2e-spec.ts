@@ -5,10 +5,10 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { PlatformImpersonationService } from '../src/platform/services/platformImpersonation.service';
-import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+import { AppModule } from '../src/app.module.js';
+import { PlatformImpersonationService } from '../src/platform/services/platformImpersonation.service.js';
+import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 
 describe('Platform impersonation — start invariants (e2e)', () => {
   let app: INestApplication;

@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { verifyWebhookSignature } from './token-webhook-verifier';
+import { verifyWebhookSignature } from './token-webhook-verifier.js';
 
 const SECRET = 'abc123secrethex';
 const BODY = '{"orgId":"org-1","thresholdKind":"warning"}';

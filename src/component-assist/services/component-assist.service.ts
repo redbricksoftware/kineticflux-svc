@@ -1,10 +1,10 @@
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service';
-import { AssistConfigService } from '../../assist-config/services/assist-config.service';
-import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool';
-import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template';
+import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
+import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template.js';
 
 /**
  * Ephemeral per-vertex Assist surface. Drives a single LLM turn and emits ONE

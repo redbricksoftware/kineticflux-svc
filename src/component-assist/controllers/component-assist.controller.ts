@@ -3,11 +3,11 @@ import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, Ap
 import type { Request, Response } from 'express';
 import { IsString, IsUUID } from 'class-validator';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { ComponentAssistService } from '../services/component-assist.service';
-import { createSseSink } from '../../assist/services/assist-stream.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { ComponentAssistService } from '../services/component-assist.service.js';
+import { createSseSink } from '../../assist/services/assist-stream.service.js';
 
 class StreamComponentAssistDTO {
   @ApiProperty({

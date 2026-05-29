@@ -5,9 +5,9 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
-import { AppModule } from '../src/app.module';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
+import { AppModule } from '../src/app.module.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 
 /**
  * e2e for GET /organizations/:orgId/flows/:flowId/component-drift

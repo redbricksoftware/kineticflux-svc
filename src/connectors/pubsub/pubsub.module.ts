@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
-import { TriggersModule } from '../../triggers/triggers.module';
-import { PubSubPollProvider } from './pubsub-poll.provider';
+import { TriggersModule } from '../../triggers/triggers.module.js';
+import { PubSubPollProvider } from './pubsub-poll.provider.js';
 
 /**
  * Wires the Pub/Sub polling trigger into the trigger scheduler.

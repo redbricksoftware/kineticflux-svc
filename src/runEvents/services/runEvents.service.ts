@@ -7,7 +7,7 @@ import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '@kineticflux/shared-dto/run-events';
 import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor';
-import { KFMetrics } from '../../shared/metrics/kfMetrics';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
 export const STREAM_REDIS_CLIENT = 'STREAM_REDIS_CLIENT';

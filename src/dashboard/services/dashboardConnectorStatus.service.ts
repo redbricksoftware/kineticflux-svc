@@ -2,8 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorStatusRowDTO, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { bandFor } from './dashboardConnectorHealth.service';
-import { resolveDashboardWindow } from './dashboardWindow.util';
+import { bandFor } from './dashboardConnectorHealth.service.js';
+import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 interface VendorStatusRow {
   vendor: string;

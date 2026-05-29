@@ -1,4 +1,4 @@
-import { ConnectorVendorHealthSnapshotService } from './connectorVendorHealthSnapshot.service';
+import { ConnectorVendorHealthSnapshotService } from './connectorVendorHealthSnapshot.service.js';
 
 describe('ConnectorVendorHealthSnapshotService', () => {
   it('composes the two probes in parallel, derives KPI, stamps snapshotAt', async () => {

@@ -1,5 +1,5 @@
 // svc/src/artifacts/guards/hmac-verifier.spec.ts
-import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier';
+import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 import { createHmac } from 'crypto';
 
 function sign(secret: string, method: string, path: string, ts: string): string {

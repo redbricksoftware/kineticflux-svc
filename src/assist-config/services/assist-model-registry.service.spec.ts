@@ -1,5 +1,5 @@
-import { PricingCacheService } from '../../cost/pricing-cache.service';
-import { AssistModelRegistryService } from './assist-model-registry.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { AssistModelRegistryService } from './assist-model-registry.service.js';
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {

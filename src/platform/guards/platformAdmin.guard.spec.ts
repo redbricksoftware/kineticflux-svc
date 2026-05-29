@@ -1,7 +1,7 @@
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { RoleMembership } from '@kineticflux/shared-dto';
-import { PlatformAdminGuard } from './platformAdmin.guard';
+import { PlatformAdminGuard } from './platformAdmin.guard.js';
 
 function ctxFor(user: { sub: string } | undefined): ExecutionContext {
   return {

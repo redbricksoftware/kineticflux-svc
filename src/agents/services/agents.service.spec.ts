@@ -5,9 +5,9 @@ import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { Agent, AgentStatusENUM, Flow, CreateAgentDto } from '@kineticflux/shared-dto';
 import * as argon2 from 'argon2';
-import { AgentsService } from './agents.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AgentAuthService, deriveLookupKey } from './agentAuth.service';
+import { AgentsService } from './agents.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { AgentAuthService, deriveLookupKey } from './agentAuth.service.js';
 
 // Argon2 is slow — replace with a fast in-test stub
 jest.mock('argon2', () => ({

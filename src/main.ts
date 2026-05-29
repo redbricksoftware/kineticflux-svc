@@ -1,4 +1,4 @@
-import { initTracing } from './tracing';
+import { initTracing } from './tracing.js';
 
 initTracing('kf-svc');
 
@@ -10,14 +10,14 @@ import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { DataSource } from 'typeorm';
-import { AppModule } from './app.module';
-import { GlobalExceptionFilter } from './exception.filter';
-import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening';
-import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard';
-import { assertAuthProductionConfig } from './auth/services/authStartupAssertions';
-import { assertPostgresVersion } from './db/assertPostgresVersion';
-import { assertMailProductionConfig } from './mail/mailStartupAssertions';
-import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
+import { AppModule } from './app.module.js';
+import { GlobalExceptionFilter } from './exception.filter.js';
+import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
+import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
+import { assertPostgresVersion } from './db/assertPostgresVersion.js';
+import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
+import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 
 /**
  * Refuse to boot in production if REDIS_URL appears to be publicly bound.

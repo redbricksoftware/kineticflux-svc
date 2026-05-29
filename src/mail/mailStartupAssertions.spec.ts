@@ -1,4 +1,4 @@
-import { assertMailProductionConfig } from './mailStartupAssertions';
+import { assertMailProductionConfig } from './mailStartupAssertions.js';
 
 describe('assertMailProductionConfig', () => {
   const orig = process.env;

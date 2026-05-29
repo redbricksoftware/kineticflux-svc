@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { sqsPollFunction } from '@kineticflux/runner/dist/connectors/sqs';
-import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service';
+import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**
  * Registers the SQS poll function with `TriggerPollScheduler` at module init

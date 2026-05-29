@@ -5,11 +5,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun, FlowRunVertexResult, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
-import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../auth/decorators/permissions.decorator';
-import { CostEstimatorService } from './cost-estimator.service';
-import { FlowSampleSizesService } from './flow-sample-sizes.service';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../auth/decorators/permissions.decorator.js';
+import { CostEstimatorService } from './cost-estimator.service.js';
+import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 
 @ApiTags('cost-estimate')
 @ApiBearerAuth()

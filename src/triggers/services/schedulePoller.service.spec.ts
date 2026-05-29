@@ -1,6 +1,6 @@
 import { Flow, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { SchedulePollerService } from './schedulePoller.service';
+import { SchedulePollerService } from './schedulePoller.service.js';
 
 /**
  * Tests for SchedulePollerService — the SCHEDULE-kind pick query.

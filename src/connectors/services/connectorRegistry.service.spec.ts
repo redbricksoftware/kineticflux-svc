@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { ConnectorRegistryService } from './connectorRegistry.service';
+import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 jest.mock('@kineticflux/runner/dist/connectors/adp', () => {

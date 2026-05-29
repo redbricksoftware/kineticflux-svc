@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { verifyZendeskWebhook } from './zendesk-webhook-verifier';
+import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 
 describe('verifyZendeskWebhook', () => {
   const secret = 'ssec-test-secret-32-bytes-aaaaaa';

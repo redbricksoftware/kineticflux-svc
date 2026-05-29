@@ -1,9 +1,9 @@
 import { Test } from '@nestjs/testing';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformDriftService } from '../services/platformDrift.service';
-import { PlatformDriftController } from './platformDrift.controller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformDriftService } from '../services/platformDrift.service.js';
+import { PlatformDriftController } from './platformDrift.controller.js';
 
 describe('PlatformDriftController', () => {
   let ctrl: PlatformDriftController;

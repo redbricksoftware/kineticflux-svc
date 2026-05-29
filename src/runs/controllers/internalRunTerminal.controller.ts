@@ -3,9 +3,9 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload } from '@kineticflux/shared-dto';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { mapStatusToEventName } from '../runStatusEvent.util';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { mapStatusToEventName } from '../runStatusEvent.util.js';
 
 /**
  * Internal endpoint posted by the runner-worker after writing a terminal

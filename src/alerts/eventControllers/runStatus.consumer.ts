@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { AlertService } from '../services/alerts.service';
+import { AlertService } from '../services/alerts.service.js';
 
 /**
  * Payload shape for the runner's terminal-status events. Matches what the

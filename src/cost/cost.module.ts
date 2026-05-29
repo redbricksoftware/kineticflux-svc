@@ -4,12 +4,12 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
-import { CostEstimatorService } from './cost-estimator.service';
-import { CostEstimatorController } from './cost-estimator.controller';
-import { PricingCacheAdminController } from './pricing-cache-admin.controller';
-import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.service';
-import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client';
-import { FlowSampleSizesService } from './flow-sample-sizes.service';
+import { CostEstimatorService } from './cost-estimator.service.js';
+import { CostEstimatorController } from './cost-estimator.controller.js';
+import { PricingCacheAdminController } from './pricing-cache-admin.controller.js';
+import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.service.js';
+import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client.js';
+import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 
 const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
 const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';

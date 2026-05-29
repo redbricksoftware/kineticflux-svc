@@ -1,5 +1,5 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
-import { RequestUser } from '../../auth/decorators/user.decorator';
+import { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 interface AuthInfo {
   token: string;

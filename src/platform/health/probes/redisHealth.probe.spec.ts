@@ -1,4 +1,4 @@
-import { RedisHealthProbe } from './redisHealth.probe';
+import { RedisHealthProbe } from './redisHealth.probe.js';
 import type Redis from 'ioredis';
 
 function makeRedis(pingResult: string | Error): Redis {

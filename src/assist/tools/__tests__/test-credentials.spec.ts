@@ -1,7 +1,7 @@
 import { BadRequestException, MethodNotAllowedException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
-import { testCredentialsTool } from '../mutation/test-credentials.tool';
-import { AssistToolContext } from '../types';
+import { testCredentialsTool } from '../mutation/test-credentials.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(validateAndRunMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {

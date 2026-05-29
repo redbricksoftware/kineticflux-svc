@@ -1,4 +1,4 @@
-import { KDerivedCacheService, KDerivedEntry } from './kDerivedCache.service';
+import { KDerivedCacheService, KDerivedEntry } from './kDerivedCache.service.js';
 
 function makeEntry(kekVersion: number, populatedBy: KDerivedEntry['populatedBy'] = 'initialize'): KDerivedEntry {
   return {

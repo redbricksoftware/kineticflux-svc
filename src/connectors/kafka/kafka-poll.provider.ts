@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { kafkaPollFunction } from '@kineticflux/runner/dist/connectors/kafka';
-import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service';
+import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**
  * Registers the Kafka poll function with `TriggerPollScheduler` at module init

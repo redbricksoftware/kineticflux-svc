@@ -1,5 +1,5 @@
-import { FlowPartialRunController } from './flowPartialRun.controller';
-import { RunsEnqueueService } from '../services/runsEnqueue.service';
+import { FlowPartialRunController } from './flowPartialRun.controller.js';
+import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
 
 describe('FlowPartialRunController', () => {
   describe('POST /partial', () => {

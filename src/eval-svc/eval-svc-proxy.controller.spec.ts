@@ -9,9 +9,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Readable } from 'node:stream';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator';
-import { EvalSvcProxyController } from './eval-svc-proxy.controller';
-import { EvalSvcProxyService } from './eval-svc-proxy.service';
+import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator.js';
+import { EvalSvcProxyController } from './eval-svc-proxy.controller.js';
+import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 

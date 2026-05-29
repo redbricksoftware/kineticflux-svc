@@ -1,6 +1,6 @@
 // svc/src/cost/handlers/types.ts
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
-import type { ModelPricing } from '../pricing-table';
+import type { ModelPricing } from '../pricing-table.js';
 
 export interface CostRangeStringified {
   lowUsd: string;

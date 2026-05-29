@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { WebhookOutboundDispatcherService } from './webhookOutboundDispatcher.service';
+import { WebhookOutboundDispatcherService } from './webhookOutboundDispatcher.service.js';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, WebhookDelivery } from '@kineticflux/shared-dto';
 import { getQueueToken } from '@nestjs/bullmq';

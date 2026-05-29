@@ -7,13 +7,13 @@ import request from 'supertest';
 import { JwtService } from '@nestjs/jwt';
 import { FlowRun, FlowRunKindENUM, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef, Trigger, TriggerKindENUM, WebhookDelivery, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { signHmacSha256 } from '@kineticflux/runner';
-import { AppModule } from '../../src/app.module';
-import { GlobalExceptionFilter } from '../../src/exception.filter';
-import { VaultClient } from '../../src/secretRefs/services/vault.client';
-import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
-import { WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from '../../src/triggers/guards/webhook-poll-rate-limit.guard';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { GlobalExceptionFilter } from '../../src/exception.filter.js';
+import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
+import { WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from '../../src/triggers/guards/webhook-poll-rate-limit.guard.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
 /**
  * E2e suite for GET /webhooks/:flowId/:triggerId/runs/:flowRunId

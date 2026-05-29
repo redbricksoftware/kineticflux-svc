@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { PlatformEventLog } from '@kineticflux/shared-dto';
-import { PlatformEventLogService } from './platformEventLog.service';
-import { PlatformEventLogStream } from './platformEventLogStream';
+import { PlatformEventLogService } from './platformEventLog.service.js';
+import { PlatformEventLogStream } from './platformEventLogStream.js';
 
 describe('PlatformEventLogService', () => {
   let service: PlatformEventLogService;

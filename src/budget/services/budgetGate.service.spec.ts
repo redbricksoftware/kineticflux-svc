@@ -1,8 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { BudgetGate } from './budgetGate.service';
-import { BudgetExceededException } from '../exceptions/budgetExceeded.exception';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { BudgetGate } from './budgetGate.service.js';
+import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const REMAINING = { day: '500', week: '3000', month: '10000', year: '50000' };
 const CURRENCY = 'USD';

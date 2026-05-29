@@ -4,7 +4,7 @@
  * cursor protocol: returns all matching keys in a single page (cursor '0'
  * in → cursor '0' out means done).
  */
-import { RunnerPoolProbe } from './runnerPool.probe';
+import { RunnerPoolProbe } from './runnerPool.probe.js';
 import type Redis from 'ioredis';
 
 function makeScanRedis(keys: string[]): Redis {

@@ -12,7 +12,7 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import nock from 'nock';
 import { AxiosError, AxiosResponse } from 'axios';
-import { EvalSvcProxyService } from './eval-svc-proxy.service';
+import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
 
 /** Build a minimal AxiosError for use in toHttp branch tests. */
 function makeAxiosError(opts: { code?: string; status?: number; responseBody?: unknown }): AxiosError {

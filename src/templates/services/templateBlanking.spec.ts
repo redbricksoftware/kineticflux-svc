@@ -1,5 +1,5 @@
 import type { FlowNode } from '@kineticflux/shared-dto';
-import { applyBlanking } from './templateBlanking';
+import { applyBlanking } from './templateBlanking.js';
 
 function makeNode(id: string, fields: Record<string, unknown>): FlowNode {
   return {

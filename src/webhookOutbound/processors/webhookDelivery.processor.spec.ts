@@ -2,9 +2,9 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { Job } from 'bullmq';
-import { WebhookDeliveryProcessor } from './webhookDelivery.processor';
-import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { WebhookDeliveryProcessor } from './webhookDelivery.processor.js';
+import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import * as networkModule from '@kineticflux/shared-dto/network';
 
 jest.mock('@kineticflux/shared-dto/network', () => ({

@@ -1,5 +1,5 @@
 import type { Response } from 'express';
-import { VaultEventBusService } from './vaultEventBus.service';
+import { VaultEventBusService } from './vaultEventBus.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers

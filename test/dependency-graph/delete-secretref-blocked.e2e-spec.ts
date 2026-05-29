@@ -4,16 +4,16 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
-import { AppModule } from '../../src/app.module';
-import { VaultClient } from '../../src/secretRefs/services/vault.client';
-import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { deleteSeededOrg } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { deleteSeededOrg } from '../helpers/seedFixtures.js';
 import {
   seedFlowWithSecretRefVertex,
   deleteSecretRefFixtureBindings,
   type SecretRefFixture,
-} from './dependency-graph.test-helpers';
+} from './dependency-graph.test-helpers.js';
 
 /**
  * I6 — DELETE /organizations/:orgId/secret-refs/:secretRefId is blocked with

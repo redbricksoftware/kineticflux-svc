@@ -2,10 +2,10 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
-import { TemplateTestRunService } from './templateTestRun.service';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { TEMPLATE_TEST_RUN_STARTED } from '../events/template.events';
+import { TemplateTestRunService } from './templateTestRun.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { TEMPLATE_TEST_RUN_STARTED } from '../events/template.events.js';
 
 // Chainable QueryBuilder mock — covers all methods the service touches across
 // select and delete paths. `getOne`/`getMany` resolve to the supplied result;

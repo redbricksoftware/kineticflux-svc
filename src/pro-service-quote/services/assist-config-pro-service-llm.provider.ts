@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
-import { AssistConfigService } from '../../assist-config/services/assist-config.service';
-import { ProServiceLLMProvider, QuoteText, QuoteTextInput } from './pro-service-llm-provider.interface';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { ProServiceLLMProvider, QuoteText, QuoteTextInput } from './pro-service-llm-provider.interface.js';
 
 const CANNED_FALLBACK: QuoteText = {
   headlineSummary: 'Pro-service estimate (preview).',

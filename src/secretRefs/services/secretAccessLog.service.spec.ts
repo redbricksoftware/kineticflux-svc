@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { SecretAccessLogService } from './secretAccessLog.service';
+import { SecretAccessLogService } from './secretAccessLog.service.js';
 
 describe('SecretAccessLogService', () => {
   const repo: { insert: jest.Mock; delete: jest.Mock; createQueryBuilder: jest.Mock; lastComments: string[] } = {

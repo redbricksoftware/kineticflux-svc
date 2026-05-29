@@ -1,5 +1,5 @@
 import { EdgeKindENUM, NodeTypeENUM, type FlowSecretBinding, type FlowVersion } from '@kineticflux/shared-dto';
-import { FlowSecretRefExtractor } from './flowSecretRefExtractor';
+import { FlowSecretRefExtractor } from './flowSecretRefExtractor.js';
 
 describe('FlowSecretRefExtractor', () => {
   const subject = new FlowSecretRefExtractor();

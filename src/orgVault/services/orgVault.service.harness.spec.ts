@@ -16,10 +16,10 @@ import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { KDerivedCacheService } from './kDerivedCache.service';
-import { OrgVaultService } from './orgVault.service';
-import { VaultEventBusService } from './vaultEventBus.service';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { OrgVaultService } from './orgVault.service.js';
+import { VaultEventBusService } from './vaultEventBus.service.js';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers

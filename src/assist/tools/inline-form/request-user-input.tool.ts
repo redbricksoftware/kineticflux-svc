@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 // The "output" of request_user_input is the deferred result object. The form
 // submission values are fed back as the next user turn (not as a direct tool

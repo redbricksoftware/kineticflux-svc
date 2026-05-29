@@ -3,11 +3,11 @@ import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentRe
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { TokenSvcClientService } from '../services/token-svc-client.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import {
   BillingExportRunRowDTO,
   CreateLlmDTO,
@@ -26,7 +26,7 @@ import {
   UpdateOrgBudgetConfigDTO,
   UpdateOrgDTO,
   UpdateOrgWebhooksDTO,
-} from '../dto';
+} from '../dto/index.js';
 
 /**
  * Admin proxy routes — gated by PLATFORM_ADMIN. Routes added by Plan 3 batch A.

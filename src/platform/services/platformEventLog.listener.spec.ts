@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { PlatformEventLogListener } from './platformEventLog.listener';
-import { PlatformEventLogService } from './platformEventLog.service';
+import { PlatformEventLogListener } from './platformEventLog.listener.js';
+import { PlatformEventLogService } from './platformEventLog.service.js';
 
 describe('PlatformEventLogListener', () => {
   let listener: PlatformEventLogListener;

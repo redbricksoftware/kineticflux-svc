@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { deleteConnectorInstanceTool } from '../mutation/delete-connector-instance.tool';
-import { AssistToolContext } from '../types';
+import { deleteConnectorInstanceTool } from '../mutation/delete-connector-instance.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(deleteMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {

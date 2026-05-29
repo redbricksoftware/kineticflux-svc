@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import Redis from 'ioredis';
-import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider';
-import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface';
+import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
+import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface.js';
 
 export interface EntityState {
   status: HealthStatus;

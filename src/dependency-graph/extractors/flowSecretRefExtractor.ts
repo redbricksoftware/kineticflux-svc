@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { EdgeKindENUM, NodeTypeENUM } from '@kineticflux/shared-dto';
-import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } from './extractor.contract';
+import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } from './extractor.contract.js';
 
 @Injectable()
 export class FlowSecretRefExtractor implements EdgeExtractor {

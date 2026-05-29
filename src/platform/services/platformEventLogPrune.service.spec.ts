@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { PlatformEventLog } from '@kineticflux/shared-dto';
-import { PlatformEventLogPruneService } from './platformEventLogPrune.service';
+import { PlatformEventLogPruneService } from './platformEventLogPrune.service.js';
 
 describe('PlatformEventLogPruneService', () => {
   let svc: PlatformEventLogPruneService;

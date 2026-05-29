@@ -1,4 +1,4 @@
-import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service';
+import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service.js';
 
 describe('resolveRateBand', () => {
   const svc = new ProServiceQuoteSettingsService(null as any, null as any, null as any);

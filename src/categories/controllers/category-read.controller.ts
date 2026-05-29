@@ -1,8 +1,8 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CategoryRowDTO } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { CategoryService } from '../services/category.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { CategoryService } from '../services/category.service.js';
 
 /**
  * Read-only controller for GET /categories.

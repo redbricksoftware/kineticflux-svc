@@ -11,8 +11,8 @@ import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { DataSource, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 // ---------------------------------------------------------------------------
 // Minimal schema DDL (only what the two tested tables need)

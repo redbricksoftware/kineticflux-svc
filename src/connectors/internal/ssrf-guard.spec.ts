@@ -1,4 +1,4 @@
-import { isBlockedSsrfHostname, SSRF_BLOCKED_PATTERNS } from './ssrf-guard';
+import { isBlockedSsrfHostname, SSRF_BLOCKED_PATTERNS } from './ssrf-guard.js';
 
 describe('isBlockedSsrfHostname', () => {
   const orig = process.env.NODE_ENV;

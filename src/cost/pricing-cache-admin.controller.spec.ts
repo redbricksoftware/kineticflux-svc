@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
-import { PricingCacheAdminController } from './pricing-cache-admin.controller';
-import { PricingCacheService } from './pricing-cache.service';
-import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
+import { PricingCacheAdminController } from './pricing-cache-admin.controller.js';
+import { PricingCacheService } from './pricing-cache.service.js';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
 
 describe('PricingCacheAdminController', () => {
   let ctrl: PricingCacheAdminController;

@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { BadGatewayException } from '@nestjs/common';
 import nock from 'nock';
-import { TokenSvcClientService } from './token-svc-client.service';
+import { TokenSvcClientService } from './token-svc-client.service.js';
 
 describe('TokenSvcClientService.recordUsageAdmin', () => {
   const baseUrl = 'http://token-svc.test';

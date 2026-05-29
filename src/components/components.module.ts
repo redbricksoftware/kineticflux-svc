@@ -1,14 +1,14 @@
 import { Module } from '@nestjs/common';
 import { ALL_MANIFESTS, CORE_COMPONENTS } from '@kineticflux/runner';
-import { AuthModule } from '../auth/auth.module';
-import { ConnectorsModule } from '../connectors/connectors.module';
-import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service';
-import { ComponentController } from './controllers/component.controller';
-import { ComponentService } from './services/component.service';
-import { LoadOptionsService } from './services/loadOptions.service';
-import { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants';
+import { AuthModule } from '../auth/auth.module.js';
+import { ConnectorsModule } from '../connectors/connectors.module.js';
+import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service.js';
+import { ComponentController } from './controllers/component.controller.js';
+import { ComponentService } from './services/component.service.js';
+import { LoadOptionsService } from './services/loadOptions.service.js';
+import { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants.js';
 
-export { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants';
+export { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants.js';
 
 const ManifestsProvider = {
   provide: COMPONENT_MANIFESTS_TOKEN,

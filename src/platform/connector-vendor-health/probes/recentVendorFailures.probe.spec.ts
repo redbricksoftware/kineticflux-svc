@@ -1,4 +1,4 @@
-import { RecentVendorFailuresProbe } from './recentVendorFailures.probe';
+import { RecentVendorFailuresProbe } from './recentVendorFailures.probe.js';
 
 describe('RecentVendorFailuresProbe', () => {
   function makeRepo(rows: any[]) {

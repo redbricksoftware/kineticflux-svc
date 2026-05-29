@@ -17,8 +17,8 @@
  */
 
 import * as crypto from 'crypto';
-import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from './aesGcm.util';
-import { deriveKDerived } from './hkdf.util';
+import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from './aesGcm.util.js';
+import { deriveKDerived } from './hkdf.util.js';
 
 // ---------------------------------------------------------------------------
 // Helpers mirroring OrgVaultService Phase-2 chain-encrypt

@@ -3,8 +3,8 @@ import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 
 export interface UsageRetryJobData {
   type: 'llm' | 'connector';

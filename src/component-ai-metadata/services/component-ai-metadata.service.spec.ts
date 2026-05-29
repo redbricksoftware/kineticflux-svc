@@ -3,11 +3,11 @@ import { NotFoundException } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ComponentAIMetadataSourceENUM, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO } from '@kineticflux/shared-dto';
-import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity';
-import { ComponentAIMetadataService } from './component-ai-metadata.service';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { COMPONENT_AI_METADATA_UPSERTED, COMPONENT_AI_METADATA_REMOVED } from '../events/component-ai-metadata.events';
+import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity.js';
+import { ComponentAIMetadataService } from './component-ai-metadata.service.js';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { COMPONENT_AI_METADATA_UPSERTED, COMPONENT_AI_METADATA_REMOVED } from '../events/component-ai-metadata.events.js';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 

@@ -11,8 +11,8 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
-import { InternalResolveSecretsController } from './internalResolveSecrets.controller';
-import { OrgVaultService } from '../services/orgVault.service';
+import { InternalResolveSecretsController } from './internalResolveSecrets.controller.js';
+import { OrgVaultService } from '../services/orgVault.service.js';
 import type { Request } from 'express';
 
 describe('InternalResolveSecretsController', () => {

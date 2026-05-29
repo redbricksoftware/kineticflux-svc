@@ -4,9 +4,9 @@ import { Test } from '@nestjs/testing';
 import { type FlowGraph, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { AppModule } from '../../src/app.module';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import { AppModule } from '../../src/app.module.js';
+import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
 describe('GET /organizations/:orgId/runs[/:flowRunId] (e2e)', () => {
   let app: INestApplication;

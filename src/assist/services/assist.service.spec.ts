@@ -1,13 +1,13 @@
 import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
-import { AssistService } from './assist.service';
-import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service';
-import { AssistStreamService } from './assist-stream.service';
-import { CostCalculatorService } from './cost-calculator.service';
-import { CanvasSummaryService } from './canvas-summary.service';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
-import { ASSIST_EVENTS } from '../events/assist.events';
+import { AssistService } from './assist.service.js';
+import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
+import { AssistStreamService } from './assist-stream.service.js';
+import { CostCalculatorService } from './cost-calculator.service.js';
+import { CanvasSummaryService } from './canvas-summary.service.js';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { ASSIST_EVENTS } from '../events/assist.events.js';
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {

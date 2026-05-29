@@ -5,7 +5,7 @@ import { COMPONENT_NODE_TYPE, Flow, FlowVersion, type FlowGraph } from '@kinetic
 import { Executor, defaultRegistry } from '@kineticflux/runner';
 import { Repository } from 'typeorm';
 import { z } from 'zod';
-import { VertexRunService } from './vertexRun.service';
+import { VertexRunService } from './vertexRun.service.js';
 
 class EchoComponent {
   static displayName = 'Echo';

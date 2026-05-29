@@ -1,4 +1,4 @@
-import { OutboundDlqProbe } from './outboundDlq.probe';
+import { OutboundDlqProbe } from './outboundDlq.probe.js';
 
 describe('OutboundDlqProbe', () => {
   function makeRepo(rows: any[]) {

@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { updateConnectorInstanceTool } from '../mutation/update-connector-instance.tool';
-import { AssistToolContext } from '../types';
+import { updateConnectorInstanceTool } from '../mutation/update-connector-instance.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {

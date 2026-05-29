@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { CredentialFieldType } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 const Input = z
   .object({

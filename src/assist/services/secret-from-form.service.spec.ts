@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
-import { SecretFromFormService } from './secret-from-form.service';
+import { SecretFromFormService } from './secret-from-form.service.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 

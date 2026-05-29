@@ -1,5 +1,5 @@
-import { requestUserInputTool } from '../inline-form/request-user-input.tool';
-import { isDeferredResult, AssistToolContext } from '../types';
+import { requestUserInputTool } from '../inline-form/request-user-input.tool.js';
+import { isDeferredResult, AssistToolContext } from '../types.js';
 
 function buildCtx(emit: jest.Mock): AssistToolContext {
   return {

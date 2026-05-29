@@ -1,17 +1,17 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
-import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { OrgVaultService } from './services/orgVault.service';
-import { MigrationSweeperService } from './services/migrationSweeper.service';
-import { VaultPolicyProvisionerService } from './services/vaultPolicyProvisioner.service';
-import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service';
-import { VaultAutoUnsealerService } from './services/vaultAutoUnsealer.service';
-import { VaultEventBusService } from './services/vaultEventBus.service';
-import { OrgVaultController } from './controllers/orgVault.controller';
-import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller';
-import { VaultEventsController } from './controllers/vaultEvents.controller';
-import { AdminOrgVaultController } from './controllers/adminOrgVault.controller';
+import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
+import { OrgVaultService } from './services/orgVault.service.js';
+import { MigrationSweeperService } from './services/migrationSweeper.service.js';
+import { VaultPolicyProvisionerService } from './services/vaultPolicyProvisioner.service.js';
+import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service.js';
+import { VaultAutoUnsealerService } from './services/vaultAutoUnsealer.service.js';
+import { VaultEventBusService } from './services/vaultEventBus.service.js';
+import { OrgVaultController } from './controllers/orgVault.controller.js';
+import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller.js';
+import { VaultEventsController } from './controllers/vaultEvents.controller.js';
+import { AdminOrgVaultController } from './controllers/adminOrgVault.controller.js';
 
 @Module({
   imports: [

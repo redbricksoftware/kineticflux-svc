@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
-import { CredentialSchemaController } from './credentialSchema.controller';
-import { ConnectorRegistryService } from '../services/connectorRegistry.service';
+import { CredentialSchemaController } from './credentialSchema.controller.js';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 
 describe('CredentialSchemaController', () => {
   let ctl: CredentialSchemaController;

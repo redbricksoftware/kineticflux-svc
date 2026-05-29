@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../../assist/tools/types';
+import { AssistToolDefinition } from '../../assist/tools/types.js';
 
 const Input = z
   .object({

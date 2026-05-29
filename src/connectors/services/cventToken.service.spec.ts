@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CventTokenService } from './cventToken.service';
+import { CventTokenService } from './cventToken.service.js';
 
 const MOCK_CLIENT_ID = 'testclientid12345678';
 const MOCK_CLIENT_SECRET = 'testsecretvalue12345678';

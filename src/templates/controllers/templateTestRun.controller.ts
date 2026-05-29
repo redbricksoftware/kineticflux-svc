@@ -1,12 +1,12 @@
 import { Body, Controller, Delete, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM, TestRunRequestDTO, TestRunResponseDTO } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequireAllPermissions } from '../../auth/decorators/permissions.decorator';
-import { TemplateTestRunService } from '../services/templateTestRun.service';
-import { buildTemplateCaller } from './buildTemplateCaller';
-import type { AuthedRequest } from './buildTemplateCaller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequireAllPermissions } from '../../auth/decorators/permissions.decorator.js';
+import { TemplateTestRunService } from '../services/templateTestRun.service.js';
+import { buildTemplateCaller } from './buildTemplateCaller.js';
+import type { AuthedRequest } from './buildTemplateCaller.js';
 
 @ApiTags('Templates')
 @ApiBearerAuth()

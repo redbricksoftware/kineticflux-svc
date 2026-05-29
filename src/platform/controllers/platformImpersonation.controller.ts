@@ -3,12 +3,12 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsInt, IsISO8601, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionENUM, StartImpersonationBodyDTO } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformImpersonationService } from '../services/platformImpersonation.service';
-import type { PlatformRequest } from '../helpers/platformRequest';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformImpersonationService } from '../services/platformImpersonation.service.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 class HistoryQueryDTO {
   @IsOptional() @IsString() cursor?: string;

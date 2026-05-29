@@ -1,5 +1,5 @@
 import { TimeRangeENUM } from '@kineticflux/shared-dto';
-import { DashboardThroughputService } from './dashboardThroughput.service';
+import { DashboardThroughputService } from './dashboardThroughput.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const NOW = new Date('2026-05-09T12:00:00.000Z');

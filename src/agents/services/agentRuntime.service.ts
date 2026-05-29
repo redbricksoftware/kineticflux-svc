@@ -3,9 +3,9 @@ import { Injectable, NotFoundException, ConflictException, GoneException } from 
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunSnapshotDto, RunSnapshotFlowRunDto, RunSnapshotFlowDto, RunSnapshotActorContextDto, RunTerminalDto } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import type { AgentContext } from './agentAuth.service';
-import { mapStatusToEventName } from '../../runs/runStatusEvent.util';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { AgentContext } from './agentAuth.service.js';
+import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 

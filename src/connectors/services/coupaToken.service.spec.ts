@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CoupaTokenService } from './coupaToken.service';
+import { CoupaTokenService } from './coupaToken.service.js';
 
 const MOCK_INSTANCE_NAME = 'acme';
 const MOCK_CLIENT_ID = 'testclientid12345678';

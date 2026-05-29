@@ -3,12 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, IsNull, Repository, In } from 'typeorm';
-import { getFlowSizeLimits } from '../dto/sizeLimits';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
-import { FlowGraphValidator } from './flowGraph.validator';
-import { FlowVersionService } from './flowVersion.service';
-import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+import { getFlowSizeLimits } from '../dto/sizeLimits.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
+import { FlowGraphValidator } from './flowGraph.validator.js';
+import { FlowVersionService } from './flowVersion.service.js';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 
 export interface PublishResult {
   flowId: string;

@@ -5,12 +5,12 @@ import { DataSource } from 'typeorm';
 import nock from 'nock';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { GlobalExceptionFilter } from '../src/exception.filter';
-import { OrgKeyResolverService } from '../src/token-svc/services/org-key-resolver.service';
-import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
-import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock';
+import { AppModule } from '../src/app.module.js';
+import { GlobalExceptionFilter } from '../src/exception.filter.js';
+import { OrgKeyResolverService } from '../src/token-svc/services/org-key-resolver.service.js';
+import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
+import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 
 /**
  * Budget cap enforcement (e2e) — Spec §8.3.

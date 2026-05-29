@@ -4,9 +4,9 @@ import { Repository } from 'typeorm';
 import { NextFunction, Request, Response } from 'express';
 import * as jwt from 'jsonwebtoken';
 import { ImpersonationSession, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
-import { UserService } from '../../auth/services/user.service';
-import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy';
-import { withImpersonationContext } from '../helpers/impersonationContext.als';
+import { UserService } from '../../auth/services/user.service.js';
+import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
+import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 export interface RequestImpersonation {
   sessionId: string;

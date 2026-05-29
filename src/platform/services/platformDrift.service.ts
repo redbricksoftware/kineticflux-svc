@@ -2,8 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, Organization } from '@kineticflux/shared-dto';
-import { ComponentDriftService } from '../../component-drift/services/component-drift.service';
-import { PlatformDriftListDTO, PlatformDriftRowDTO } from '../dto/platformDrift.dto';
+import { ComponentDriftService } from '../../component-drift/services/component-drift.service.js';
+import { PlatformDriftListDTO, PlatformDriftRowDTO } from '../dto/platformDrift.dto.js';
 
 export interface ListDriftInput {
   limit: number;

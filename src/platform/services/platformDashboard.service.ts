@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, Organization } from '@kineticflux/shared-dto';
-import { PlatformDashboardDTO, PlatformDashboardThroughputBucketDTO, PlatformDashboardTopOrgRowDTO } from '../dto/platformDashboard.dto';
+import { PlatformDashboardDTO, PlatformDashboardThroughputBucketDTO, PlatformDashboardTopOrgRowDTO } from '../dto/platformDashboard.dto.js';
 
 type Window = '24h' | '7d' | '30d';
 

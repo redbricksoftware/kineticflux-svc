@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { NodeTypeENUM } from '@kineticflux/shared-dto';
-import { DependencyGraphService } from '../services/dependencyGraph.service';
-import { DependencyGraphRESTController } from './dependencyGraphREST.controller';
+import { DependencyGraphService } from '../services/dependencyGraph.service.js';
+import { DependencyGraphRESTController } from './dependencyGraphREST.controller.js';
 
 describe('DependencyGraphRESTController', () => {
   let controller: DependencyGraphRESTController;

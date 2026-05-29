@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
-import { TriggersModule } from '../../triggers/triggers.module';
-import { KafkaPollProvider } from './kafka-poll.provider';
+import { TriggersModule } from '../../triggers/triggers.module.js';
+import { KafkaPollProvider } from './kafka-poll.provider.js';
 
 /**
  * Wires the Kafka polling trigger into the trigger scheduler.

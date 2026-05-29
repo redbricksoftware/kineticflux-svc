@@ -17,7 +17,7 @@
  */
 
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
-import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec';
+import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec.js';
 
 describe('OrgVaultService', () => {
   let h: OrgVaultTestHarness;

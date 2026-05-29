@@ -4,7 +4,7 @@ jest.mock('@kineticflux/shared-dto/health/webhookDeliverability.dto', () => ({
   WebhookDeliverabilitySnapshotDTO: class WebhookDeliverabilitySnapshotDTO {},
 }), { virtual: true });
 
-import { PlatformWebhookDeliverabilityController } from './platformWebhookDeliverability.controller';
+import { PlatformWebhookDeliverabilityController } from './platformWebhookDeliverability.controller.js';
 
 describe('PlatformWebhookDeliverabilityController', () => {
   it('delegates to snapshotSvc.build()', async () => {

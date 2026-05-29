@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { pubsubPollFunction } from '@kineticflux/runner/dist/connectors/pubsub';
-import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service';
+import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**
  * Registers the Pub/Sub poll function with `TriggerPollScheduler` at module init

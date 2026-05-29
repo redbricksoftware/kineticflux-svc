@@ -1,6 +1,6 @@
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import type { AlertRowDTO } from '@kineticflux/shared-dto';
-import { DashboardAlertsService } from './dashboardAlerts.service';
+import { DashboardAlertsService } from './dashboardAlerts.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 

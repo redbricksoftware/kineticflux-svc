@@ -1,6 +1,6 @@
 import type { Response } from 'express';
-import { SlackOauthController } from './slackOauth.controller';
-import { SlackOauthService } from '../services/slackOauth.service';
+import { SlackOauthController } from './slackOauth.controller.js';
+import { SlackOauthService } from '../services/slackOauth.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

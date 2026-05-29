@@ -1,9 +1,9 @@
 import { ConflictException } from '@nestjs/common';
 import { NodeTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import { SecretRefController } from './secretRef.controller';
-import { SecretRefService } from '../services/secretRef.service';
-import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
+import { SecretRefController } from './secretRef.controller.js';
+import { SecretRefService } from '../services/secretRef.service.js';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'cccccccc-cccc-cccc-cccc-cccccccccccc';

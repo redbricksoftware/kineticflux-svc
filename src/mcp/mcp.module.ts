@@ -1,23 +1,23 @@
 import { Module, OnModuleInit } from '@nestjs/common';
-import { AuthModule } from '../auth/auth.module';
-import { ComponentsModule } from '../components/components.module';
-import { ComponentService } from '../components/services/component.service';
-import { ComponentAIMetadataModule } from '../component-ai-metadata/component-ai-metadata.module';
-import { ComponentAIMetadataService } from '../component-ai-metadata/services/component-ai-metadata.service';
-import { FlowsModule } from '../flows/flows.module';
-import { FlowService } from '../flows/services/flow.service';
-import { TemplatesModule } from '../templates/templates.module';
-import { TemplateService } from '../templates/services/template.service';
-import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { SecretRefService } from '../secretRefs/services/secretRef.service';
-import { OrganizationModule } from '../organization/organization.module';
-import { MembershipService } from '../organization/services/membership.service';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { ASSIST_TOOLS } from '../assist/tools/registry';
-import { McpController } from './controllers/mcp.controller';
-import { McpService } from './services/mcp.service';
-import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './services/mcp-tool-dispatcher.service';
-import { McpAuditService } from './services/mcp-audit.service';
+import { AuthModule } from '../auth/auth.module.js';
+import { ComponentsModule } from '../components/components.module.js';
+import { ComponentService } from '../components/services/component.service.js';
+import { ComponentAIMetadataModule } from '../component-ai-metadata/component-ai-metadata.module.js';
+import { ComponentAIMetadataService } from '../component-ai-metadata/services/component-ai-metadata.service.js';
+import { FlowsModule } from '../flows/flows.module.js';
+import { FlowService } from '../flows/services/flow.service.js';
+import { TemplatesModule } from '../templates/templates.module.js';
+import { TemplateService } from '../templates/services/template.service.js';
+import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
+import { SecretRefService } from '../secretRefs/services/secretRef.service.js';
+import { OrganizationModule } from '../organization/organization.module.js';
+import { MembershipService } from '../organization/services/membership.service.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { ASSIST_TOOLS } from '../assist/tools/registry.js';
+import { McpController } from './controllers/mcp.controller.js';
+import { McpService } from './services/mcp.service.js';
+import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './services/mcp-tool-dispatcher.service.js';
+import { McpAuditService } from './services/mcp-audit.service.js';
 
 @Module({
   imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, TemplatesModule, SecretRefsModule, OrganizationModule],

@@ -1,5 +1,5 @@
-import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool';
-import { AssistToolContext } from '../types';
+import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 

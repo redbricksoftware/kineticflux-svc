@@ -5,10 +5,10 @@ import { Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermiss
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { AppModule } from '../../src/app.module';
-import { ComponentAIMetadata } from '../../src/component-ai-metadata/entities/component-ai-metadata.entity';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { ComponentAIMetadata } from '../../src/component-ai-metadata/entities/component-ai-metadata.entity.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 
 const ANY_KNOWN_COMPONENT_ID = ALL_MANIFESTS[0].componentId;
 const FAKE_ORPHAN_ID = 'test.fake_orphan_for_e2e';

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { RunArtifactService } from '../services/run-artifact.service';
+import { RunArtifactService } from '../services/run-artifact.service.js';
 
 /**
  * Daily retention cron for run artifacts.

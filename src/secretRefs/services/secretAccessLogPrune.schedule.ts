@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { SecretAccessLogService } from './secretAccessLog.service';
+import { SecretAccessLogService } from './secretAccessLog.service.js';
 
 export const SECRET_AUDIT_RETENTION_DAYS_TOKEN = 'SECRET_AUDIT_RETENTION_DAYS';
 

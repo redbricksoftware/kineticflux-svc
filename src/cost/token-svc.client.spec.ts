@@ -1,4 +1,4 @@
-import { TokenSvcClient } from './token-svc.client';
+import { TokenSvcClient } from './token-svc.client.js';
 
 describe('TokenSvcClient.fetchCatalogSnapshot', () => {
   let originalFetch: typeof fetch;

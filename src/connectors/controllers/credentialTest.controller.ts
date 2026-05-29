@@ -2,11 +2,11 @@ import { Body, Controller, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, P
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBadRequestResponse, ApiForbiddenResponse, ApiMethodNotAllowedResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CredentialTestRequestDTO, CredentialTestResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { ConnectorRegistryService } from '../services/connectorRegistry.service';
-import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
 
 // Per-(user, vendor) throttle for the credential-test probe. Caps the
 // brute-force surface against vendor token endpoints (an attacker who has

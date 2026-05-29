@@ -2,9 +2,9 @@ import { Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { McpService } from '../services/mcp.service';
-import { McpAuthBridgeGuard } from '../guards/mcp-auth-bridge.guard';
-import { McpJwtAuthGuard } from '../guards/mcp-jwt.guard';
+import { McpService } from '../services/mcp.service.js';
+import { McpAuthBridgeGuard } from '../guards/mcp-auth-bridge.guard.js';
+import { McpJwtAuthGuard } from '../guards/mcp-jwt.guard.js';
 
 @ApiResponse({ status: 401, description: 'Not Authorized.' })
 @UseGuards(McpJwtAuthGuard, McpAuthBridgeGuard)

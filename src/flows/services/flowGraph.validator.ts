@@ -6,7 +6,7 @@ import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/gr
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 
 @Injectable()
 export class FlowGraphValidator {

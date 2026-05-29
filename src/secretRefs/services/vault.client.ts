@@ -1,6 +1,6 @@
 import { Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import type { VaultTokenProvider } from './vaultTokenProvider';
+import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 export interface AccessContext {
   // null = platform-level operation with no owning organization.

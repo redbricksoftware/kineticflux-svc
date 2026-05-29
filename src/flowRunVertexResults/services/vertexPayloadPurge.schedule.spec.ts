@@ -1,4 +1,4 @@
-import { VertexPayloadPurgeSchedule } from './vertexPayloadPurge.schedule';
+import { VertexPayloadPurgeSchedule } from './vertexPayloadPurge.schedule.js';
 
 describe('VertexPayloadPurgeSchedule', () => {
   function makeSchedule(opts: {

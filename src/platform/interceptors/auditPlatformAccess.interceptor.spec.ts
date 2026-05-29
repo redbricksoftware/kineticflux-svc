@@ -2,9 +2,9 @@ import { Test } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { CallHandler, ExecutionContext } from '@nestjs/common';
 import { of } from 'rxjs';
-import { AuditPlatformAccessInterceptor } from './auditPlatformAccess.interceptor';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
-import { AUDIT_PLATFORM_ACCESS_KEY } from '../decorators/auditPlatformAccess.decorator';
+import { AuditPlatformAccessInterceptor } from './auditPlatformAccess.interceptor.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { AUDIT_PLATFORM_ACCESS_KEY } from '../decorators/auditPlatformAccess.decorator.js';
 
 function makeCtx(req: any, decoratorOpts: any = null): ExecutionContext {
   return {

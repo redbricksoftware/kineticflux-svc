@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { AlertsQueryService } from './alertsQuery.service';
+import { AlertsQueryService } from './alertsQuery.service.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 

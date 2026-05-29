@@ -5,11 +5,11 @@ import { FlowRun, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTrigger
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { Redis } from 'ioredis';
-import { AppModule } from '../../src/app.module';
-import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
-import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service';
-import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import { AppModule } from '../../src/app.module.js';
+import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
+import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service.js';
+import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
 /**
  * Helper to seed a FlowRun row for testing. Returns the created flowRunId.

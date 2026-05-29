@@ -1,5 +1,5 @@
 import { ExecutionContext } from '@nestjs/common';
-import { McpAuthBridgeGuard } from './mcp-auth-bridge.guard';
+import { McpAuthBridgeGuard } from './mcp-auth-bridge.guard.js';
 
 function ctxFor(req: unknown): ExecutionContext {
   return { switchToHttp: () => ({ getRequest: () => req }) } as ExecutionContext;

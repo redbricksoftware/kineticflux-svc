@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { RunInspectorService } from './runInspector.service';
+import { RunInspectorService } from './runInspector.service.js';
 
 describe('RunInspectorService', () => {
   let service: RunInspectorService;

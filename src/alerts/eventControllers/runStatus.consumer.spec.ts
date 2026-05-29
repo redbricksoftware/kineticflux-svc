@@ -1,6 +1,6 @@
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { AlertService } from '../services/alerts.service';
-import { RunStatusAlertConsumer, RunTerminalEventPayload } from './runStatus.consumer';
+import { AlertService } from '../services/alerts.service.js';
+import { RunStatusAlertConsumer, RunTerminalEventPayload } from './runStatus.consumer.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';

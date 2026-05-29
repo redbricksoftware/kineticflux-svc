@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { SfmcTokenService } from './sfmcToken.service';
+import { SfmcTokenService } from './sfmcToken.service.js';
 
 const MOCK_SUBDOMAIN = 'mc0123456789';
 const MOCK_CLIENT_ID = 'testclientid';

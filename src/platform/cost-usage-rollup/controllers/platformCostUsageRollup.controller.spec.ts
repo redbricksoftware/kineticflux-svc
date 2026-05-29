@@ -1,5 +1,5 @@
 // svc/src/platform/cost-usage-rollup/controllers/platformCostUsageRollup.controller.spec.ts
-import { PlatformCostUsageRollupController } from './platformCostUsageRollup.controller';
+import { PlatformCostUsageRollupController } from './platformCostUsageRollup.controller.js';
 
 describe('PlatformCostUsageRollupController', () => {
   it('delegates to snapshotSvc.build()', async () => {

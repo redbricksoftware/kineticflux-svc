@@ -3,9 +3,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { UnauthorizedException } from '@nestjs/common';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
-import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
+import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers

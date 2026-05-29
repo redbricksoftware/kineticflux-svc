@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { McpAuditService } from './mcp-audit.service';
-import { MCP_EVENTS, McpToolInvokedPayload } from '../events/mcp.events';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { McpAuditService } from './mcp-audit.service.js';
+import { MCP_EVENTS, McpToolInvokedPayload } from '../events/mcp.events.js';
 
 describe('McpAuditService', () => {
   let audit: McpAuditService;

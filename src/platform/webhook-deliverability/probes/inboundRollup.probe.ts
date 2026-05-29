@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery } from '@kineticflux/shared-dto';
 import type { InboundKpiDTO, InboundRollupBucketDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { Repository } from 'typeorm';
-import { withPlatformContext } from '../../helpers/withPlatformContext';
+import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 
 type RawRow = { hour: Date; isAccepted: boolean; n: string };
 

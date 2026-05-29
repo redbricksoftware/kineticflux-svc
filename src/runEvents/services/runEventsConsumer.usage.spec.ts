@@ -9,11 +9,11 @@
  */
 import type Redis from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
-import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
-import { TokenSvcClientService, RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service';
-import { RunEventsConsumerService } from './runEventsConsumer.service';
-import { STREAM_REDIS_CLIENT } from './runEvents.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { TokenSvcClientService, RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { RunEventsConsumerService } from './runEventsConsumer.service.js';
+import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers / mocks

@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { PlatformEventLogService } from './platformEventLog.service';
-import { extractActorUserId, extractOrgId } from './platformEventLogExtract';
+import { PlatformEventLogService } from './platformEventLog.service.js';
+import { extractActorUserId, extractOrgId } from './platformEventLogExtract.js';
 
 // Extends the EventEmitter2 listener `this` context type.
 // EventEmitter2 sets `this.event` on the raw listener function to expose the

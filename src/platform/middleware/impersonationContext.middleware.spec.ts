@@ -2,10 +2,10 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import * as jwt from 'jsonwebtoken';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
-import { ImpersonationContextMiddleware } from './impersonationContext.middleware';
-import { UserService } from '../../auth/services/user.service';
-import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy';
-import { getImpersonationContext } from '../helpers/impersonationContext.als';
+import { ImpersonationContextMiddleware } from './impersonationContext.middleware.js';
+import { UserService } from '../../auth/services/user.service.js';
+import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
+import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 const SECRET = 'test-jwt-secret';
 function bearerHeader(sub: string): string {

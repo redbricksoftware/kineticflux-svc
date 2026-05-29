@@ -1,4 +1,4 @@
-import { StaticTokenProvider, AppRoleTokenProvider } from './vaultTokenProvider';
+import { StaticTokenProvider, AppRoleTokenProvider } from './vaultTokenProvider.js';
 
 // Mock fs/promises at the module level so jest can intercept the named import
 // inside vaultTokenProvider.ts

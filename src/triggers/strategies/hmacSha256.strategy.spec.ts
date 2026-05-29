@@ -1,5 +1,5 @@
 import { signHmacSha256 } from '@kineticflux/runner';
-import { HmacSha256Strategy } from './hmacSha256.strategy';
+import { HmacSha256Strategy } from './hmacSha256.strategy.js';
 
 describe('HmacSha256Strategy', () => {
   const secret = 'test-secret';

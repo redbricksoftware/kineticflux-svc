@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { ComponentManifestDTO, DropdownInputDTO, LoadOptionsDeclaration } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, InputTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
-import { ssrfFetch } from './ssrfGuard';
+import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { ssrfFetch } from './ssrfGuard.js';
 
 export interface LoadedOption {
   value: string;

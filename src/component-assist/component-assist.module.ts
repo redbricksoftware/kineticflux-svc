@@ -1,15 +1,15 @@
 import { Module } from '@nestjs/common';
-import { AuthModule } from '../auth/auth.module';
-import { ComponentsModule } from '../components/components.module';
-import { ComponentService } from '../components/services/component.service';
-import { ComponentAIMetadataModule } from '../component-ai-metadata/component-ai-metadata.module';
-import { ComponentAIMetadataService } from '../component-ai-metadata/services/component-ai-metadata.service';
-import { FlowsModule } from '../flows/flows.module';
-import { FlowService } from '../flows/services/flow.service';
-import { AssistModule } from '../assist/assist.module';
-import { AssistConfigModule } from '../assist-config/assist-config.module';
-import { ComponentAssistController } from './controllers/component-assist.controller';
-import { ComponentAssistService } from './services/component-assist.service';
+import { AuthModule } from '../auth/auth.module.js';
+import { ComponentsModule } from '../components/components.module.js';
+import { ComponentService } from '../components/services/component.service.js';
+import { ComponentAIMetadataModule } from '../component-ai-metadata/component-ai-metadata.module.js';
+import { ComponentAIMetadataService } from '../component-ai-metadata/services/component-ai-metadata.service.js';
+import { FlowsModule } from '../flows/flows.module.js';
+import { FlowService } from '../flows/services/flow.service.js';
+import { AssistModule } from '../assist/assist.module.js';
+import { AssistConfigModule } from '../assist-config/assist-config.module.js';
+import { ComponentAssistController } from './controllers/component-assist.controller.js';
+import { ComponentAssistService } from './services/component-assist.service.js';
 
 @Module({
   imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, AssistModule, AssistConfigModule],

@@ -3,12 +3,12 @@ import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { AirtableOauthService } from '../services/airtableOauth.service';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AirtableOauthService } from '../services/airtableOauth.service.js';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
 
 // 5 starts / minute / IP — same rate as Zendesk/Slack OAuth start endpoints.
 const AIRTABLE_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;

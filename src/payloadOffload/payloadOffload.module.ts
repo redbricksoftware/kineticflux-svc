@@ -1,5 +1,5 @@
 import { Global, Module } from '@nestjs/common';
-import { PayloadOffloadService } from './services/payloadOffload.service';
+import { PayloadOffloadService } from './services/payloadOffload.service.js';
 
 @Global()
 @Module({

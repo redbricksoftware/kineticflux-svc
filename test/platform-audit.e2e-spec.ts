@@ -22,9 +22,9 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+import { AppModule } from '../src/app.module.js';
+import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 
 describe('Platform audit log (e2e)', () => {
   let app: INestApplication;

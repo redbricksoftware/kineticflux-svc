@@ -30,7 +30,7 @@ import {
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
-import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
+import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
 
 loadEnv();
 
