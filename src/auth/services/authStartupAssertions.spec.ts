@@ -13,6 +13,7 @@ describe('assertAuthProductionConfig', () => {
       JWT_ACCESS_SECRET: 'a'.repeat(32),
       JWT_REFRESH_SECRET: 'b'.repeat(32),
       WEB_ORIGIN: 'https://app.kineticflux.io',
+      SVC_INTERNAL_TOKEN: 'c'.repeat(32),
       ...overrides,
     };
   }
@@ -80,9 +81,26 @@ describe('assertAuthProductionConfig', () => {
     expect(() => assertAuthProductionConfig()).toThrow(/valid URL/);
   });
 
-  it('production + valid secrets and WEB_ORIGIN passes', () => {
+  it('production + missing SVC_INTERNAL_TOKEN throws', () => {
+    prodEnv();
+    delete process.env.SVC_INTERNAL_TOKEN;
+    expect(() => assertAuthProductionConfig()).toThrow(/SVC_INTERNAL_TOKEN/);
+  });
+
+  it('production + short SVC_INTERNAL_TOKEN throws', () => {
+    prodEnv({ SVC_INTERNAL_TOKEN: 'short' });
+    expect(() => assertAuthProductionConfig()).toThrow(/SVC_INTERNAL_TOKEN must be at least 32/);
+  });
+
+  it('production + valid secrets, WEB_ORIGIN and SVC_INTERNAL_TOKEN passes', () => {
     prodEnv();
     expect(() => assertAuthProductionConfig()).not.toThrow();
+  });
+
+  it('staging is production-like: missing SVC_INTERNAL_TOKEN throws', () => {
+    prodEnv({ NODE_ENV: 'staging' });
+    delete process.env.SVC_INTERNAL_TOKEN;
+    expect(() => assertAuthProductionConfig()).toThrow(/SVC_INTERNAL_TOKEN/);
   });
 
   it('non-production skips assertions', () => {
@@ -90,6 +108,7 @@ describe('assertAuthProductionConfig', () => {
     delete process.env.JWT_ACCESS_SECRET;
     delete process.env.JWT_REFRESH_SECRET;
     delete process.env.WEB_ORIGIN;
+    delete process.env.SVC_INTERNAL_TOKEN;
     expect(() => assertAuthProductionConfig()).not.toThrow();
   });
 });
