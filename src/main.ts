@@ -37,12 +37,6 @@ assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
 if (process.env.HEALTH_REDIS_URL && process.env.HEALTH_REDIS_URL !== process.env.REDIS_URL) {
   assertRedisNotPublic(process.env.HEALTH_REDIS_URL);
 }
-// R-10.6: RUN_LEVEL=LOCAL enables TypeORM synchronize (schema auto-sync from
-// entities), which would silently diverge from migrations and can drop columns
-// in production. Refuse to boot if it leaks into a prod deploy.
-if (process.env.NODE_ENV === 'production' && process.env.RUN_LEVEL === 'LOCAL') {
-  throw new Error('FATAL: RUN_LEVEL=LOCAL must not be set in production (it enables TypeORM synchronize). Refusing to boot.');
-}
 assertVaultProductionConfig();
 assertAuthProductionConfig();
 assertMailProductionConfig();

@@ -100,7 +100,6 @@ import { SqsModule } from './connectors/sqs/sqs.module';
 import { KafkaModule } from './connectors/kafka/kafka.module';
 import { PubSubModule } from './connectors/pubsub/pubsub.module';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module';
-import { runLevel } from './shared/config/runLevel';
 
 export const ENTITIES = [
   Agent,
@@ -180,8 +179,13 @@ export const ENTITIES = [
       password: process.env.DB_PASSWORD ?? 'postgres',
       database: process.env.DB_NAME ?? 'kineticflux',
       entities: ENTITIES,
-      synchronize: runLevel === 'LOCAL',
-      migrationsRun: runLevel !== 'LOCAL',
+      // Migrations are the single source of truth for schema in every
+      // environment (local, test, staging, prod). We never use TypeORM
+      // `synchronize` — it silently mutates schema from entities and masks
+      // missing migrations (e.g. enum values added by synchronize but never
+      // captured in a migration; see migrations/1700000000000-InitialSchema.ts).
+      synchronize: false,
+      migrationsRun: true,
       migrations: [`${__dirname}/migrations/*{.ts,.js}`],
       // 'each' wraps every migration in its own transaction unless the migration
       // explicitly sets `transaction = false` (e.g. ALTER TYPE … ADD VALUE which
