@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import type Redis from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
+import { RUN_EVENTS_STREAM_KEY } from '@kineticflux/shared-dto/run-events';
 import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor';
 import { KFMetrics } from '../../shared/metrics/kfMetrics';
 
@@ -128,8 +129,9 @@ export class RunEventsService {
 }
 
 /**
- * Single shared Redis Stream key for run events. Mirrors the runner's
- * `RUN_EVENTS_STREAM_KEY` (Option A migration, spec §4). Exported so the
- * persistence consumer + e2e tests can reference the same constant.
+ * Single shared Redis Stream key for run events (Option A migration, spec §4).
+ * Re-exported under the existing name so the persistence consumer + e2e tests
+ * keep their import; the value now comes from the cross-package shared-dto
+ * constant so the runner/svc/sse-gateway pipeline can never drift.
  */
-export const SHARED_RUN_EVENTS_STREAM_KEY = 'kf:run-events';
+export const SHARED_RUN_EVENTS_STREAM_KEY = RUN_EVENTS_STREAM_KEY;

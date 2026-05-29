@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import type Redis from 'ioredis';
+import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
 import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT } from './runEvents.service';
 
 export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
@@ -98,7 +99,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
       const payload = fields[eventIdx + 1];
       try {
         const parsed = JSON.parse(payload) as { runId: string };
-        await this.publishRedis.publish(`kf:run:${parsed.runId}`, payload);
+        await this.publishRedis.publish(runEventsChannel(parsed.runId), payload);
       } catch {
         this.logger.warn(`Bridge: unparseable event at ${id}`);
       }
