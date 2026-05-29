@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { sqsPollFunction } from '@kineticflux/runner/dist/connectors/sqs';
+import { sqsPollFunction } from '@kineticflux/runner/dist/connectors/sqs/index.js';
 import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**

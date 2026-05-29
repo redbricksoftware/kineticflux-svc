@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { kafkaPollFunction } from '@kineticflux/runner/dist/connectors/kafka';
+import { kafkaPollFunction } from '@kineticflux/runner/dist/connectors/kafka/index.js';
 import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**
