@@ -119,7 +119,7 @@ export class FlowGraphValidator {
 
   private validateTemplates(graph: FlowGraph): ValidationError[] {
     const errors: ValidationError[] = [];
-    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+    const nodeById = new Map<string, FlowGraph['nodes'][number]>(graph.nodes.map((n) => [n.id, n]));
 
     // Build forward adjacency map: source → [targets]
     const forwardAdj = new Map<string, string[]>();
@@ -610,7 +610,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
 
 function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, manifestById: ReadonlyMap<string, ComponentManifestDTO>): ValidationError[] {
   const errors: ValidationError[] = [];
-  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const nodeById = new Map<string, FlowGraph['nodes'][number]>(graph.nodes.map((n) => [n.id, n]));
   for (const edge of graph.edges) {
     if (!componentNodeIds.has(edge.source) || !componentNodeIds.has(edge.target)) continue;
     const srcNode = nodeById.get(edge.source);

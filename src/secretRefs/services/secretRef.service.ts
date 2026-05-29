@@ -133,7 +133,7 @@ export class SecretRefService {
     const runner = this.dataSource.createQueryRunner();
     await runner.connect();
     try {
-      const probe = await runner.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock_shared($1) AS acquired', [rotationLockKey]);
+      const probe = (await runner.query('SELECT pg_try_advisory_lock_shared($1) AS acquired', [rotationLockKey])) as Array<{ acquired: boolean }>;
       if (!probe[0].acquired) {
         throw new ConflictException('ROTATION_IN_PROGRESS — retry after rotation completes');
       }
