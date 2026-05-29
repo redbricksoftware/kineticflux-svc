@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { createHmac } from 'node:crypto';
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { PinterestOauthService } from './pinterestOauth.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -127,8 +128,6 @@ describe('PinterestOauthService', () => {
         expiresAt: Date.now() - 1000, // 1 second in the past
       };
       const body = Buffer.from(JSON.stringify(pastPayload)).toString('base64url');
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { createHmac } = require('node:crypto') as typeof import('node:crypto');
       const sig = createHmac('sha256', envVars.PINTEREST_OAUTH_STATE_SECRET).update(body).digest('hex');
       const expiredState = `${body}.${sig}`;
       await expect(service.completeCallback('code', expiredState)).rejects.toThrow(BadRequestException);

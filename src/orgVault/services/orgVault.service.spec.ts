@@ -16,8 +16,13 @@
  * blocks below (or to their own files that mirror the same structure).
  */
 
+import { NotFoundException } from '@nestjs/common';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec.js';
+import { deriveKDerived } from '../utils/hkdf.util.js';
+import { buildCanary } from '../utils/canary.util.js';
+import { aesGcmEncrypt, packAesGcm } from '../utils/aesGcm.util.js';
+import { split as shamirSplit } from 'shamir-secret-sharing';
 
 describe('OrgVaultService', () => {
   let h: OrgVaultTestHarness;
@@ -284,8 +289,6 @@ describe('OrgVaultService', () => {
 
     // Helper — build a real canary using the same crypto path as initialize.
     function buildRealVault(orgId: string, orgToken: string) {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kDerived: Buffer = deriveKDerived(orgToken, orgId);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
@@ -397,8 +400,6 @@ describe('OrgVaultService', () => {
         });
       // Build a real canary for this sentinel token (it's long enough)
       // sentinel is ~55 chars — meets the 32-char minimum
-      const { buildCanary } = require('../utils/canary.util');
-      const { deriveKDerived } = require('../utils/hkdf.util');
       const kDerived: Buffer = deriveKDerived(sentinel, ORG_ID);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
@@ -421,8 +422,6 @@ describe('OrgVaultService', () => {
           const r = (Math.random() * 16) | 0;
           return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
         });
-      const { buildCanary } = require('../utils/canary.util');
-      const { deriveKDerived } = require('../utils/hkdf.util');
       const kDerived: Buffer = deriveKDerived(VALID_USER_TOKEN, ORG_ID);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
@@ -441,8 +440,6 @@ describe('OrgVaultService', () => {
     // timing-sensitive; may flake on heavily loaded CI
     // -----------------------------------------------------------------------
     it('timing: mean execution time for valid and invalid tokens differs by ≤ 10ms over 100 trials', async () => {
-      const { buildCanary } = require('../utils/canary.util');
-      const { deriveKDerived } = require('../utils/hkdf.util');
       const kDerived: Buffer = deriveKDerived(VALID_USER_TOKEN, ORG_ID);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
@@ -487,8 +484,6 @@ describe('OrgVaultService', () => {
     const NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
 
     function buildRealVaultForRotate(orgId: string, token: string) {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kDerived: Buffer = deriveKDerived(token, orgId);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
@@ -586,7 +581,6 @@ describe('OrgVaultService', () => {
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, transitKeyName: `org-kek-${ORG_ID}` });
 
       // Build 3 PHASE2 refs
-      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
       const fakeDek = Buffer.alloc(32, 0x42);
       const innerBlob = packAesGcm(aesGcmEncrypt(fakeDek, kOld));
 
@@ -828,8 +822,6 @@ describe('OrgVaultService', () => {
     const NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
 
     function buildPendingVault(orgId: string, currentToken: string, newToken: string) {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(currentToken, orgId);
       const kNew: Buffer = deriveKDerived(newToken, orgId);
       const canaryExpected = 'kf-canary-v1';
@@ -955,7 +947,6 @@ describe('OrgVaultService', () => {
         transitKeyName: `org-kek-${ORG_ID}`,
       });
 
-      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
       const fakeDek = Buffer.alloc(32, 0x42);
       const innerBlob = packAesGcm(aesGcmEncrypt(fakeDek, kOld));
 
@@ -1073,8 +1064,6 @@ describe('OrgVaultService', () => {
     const SUPPLIED_NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
 
     function buildVaultWithCanary(orgId: string, currentToken: string) {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(currentToken, orgId);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kOld, canaryExpected);
@@ -1172,8 +1161,6 @@ describe('OrgVaultService', () => {
     });
 
     it('commit: returns operationId immediately; background task rewraps PHASE2 refs, finalizes, and atomically replaces recovery_shares metadata', async () => {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
       const kNew: Buffer = deriveKDerived(SUPPLIED_NEW_TOKEN, ORG_ID);
       const canaryExpected = 'kf-canary-v1';
@@ -1219,8 +1206,6 @@ describe('OrgVaultService', () => {
     });
 
     it('commit: newToken does not match pendingCanaryCiphertext → 422 NEWTOKEN_MISMATCH', async () => {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
       const kNewExpected: Buffer = deriveKDerived(SUPPLIED_NEW_TOKEN, ORG_ID);
       const canaryExpected = 'kf-canary-v1';
@@ -1244,8 +1229,6 @@ describe('OrgVaultService', () => {
     });
 
     it('commit: rewrap throws in background task → rotation.failed event published; finalize does NOT run, recovery_shares metadata stays intact', async () => {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
       const kNew: Buffer = deriveKDerived(SUPPLIED_NEW_TOKEN, ORG_ID);
       const canaryExpected = 'kf-canary-v1';
@@ -1520,10 +1503,6 @@ describe('OrgVaultService', () => {
      * Returns everything needed to seed the vault and call recover().
      */
     async function buildRealVaultWithShares(orgId: string) {
-      const { deriveKDerived } = require('../utils/hkdf.util');
-      const { buildCanary } = require('../utils/canary.util');
-      const { split: shamirSplit } = require('shamir-secret-sharing');
-
       const kDerived: Buffer = deriveKDerived('does-not-matter-for-shares', orgId);
       const canaryExpected = 'kf-canary-v1';
       const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
@@ -2058,14 +2037,12 @@ describe('OrgVaultService', () => {
 
     // Helper: build a packed AES-GCM ciphertext of `plaintext` under `key`.
     function buildValueCt(plaintext: string, key: Buffer): string {
-      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
       const ct = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), key);
       return packAesGcm(ct);
     }
 
     // Helper: build a packed inner blob (DEK encrypted under K_derived).
     function buildInnerBlob(dek: Buffer, kDerived: Buffer): string {
-      const { aesGcmEncrypt, packAesGcm } = require('../utils/aesGcm.util');
       const ct = aesGcmEncrypt(dek, kDerived);
       return packAesGcm(ct);
     }
@@ -2320,7 +2297,6 @@ describe('OrgVaultService', () => {
     //     422 SECRET_VALUE_MISSING with the offending secretRefId.
     // -----------------------------------------------------------------------
     it('PHASE1 ref: Vault 404 → 422 SECRET_VALUE_MISSING with secretRefId, audits failure', async () => {
-      const { NotFoundException } = require('@nestjs/common');
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
 
@@ -2354,7 +2330,6 @@ describe('OrgVaultService', () => {
       // Storage-topology fields (vaultPath, kekVersion, etc.) MUST NOT appear
       // in any HttpException body — the global exception filter spreads the
       // body into the response, so anything thrown here is user-visible.
-      const { NotFoundException } = require('@nestjs/common');
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
       const ref = h.seedSecretRef(ORG_ID, {
@@ -2379,7 +2354,6 @@ describe('OrgVaultService', () => {
     });
 
     it('PHASE2 ref: Vault 404 on value read → 422 SECRET_VALUE_MISSING (not 503 VAULT_UNREACHABLE)', async () => {
-      const { NotFoundException } = require('@nestjs/common');
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
       h.kDerivedCache.setCurrent(ORG_ID, {
@@ -2418,7 +2392,6 @@ describe('OrgVaultService', () => {
     });
 
     it('PHASE2 ref: 422 SECRET_VALUE_MISSING body does NOT leak the Vault storage path (audit svc-Vuln-5)', async () => {
-      const { NotFoundException } = require('@nestjs/common');
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
       h.kDerivedCache.setCurrent(ORG_ID, {

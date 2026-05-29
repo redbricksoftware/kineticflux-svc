@@ -1,92 +1,98 @@
 import { Test } from '@nestjs/testing';
-import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
-jest.mock('@kineticflux/runner/dist/connectors/adp/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/adp/index.js');
-  return { ...actual, adpTestCredentials: jest.fn() };
+// ── ESM mock setup ────────────────────────────────────────────────────────────
+// Declare each testCredentials mock fn before registering the module mock so
+// they can be referenced in the describe blocks below.  jest.unstable_mockModule
+// must precede the dynamic import of the SUT.
+
+const adpTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/adp/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/adp/index.js')>('@kineticflux/runner/dist/connectors/adp/index.js');
+  return { ...actual, adpTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/s3/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/s3/index.js');
-  return { ...actual, s3TestCredentials: jest.fn() };
+
+const s3TestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/s3/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/s3/index.js')>('@kineticflux/runner/dist/connectors/s3/index.js');
+  return { ...actual, s3TestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/sftp/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/sftp/index.js');
-  return { ...actual, sftpTestCredentials: jest.fn() };
+
+const sftpTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/sftp/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/sftp/index.js')>('@kineticflux/runner/dist/connectors/sftp/index.js');
+  return { ...actual, sftpTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/stripe/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/stripe/index.js');
-  return { ...actual, stripeTestCredentials: jest.fn() };
+
+const stripeTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/stripe/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/stripe/index.js')>('@kineticflux/runner/dist/connectors/stripe/index.js');
+  return { ...actual, stripeTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/hubspot/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/hubspot/index.js');
-  return { ...actual, hubspotTestCredentials: jest.fn() };
+
+const hubspotTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/hubspot/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/hubspot/index.js')>('@kineticflux/runner/dist/connectors/hubspot/index.js');
+  return { ...actual, hubspotTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/pipedrive/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/pipedrive/index.js');
-  return { ...actual, pipedriveTestCredentials: jest.fn() };
+
+const pipedriveTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/pipedrive/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/pipedrive/index.js')>('@kineticflux/runner/dist/connectors/pipedrive/index.js');
+  return { ...actual, pipedriveTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/calendly/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/calendly/index.js');
-  return { ...actual, calendlyTestCredentials: jest.fn() };
+
+const calendlyTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/calendly/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/calendly/index.js')>('@kineticflux/runner/dist/connectors/calendly/index.js');
+  return { ...actual, calendlyTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/azure-blob/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/azure-blob/index.js');
-  return { ...actual, azureBlobTestCredentials: jest.fn() };
+
+const azureBlobTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/azure-blob/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/azure-blob/index.js')>('@kineticflux/runner/dist/connectors/azure-blob/index.js');
+  return { ...actual, azureBlobTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/salesforce/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/salesforce/index.js');
-  return { ...actual, salesforceTestCredentials: jest.fn() };
+
+const salesforceTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/salesforce/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/salesforce/index.js')>('@kineticflux/runner/dist/connectors/salesforce/index.js');
+  return { ...actual, salesforceTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/anthropic/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/anthropic/index.js');
-  return { ...actual, anthropicTestCredentials: jest.fn() };
+
+const anthropicTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/anthropic/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/anthropic/index.js')>('@kineticflux/runner/dist/connectors/anthropic/index.js');
+  return { ...actual, anthropicTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/openai/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/openai/index.js');
-  return { ...actual, openaiTestCredentials: jest.fn() };
+
+const openaiTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/openai/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/openai/index.js')>('@kineticflux/runner/dist/connectors/openai/index.js');
+  return { ...actual, openaiTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/ollama/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/ollama/index.js');
-  return { ...actual, ollamaTestCredentials: jest.fn() };
+
+const ollamaTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/ollama/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/ollama/index.js')>('@kineticflux/runner/dist/connectors/ollama/index.js');
+  return { ...actual, ollamaTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/slack/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/slack/index.js');
-  return { ...actual, slackTestCredentials: jest.fn() };
+
+const slackTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/slack/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/slack/index.js')>('@kineticflux/runner/dist/connectors/slack/index.js');
+  return { ...actual, slackTestCredentials };
 });
-jest.mock('@kineticflux/runner/dist/connectors/google/index.js', () => {
-  const actual = jest.requireActual('@kineticflux/runner/dist/connectors/google/index.js');
-  return { ...actual, googleTestCredentials: jest.fn() };
+
+const googleTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/google/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/google/index.js')>('@kineticflux/runner/dist/connectors/google/index.js');
+  return { ...actual, googleTestCredentials };
 });
 // generic_http has no test adapter (testable: false) — no mock needed.
 
-const { adpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/adp/index.js');
-
-const { s3TestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/s3/index.js');
-
-const { sftpTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/sftp/index.js');
-
-const { stripeTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/stripe/index.js');
-
-const { hubspotTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/hubspot/index.js');
-
-const { pipedriveTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/pipedrive/index.js');
-
-const { calendlyTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/calendly/index.js');
-
-const { azureBlobTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/azure-blob/index.js');
-
-const { salesforceTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/salesforce/index.js');
-
-const { anthropicTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/anthropic/index.js');
-
-const { openaiTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/openai/index.js');
-
-const { ollamaTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/ollama/index.js');
-
-const { slackTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/slack/index.js');
-
-const { googleTestCredentials } = jest.requireMock('@kineticflux/runner/dist/connectors/google/index.js');
+// SUT must be imported AFTER all jest.unstable_mockModule calls.
+const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');
 
 describe('ConnectorRegistryService', () => {
   let svc: ConnectorRegistryService;

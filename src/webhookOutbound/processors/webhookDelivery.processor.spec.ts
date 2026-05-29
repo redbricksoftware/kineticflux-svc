@@ -2,20 +2,21 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { Job } from 'bullmq';
-import { WebhookDeliveryProcessor } from './webhookDelivery.processor.js';
-import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import * as networkModule from '@kineticflux/shared-dto/network';
+import type { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
-jest.mock('@kineticflux/shared-dto/network', () => ({
+const network = {
   assertPublicUrlAsync: jest.fn(),
   signWebhookBody: jest.fn(() => 'sha256=deadbeef'),
+};
+
+jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync: network.assertPublicUrlAsync,
+  signWebhookBody: network.signWebhookBody,
 }));
 
-const network = networkModule as unknown as {
-  assertPublicUrlAsync: jest.Mock;
-  signWebhookBody: jest.Mock;
-};
+const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
+const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 
 function makeJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDeliveryJobData> {
   return {
@@ -61,7 +62,7 @@ describe('WebhookDeliveryProcessor', () => {
     fetchMock.mockResolvedValue({ ok: true, status: 202, text: async () => '' });
 
     const module = await Test.createTestingModule({
-      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefService, useValue: mockSecretRefService }],
+      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefServiceCls, useValue: mockSecretRefService }],
     }).compile();
     processor = module.get(WebhookDeliveryProcessor);
   });

@@ -3,6 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { PlatformEventLog } from '@kineticflux/shared-dto';
 import { PlatformEventLogService } from './platformEventLog.service.js';
 import { PlatformEventLogStream } from './platformEventLogStream.js';
+import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 describe('PlatformEventLogService', () => {
   let service: PlatformEventLogService;
@@ -83,7 +84,6 @@ describe('PlatformEventLogService', () => {
   });
 
   describe('record — impersonation tagging via ALS', () => {
-    const { withImpersonationContext } = require('../helpers/impersonationContext.als');
 
     it('stamps impersonationSessionId when invoked inside an impersonation context', async () => {
       await withImpersonationContext({ sessionId: 'sess-1', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => {

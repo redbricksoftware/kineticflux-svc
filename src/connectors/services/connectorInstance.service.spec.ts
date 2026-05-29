@@ -2860,9 +2860,9 @@ describe('ConnectorInstanceService', () => {
 
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_stored' }));
 
-      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(new (require('@nestjs/common').BadRequestException)('Invalid credential shape'));
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(new BadRequestException('Invalid credential shape'));
 
-      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(require('@nestjs/common').BadRequestException);
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(BadRequestException);
 
       validateAndRunSpy.mockRestore();
     });

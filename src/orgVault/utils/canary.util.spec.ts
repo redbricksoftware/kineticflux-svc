@@ -1,6 +1,18 @@
-import { buildCanary, verifyCanary } from './canary.util.js';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const crypto = require('crypto') as typeof import('crypto');
+// ESM note: canary.util.ts does `import * as crypto from 'crypto'` and the
+// "uses timingSafeEqual" test needs to observe that call. Native-ESM builtin
+// namespaces are sealed, so jest.spyOn(crypto, ...) throws. Instead we mock the
+// 'crypto' module (jest.unstable_mockModule) spreading the real module and
+// wrapping timingSafeEqual in a call-through jest.fn, then dynamic-import the
+// SUT after the mock is registered. The `jest` global comes from the shim.
+const timingSafeEqualMock = jest.fn();
+jest.unstable_mockModule('crypto', async () => {
+  const actual = await jest.requireActual<typeof import('crypto')>('crypto');
+  timingSafeEqualMock.mockImplementation(actual.timingSafeEqual as never);
+  return { ...actual, default: actual, timingSafeEqual: timingSafeEqualMock };
+});
+
+const { buildCanary, verifyCanary } = await import('./canary.util.js');
+const crypto = await import('crypto');
 
 const makeKDerived = () => crypto.randomBytes(32);
 
@@ -32,13 +44,12 @@ describe('buildCanary / verifyCanary', () => {
   });
 
   it('uses crypto.timingSafeEqual for the comparison', () => {
-    const spy = jest.spyOn(crypto, 'timingSafeEqual');
     const kDerived = makeKDerived();
     const plaintext = 'timing-safe-check';
     const b64 = buildCanary(kDerived, plaintext);
+    timingSafeEqualMock.mockClear();
     verifyCanary(b64, plaintext, kDerived);
-    expect(spy).toHaveBeenCalled();
-    spy.mockRestore();
+    expect(timingSafeEqualMock).toHaveBeenCalled();
   });
 
   it('buildCanary returns a non-empty base64 string', () => {

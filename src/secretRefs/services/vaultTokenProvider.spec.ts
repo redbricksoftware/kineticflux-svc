@@ -1,11 +1,13 @@
-import { StaticTokenProvider, AppRoleTokenProvider } from './vaultTokenProvider.js';
+import type {} from 'fs/promises';
 
 // Mock fs/promises at the module level so jest can intercept the named import
 // inside vaultTokenProvider.ts
-jest.mock('fs/promises', () => ({
-  readFile: jest.fn(),
+const readFileMock = jest.fn();
+jest.unstable_mockModule('fs/promises', () => ({
+  readFile: readFileMock,
 }));
-import * as fs from 'fs/promises';
+
+const { StaticTokenProvider, AppRoleTokenProvider } = await import('./vaultTokenProvider.js');
 
 describe('StaticTokenProvider', () => {
   it('returns the configured token from getToken()', async () => {
@@ -35,7 +37,6 @@ describe('AppRoleTokenProvider', () => {
   const secretIdFile = '/tmp/test-secret-id';
 
   let fetchSpy: jest.SpyInstance;
-  const readFileMock = fs.readFile as jest.Mock;
   beforeEach(() => {
     fetchSpy = jest.spyOn(globalThis, 'fetch');
     readFileMock.mockResolvedValue('secret-uuid');

@@ -2,15 +2,14 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
-import { AdminUserService } from './adminUser.service.js';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
-jest.mock('bcrypt', () => ({
-  hash: jest.fn(async (plain: string) => `bc(${plain})`),
+const bcryptHashMock = jest.fn(async (plain: string) => `bc(${plain})`);
+jest.unstable_mockModule('bcrypt', () => ({
+  hash: bcryptHashMock,
 }));
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const fakeBcrypt = require('bcrypt') as { hash: jest.Mock };
-void fakeBcrypt;
+
+const { AdminUserService } = await import('./adminUser.service.js');
 
 function matches(rowVal: unknown, expected: unknown): boolean {
   // Treat any FindOperator (e.g. IsNull()) as a null/undefined match.
