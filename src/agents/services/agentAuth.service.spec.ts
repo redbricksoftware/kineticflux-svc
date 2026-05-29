@@ -111,6 +111,18 @@ describe('AgentAuthService', () => {
     await expect(svc.verifyBearer(token, '10.0.0.5')).resolves.toBeTruthy();
   });
 
+  it('checkIp allows an IP inside the CIDR allowlist and rejects one outside', () => {
+    // Direct unit on checkIp — guards the ipaddr.js import surface (G5).
+    // Under native ESM `import * as ipaddr` yields `ipaddr.parse === undefined`,
+    // so this exercises the .parse / .parseCIDR / .match call chain end-to-end.
+    const check = (svc as unknown as { checkIp: (a: string[] | null, ip: string) => void }).checkIp.bind(svc);
+    expect(() => check(['10.0.0.0/8'], '10.1.2.3')).not.toThrow();
+    expect(() => check(['10.0.0.0/8'], '8.8.8.8')).toThrow(/allowlist/i);
+    // empty / null allowlist is a no-op (no parse call, no throw)
+    expect(() => check(null, '8.8.8.8')).not.toThrow();
+    expect(() => check([], '8.8.8.8')).not.toThrow();
+  });
+
   it('deriveLookupKey is deterministic and keyed (not a plain hash of the token)', () => {
     const token = 'k'.repeat(64);
     const k1 = deriveLookupKey(token);

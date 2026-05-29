@@ -5,7 +5,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as argon2 from 'argon2';
 import { createHash, createHmac } from 'crypto';
-import * as ipaddr from 'ipaddr.js';
+import ipaddr from 'ipaddr.js';
 
 /**
  * Non-secret lookup index for a bearer token (H12 / MIG-5).
@@ -74,7 +74,7 @@ export class AgentAuthService {
         status: true,
         sessionTokenHash: true,
         runsMaxConcurrent: true,
-        egressIpAllowlist: true
+        egressIpAllowlist: true,
       },
     });
 
