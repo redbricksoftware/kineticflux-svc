@@ -1457,6 +1457,8 @@ CREATE INDEX "IDX_flow_runs_parentFlowRunId" ON ONLY public.flow_runs USING btre
 
 CREATE INDEX "IDX_flow_runs_status_heartbeat" ON ONLY public.flow_runs USING btree (status, "heartbeatAt");
 
+CREATE INDEX "IDX_flow_runs_status_enqueued" ON ONLY public.flow_runs USING btree (status, "enqueuedAt");
+
 CREATE INDEX "IDX_flows_agent" ON public.flows USING btree ("executionTargetAgentId");
 
 CREATE INDEX "IDX_flows_deletedAt" ON public.flows USING btree ("deletedAt");
@@ -1528,6 +1530,8 @@ CREATE INDEX "flow_runs_default_organizationId_status_idx" ON public.flow_runs_d
 CREATE INDEX "flow_runs_default_parentFlowRunId_idx" ON public.flow_runs_default USING btree ("parentFlowRunId");
 
 CREATE INDEX "flow_runs_default_status_heartbeatAt_idx" ON public.flow_runs_default USING btree (status, "heartbeatAt");
+
+CREATE INDEX "flow_runs_default_status_enqueuedAt_idx" ON public.flow_runs_default USING btree (status, "enqueuedAt");
 
 CREATE INDEX idx_flow_ephemeral_created ON public.flows USING btree ("isEphemeralTestRun", "createdDate");
 
@@ -1638,6 +1642,8 @@ ALTER INDEX public."IDX_flow_runs_parentFlowRunId" ATTACH PARTITION public."flow
 ALTER INDEX public."PK_flow_runs" ATTACH PARTITION public.flow_runs_default_pkey;
 
 ALTER INDEX public."IDX_flow_runs_status_heartbeat" ATTACH PARTITION public."flow_runs_default_status_heartbeatAt_idx";
+
+ALTER INDEX public."IDX_flow_runs_status_enqueued" ATTACH PARTITION public."flow_runs_default_status_enqueuedAt_idx";
 
 ALTER INDEX public.ix_flow_runs_org_enqueued ATTACH PARTITION public.ix_flow_runs_org_enqueued_flow_runs_default;
 
