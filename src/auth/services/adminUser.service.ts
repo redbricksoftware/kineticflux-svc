@@ -4,6 +4,7 @@ import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, Create
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { assertPasswordStrength } from '../utils/passwordStrength.util';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 // SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
@@ -184,6 +185,7 @@ export class AdminUserService {
     });
     if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
 
+    assertPasswordStrength(dto.temporaryPassword, [dto.emailOrUserName, dto.name]);
     const hashedPassword = await bcrypt.hash(dto.temporaryPassword, PASSWORD_BCRYPT_ROUNDS);
     const entity = this.userRepo.create({
       emailOrUserName: dto.emailOrUserName,

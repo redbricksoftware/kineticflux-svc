@@ -23,6 +23,7 @@ import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy';
 import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy';
 import { MailService } from '../../mail/mail.service';
 import { UserService } from './user.service';
+import { assertPasswordStrength } from '../utils/passwordStrength.util';
 
 export const JWT_ACCESS_EXPIRES_IN_INJECT = 'JWT_ACCESS_EXPIRES_IN_INJECT';
 export const JWT_REFRESH_EXPIRES_IN_INJECT = 'JWT_REFRESH_EXPIRES_IN_INJECT';
@@ -151,6 +152,7 @@ export class AuthService {
     const ok = await bcrypt.compare(dto.oldPassword, user.hashedPassword);
     if (!ok) throw new UnauthorizedException();
 
+    assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
     await this.userRepo.update({ userId }, { hashedPassword, tokenVersion: user.tokenVersion + 1 });
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
@@ -209,6 +211,7 @@ export class AuthService {
     const ok = await bcrypt.compare(plaintext, user.passwordResetCodeHash);
     if (!ok) throw new BadRequestException();
 
+    assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
     await this.userRepo.update(
       { userId },

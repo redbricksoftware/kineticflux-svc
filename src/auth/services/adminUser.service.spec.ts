@@ -208,12 +208,12 @@ describe('AdminUserService', () => {
     const out = await sut.create({
       emailOrUserName: 'new@b',
       name: 'New',
-      temporaryPassword: 'longenough',
+      temporaryPassword: 'correct-horse-battery-staple-92',
     });
 
     expect(userRepo.save).toHaveBeenCalled();
     const saved = (userRepo.save as jest.Mock).mock.calls[0][0];
-    expect(saved.hashedPassword).toBe('bc(longenough)');
+    expect(saved.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(saved.userVerified).toBe(true);
     expect(saved.emailOrUserName).toBe('new@b');
     expect(out.emailOrUserName).toBe('new@b');
@@ -452,7 +452,7 @@ describe('AdminUserService', () => {
     const { sut, userRepo, events } = build();
     userRepo.save = jest.fn(async (e: any) => ({ ...e, userId: 'u-new' })) as any;
 
-    await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'longenough' });
+    await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'correct-horse-battery-staple-92' });
 
     expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.created', expect.objectContaining({ userId: 'u-new', emailOrUserName: 'new@b' }));
   });

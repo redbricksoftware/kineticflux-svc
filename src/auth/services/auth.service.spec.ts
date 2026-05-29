@@ -378,12 +378,37 @@ describe('AuthService.changePassword', () => {
 
     await sut.changePassword('u1', {
       oldPassword: 'old-pw',
-      newPassword: 'new-pw',
+      newPassword: 'correct-horse-battery-staple-92',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(new-pw)', tokenVersion: 4 });
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4 });
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
+  });
+
+  it('throws BadRequest when new password is too weak (zxcvbn gate, R-6.3)', async () => {
+    const userSvc = new FakeUserService();
+    userSvc.user = u;
+    const userRepo = repoStub<User>([u]);
+    const sut = new AuthService(
+      userSvc as any,
+      userRepo,
+      repoStub<RefreshTokenSession>([]),
+      { signAsync: jest.fn() } as unknown as JwtService,
+      'a',
+      'r',
+      '15m',
+      '30d',
+      repoStub<RoleMembership>([]),
+      fakeMailer(), // 10th: mailer
+      'http://test.local', // 11th: webBaseUrl
+    );
+    // Correct old password, but the new password is trivially guessable: the
+    // gate must reject it AFTER the old-password check and BEFORE any write.
+    await expect(
+      sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'password1234' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(userRepo.update).not.toHaveBeenCalled();
   });
 
   it('throws Unauthorized when old password mismatches', async () => {
@@ -680,19 +705,19 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
 
     await sut.confirmPasswordReset({
       token: 'u1.real-uuid',
-      newPassword: 'brand-new-pass',
+      newPassword: 'correct-horse-battery-staple-92',
     });
 
     // bcrypt.compare called once with the plaintext UUID and the stored hash
     expect(fakeBcrypt.compare).toHaveBeenCalledWith('real-uuid', 'bc(real-uuid)');
     // bcrypt.hash called once for the new password with the standard rounds
-    expect(fakeBcrypt.hash).toHaveBeenCalledWith('brand-new-pass', 12);
+    expect(fakeBcrypt.hash).toHaveBeenCalledWith('correct-horse-battery-staple-92', 12);
 
     // exactly one userRepo.update with the four expected fields
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const [where, payload] = (userRepo.update as jest.Mock).mock.calls[0];
     expect(where).toEqual({ userId: 'u1' });
-    expect(payload.hashedPassword).toBe('bc(brand-new-pass)');
+    expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
     expect(payload.passwordResetCodeHash).toBeNull();
     expect(payload.passwordResetCodeExpiresAt).toBeNull();
