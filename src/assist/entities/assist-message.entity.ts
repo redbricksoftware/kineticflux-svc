@@ -1,4 +1,4 @@
-import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, type Relation } from 'typeorm';
 import { AssistMessageRoleENUM, AssistMessageBlock, PrimaryUuidV7Column } from '@kineticflux/shared-dto';
 import { AssistConversation } from './assist-conversation.entity.js';
 
@@ -26,5 +26,5 @@ export class AssistMessage {
 
   @ManyToOne(() => AssistConversation, (c) => c.messages, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'conversationId' })
-  conversation!: AssistConversation;
+  conversation!: Relation<AssistConversation>;
 }
