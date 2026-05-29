@@ -2,6 +2,7 @@ import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common
 import { ApiBadRequestResponse, ApiBearerAuth, ApiExtraModels, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   @ApiProperty({ description: 'AWS access key id', example: 'AKIAIOSFODNN7EXAMPLE' })
@@ -92,6 +93,8 @@ class ResolvedCredentialsEnvelopeResponse {
 @ApiUnauthorizedResponse({ description: 'Invalid or missing SVC_INTERNAL_TOKEN bearer.' })
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/connector-instances')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class ConnectorInstanceInternalController {
   constructor(private readonly service: ConnectorInstanceInternalService) {}
 

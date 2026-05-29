@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AirtableOauthService } from '../services/airtableOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP — same rate as Zendesk/Slack OAuth start endpoints.
 const AIRTABLE_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
@@ -77,6 +78,7 @@ export class AirtableOauthController {
    * On failure: postMessages { type: 'airtable-oauth', ok: false, message }.
    */
   @Get('connectors/airtable/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Airtable OAuth2 redirect target — completes the handshake',
     description: 'NOT directly called by clients. Airtable redirects the user here after they approve. Verifies the state HMAC, retrieves the PKCE verifier, exchanges the code, creates the SecretRef + ConnectorInstance.',

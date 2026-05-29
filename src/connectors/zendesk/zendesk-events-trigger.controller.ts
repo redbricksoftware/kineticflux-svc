@@ -20,6 +20,7 @@ import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface ZendeskTriggerConfig {
   eventType?: string;
@@ -90,6 +91,8 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
  */
 @ApiTags('Webhooks')
 @Controller('triggers/zendesk/events')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class ZendeskEventsTriggerController {
   private readonly logger = new Logger(ZendeskEventsTriggerController.name);
 

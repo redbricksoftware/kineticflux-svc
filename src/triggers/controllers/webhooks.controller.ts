@@ -4,6 +4,7 @@ import type { Request } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
 import { WebhookIngressService } from '../services/webhookIngress.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface RawBodyRequest extends Request {
   /** Populated by the express.json `verify` callback in main.ts. */
@@ -26,6 +27,8 @@ interface RawBodyRequest extends Request {
  */
 @ApiTags('Webhooks')
 @Controller('webhooks')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class WebhooksController {
   constructor(private readonly ingress: WebhookIngressService) {}
 

@@ -5,10 +5,13 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { McpService } from '../services/mcp.service.js';
 import { McpAuthBridgeGuard } from '../guards/mcp-auth-bridge.guard.js';
 import { McpJwtAuthGuard } from '../guards/mcp-jwt.guard.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 @ApiResponse({ status: 401, description: 'Not Authorized.' })
 @UseGuards(McpJwtAuthGuard, McpAuthBridgeGuard)
 @Controller('mcp')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class McpController {
   constructor(private readonly mcp: McpService) {}
 

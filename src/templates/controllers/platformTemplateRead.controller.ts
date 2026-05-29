@@ -7,6 +7,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { TemplateService } from '../services/template.service.js';
 import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
+import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
 
 /**
  * Read-only controller for GET /templates and GET /templates/:templateId.
@@ -60,6 +61,8 @@ export class ListTemplatesQueryDTO {
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @Controller('templates')
 @UseGuards(AccessTokenGuard)
+// Auth-only (any authenticated user); intentionally no permission requirement.
+@NoPermissionCheck()
 export class PlatformTemplateReadController {
   constructor(private readonly service: TemplateService) {}
 

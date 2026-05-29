@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { PowerBiOauthService } from '../services/powerBiOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates OAuth flows.
 const POWER_BI_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
@@ -47,6 +48,7 @@ export class PowerBiOauthController {
   }
 
   @Get('connectors/power-bi/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({ summary: 'Power BI OAuth redirect target — completes the handshake' })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })

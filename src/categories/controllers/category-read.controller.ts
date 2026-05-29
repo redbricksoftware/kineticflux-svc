@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedRes
 import { CategoryRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { CategoryService } from '../services/category.service.js';
+import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
 
 /**
  * Read-only controller for GET /categories.
@@ -15,6 +16,8 @@ import { CategoryService } from '../services/category.service.js';
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @Controller('categories')
 @UseGuards(AccessTokenGuard)
+// Auth-only (any authenticated user); intentionally no permission requirement.
+@NoPermissionCheck()
 export class CategoryReadController {
   constructor(private readonly service: CategoryService) {}
 

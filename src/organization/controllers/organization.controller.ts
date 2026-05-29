@@ -3,7 +3,7 @@ import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedRe
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { OrganizationService } from '../services/organization.service.js';
@@ -24,7 +24,12 @@ export class OrganizationController {
   // only orgs they belong to) — that filter is the actual access control
   // here. Treat any future change to OrganizationService.list visibility
   // logic as a security-sensitive change.
+  //
+  // Auth-only opt-out from the global PermissionsRESTGuard (keeps the global
+  // AccessTokenGuard — a JWT is still required). The :orgId handlers below keep
+  // their @RequirePermissions and stay gated.
   @Get()
+  @NoPermissionCheck()
   @ApiOperation({
     summary: 'List organizations the user can see',
     description: 'Returns a paged list of organizations. Platform admins see all orgs; regular users see only the orgs they belong to. Supports search, isActive, and paging.',

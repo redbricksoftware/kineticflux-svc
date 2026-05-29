@@ -30,6 +30,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RingcentralOauthService, type RingcentralEnvironment } from '../services/ringcentralOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 class RingcentralStartDto {
   @IsEnum(['sandbox', 'production'])
@@ -93,6 +94,7 @@ export class RingcentralOauthController {
    * On failure: postMessages { type: 'ringcentral-oauth', ok: false, message }.
    */
   @Get('connectors/ringcentral/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'RingCentral OAuth redirect target — completes the handshake',
     description:

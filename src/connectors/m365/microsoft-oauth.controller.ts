@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { MicrosoftOauthService } from '../services/microsoftOauth.service.js';
 import { resolveOauthTargetOrigin } from '../controllers/oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates OAuth flows.
 const MICROSOFT_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
@@ -58,6 +59,7 @@ export class MicrosoftOauthController {
    * /start route. Returns HTML that postMessages the result back to the opener.
    */
   @Get('connectors/m365/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({ summary: 'Microsoft 365 OAuth redirect target — completes the handshake' })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })

@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { GoogleOauthService } from '../services/googleOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
 // NOT throttled — Google chooses when to redirect back so throttling there
@@ -77,6 +78,7 @@ export class GoogleOauthController {
    * On failure: postMessages { type: 'google-oauth', ok: false, message }.
    */
   @Get('connectors/google/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Google OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Google redirects the user here after they approve. Verifies the state HMAC, exchanges the code, persists SecretRef + ConnectorInstance.',

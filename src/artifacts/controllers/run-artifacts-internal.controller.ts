@@ -10,6 +10,7 @@ import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { RunArtifactService } from '../services/run-artifact.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 class BatchCreateArtifactsBody {
   @ApiProperty({
@@ -47,6 +48,8 @@ class BatchCreateArtifactsResponse {
 @ApiUnauthorizedResponse({ description: 'Invalid or missing SVC_INTERNAL_TOKEN bearer.' })
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/runs/:flowRunId/artifacts')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class RunArtifactsInternalController {
   constructor(
     private readonly artifactService: RunArtifactService,

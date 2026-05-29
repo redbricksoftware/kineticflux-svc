@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { SlackOauthService } from '../services/slackOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Slack chooses when to redirect
@@ -72,6 +73,7 @@ export class SlackOauthController {
    * On failure: postMessages { type: 'slack-oauth', ok: false, message }.
    */
   @Get('connectors/slack/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Slack OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Slack redirects the user here after they approve. Verifies the state HMAC, exchanges the code, creates the SecretRef + ConnectorInstance.',

@@ -7,10 +7,13 @@ import { Agent } from '@kineticflux/shared-dto';
 import type { Request, Response } from 'express';
 import { AgentAuthService } from '../services/agentAuth.service.js';
 import { AgentDispatcherService } from '../services/agentDispatcher.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 @Controller('agent')
 @ApiTags('agent-runtime')
 @ApiBearerAuth()
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class AgentStreamController {
   private readonly logger = new Logger(AgentStreamController.name);
 

@@ -10,6 +10,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ShopifyOauthService } from '../services/shopifyOauth.service.js';
 import { ShopifyOauthStartDTO } from './shopifyOauthController.start.dto.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Prevents abuse where a script repeatedly initiates
 // OAuth flows and mints fresh cryptographic state. /callback is NOT throttled —
@@ -81,6 +82,7 @@ export class ShopifyOauthController {
    * On failure: postMessages { type: 'shopify-oauth', ok: false, message }.
    */
   @Get('connectors/shopify/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Shopify OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Shopify redirects the user here after they approve. Verifies state HMAC + Shopify proprietary HMAC, exchanges the code, creates SecretRef + ConnectorInstance.',

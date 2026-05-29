@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiQuery, ApiTags, ApiUnaut
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { PublicLlmDTO, PublicModelDTO } from '../dto/index.js';
+import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
 
 /**
  * Public catalog proxy routes — any authenticated user. No @RequirePermissions
@@ -13,6 +14,8 @@ import { PublicLlmDTO, PublicModelDTO } from '../dto/index.js';
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @Controller('token-svc/catalog')
 @UseGuards(AccessTokenGuard)
+// Auth-only (any authenticated user); intentionally no permission requirement.
+@NoPermissionCheck()
 export class PublicCatalogController {
   constructor(protected readonly client: TokenSvcClientService) {}
 

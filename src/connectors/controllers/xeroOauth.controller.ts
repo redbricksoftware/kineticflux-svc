@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { XeroOauthService } from '../services/xeroOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Xero chooses when to redirect back
@@ -78,6 +79,7 @@ export class XeroOauthController {
    * On failure: postMessages { type: 'xero-oauth', ok: false, message }.
    */
   @Get('connectors/xero/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Xero OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Xero redirects the user here after they approve. Verifies the state HMAC, exchanges the code (HTTP Basic client auth), fetches tenantId from /connections, creates the SecretRef + ConnectorInstance.',

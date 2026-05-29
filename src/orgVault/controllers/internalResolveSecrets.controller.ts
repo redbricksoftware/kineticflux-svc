@@ -4,6 +4,7 @@ import type { Request } from 'express';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
 import { ResolveSecretsDTO } from '../dtos/resolveSecrets.dto.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 /**
  * Internal-only endpoint for runner → svc secret resolution.
@@ -22,6 +23,8 @@ import { ResolveSecretsDTO } from '../dtos/resolveSecrets.dto.js';
 @ApiUnauthorizedResponse({ description: 'Invalid or missing SVC_INTERNAL_TOKEN bearer.' })
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/runs')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class InternalResolveSecretsController {
   constructor(private readonly orgVaultService: OrgVaultService) {}
 

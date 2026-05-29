@@ -5,6 +5,7 @@ import { RunStatusENUM, WebhookRunStatusResponseDTO } from '@kineticflux/shared-
 import { WebhookPollApiKeyGuard } from '../guards/webhook-poll-api-key.guard.js';
 import { WebhookPollRateLimitGuard } from '../guards/webhook-poll-rate-limit.guard.js';
 import { WebhookRunsService } from '../services/webhook-runs.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface AuthedPollRequest extends Request {
   organizationId?: string;
@@ -24,6 +25,8 @@ const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUC
  */
 @ApiTags('Webhooks')
 @Controller('webhooks')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class WebhookRunsController {
   constructor(private readonly runs: WebhookRunsService) {}
 

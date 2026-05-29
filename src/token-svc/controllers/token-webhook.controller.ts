@@ -4,6 +4,7 @@ import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/
 import { AlertService } from '../../alerts/services/alerts.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenWebhookSignatureGuard, WebhookKindAlert, WebhookKindBilling } from '../guards/token-webhook-signature.guard.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 /** Inbound alert webhook payload shape emitted by token-svc. */
 interface AlertWebhookPayload {
@@ -46,6 +47,8 @@ interface BillingWebhookPayload {
  */
 @ApiExcludeController()
 @Controller('webhooks/token-svc')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class TokenWebhookController {
   private readonly log = new Logger(TokenWebhookController.name);
 

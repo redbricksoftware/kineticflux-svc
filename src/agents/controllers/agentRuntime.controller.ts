@@ -4,11 +4,14 @@ import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { RunTerminalDto } from '@kineticflux/shared-dto';
 import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 @Controller('agent/runs')
 @UseGuards(AgentBearerGuard)
 @ApiTags('agent-runtime')
 @ApiBearerAuth()
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class AgentRuntimeController {
   constructor(private readonly runtime: AgentRuntimeService) {}
 

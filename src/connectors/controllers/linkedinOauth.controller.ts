@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { LinkedinOauthService } from '../services/linkedinOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — LinkedIn chooses when to redirect back
@@ -75,6 +76,7 @@ export class LinkedinOauthController {
    * On failure: postMessages { type: 'linkedin-oauth', ok: false, message }.
    */
   @Get('connectors/linkedin/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'LinkedIn OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. LinkedIn redirects the user here after they approve. Verifies the state HMAC, exchanges the code (HTTP Basic client auth), fetches personId from /v2/userinfo, creates the SecretRef + ConnectorInstance.',

@@ -20,6 +20,7 @@ import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyGitHubWebhook } from './github-webhook-verifier.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface GitHubTriggerConfig {
   eventType?: string;
@@ -99,6 +100,8 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  */
 @ApiTags('Webhooks')
 @Controller('triggers/github/events')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class GitHubWebhookTriggerController {
   private readonly logger = new Logger(GitHubWebhookTriggerController.name);
 

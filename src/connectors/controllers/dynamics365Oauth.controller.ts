@@ -10,6 +10,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { Dynamics365OauthService } from '../services/dynamics365Oauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 const DYNAMICS365_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 
@@ -63,6 +64,7 @@ export class Dynamics365OauthController {
   }
 
   @Get('connectors/dynamics365/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({ summary: 'Dynamics 365 OAuth redirect target — completes the handshake' })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })

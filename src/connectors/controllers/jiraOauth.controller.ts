@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { JiraOauthService } from '../services/jiraOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Atlassian chooses when to redirect
@@ -78,6 +79,7 @@ export class JiraOauthController {
    * On failure: postMessages { type: 'jira-oauth', ok: false, message }.
    */
   @Get('connectors/jira/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Jira OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Atlassian redirects the user here after they approve. Verifies the state HMAC, exchanges the code, fetches cloudId from accessible-resources, creates the SecretRef + ConnectorInstance.',

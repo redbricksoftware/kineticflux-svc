@@ -11,6 +11,8 @@ import type { CookieOptions, Response } from 'express';
 import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../decorators/user.decorator.js';
 import type { RequestUser } from '../decorators/user.decorator.js';
+import { NoPermissionCheck } from '../decorators/permissions.decorator.js';
+import { Public } from '../decorators/public.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard.js';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
@@ -51,6 +53,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('login')
+  @Public()
   @UseGuards(LoginUsernameThrottleGuard)
   @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
@@ -69,6 +72,7 @@ export class AuthController {
   }
 
   @Post('refresh_token')
+  @Public()
   @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @UseGuards(RefreshTokenGuard)
@@ -93,6 +97,7 @@ export class AuthController {
   }
 
   @Post('logout')
+  @Public()
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(RefreshTokenGuard)
   @ApiCookieAuth('kf_refresh')
@@ -109,6 +114,7 @@ export class AuthController {
   }
 
   @Post('change-password')
+  @NoPermissionCheck()
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
@@ -124,6 +130,7 @@ export class AuthController {
   }
 
   @Post('password-reset/request')
+  @Public()
   @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
@@ -137,6 +144,7 @@ export class AuthController {
   }
 
   @Post('password-reset/confirm')
+  @Public()
   @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
@@ -150,6 +158,7 @@ export class AuthController {
   }
 
   @Patch('update-profile')
+  @NoPermissionCheck()
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
   @ApiOperation({
@@ -164,6 +173,7 @@ export class AuthController {
   }
 
   @Get('profile')
+  @NoPermissionCheck()
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
   @ApiOperation({
@@ -177,6 +187,7 @@ export class AuthController {
   }
 
   @Get('useraccess')
+  @NoPermissionCheck()
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
   @ApiOperation({

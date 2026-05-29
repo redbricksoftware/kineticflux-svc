@@ -2,7 +2,8 @@ import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedExceptio
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { StringUtil } from '../../utils/string.util.js';
-import { PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator.js';
+import { NO_PERMISSION_CHECK_KEY, PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator.js';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import { evaluateUserPermissions } from '../services/permission-evaluator.js';
 
 interface RequestUser {
@@ -20,10 +21,27 @@ export class PermissionsRESTGuard implements CanActivate {
     const controllerName = context.getClass().name;
     const handlerName = context.getHandler().name;
 
+    // @Public() routes are fully exempt from the global auth pipeline (their
+    // own controller guard, if any, has already enforced their real auth).
+    // Short-circuit before touching request.user — public routes (webhooks,
+    // internal-token endpoints, login) carry no JWT user.
+    const isPublic = this.reflector.getAllAndOverride<boolean | undefined>(IS_PUBLIC_KEY, [context.getHandler(), context.getClass()]);
+    if (isPublic) return true;
+
     const requireAny = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
     const requireAll = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_ALL_KEY, [context.getHandler(), context.getClass()]);
 
-    if ((!requireAny || requireAny.length === 0) && (!requireAll || requireAll.length === 0)) {
+    const hasRequired = (requireAny && requireAny.length > 0) || (requireAll && requireAll.length > 0);
+
+    if (!hasRequired) {
+      // Deny-by-default: a route with no @RequirePermissions is rejected unless
+      // it explicitly opts out via @NoPermissionCheck() (method- or class-level).
+      // @RequirePermissions ALWAYS takes precedence over a class-level opt-out
+      // (we only consult the opt-out when no permissions are declared), so a
+      // mostly-auth-only controller can still gate individual handlers.
+      const optedOut = this.reflector.getAllAndOverride<boolean | undefined>(NO_PERMISSION_CHECK_KEY, [context.getHandler(), context.getClass()]);
+      if (optedOut) return true;
+      this.logger.warn(`Denied ${controllerName}.${handlerName}: no @RequirePermissions and no @NoPermissionCheck() opt-out (deny-by-default).`);
       return false;
     }
 

@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { PinterestOauthService } from '../services/pinterestOauth.service.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Pinterest chooses when to redirect back
@@ -73,6 +74,7 @@ export class PinterestOauthController {
    * On failure: postMessages { type: 'pinterest-oauth', ok: false, message }.
    */
   @Get('connectors/pinterest/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Pinterest OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Pinterest redirects the user here after they approve. Verifies the state HMAC (timing-safe), claims the Redis nonce (single-use), exchanges the code (HTTP Basic + continuous_refresh=true), fetches username from /v5/user_account, creates the SecretRef + ConnectorInstance.',

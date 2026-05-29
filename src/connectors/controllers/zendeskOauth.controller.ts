@@ -10,6 +10,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ZendeskOauthService } from '../services/zendeskOauth.service.js';
 import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
 import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Zendesk chooses when to redirect
@@ -78,6 +79,7 @@ export class ZendeskOauthController {
    * On failure: postMessages { type: 'zendesk-oauth', ok: false, message }.
    */
   @Get('connectors/zendesk/oauth/callback')
+  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Zendesk OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Zendesk redirects the user here after they approve. Verifies the state HMAC, exchanges the code, creates the SecretRef + ConnectorInstance.',

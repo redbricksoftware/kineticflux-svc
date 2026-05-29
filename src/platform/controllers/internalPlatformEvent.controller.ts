@@ -3,12 +3,15 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InternalPlatformEventPostBodyDTO } from '@kineticflux/shared-dto/platform/internalPlatformEvent.dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { PlatformEventLogService } from '../services/platformEventLog.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 const FIVE_MIN_MS = 5 * 60_000;
 
 @ApiTags('platform-internal')
 @Controller('internal/platform-event')
 @UseGuards(InternalRunnerGuard)
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class InternalPlatformEventController {
   constructor(private readonly svc: PlatformEventLogService) {}
 

@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiPar
 import { Connector } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { ConnectorCatalogService } from '../services/connectorCatalog.service.js';
+import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
 
 /**
  * Catalog endpoints are auth-required but carry no explicit @RequirePermissions.
@@ -17,6 +18,8 @@ import { ConnectorCatalogService } from '../services/connectorCatalog.service.js
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
 @Controller('connectors')
 @UseGuards(AccessTokenGuard)
+// Auth-only (any authenticated user); intentionally no permission requirement.
+@NoPermissionCheck()
 export class ConnectorCatalogController {
   constructor(private readonly catalogService: ConnectorCatalogService) {}
 

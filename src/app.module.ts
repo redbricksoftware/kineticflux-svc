@@ -50,6 +50,8 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
+import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
 import { MIGRATIONS } from './migrations/index.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
@@ -274,7 +276,22 @@ export const ENTITIES = [
   controllers: [AppController],
   providers: [
     AppService,
+    // SECURITY: global guard order matters — APP_GUARD providers run in
+    // registration order, BEFORE any controller-scoped @UseGuards. The pipeline
+    // is: rate-limit → authenticate (populate request.user) → authorize.
+    // 1) ThrottlerGuard — cheapest, reject floods before auth work.
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // 2) AccessTokenGuard — authentication. Populates request.user from the JWT
+    //    so the authz guard below can evaluate it. @Public() routes skip it.
+    { provide: APP_GUARD, useClass: AccessTokenGuard },
+    // 3) PermissionsRESTGuard — authorization, DENY-BY-DEFAULT (svc-auth-rbac.md
+    //    HIGH). Registering it globally closes the gap where a controller that
+    //    forgets @UseGuards(PermissionsRESTGuard) silently bypasses RBAC. A route
+    //    with no @RequirePermissions is rejected unless it explicitly opts out
+    //    with @NoPermissionCheck() (keep authn, skip authz) or @Public() (skip
+    //    both). AuthRouteAuditService asserts at boot that every route carries
+    //    one of those, so a new guard-less route fails fast instead of leaking.
+    { provide: APP_GUARD, useClass: PermissionsRESTGuard },
     // SECURITY (shared-dto MEDIUM-4): without a global ClassSerializerInterceptor
     // every @Exclude() on an entity/DTO is inert and would silently serialize
     // secret/PII columns (e.g. Agent.sessionTokenHash) into responses. Register

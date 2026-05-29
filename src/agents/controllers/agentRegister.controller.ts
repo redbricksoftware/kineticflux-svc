@@ -4,9 +4,12 @@ import { ApiTags, ApiOperation, ApiCreatedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
 import { AgentsService } from '../services/agents.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 @Controller('agent')
 @ApiTags('agent-runtime')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class AgentRegisterController {
   constructor(private readonly agents: AgentsService) {}
 

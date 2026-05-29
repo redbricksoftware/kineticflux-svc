@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 /**
  * Internal run-ownership lookup, consumed by the sse-gateway to gate run-event
@@ -23,6 +24,8 @@ import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guar
 @ApiBearerAuth()
 @Controller('internal/runs')
 @UseGuards(InternalRunnerGuard)
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class InternalRunOwnerController {
   constructor(@InjectRepository(FlowRun, 'read') private readonly runsRepo: Repository<FlowRun>) {}
 

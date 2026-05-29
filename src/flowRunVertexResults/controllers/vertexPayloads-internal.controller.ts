@@ -3,6 +3,7 @@ import { ApiExcludeController } from '@nestjs/swagger';
 import { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 /**
  * POST /internal/runs/:flowRunId/vertex-payloads
@@ -20,6 +21,8 @@ import { FlowRunVertexResultService } from '../services/flowRunVertexResult.serv
 @ApiExcludeController()
 @UseGuards(InternalRunnerGuard)
 @Controller('internal/runs/:flowRunId/vertex-payloads')
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class VertexPayloadsInternalController {
   constructor(private readonly svc: FlowRunVertexResultService) {}
 

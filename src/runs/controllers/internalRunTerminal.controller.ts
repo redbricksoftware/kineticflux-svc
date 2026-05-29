@@ -6,6 +6,7 @@ import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload } from '@kineticfl
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { mapStatusToEventName } from '../runStatusEvent.util.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
 
 /**
  * Internal endpoint posted by the runner-worker after writing a terminal
@@ -20,6 +21,8 @@ import { mapStatusToEventName } from '../runStatusEvent.util.js';
 @ApiBearerAuth()
 @Controller('internal/runs')
 @UseGuards(InternalRunnerGuard)
+// Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
+@Public()
 export class InternalRunTerminalController {
   private readonly log = new Logger(InternalRunTerminalController.name);
 

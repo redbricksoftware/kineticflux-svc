@@ -1,6 +1,7 @@
 import { Controller, Get, Param } from '@nestjs/common';
 import { ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
+import { Public } from '../../auth/decorators/public.decorator.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 
 /**
@@ -16,6 +17,8 @@ import { ConnectorRegistryService } from '../services/connectorRegistry.service.
  */
 @ApiTags('Connectors — Credential Schema')
 @Controller('connectors')
+// Intentionally un-authed (see class doc) — exempt from the global auth pipeline.
+@Public()
 export class CredentialSchemaController {
   constructor(private readonly registry: ConnectorRegistryService) {}
 
