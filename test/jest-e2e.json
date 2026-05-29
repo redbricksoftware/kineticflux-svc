@@ -1,16 +1,20 @@
 {
+  "preset": "ts-jest/presets/default-esm",
+  "extensionsToTreatAsEsm": [".ts"],
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
+  "moduleNameMapper": { "^(\\.{1,2}/.*)\\.js$": "$1" },
   "transform": {
-    "^.+\\.(t|j)s$": "ts-jest"
+    "^.+\\.tsx?$": ["ts-jest", { "useESM": true, "tsconfig": "<rootDir>/../tsconfig.test.json" }]
   },
   "testTimeout": 90000,
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
+  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
-  "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],
+  "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],
   "forceExit": true,
   "maxWorkers": 1
 }

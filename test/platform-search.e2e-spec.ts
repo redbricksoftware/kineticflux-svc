@@ -19,7 +19,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Organization, PermissionENUM, Role, RoleENUM, RoleMembership, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { Organization, PermissionENUM, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 
@@ -92,7 +92,7 @@ describe('/platform/search (e2e)', () => {
       await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
     }
     if (platformAdmin) {
-      await ds.getRepository(require('@kineticflux/shared-dto').User).delete({ userId: platformAdmin.user.userId });
+      await ds.getRepository(User).delete({ userId: platformAdmin.user.userId });
     }
 
     await app.close();

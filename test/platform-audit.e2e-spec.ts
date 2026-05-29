@@ -21,7 +21,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
@@ -78,7 +78,7 @@ describe('Platform audit log (e2e)', () => {
   afterAll(async () => {
     // Remove our extra platform membership + user first (before seedMultiOrg cleanup).
     await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
-    await ds.getRepository(require('@kineticflux/shared-dto').User).delete({ userId: platformAdminWithOrgUpdate.user.userId });
+    await ds.getRepository(User).delete({ userId: platformAdminWithOrgUpdate.user.userId });
 
     // Clean up any audit log rows for the target org so we don't leave orphans.
     await ds.query(`DELETE FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
