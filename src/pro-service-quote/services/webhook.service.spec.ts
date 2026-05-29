@@ -53,3 +53,36 @@ describe('WebhookService.buildPayload', () => {
     expect(payload.flow.url).toBe('https://app.example/flow/f');
   });
 });
+
+describe('WebhookService.deliver SSRF guard', () => {
+  const svc = new WebhookService();
+  const baseArgs = {
+    quote: {
+      id: 'q',
+      organizationId: 'o',
+      flowId: 'f',
+      requesterUserId: 'u',
+      estimatedMinutesLow: 0,
+      estimatedMinutesHigh: 0,
+      rateLowPerHour: null,
+      rateHighPerHour: null,
+      headlineSummary: '',
+      narrative: '',
+      conversationSummary: null,
+    } as any,
+    orgName: 'O',
+    requesterEmail: null,
+    baseUrl: 'https://app.example',
+    secret: 's3cr3t',
+  };
+
+  it('rejects a link-local webhookUrl before posting', async () => {
+    const result = await svc.deliver({ ...baseArgs, webhookUrl: 'http://169.254.169.254/' });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects an RFC-1918 webhookUrl before posting', async () => {
+    const result = await svc.deliver({ ...baseArgs, webhookUrl: 'http://10.0.0.1/hook' });
+    expect(result.ok).toBe(false);
+  });
+});

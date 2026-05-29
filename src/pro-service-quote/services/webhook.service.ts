@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
 import { randomUUID } from 'crypto';
 import { ProServiceQuote } from '@kineticflux/shared-dto';
-import { signBody } from '../utils/hmac-sign';
+import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
 
 interface BuildArgs {
   quote: ProServiceQuote;
@@ -55,9 +55,10 @@ export class WebhookService {
       'X-KineticFlux-Event': 'pro_service_quote.submitted',
       'X-KineticFlux-Delivery': randomUUID(),
       'X-KineticFlux-Timestamp': new Date().toISOString(),
-      'X-KineticFlux-Signature': signBody(Buffer.from(body, 'utf8'), args.secret),
+      'X-KineticFlux-Signature': signWebhookBody(body, args.secret),
     };
     try {
+      await assertPublicUrlAsync(args.webhookUrl, 'webhookUrl');
       const res = await axios.post(args.webhookUrl, body, { headers, timeout: 10000 });
       return { ok: true, statusCode: res.status };
     } catch (err: any) {
