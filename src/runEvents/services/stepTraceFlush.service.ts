@@ -9,7 +9,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
-import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service.js';
+import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 
 /**
  * Flushes content-block events for a completed run into a JSONL artifact.
