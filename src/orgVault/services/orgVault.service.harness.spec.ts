@@ -20,6 +20,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
+import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -97,6 +98,9 @@ export interface OrgVaultTestHarness {
 
   /** Real instance — pure heap, no external deps. */
   kDerivedCache: KDerivedCacheService;
+
+  /** Real instance — pure heap consecutive-failure tracker for verify-token lockout. */
+  unlockAttemptTracker: VaultUnlockAttemptTrackerService;
 
   /** VaultEventBusService mock — use publish to track SSE events emitted by the service. */
   vaultEventBus: { publish: jest.MockedFunction<VaultEventBusService['publish']> };
@@ -216,6 +220,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     providers: [
       OrgVaultService,
       KDerivedCacheService,
+      VaultUnlockAttemptTrackerService,
       { provide: VaultClient, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
@@ -233,6 +238,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const service = mod.get(OrgVaultService);
   // Grab the real cache instance that NestJS injected into the service.
   const injectedCache = mod.get(KDerivedCacheService);
+  const injectedTracker = mod.get(VaultUnlockAttemptTrackerService);
 
   // -------------------------------------------------------------------------
   // Fixture helpers (closures over the mocks)
@@ -328,11 +334,14 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     jest.clearAllMocks();
     seededRefs.length = 0;
     injectedCache.dropAll();
+    // Clear any verify-token lockout state so tests don't bleed into each other.
+    injectedTracker.clear();
   }
 
   return {
     service,
     kDerivedCache: injectedCache,
+    unlockAttemptTracker: injectedTracker,
     vaultEventBus,
     repos: {
       orgVaultWrite,

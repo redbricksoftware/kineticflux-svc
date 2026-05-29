@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -15,6 +16,11 @@ import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto.js';
 import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto.js';
 import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto.js';
 import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto.js';
+
+// Tight per-IP throttle for the verify-token unlock oracle (audit: T_org
+// brute-force). 5 requests / minute / IP — the cross-IP / per-org dimension is
+// closed by the consecutive-failure lockout in OrgVaultService.verifyToken.
+const VERIFY_TOKEN_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 
 @ApiTags('OrgVault')
 @ApiBearerAuth()
@@ -116,13 +122,19 @@ export class OrgVaultController {
 
   @Post('verify-token')
   @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Verify org token and warm K_derived cache',
-    description: 'Checks that the supplied T_org decrypts the stored canary. If valid, caches K_derived in-process for the ' + 'lifetime of this pod. Always returns { valid: boolean } — never a 4xx on a wrong token. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Checks that the supplied T_org decrypts the stored canary. If valid, caches K_derived in-process for the ' +
+      'lifetime of this pod. Returns { valid: boolean } on a normal attempt — never a 4xx on a single wrong token. ' +
+      'Brute-force protected: throttled to 5/min/IP, and after repeated consecutive failures the organization is ' +
+      'temporarily locked out and further attempts return 429 until the window elapses. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: '{ valid: boolean }' })
+  @ApiTooManyRequestsResponse({ description: 'Per-IP throttle exceeded, or the org is locked out after repeated failed attempts (VAULT_VERIFY_LOCKED_OUT).' })
   async verifyToken(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: VerifyOrgTokenDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.verifyToken(orgId, dto, userId);

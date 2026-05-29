@@ -19,6 +19,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec.js';
+import { VAULT_VERIFY_MAX_FAILURES } from './vaultUnlockAttemptTracker.service.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { buildCanary } from '../utils/canary.util.js';
 import { aesGcmEncrypt, packAesGcm } from '../utils/aesGcm.util.js';
@@ -456,6 +457,11 @@ describe('OrgVaultService', () => {
       }
 
       for (let i = 0; i < 50; i++) {
+        // Reset the brute-force lockout each iteration so this test measures the
+        // constant-time canary path it exists to verify, not the (separately
+        // tested) lockout short-circuit that would otherwise engage after 5
+        // consecutive wrong-token attempts.
+        h.unlockAttemptTracker.clear();
         const start = process.hrtime.bigint();
         await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
         invalidTimes.push(process.hrtime.bigint() - start);
@@ -468,6 +474,61 @@ describe('OrgVaultService', () => {
 
       // 10ms in nanoseconds
       expect(diff).toBeLessThan(10_000_000n);
+    });
+
+    // -----------------------------------------------------------------------
+    // 8. Brute-force lockout (audit: verify-token T_org oracle)
+    // -----------------------------------------------------------------------
+    describe('brute-force lockout', () => {
+      it('locks out the org after MAX_FAILURES consecutive wrong tokens — further attempts are refused (429) WITHOUT consulting the canary', async () => {
+        const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+        // Burn MAX_FAILURES wrong-token attempts — each returns { valid: false }.
+        for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+          const r = await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+          expect(r).toEqual({ valid: false });
+        }
+
+        // The org is now locked out. The next attempt — even with the CORRECT
+        // token — must be refused with a 429 and must NOT warm the cache (proving
+        // the oracle is closed: no canary check happens while locked out).
+        await expect(h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID)).rejects.toMatchObject({
+          status: 429,
+        });
+        expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
+      });
+
+      it('does NOT lock out before MAX_FAILURES is reached', async () => {
+        const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+        for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES - 1; i++) {
+          await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+        }
+
+        // One more attempt (the MAX-th) is still served (returns valid:false),
+        // not pre-emptively rejected.
+        await expect(h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID)).resolves.toEqual({ valid: false });
+      });
+
+      it('a successful verify before the threshold resets the counter (failures must be CONSECUTIVE)', async () => {
+        const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+        // Fail a few times, then succeed (resets), then fail again — the org
+        // must NOT be locked because the failures were not consecutive.
+        for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES - 1; i++) {
+          await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+        }
+        await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID); // success resets
+
+        for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES - 1; i++) {
+          await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+        }
+        // Still under threshold post-reset → next attempt is served, not refused.
+        await expect(h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID)).resolves.toEqual({ valid: true });
+      });
     });
   });
 

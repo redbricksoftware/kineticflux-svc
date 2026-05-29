@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -8,6 +8,7 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
@@ -185,6 +186,8 @@ export class OrgVaultService {
     private readonly dataSource: DataSource,
 
     private readonly vaultEventBus: VaultEventBusService,
+
+    private readonly unlockAttemptTracker: VaultUnlockAttemptTrackerService,
   ) {}
 
   /**
@@ -889,6 +892,34 @@ export class OrgVaultService {
    * Spec §4.5.
    */
   async verifyToken(orgId: string, dto: VerifyOrgTokenDTO, userId: string): Promise<VerifyOrgTokenResult> {
+    // Brute-force lockout (audit: verify-token is the T_org unlock oracle). Once
+    // an org has accrued too many CONSECUTIVE failed attempts within the window
+    // we refuse further attempts WITHOUT touching the canary — closing the
+    // online dictionary-attack oracle. The route-level @Throttle bounds per-IP
+    // velocity; this bounds per-org guesses across a (possibly distributed)
+    // attacker. We surface a 429 (TooManyRequests) rather than the usual
+    // { valid: false } so the wizard can show a distinct "locked out, retry
+    // later" message instead of looking like a typo.
+    if (this.unlockAttemptTracker.isLockedOut(orgId)) {
+      await this.secretAccessLogWrite.save({
+        organizationId: orgId,
+        secretRefId: undefined,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: userId,
+        action: SecretAccessActionENUM.KEK_VERIFY,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: false,
+        errorReason: 'locked-out',
+      });
+      throw new HttpException(
+        {
+          code: 'VAULT_VERIFY_LOCKED_OUT',
+          message: 'Too many failed vault-token attempts for this organization. Try again later.',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
     let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' = 'internal-error';
     try {
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
@@ -911,7 +942,8 @@ export class OrgVaultService {
         throw new Error('canary mismatch');
       }
 
-      // Success path — populate cache.
+      // Success path — populate cache and clear the brute-force counter.
+      this.unlockAttemptTracker.recordSuccess(orgId);
       this.kDerivedCache.setCurrent(orgId, {
         kDerived,
         kekVersion: orgVault.kekVersion,
@@ -933,6 +965,14 @@ export class OrgVaultService {
 
       return { valid: true };
     } catch (e) {
+      // Count genuine verification failures (wrong token / no canary / auth
+      // failure) toward the brute-force lockout. Do NOT count a STRANDED vault
+      // (ConflictException from assertNotStranded): that is a persistent
+      // operational condition, not a guess, so it must not spuriously lock the
+      // org out of its own recovery flow.
+      if (!(e instanceof ConflictException)) {
+        this.unlockAttemptTracker.recordFailure(orgId);
+      }
       await this.secretAccessLogWrite.save({
         organizationId: orgId,
         secretRefId: undefined,
