@@ -98,6 +98,9 @@ export interface OrgVaultTestHarness {
   /** Real instance — pure heap, no external deps. */
   kDerivedCache: KDerivedCacheService;
 
+  /** VaultEventBusService mock — use publish to track SSE events emitted by the service. */
+  vaultEventBus: { publish: jest.MockedFunction<VaultEventBusService['publish']> };
+
   /** All repo mocks, addressable by name. */
   repos: {
     orgVaultWrite: RepoMock<OrganizationVault>;
@@ -185,6 +188,12 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
 
   const vaultClient = makeVaultClientMock();
 
+  const vaultEventBus = {
+    publish: jest.fn() as jest.MockedFunction<VaultEventBusService['publish']>,
+    subscribe: jest.fn(),
+    unsubscribe: jest.fn(),
+  };
+
   // DataSource mock for Postgres advisory locks used in rotate() and the
   // transactional share-metadata replacement used in recover / rotateCommit.
   // Default: lock acquisition succeeds, unlock is a no-op, and transaction(cb)
@@ -217,7 +226,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
       { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRead },
       { provide: getDataSourceToken(), useValue: dataSource },
-      { provide: VaultEventBusService, useValue: { publish: jest.fn(), subscribe: jest.fn(), unsubscribe: jest.fn() } },
+      { provide: VaultEventBusService, useValue: vaultEventBus },
     ],
   }).compile();
 
@@ -324,6 +333,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   return {
     service,
     kDerivedCache: injectedCache,
+    vaultEventBus,
     repos: {
       orgVaultWrite,
       orgVaultRead,

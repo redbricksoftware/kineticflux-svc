@@ -1171,7 +1171,7 @@ describe('OrgVaultService', () => {
       expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
     });
 
-    it('commit: verifies both tokens, rewraps PHASE2 refs, finalizes, and atomically replaces recovery_shares metadata', async () => {
+    it('commit: returns operationId immediately; background task rewraps PHASE2 refs, finalizes, and atomically replaces recovery_shares metadata', async () => {
       const { deriveKDerived } = require('../utils/hkdf.util');
       const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
@@ -1189,12 +1189,25 @@ describe('OrgVaultService', () => {
       });
       seedShareRows(ORG_ID, 5, 3, ['alice', 'bob', 'carol', 'dave', 'eve']);
 
+      // rotateCommit returns 202 Accepted immediately
       const result = await h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID);
 
-      expect(result.kekVersion).toBe(2);
-      expect(result.rotatedAt).toBeInstanceOf(Date);
+      expect(typeof result.operationId).toBe('string');
+      expect(result.operationId.length).toBeGreaterThan(0);
+      // No legacy kekVersion/rotatedAt on the accepted response
+      expect((result as any).kekVersion).toBeUndefined();
+      expect((result as any).rotatedAt).toBeUndefined();
+
+      // Flush the microtask queue so runRotationTask completes
+      await new Promise((resolve) => setImmediate(resolve));
+
       expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`, expect.objectContaining({ minDecryptionVersion: 2 }));
       expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
+
+      // rotation.completed event published
+      const completedCall = (h.vaultEventBus.publish as jest.Mock).mock.calls.find(([, event]) => event === 'rotation.completed');
+      expect(completedCall).toBeDefined();
+      expect(completedCall[2]).toMatchObject({ operationId: result.operationId });
     });
 
     it('commit: no pendingKekVersion → ConflictException NO_ROTATION_IN_PROGRESS', async () => {
@@ -1230,7 +1243,7 @@ describe('OrgVaultService', () => {
       expect(h.dataSource.transaction).not.toHaveBeenCalled();
     });
 
-    it('commit: rewrap throws → finalize does NOT run, recovery_shares metadata stays intact (user can re-call commit or /resume-rotation)', async () => {
+    it('commit: rewrap throws in background task → rotation.failed event published; finalize does NOT run, recovery_shares metadata stays intact', async () => {
       const { deriveKDerived } = require('../utils/hkdf.util');
       const { buildCanary } = require('../utils/canary.util');
       const kOld: Buffer = deriveKDerived(CURRENT_TOKEN, ORG_ID);
@@ -1253,12 +1266,25 @@ describe('OrgVaultService', () => {
         wrappedDek: 'vault:v1:WRAPPED',
       });
       h.vaultClient.tokenCreate.mockResolvedValue({ clientToken: 'tok' } as any);
-      h.vaultClient.transitDecrypt.mockRejectedValueOnce(new Error('vault unreachable'));
+      // Make transitDecrypt fail — this runs inside runRotationTask (background)
+      h.vaultClient.transitDecrypt.mockRejectedValue(new Error('vault unreachable'));
 
-      await expect(h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID)).rejects.toThrow('vault unreachable');
+      // rotateCommit itself resolves with operationId — it does NOT throw
+      const result = await h.service.rotateCommit(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: SUPPLIED_NEW_TOKEN }, USER_ID);
 
+      expect(typeof result.operationId).toBe('string');
+
+      // Flush the background task so it runs and emits rotation.failed
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // transitConfigKey (finalize) and transaction (share metadata swap) must NOT have run
       expect(h.vaultClient.transitConfigKey).not.toHaveBeenCalled();
       expect(h.dataSource.transaction).not.toHaveBeenCalled();
+
+      // rotation.failed event must have been published
+      const failedCall = (h.vaultEventBus.publish as jest.Mock).mock.calls.find(([, event]) => event === 'rotation.failed');
+      expect(failedCall).toBeDefined();
+      expect(failedCall[2]).toMatchObject({ operationId: result.operationId, error: 'vault unreachable' });
     });
 
     it('preview emits KEK_ROTATE / succeeded=true / errorReason=preview', async () => {
@@ -1703,8 +1729,11 @@ describe('OrgVaultService', () => {
 
     // -----------------------------------------------------------------------
     // 1. PHASE1 ref → PHASE2 happy path
+    // migrate() returns { operationId } immediately (202 Accepted);
+    // the actual work runs in the background task. Flush the microtask queue
+    // with setImmediate so the task completes before we assert on side-effects.
     // -----------------------------------------------------------------------
-    it('happy path: migrates a PHASE1 SecretRef to PHASE2 and emits audit log', async () => {
+    it('happy path: returns operationId immediately and background task migrates PHASE1 ref to PHASE2 with audit log', async () => {
       const orgVault = h.seedActiveOrg(ORG_ID);
 
       // Seed K_derived in cache (simulating verify-token was called)
@@ -1724,10 +1753,16 @@ describe('OrgVaultService', () => {
       // secretRefRead.find should only return PHASE1 refs
       h.repos.secretRefRead.find.mockResolvedValue([ref] as any);
 
+      // migrate() returns 202 immediately — assert the accepted shape
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
-      expect(result.migratedCount).toBe(1);
-      expect(result.failedCount).toBe(0);
+      expect(typeof result.operationId).toBe('string');
+      expect(result.operationId.length).toBeGreaterThan(0);
+      // No legacy migratedCount/failedCount on the accepted response
+      expect((result as any).migratedCount).toBeUndefined();
+
+      // Flush the microtask queue so runMigrationTask completes.
+      await new Promise((resolve) => setImmediate(resolve));
 
       // Vault KV read was called for the ref's vaultPath
       expect(h.vaultClient.kvReadVersion).toHaveBeenCalledWith(ref.vaultPath);
@@ -1752,6 +1787,11 @@ describe('OrgVaultService', () => {
         kekVersion: orgVault.kekVersion,
       });
 
+      // migration.completed event published with migrated=1
+      const completedCall = (h.vaultEventBus.publish as jest.Mock).mock.calls.find(([, event]) => event === 'migration.completed');
+      expect(completedCall).toBeDefined();
+      expect(completedCall[2]).toMatchObject({ migrated: 1, operationId: result.operationId });
+
       // Audit log MIGRATION_WRAP with succeeded=true
       h.expectAuditLog({
         organizationId: ORG_ID,
@@ -1764,7 +1804,7 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 2. Re-entrant: already-PHASE2 refs skipped
     // -----------------------------------------------------------------------
-    it('re-entrant: skips already-PHASE2 refs (no vault reads/writes, no audit log)', async () => {
+    it('re-entrant: returns operationId; background task does no vault I/O when PHASE1 list is empty', async () => {
       const orgVault = h.seedActiveOrg(ORG_ID);
       h.kDerivedCache.setCurrent(ORG_ID, {
         kDerived: Buffer.alloc(32, 0x42),
@@ -1778,12 +1818,20 @@ describe('OrgVaultService', () => {
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
-      expect(result.migratedCount).toBe(0);
-      expect(result.failedCount).toBe(0);
+      expect(typeof result.operationId).toBe('string');
+
+      // Flush background task
+      await new Promise((resolve) => setImmediate(resolve));
+
       expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
       expect(h.vaultClient.kvWriteVersion).not.toHaveBeenCalled();
       expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
       expect(h.repos.secretAccessLogWrite.save).not.toHaveBeenCalled();
+
+      // migration.completed with migrated=0
+      const completedCall = (h.vaultEventBus.publish as jest.Mock).mock.calls.find(([, event]) => event === 'migration.completed');
+      expect(completedCall).toBeDefined();
+      expect(completedCall[2]).toMatchObject({ migrated: 0 });
     });
 
     // -----------------------------------------------------------------------
@@ -1810,7 +1858,11 @@ describe('OrgVaultService', () => {
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
-      expect(result.migratedCount).toBe(0);
+      expect(typeof result.operationId).toBe('string');
+
+      // Flush background task
+      await new Promise((resolve) => setImmediate(resolve));
+
       // No vault operations
       expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
       expect(h.vaultClient.kvWriteVersion).not.toHaveBeenCalled();
@@ -1821,7 +1873,7 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 4. Failure at KV write step → per-ref rollback, continue to next ref
     // -----------------------------------------------------------------------
-    it('per-ref failure at kvWriteVersion: rolls back the failed ref to PHASE1, continues with others', async () => {
+    it('per-ref failure at kvWriteVersion: background task rolls back failed ref to PHASE1, continues with others', async () => {
       const orgVault = h.seedActiveOrg(ORG_ID);
       h.kDerivedCache.setCurrent(ORG_ID, {
         kDerived: Buffer.alloc(32, 0x42),
@@ -1856,8 +1908,15 @@ describe('OrgVaultService', () => {
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
-      expect(result.migratedCount).toBe(1);
-      expect(result.failedCount).toBe(1);
+      expect(typeof result.operationId).toBe('string');
+
+      // Flush background task
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // migration.completed: migrated=1 (ref1 succeeded)
+      const completedCall = (h.vaultEventBus.publish as jest.Mock).mock.calls.find(([, event]) => event === 'migration.completed');
+      expect(completedCall).toBeDefined();
+      expect(completedCall[2]).toMatchObject({ migrated: 1 });
 
       // kvRollback was called for ref2's path (prevVersion was set by kvReadVersion)
       expect(h.vaultClient.kvRollback).toHaveBeenCalledWith(ref2.vaultPath, 1);
@@ -1884,7 +1943,7 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 5. Failure at DB commit step → kvRollback called, state reset to PHASE1
     // -----------------------------------------------------------------------
-    it('DB commit failure: calls kvRollback and resets migrationState to PHASE1', async () => {
+    it('DB commit failure: background task calls kvRollback and resets migrationState to PHASE1', async () => {
       const orgVault = h.seedActiveOrg(ORG_ID);
       h.kDerivedCache.setCurrent(ORG_ID, {
         kDerived: Buffer.alloc(32, 0x42),
@@ -1911,8 +1970,15 @@ describe('OrgVaultService', () => {
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
-      expect(result.failedCount).toBe(1);
-      expect(result.migratedCount).toBe(0);
+      expect(typeof result.operationId).toBe('string');
+
+      // Flush background task
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // migration.completed: migrated=0 (the ref failed)
+      const completedCall = (h.vaultEventBus.publish as jest.Mock).mock.calls.find(([, event]) => event === 'migration.completed');
+      expect(completedCall).toBeDefined();
+      expect(completedCall[2]).toMatchObject({ migrated: 0 });
 
       // kvRollback restores the plaintext at prevVersion
       expect(h.vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 1);
@@ -1949,9 +2015,9 @@ describe('OrgVaultService', () => {
     });
 
     // -----------------------------------------------------------------------
-    // 7. No PHASE1 refs → no-op
+    // 7. No PHASE1 refs → no-op: operationId returned, no vault/DB side-effects
     // -----------------------------------------------------------------------
-    it('no-op: returns migratedCount=0, failedCount=0 when no PHASE1 refs exist', async () => {
+    it('no-op: returns operationId and background task does not touch vault or DB when no PHASE1 refs exist', async () => {
       const orgVault = h.seedActiveOrg(ORG_ID);
       h.kDerivedCache.setCurrent(ORG_ID, {
         kDerived: Buffer.alloc(32, 0x42),
@@ -1963,7 +2029,16 @@ describe('OrgVaultService', () => {
 
       const result = await h.service.migrate(ORG_ID, USER_ID);
 
-      expect(result).toEqual({ migratedCount: 0, skippedCount: 0, failedCount: 0 });
+      expect(typeof result.operationId).toBe('string');
+      expect(result.operationId.length).toBeGreaterThan(0);
+      // No legacy shape
+      expect((result as any).migratedCount).toBeUndefined();
+      expect((result as any).skippedCount).toBeUndefined();
+      expect((result as any).failedCount).toBeUndefined();
+
+      // Flush background task
+      await new Promise((resolve) => setImmediate(resolve));
+
       expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
       expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
     });
