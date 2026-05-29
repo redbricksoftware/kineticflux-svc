@@ -5,7 +5,7 @@
  * in → cursor '0' out means done).
  */
 import { RunnerPoolProbe } from './runnerPool.probe.js';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 
 function makeScanRedis(keys: string[]): Redis {
   return {

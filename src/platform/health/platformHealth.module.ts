@@ -1,7 +1,7 @@
 // svc/src/platform/health/platformHealth.module.ts
 import { hostname } from 'os';
 import { Module } from '@nestjs/common';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';

@@ -1,6 +1,6 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';

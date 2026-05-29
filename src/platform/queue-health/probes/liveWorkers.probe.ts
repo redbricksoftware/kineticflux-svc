@@ -1,6 +1,6 @@
 // svc/src/platform/queue-health/probes/liveWorkers.probe.ts
 import { Inject, Injectable } from '@nestjs/common';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun } from '@kineticflux/shared-dto';

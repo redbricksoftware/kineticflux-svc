@@ -2,7 +2,7 @@ import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Response } from 'express';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '@kineticflux/shared-dto/run-events';

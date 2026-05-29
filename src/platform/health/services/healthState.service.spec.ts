@@ -4,7 +4,7 @@
  * against an in-memory Map<field, value> for the single hash key used by this service.
  */
 import { HealthStateService } from './healthState.service.js';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 
 function makeHashRedis(): Redis {
   const store = new Map<string, string>();

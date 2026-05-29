@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { hostname } from 'node:os';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';

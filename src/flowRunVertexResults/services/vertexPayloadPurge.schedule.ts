@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 

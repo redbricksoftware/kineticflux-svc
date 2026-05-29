@@ -18,7 +18,7 @@ import {
 import * as bcrypt from 'bcrypt';
 import { createHash, randomUUID } from 'crypto';
 import { Repository } from 'typeorm';
-import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
+import type { QueryDeepPartialEntity } from 'typeorm';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';
 import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy.js';
 import { MailService } from '../../mail/mail.service.js';

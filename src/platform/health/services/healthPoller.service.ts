@@ -1,7 +1,7 @@
 // svc/src/platform/health/services/healthPoller.service.ts
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
 import type { ProbeResult } from '../probes/healthProbe.interface.js';

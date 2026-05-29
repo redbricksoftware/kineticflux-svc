@@ -1,5 +1,5 @@
 // svc/src/platform/health/services/healthPoller.service.spec.ts
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { HealthProbe } from '../probes/healthProbe.interface.js';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
 import { HealthPollerService } from './healthPoller.service.js';

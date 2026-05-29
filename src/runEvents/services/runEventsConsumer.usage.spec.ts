@@ -7,7 +7,7 @@
  *   costMicros is still populated (best-effort, retry by Task 9 cron).
  * - The correct idempotencyKey = flowRunId:vertexId:eventSeq is sent.
  */
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';

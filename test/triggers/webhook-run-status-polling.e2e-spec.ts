@@ -1,7 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import express from 'express';
 import request from 'supertest';
 import { JwtService } from '@nestjs/jwt';

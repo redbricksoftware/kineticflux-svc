@@ -1,7 +1,7 @@
 import { Injectable, Inject, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';

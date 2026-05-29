@@ -35,7 +35,7 @@ import { SchedulerRegistry } from '@nestjs/schedule';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider.js';

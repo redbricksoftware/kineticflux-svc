@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
 import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
 

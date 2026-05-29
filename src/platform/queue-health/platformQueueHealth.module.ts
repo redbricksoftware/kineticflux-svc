@@ -5,7 +5,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module.js';

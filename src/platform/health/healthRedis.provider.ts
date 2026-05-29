@@ -1,5 +1,5 @@
 import type { Provider } from '@nestjs/common';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 
 export const HEALTH_REDIS_TOKEN = Symbol('HEALTH_REDIS');
 

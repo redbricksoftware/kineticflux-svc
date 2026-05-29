@@ -11,6 +11,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import basicAuth from 'express-basic-auth';
 import helmet from 'helmet';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
@@ -146,7 +147,7 @@ async function bootstrap() {
   // The `verify` hook retains the original request bytes on `req.rawBody` so
   // HMAC signatures (which sign the raw body, not the re-serialized JSON) can
   // be recomputed. Both parsers install it.
-  const captureRawBody = (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer): void => {
+  const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
     req.rawBody = Buffer.from(buf);
   };
   // Routes whose auth IS the HMAC signature over the raw body need both the raw

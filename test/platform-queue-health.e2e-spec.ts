@@ -40,7 +40,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { Flow, FlowRun, Organization, Permission, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, PermissionENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider.js';

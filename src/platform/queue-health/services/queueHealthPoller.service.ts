@@ -1,7 +1,7 @@
 // svc/src/platform/queue-health/services/queueHealthPoller.service.ts
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
