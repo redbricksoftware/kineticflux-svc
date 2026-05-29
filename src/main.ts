@@ -8,6 +8,8 @@ import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
+import express from 'express';
+import basicAuth from 'express-basic-auth';
 import helmet from 'helmet';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
@@ -144,8 +146,6 @@ async function bootstrap() {
   // The `verify` hook retains the original request bytes on `req.rawBody` so
   // HMAC signatures (which sign the raw body, not the re-serialized JSON) can
   // be recomputed. Both parsers install it.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const express = require('express');
   const captureRawBody = (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer): void => {
     req.rawBody = Buffer.from(buf);
   };
@@ -185,8 +185,6 @@ async function bootstrap() {
       if (!swaggerUser || !swaggerPass) {
         throw new Error('FATAL: ENABLE_SWAGGER=true in production requires SWAGGER_USERNAME and SWAGGER_PASSWORD to be set. Refusing to expose Swagger without auth.');
       }
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const basicAuth = require('express-basic-auth');
       app.use(
         '/api/docs',
         basicAuth({

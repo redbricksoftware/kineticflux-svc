@@ -1,8 +1,6 @@
 import * as crypto from 'crypto';
-// bs58 is an ESM package; require its .default for CJS interop
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const bs58Module = require('bs58');
-const bs58Encoder = bs58Module.default ?? bs58Module;
+// bs58 is an ESM package; its default export is the base58 encoder/decoder.
+import bs58Encoder from 'bs58';
 
 /**
  * Generates a platform-issued org token (T_org).

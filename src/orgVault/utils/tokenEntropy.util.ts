@@ -1,9 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { zxcvbn, zxcvbnOptions } from '@zxcvbn-ts/core';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const zxcvbnCommonPackage = require('@zxcvbn-ts/language-common');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const zxcvbnEnPackage = require('@zxcvbn-ts/language-en');
+import zxcvbnCommonPackage from '@zxcvbn-ts/language-common';
+import zxcvbnEnPackage from '@zxcvbn-ts/language-en';
 
 // Configure zxcvbn once at module load time
 zxcvbnOptions.setOptions({
