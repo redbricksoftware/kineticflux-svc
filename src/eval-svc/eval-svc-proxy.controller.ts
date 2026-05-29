@@ -19,7 +19,7 @@
  *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 300000 / 5 min): forced close to
  *     clean orphaned connections.
  */
-import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { All, Controller, ForbiddenException, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -61,6 +61,14 @@ export class EvalSvcProxyController {
     // Strip the /admin/eval-svc prefix to get the downstream path.
     // req.path on a catch-all includes the leading slash.
     const stripped = req.path.replace(/^\/admin\/eval-svc/, '') || '/';
+
+    // G4: eval-svc's /internal/* surface is for cross-svc machine auth
+    // (EVAL_INTERNAL_TOKEN) only and must never be reachable through this
+    // PLATFORM_ADMIN proxy. Refuse before any downstream call. Anchored to the
+    // stripped path so /test-cases/internal-mapping (substring) is unaffected.
+    if (stripped === '/internal' || stripped.startsWith('/internal/')) {
+      throw new ForbiddenException('internal paths are not proxied');
+    }
 
     // Build query-string params to forward.
     const params = req.query as Record<string, string>;

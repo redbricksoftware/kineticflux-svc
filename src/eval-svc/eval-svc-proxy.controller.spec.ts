@@ -111,6 +111,29 @@ describe('EvalSvcProxyController', () => {
     expect(perms).toContain(PermissionENUM.PLATFORM_ADMIN);
   });
 
+  // ─── G4: /internal/* must never be proxied ────────────────────────────
+
+  it.each(['/admin/eval-svc/internal', '/admin/eval-svc/internal/anything', '/admin/eval-svc/internal/runs/abc/resolve-secrets'])('refuses to proxy %s to eval-svc (403, no downstream call)', async (path) => {
+    const req = makeReq({ method: 'GET', path });
+    const res = makeRes();
+
+    await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 403 });
+
+    expect(proxyService.forward).not.toHaveBeenCalled();
+    expect(proxyService.forwardStream).not.toHaveBeenCalled();
+  });
+
+  it('still proxies a path that merely contains the substring "internal" elsewhere', async () => {
+    // Guard must be anchored to the stripped path prefix, not a naive includes().
+    proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/test-cases/internal-mapping' });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    expect(proxyService.forward).toHaveBeenCalledWith(expect.objectContaining({ path: '/test-cases/internal-mapping' }));
+  });
+
   // ─── Prefix stripping ─────────────────────────────────────────────────
 
   it('strips /admin/eval-svc prefix before forwarding', async () => {
