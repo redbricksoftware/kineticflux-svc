@@ -1,13 +1,57 @@
 import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
-import { AssistService } from './assist.service.js';
+import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import { AssistStreamService } from './assist-stream.service.js';
 import { CostCalculatorService } from './cost-calculator.service.js';
 import { CanvasSummaryService } from './canvas-summary.service.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
+
+// ─── ESM mock setup ───────────────────────────────────────────────────────────
+//
+// The special "outputSchema dispatch validation" describe block needs to run
+// AssistService against a FAKE tool registry. Since the SUT statically imports
+// ASSIST_TOOLS from ../tools/registry.js we must:
+//   1. Register a single jest.unstable_mockModule at top level (before the SUT
+//      import) with a factory that reads `assistToolsOverride` lazily. When null
+//      it falls back to the real registry — the 26 real-registry tests use this
+//      path. When set, the factory returns the fake tools after resetModules
+//      re-runs it.
+//   2. Import AssistService dynamically after the mock registration.
+//
+// Using import.meta.url to build an absolute file:// URL avoids the jest quirk
+// where top-level unstable_mockModule resolves relative paths from the setup-
+// file context rather than the spec-file context.
+
+type RegistryTools = {
+  name: AssistToolNameENUM;
+  description: string;
+  inputSchema: z.ZodTypeAny;
+  outputSchema: z.ZodTypeAny;
+  mcpReadOnly: boolean;
+  surface: 'flow';
+  handler: () => Promise<unknown>;
+}[];
+
+let assistToolsOverride: RegistryTools | null = null;
+
+// Import the real registry BEFORE registering the mock so jest hasn't yet
+// installed the interceptor and we get the genuine module.  We capture
+// ASSIST_TOOLS from it so the mock factory can fall back to real tools.
+const { ASSIST_TOOLS: realAssistTools } = await import('../tools/registry.js');
+
+jest.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).href, () => ({
+  // Synchronous getter: returns override when set (fake-registry test),
+  // or the real tools captured above.
+  get ASSIST_TOOLS() {
+    return assistToolsOverride ?? realAssistTools;
+  },
+}));
+
+// SUT imported dynamically after the mock so it picks up the intercepted registry.
+const { AssistService } = await import('./assist.service.js');
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
@@ -154,7 +198,7 @@ function fakeFlowTemplateContext() {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('AssistService — greet/load/reset', () => {
-  let svc: AssistService;
+  let svc: AssistServiceType;
   let repos: ReturnType<typeof fakeRepoFactory>;
   const events: Array<{ name: string; payload: unknown }> = [];
   const eventEmitter = {
@@ -343,7 +387,7 @@ function asyncIterable<T>(items: T[]): AsyncIterable<T> {
 }
 
 describe('AssistService — sendUserMessage', () => {
-  let svc: AssistService;
+  let svc: AssistServiceType;
   let repos: ReturnType<typeof fakeRepoFactory>;
   const events: Array<{ name: string; payload: unknown }> = [];
   const eventEmitter = {
@@ -755,15 +799,16 @@ describe('AssistService — sendUserMessage', () => {
 });
 
 // ─── outputSchema dispatch validation ────────────────────────────────────────
-
-// Override the tool registry with a single fake tool whose outputSchema rejects
-// the real handler return value. Jest hoists jest.mock calls but we need the
-// mock to apply only for this describe block, so we use jest.doMock + manual
-// re-require inside a fresh describe.
+//
+// The tool registry is controlled via `assistToolsOverride` (declared at module
+// scope above). Setting it before a resetModules + re-import causes the mock
+// factory's getter to return the fake tools when the SUT is freshly loaded.
+// After the describe block, the override is cleared so other suites continue
+// to use the real registry (override === null → falls back to actual.ASSIST_TOOLS).
 
 describe('AssistService — outputSchema dispatch validation', () => {
   const badOutputSchema = z.object({ requiredButMissing: z.string() });
-  const fakeRegistryTools = [
+  const fakeRegistryTools: RegistryTools = [
     {
       name: AssistToolNameENUM.LIST_CATEGORIES,
       description: 'test',
@@ -776,18 +821,21 @@ describe('AssistService — outputSchema dispatch validation', () => {
   ];
 
   beforeAll(() => {
-    jest.doMock('../tools/registry', () => ({ ASSIST_TOOLS: fakeRegistryTools }));
+    assistToolsOverride = fakeRegistryTools;
   });
 
   afterAll(() => {
-    jest.dontMock('../tools/registry');
+    // Clear override so subsequent suites use the real registry.
+    assistToolsOverride = null;
+    jest.resetModules();
   });
 
   it('surfaces tool_output_invalid when handler returns wrong shape', async () => {
-    // Re-require after mock is installed
+    // resetModules + re-import causes the mock factory to re-run, reading the
+    // now-set assistToolsOverride and returning fakeRegistryTools.
     jest.resetModules();
 
-    const { AssistService: LocalAssistService } = require('./assist.service') as typeof import('./assist.service');
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
     const repos = fakeRepoFactory();
     const events: Array<{ name: string; payload: unknown }> = [];
     const eventEmitter = {
@@ -869,7 +917,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
 // ─── AssistService — config resolver gates ────────────────────────────────────
 
 describe('AssistService — config resolver gates', () => {
-  let service: AssistService;
+  let service: AssistServiceType;
   let repos: ReturnType<typeof fakeRepoFactory>;
   const events2: Array<{ name: string; payload: unknown }> = [];
   const eventEmitter2 = {
