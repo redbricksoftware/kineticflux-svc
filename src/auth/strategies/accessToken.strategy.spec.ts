@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { User } from '@kineticflux/shared-dto';
-import { AccessTokenStrategy, AccessTokenPayload } from './accessToken.strategy.js';
+import { AccessTokenStrategy, AccessTokenPayload, buildAccessTokenStrategyOptions } from './accessToken.strategy.js';
 
 class FakeUserService {
   rows: Partial<User>[] = [];
@@ -8,6 +8,15 @@ class FakeUserService {
     return this.rows.find((r) => r.userId === userId) ?? null;
   }
 }
+
+describe('AccessTokenStrategy options', () => {
+  it('pins HS256 as the only accepted verification algorithm (G13)', () => {
+    const opts = buildAccessTokenStrategyOptions('test-secret');
+    expect(opts.algorithms).toEqual(['HS256']);
+    expect(opts.ignoreExpiration).toBe(false);
+    expect(opts.secretOrKey).toBe('test-secret');
+  });
+});
 
 describe('AccessTokenStrategy.validate', () => {
   const payload: AccessTokenPayload = {

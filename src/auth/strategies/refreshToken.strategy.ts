@@ -20,15 +20,28 @@ const extractFromCookie = (req: Request): string | null => {
   return typeof v === 'string' && v.length > 0 ? v : null;
 };
 
+/**
+ * Build the passport-jwt options for the refresh-token strategy.
+ *
+ * Pinning `algorithms: ['HS256']` (G13) prevents algorithm-confusion: we sign
+ * refresh tokens with HS256, so verification must accept only HS256. Extracted
+ * as a factory so the options are unit-testable.
+ */
+export function buildRefreshTokenStrategyOptions(secret: string) {
+  return {
+    jwtFromRequest: extractFromCookie,
+    ignoreExpiration: false,
+    secretOrKey: secret,
+    // 'HS256' literal (not widened string) so it satisfies passport-jwt's Algorithm[].
+    algorithms: ['HS256' as const],
+    passReqToCallback: true as const,
+  };
+}
+
 @Injectable()
 export class RefreshTokenStrategy extends PassportStrategy(Strategy, 'jwt-refresh') {
   constructor(@Inject(REFRESH_TOKEN_SECRET_INJECT) secret: string) {
-    super({
-      jwtFromRequest: extractFromCookie,
-      ignoreExpiration: false,
-      secretOrKey: secret,
-      passReqToCallback: true,
-    });
+    super(buildRefreshTokenStrategyOptions(secret));
   }
 
   async validate(req: Request, payload: RefreshTokenPayload): Promise<{ payload: RefreshTokenPayload; rawToken: string }> {
