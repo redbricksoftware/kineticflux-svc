@@ -1,6 +1,6 @@
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { VaultClient, type AccessContext } from './vault.client';
-import type { VaultTokenProvider } from './vaultTokenProvider';
+import { VaultClient, type AccessContext } from './vault.client.js';
+import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 const baseCtx: AccessContext = {
   organizationId: 'org-1',

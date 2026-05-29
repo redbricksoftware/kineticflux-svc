@@ -3,9 +3,9 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
 import { Category } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../events/category.events';
-import { CategoryService } from './category.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../events/category.events.js';
+import { CategoryService } from './category.service.js';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 const CAT_ID = '00000000-0000-0000-0000-000000000002';

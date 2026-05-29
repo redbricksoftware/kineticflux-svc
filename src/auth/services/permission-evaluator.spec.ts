@@ -1,5 +1,5 @@
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { evaluateUserPermissions } from './permission-evaluator';
+import { evaluateUserPermissions } from './permission-evaluator.js';
 
 const orgA = '00000000-0000-0000-0000-00000000000a';
 const orgB = '00000000-0000-0000-0000-00000000000b';

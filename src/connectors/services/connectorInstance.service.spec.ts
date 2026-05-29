@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { ConnectorRegistryService } from './connectorRegistry.service';
-import { ConnectorInstanceService } from './connectorInstance.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { ConnectorRegistryService } from './connectorRegistry.service.js';
+import { ConnectorInstanceService } from './connectorInstance.service.js';
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -2860,9 +2860,9 @@ describe('ConnectorInstanceService', () => {
 
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ apiKey: 'sk_test_stored' }));
 
-      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(new (require('@nestjs/common').BadRequestException)('Invalid credential shape'));
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockRejectedValueOnce(new BadRequestException('Invalid credential shape'));
 
-      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(require('@nestjs/common').BadRequestException);
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(BadRequestException);
 
       validateAndRunSpy.mockRestore();
     });

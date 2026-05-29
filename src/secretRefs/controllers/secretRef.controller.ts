@@ -2,12 +2,12 @@ import { Body, ConflictException, Controller, Delete, Get, Param, ParseUUIDPipe,
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateSecretRefDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
-import { SecretRefService } from '../services/secretRef.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import { SecretRefService } from '../services/secretRef.service.js';
 
 @ApiTags('SecretRefs')
 @ApiBearerAuth()

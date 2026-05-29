@@ -1,4 +1,4 @@
-import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service';
+import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
 import { firstValueFrom } from 'rxjs';
 import { take, toArray } from 'rxjs/operators';
 

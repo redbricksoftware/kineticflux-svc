@@ -6,9 +6,9 @@ import request from 'supertest';
 import { Connector, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorRateLimit } from '@kineticflux/shared-dto/rateLimits/ConnectorRateLimit.entity';
-import { AppModule } from '../../src/app.module';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 
 /**
  * Rate-limits endpoint e2e suite (Phase 1, spec §7 / §16).

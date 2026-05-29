@@ -2,7 +2,7 @@ import { BadGatewayException, BadRequestException, ConflictException, ForbiddenE
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import type { IncomingMessage } from 'node:http';
-import { evalSvcConfig } from './eval-svc.config';
+import { evalSvcConfig } from './eval-svc.config.js';
 
 @Injectable()
 export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {

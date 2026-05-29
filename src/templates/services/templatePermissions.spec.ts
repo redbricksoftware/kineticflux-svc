@@ -1,5 +1,5 @@
 import { PermissionENUM, RoleENUM, type Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
-import { canEditTemplate, type TemplateEditCaller } from './templatePermissions';
+import { canEditTemplate, type TemplateEditCaller } from './templatePermissions.js';
 
 function caller(opts: { userId: string; platformPermissions?: PermissionENUM[]; orgRoles?: Record<string, RoleENUM[]> }): TemplateEditCaller {
   return {

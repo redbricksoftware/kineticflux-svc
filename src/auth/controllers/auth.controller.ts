@@ -9,13 +9,13 @@ import { Throttle } from '@nestjs/throttler';
 const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
 import type { CookieOptions, Response } from 'express';
 import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
-import { CurrentUser } from '../decorators/user.decorator';
-import type { RequestUser } from '../decorators/user.decorator';
-import { AccessTokenGuard } from '../guards/accessToken.guard';
-import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard';
-import { RefreshTokenGuard } from '../guards/refreshToken.guard';
-import { AuthService, BuiltSession } from '../services/auth.service';
-import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy';
+import { CurrentUser } from '../decorators/user.decorator.js';
+import type { RequestUser } from '../decorators/user.decorator.js';
+import { AccessTokenGuard } from '../guards/accessToken.guard.js';
+import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard.js';
+import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
+import { AuthService, BuiltSession } from '../services/auth.service.js';
+import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
 
 function refreshCookieOptions(maxAgeMs: number): CookieOptions {
   return {

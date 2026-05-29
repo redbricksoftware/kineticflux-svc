@@ -15,12 +15,12 @@ import { DataSource, Repository } from 'typeorm';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { Redis } from 'ioredis';
-import { AppModule } from '../../src/app.module';
-import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service';
-import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service';
-import { RunEventsConsumerService } from '../../src/runEvents/services/runEventsConsumer.service';
-import { S3ArtifactStore } from '../../src/artifacts/services/s3-artifact-store.service';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
+import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service.js';
+import { RunEventsConsumerService } from '../../src/runEvents/services/runEventsConsumer.service.js';
+import { S3ArtifactStore } from '../../src/artifacts/services/s3-artifact-store.service.js';
+import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 
 const S3_AVAILABLE = !!(process.env.KF_S3_BUCKET);
 

@@ -1,8 +1,8 @@
 import { EventEmitter } from 'events';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import { AssistController } from './assist.controller';
-import { AssistService } from '../services/assist.service';
+import { AssistController } from './assist.controller.js';
+import { AssistService } from '../services/assist.service.js';
 
 /**
  * Unit tests for AssistController focusing on the client-disconnect / SSE sink

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { constantTimeStringEqual, verifyHmacSignature } from '@kineticflux/runner';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy';
+import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**
  * Phase-1 stub for the ADP signature scheme. Phase 2 will iterate on this

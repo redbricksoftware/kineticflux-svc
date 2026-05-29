@@ -1,4 +1,4 @@
-import { WebhookService } from './webhook.service';
+import { WebhookService } from './webhook.service.js';
 
 describe('WebhookService.buildPayload', () => {
   const svc = new WebhookService();

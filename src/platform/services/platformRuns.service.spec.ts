@@ -1,6 +1,6 @@
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
-import { PlatformRunsService } from './platformRuns.service';
+import { PlatformRunsService } from './platformRuns.service.js';
 
 describe('PlatformRunsService', () => {
   let svc: PlatformRunsService;

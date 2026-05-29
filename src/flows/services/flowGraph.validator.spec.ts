@@ -4,7 +4,7 @@ jest.mock('@kineticflux/runner', () => ({
 
 import { EntityManager, FindOperator } from 'typeorm';
 import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, InputTypeENUM, SecretRef } from '@kineticflux/shared-dto';
-import { FlowGraphValidator } from './flowGraph.validator';
+import { FlowGraphValidator } from './flowGraph.validator.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const OTHER_ORG = '22222222-2222-2222-2222-222222222222';

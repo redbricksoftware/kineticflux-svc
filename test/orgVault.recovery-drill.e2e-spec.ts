@@ -18,11 +18,11 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
-import { AppModule } from '../src/app.module';
-import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
-import { isVaultE2EEnabled } from './helpers/vaultTestcontainer';
+import { AppModule } from '../src/app.module.js';
+import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
 
 // ---------------------------------------------------------------------------
 // Suite

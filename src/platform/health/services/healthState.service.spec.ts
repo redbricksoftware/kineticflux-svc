@@ -3,8 +3,8 @@
  * ioredis-mock is not installed in svc. The mock implements hget/hgetall/hset/expire
  * against an in-memory Map<field, value> for the single hash key used by this service.
  */
-import { HealthStateService } from './healthState.service';
-import type Redis from 'ioredis';
+import { HealthStateService } from './healthState.service.js';
+import type { Redis } from 'ioredis';
 
 function makeHashRedis(): Redis {
   const store = new Map<string, string>();

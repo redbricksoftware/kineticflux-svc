@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { EdgeKindENUM, NodeTypeENUM } from '@kineticflux/shared-dto';
-import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } from './extractor.contract';
+import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } from './extractor.contract.js';
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 

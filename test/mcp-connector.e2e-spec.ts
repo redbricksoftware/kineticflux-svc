@@ -32,13 +32,13 @@ import {
   SecretAccessLog,
   SecretRef,
 } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
+import { AppModule } from '../src/app.module.js';
 import {
   bootstrapTestUser,
   deleteBootstrappedUser,
   type BootstrappedUser,
-} from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
+} from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 

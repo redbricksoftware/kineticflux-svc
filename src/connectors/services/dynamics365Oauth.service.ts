@@ -1,16 +1,16 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import {
   MicrosoftOauthBaseService,
   type MicrosoftOauthResourceConfig,
   type MicrosoftOauthStatePayload,
-} from './microsoftOauthBase.service';
+} from './microsoftOauthBase.service.js';
 
 /**
  * Extended state payload carries the per-org dataverseUrl through the OAuth

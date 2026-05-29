@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, FlowRunVertexResult, RunStatusENUM } from '@kineticflux/shared-dto';
-import { LastRunOutputService } from './last-run-output.service';
+import { LastRunOutputService } from './last-run-output.service.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = 'flow-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

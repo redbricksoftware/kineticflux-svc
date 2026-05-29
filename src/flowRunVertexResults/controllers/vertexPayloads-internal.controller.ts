@@ -1,8 +1,8 @@
 import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 
 /**
  * POST /internal/runs/:flowRunId/vertex-payloads

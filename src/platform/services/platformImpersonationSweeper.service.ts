@@ -3,7 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, LessThan, Repository } from 'typeorm';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
-import { PlatformImpersonationService } from './platformImpersonation.service';
+import { PlatformImpersonationService } from './platformImpersonation.service.js';
 
 @Injectable()
 export class PlatformImpersonationSweeperService {

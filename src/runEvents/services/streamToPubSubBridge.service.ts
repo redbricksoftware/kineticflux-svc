@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
-import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT } from './runEvents.service';
+import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT } from './runEvents.service.js';
 
 export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
 

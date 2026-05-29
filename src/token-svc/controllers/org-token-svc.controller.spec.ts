@@ -11,14 +11,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
-import { OrgTokenSvcController } from './org-token-svc.controller';
-import { TokenSvcClientService } from '../services/token-svc-client.service';
-import { OrgKeyResolverService } from '../services/org-key-resolver.service';
-import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
-import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { OrgTokenSvcController } from './org-token-svc.controller.js';
+import { TokenSvcClientService } from '../services/token-svc-client.service.js';
+import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
+import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
+import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 

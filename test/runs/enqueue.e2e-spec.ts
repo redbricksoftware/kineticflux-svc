@@ -5,10 +5,10 @@ import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { resolve } from 'path';
-import { AppModule } from '../../src/app.module';
-import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import { AppModule } from '../../src/app.module.js';
+import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';
+import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
 describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
   let app: INestApplication;

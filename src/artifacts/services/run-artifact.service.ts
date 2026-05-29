@@ -5,11 +5,11 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/run-artifact.response.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SignedUrlService } from './signed-url.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SignedUrlService } from './signed-url.service.js';
+import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
-export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;
 const MAX_METADATA_BYTES = 8 * 1024; // 8 KB
 const DEFAULT_PASSIVE_RETENTION_DAYS = 365;
 // Hard cap on rows returned by listForRun (M21). A single run can emit one

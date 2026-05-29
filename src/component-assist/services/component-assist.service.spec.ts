@@ -1,7 +1,7 @@
 import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { ComponentAssistService } from './component-assist.service';
-import { AssistStreamService } from '../../assist/services/assist-stream.service';
-import { AssistConfigService } from '../../assist-config/services/assist-config.service';
+import { ComponentAssistService } from './component-assist.service.js';
+import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 
 /**
  * Unit-level coverage for the popover dispatch loop. The Anthropic SDK boundary

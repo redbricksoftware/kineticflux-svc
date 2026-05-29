@@ -3,8 +3,8 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+import { AppModule } from '../src/app.module.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 
 /**
  * e2e for /platform/* routes.

@@ -3,19 +3,19 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { Redis } from 'ioredis';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { AuthModule } from '../auth/auth.module';
-import { ArtifactsModule } from '../artifacts/artifacts.module';
-import { CostModule } from '../cost/cost.module';
-import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module';
-import { TokenSvcModule } from '../token-svc/token-svc.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { RunEventsController } from './controllers/runEvents.controller';
-import { RunEventsConsumerService } from './services/runEventsConsumer.service';
-import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service';
-import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './services/streamToPubSubBridge.service';
-import { StepTraceFlushService } from './services/stepTraceFlush.service';
-import { UsageRetryProcessor } from './processors/usage-retry.processor';
-import { UsageRetryReconciler } from './services/usage-retry-reconciler.service';
+import { AuthModule } from '../auth/auth.module.js';
+import { ArtifactsModule } from '../artifacts/artifacts.module.js';
+import { CostModule } from '../cost/cost.module.js';
+import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module.js';
+import { TokenSvcModule } from '../token-svc/token-svc.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { RunEventsController } from './controllers/runEvents.controller.js';
+import { RunEventsConsumerService } from './services/runEventsConsumer.service.js';
+import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service.js';
+import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './services/streamToPubSubBridge.service.js';
+import { StepTraceFlushService } from './services/stepTraceFlush.service.js';
+import { UsageRetryProcessor } from './processors/usage-retry.processor.js';
+import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.js';
 
 @Module({
   imports: [

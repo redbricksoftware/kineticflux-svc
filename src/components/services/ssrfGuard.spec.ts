@@ -1,4 +1,4 @@
-import { ssrfFetch, AllowedHostsViolationError, BlockedIpError } from './ssrfGuard';
+import { ssrfFetch, AllowedHostsViolationError, BlockedIpError } from './ssrfGuard.js';
 
 describe('ssrfGuard', () => {
   describe('scheme validation', () => {

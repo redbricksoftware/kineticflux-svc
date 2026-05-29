@@ -2,9 +2,9 @@ import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Req, Res, 
 import { ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiNotFoundResponse, ApiTooManyRequestsResponse, ApiInternalServerErrorResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { RunStatusENUM, WebhookRunStatusResponseDTO } from '@kineticflux/shared-dto';
-import { WebhookPollApiKeyGuard } from '../guards/webhook-poll-api-key.guard';
-import { WebhookPollRateLimitGuard } from '../guards/webhook-poll-rate-limit.guard';
-import { WebhookRunsService } from '../services/webhook-runs.service';
+import { WebhookPollApiKeyGuard } from '../guards/webhook-poll-api-key.guard.js';
+import { WebhookPollRateLimitGuard } from '../guards/webhook-poll-rate-limit.guard.js';
+import { WebhookRunsService } from '../services/webhook-runs.service.js';
 
 interface AuthedPollRequest extends Request {
   organizationId?: string;

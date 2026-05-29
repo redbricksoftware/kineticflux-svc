@@ -1,7 +1,7 @@
 import { Repository } from 'typeorm';
 import { Flow } from '@kineticflux/shared-dto';
-import { ComponentDriftService } from '../../component-drift/services/component-drift.service';
-import { PlatformDriftService } from './platformDrift.service';
+import { ComponentDriftService } from '../../component-drift/services/component-drift.service.js';
+import { PlatformDriftService } from './platformDrift.service.js';
 
 describe('PlatformDriftService', () => {
   let svc: PlatformDriftService;

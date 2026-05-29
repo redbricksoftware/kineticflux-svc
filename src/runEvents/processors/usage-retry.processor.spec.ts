@@ -1,4 +1,4 @@
-import { UsageRetryProcessor } from './usage-retry.processor';
+import { UsageRetryProcessor } from './usage-retry.processor.js';
 
 jest.mock('@opentelemetry/api', () => ({
   metrics: {

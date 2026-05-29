@@ -2,12 +2,12 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiParam, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AgentRegistrationResponseDto, AgentResponseDto, CreateAgentDto, PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser } from '../../auth/decorators/user.decorator';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
-import { AgentsService } from '../services/agents.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AgentsService } from '../services/agents.service.js';
 
 @ApiTags('Agents')
 @ApiBearerAuth()

@@ -1,4 +1,4 @@
-import { EstimateService, DEFAULT_MINUTES_LOW, DEFAULT_MINUTES_HIGH } from './estimate.service';
+import { EstimateService, DEFAULT_MINUTES_LOW, DEFAULT_MINUTES_HIGH } from './estimate.service.js';
 
 describe('EstimateService.aggregateMinutes', () => {
   const svc = new EstimateService();

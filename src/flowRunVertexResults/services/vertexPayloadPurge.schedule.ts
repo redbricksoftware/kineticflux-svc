@@ -1,8 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import type Redis from 'ioredis';
-import { FlowRunVertexResultService } from './flowRunVertexResult.service';
-import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service';
+import type { Redis } from 'ioredis';
+import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 
 const PURGE_LOCK_KEY = 'kf:cron:vertex-payload-purge';
 const PURGE_LOCK_TTL_S = 3600;

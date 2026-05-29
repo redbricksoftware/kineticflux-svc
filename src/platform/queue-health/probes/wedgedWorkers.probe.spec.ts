@@ -1,5 +1,5 @@
 // svc/src/platform/queue-health/probes/wedgedWorkers.probe.spec.ts
-import { WedgedWorkersProbe } from './wedgedWorkers.probe';
+import { WedgedWorkersProbe } from './wedgedWorkers.probe.js';
 import type { WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 const row = (overrides: Partial<WorkerRowDTO>): WorkerRowDTO => ({

@@ -24,12 +24,12 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { RingcentralOauthService, type RingcentralEnvironment } from '../services/ringcentralOauth.service';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RingcentralOauthService, type RingcentralEnvironment } from '../services/ringcentralOauth.service.js';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
 
 class RingcentralStartDto {
   @IsEnum(['sandbox', 'production'])

@@ -4,14 +4,14 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { AppModule } from '../../src/app.module';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { deleteSeededOrg } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { deleteSeededOrg } from '../helpers/seedFixtures.js';
 import {
   seedFlowWithConnectorInstanceVertex,
   deleteConnectorInstance,
   type DependencyGraphFixture,
-} from './dependency-graph.test-helpers';
+} from './dependency-graph.test-helpers.js';
 
 /**
  * I3 — DELETE /organizations/:orgId/connectors/:id is blocked with 409

@@ -1,7 +1,7 @@
 import { Controller, Get, Param } from '@nestjs/common';
 import { ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
-import { ConnectorRegistryService } from '../services/connectorRegistry.service';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 
 /**
  * Returns the credential-field shape for a vendor so the in-canvas auth modal

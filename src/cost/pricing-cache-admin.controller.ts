@@ -1,10 +1,10 @@
 import { Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../auth/decorators/permissions.decorator';
-import { PricingCacheService } from './pricing-cache.service';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../auth/decorators/permissions.decorator.js';
+import { PricingCacheService } from './pricing-cache.service.js';
 
 class PricingCacheRefreshResponseDTO {
   @ApiProperty({ description: 'Number of priced models in the live snapshot after refresh.', example: 3 })

@@ -1,9 +1,9 @@
 // svc/src/platform/queue-health/services/queueHealthSnapshot.service.spec.ts
-import { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
-import type { QueueDepthProbe } from '../probes/queueDepth.probe';
-import type { LiveWorkersProbe } from '../probes/liveWorkers.probe';
-import type { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe';
-import type { RecentFailuresProbe } from '../probes/recentFailures.probe';
+import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
+import type { QueueDepthProbe } from '../probes/queueDepth.probe.js';
+import type { LiveWorkersProbe } from '../probes/liveWorkers.probe.js';
+import type { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe.js';
+import type { RecentFailuresProbe } from '../probes/recentFailures.probe.js';
 import type { Queue } from 'bullmq';
 
 describe('QueueHealthSnapshotService', () => {

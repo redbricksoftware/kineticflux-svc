@@ -1,9 +1,9 @@
 import { Logger } from '@nestjs/common';
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
-import { vertexIdString } from '../zod-helpers';
-import { looksLikeSecret } from './secret-pattern-detector';
+import { AssistToolDefinition } from '../types.js';
+import { vertexIdString } from '../zod-helpers.js';
+import { looksLikeSecret } from './secret-pattern-detector.js';
 
 const logger = new Logger('SetFieldValueTool');
 

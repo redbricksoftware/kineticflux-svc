@@ -5,10 +5,10 @@ import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
 import { Category, Flow, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
+import { AppModule } from '../src/app.module.js';
+import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 
 // ─── Platform-admin bootstrapper ─────────────────────────────────────────────
 

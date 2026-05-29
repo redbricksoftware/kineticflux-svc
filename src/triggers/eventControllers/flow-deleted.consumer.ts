@@ -5,7 +5,7 @@ import { Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /**
  * Payload shape for `flow.deleted` — must mirror `FlowService.deleteFlow`

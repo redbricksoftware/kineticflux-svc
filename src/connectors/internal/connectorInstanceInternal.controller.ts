@@ -1,7 +1,7 @@
 import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiExtraModels, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   @ApiProperty({ description: 'AWS access key id', example: 'AKIAIOSFODNN7EXAMPLE' })

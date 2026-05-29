@@ -1,12 +1,12 @@
 import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateTemplateDTO, PermissionENUM, TemplateDetailDTO, TemplateScopeENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { TemplateService } from '../services/template.service';
-import { buildTemplateCaller } from './buildTemplateCaller';
-import type { AuthedRequest } from './buildTemplateCaller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { TemplateService } from '../services/template.service.js';
+import { buildTemplateCaller } from './buildTemplateCaller.js';
+import type { AuthedRequest } from './buildTemplateCaller.js';
 
 @ApiTags('Templates')
 @ApiBearerAuth()

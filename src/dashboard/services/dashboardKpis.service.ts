@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DashboardKpisDTO, Flow, FlowRun, KpiValueDTO, TimeRangeENUM } from '@kineticflux/shared-dto';
 import type { KpiDeltaDirection } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { resolveDashboardWindow } from './dashboardWindow.util';
+import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 interface RunAggregateRow {
   succeeded: string;

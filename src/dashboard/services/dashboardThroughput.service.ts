@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DashboardThroughputDTO, FlowRun, ThroughputBucketDTO, TimeRangeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { resolveDashboardWindow } from './dashboardWindow.util';
+import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 interface ThroughputRow {
   bucket_start: Date;

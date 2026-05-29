@@ -13,7 +13,7 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { RateLimitAlertSubscriberService, RATE_LIMIT_ALERT_CHANNEL } from './rateLimitAlert.subscriber.service';
+import { RateLimitAlertSubscriberService, RATE_LIMIT_ALERT_CHANNEL } from './rateLimitAlert.subscriber.service.js';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { LoginUsernameThrottleGuard, MAX_USERNAME_TRACKER_LEN } from './login-username-throttle.guard';
+import { LoginUsernameThrottleGuard, MAX_USERNAME_TRACKER_LEN } from './login-username-throttle.guard.js';
 
 describe('LoginUsernameThrottleGuard', () => {
   let guard: LoginUsernameThrottleGuard;

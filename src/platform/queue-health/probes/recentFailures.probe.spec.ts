@@ -1,5 +1,5 @@
 // svc/src/platform/queue-health/probes/recentFailures.probe.spec.ts
-import { RecentFailuresProbe } from './recentFailures.probe';
+import { RecentFailuresProbe } from './recentFailures.probe.js';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 

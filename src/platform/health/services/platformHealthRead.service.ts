@@ -5,8 +5,8 @@ import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platf
 import type { HealthEntitySnapshotDTO } from '@kineticflux/shared-dto/platform/healthEntitySnapshot.dto';
 import type { HealthTransitionDTO } from '@kineticflux/shared-dto/platform/healthTransition.dto';
 import type { PlatformHealthSnapshotDTO } from '@kineticflux/shared-dto/platform/platformHealth.dto';
-import { HealthProbeRegistry } from '../probes/healthProbeRegistry';
-import { HealthStateService } from './healthState.service';
+import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
+import { HealthStateService } from './healthState.service.js';
 
 @Injectable()
 export class PlatformHealthReadService {

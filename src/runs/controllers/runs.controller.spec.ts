@@ -1,13 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { FlowRun, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Reflector } from '@nestjs/core';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
-import { RunsCancelService } from '../services/runsCancel.service';
-import { RunsQueryService } from '../services/runsQuery.service';
-import { RunsRerunService } from '../services/runsRerun.service';
-import { RunsController } from './runs.controller';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { RunsCancelService } from '../services/runsCancel.service.js';
+import { RunsQueryService } from '../services/runsQuery.service.js';
+import { RunsRerunService } from '../services/runsRerun.service.js';
+import { RunsController } from './runs.controller.js';
 
 describe('RunsController', () => {
   let controller: RunsController;

@@ -3,7 +3,7 @@ import type { ExecutionContext } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { Trigger, SecretRef } from '@kineticflux/shared-dto';
 import { SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { WebhookPollApiKeyGuard } from './webhook-poll-api-key.guard';
+import { WebhookPollApiKeyGuard } from './webhook-poll-api-key.guard.js';
 
 const FLOW_ID = '019e1711-ef2a-7935-9374-bb1d0389b913';
 const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';

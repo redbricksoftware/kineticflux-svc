@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 
 export interface CalculatedCost {
   costUsd: string; // numeric(12,6) string-encoded

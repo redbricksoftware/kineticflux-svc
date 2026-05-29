@@ -2,8 +2,8 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { RerunRunRequestDTO } from '../dto/rerunRun.dto';
-import { RunsEnqueueService } from './runsEnqueue.service';
+import { RerunRunRequestDTO } from '../dto/rerunRun.dto.js';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
 
 @Injectable()
 export class RunsRerunService {

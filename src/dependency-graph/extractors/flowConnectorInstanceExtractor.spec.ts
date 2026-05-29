@@ -1,5 +1,5 @@
 import { EdgeKindENUM, NodeTypeENUM, type FlowVersion } from '@kineticflux/shared-dto';
-import { FlowConnectorInstanceExtractor } from './flowConnectorInstanceExtractor';
+import { FlowConnectorInstanceExtractor } from './flowConnectorInstanceExtractor.js';
 
 describe('FlowConnectorInstanceExtractor', () => {
   const subject = new FlowConnectorInstanceExtractor();

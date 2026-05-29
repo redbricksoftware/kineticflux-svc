@@ -1,5 +1,5 @@
 // svc/src/cost/handlers/passthrough.handler.ts
-import type { CostRangeStringified } from './types';
+import type { CostRangeStringified } from './types.js';
 
 /** Filter / Mapper / passthrough vertices have no direct cost; they only resize their input. */
 export function estimatePassthroughCost(): CostRangeStringified {

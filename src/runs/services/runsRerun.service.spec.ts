@@ -3,8 +3,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { RunsEnqueueService } from './runsEnqueue.service';
-import { RunsRerunService } from './runsRerun.service';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
+import { RunsRerunService } from './runsRerun.service.js';
 
 describe('RunsRerunService', () => {
   let service: RunsRerunService;

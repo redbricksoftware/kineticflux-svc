@@ -5,10 +5,10 @@ import { Type } from 'class-transformer';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 
 class DeletedFlowsQueryDTO {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;

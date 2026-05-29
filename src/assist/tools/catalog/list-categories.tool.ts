@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 const Input = z.object({}).strict();
 const Output = z.object({ categories: z.array(z.string()) });

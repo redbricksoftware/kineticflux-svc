@@ -1,5 +1,5 @@
 // svc/src/platform/cost-usage-rollup/probes/runnerCompute.probe.spec.ts
-import { RunnerComputeProbe } from './runnerCompute.probe';
+import { RunnerComputeProbe } from './runnerCompute.probe.js';
 
 describe('RunnerComputeProbe', () => {
   it('issues the SUM(durationMs) FILTER query and folds rows', async () => {

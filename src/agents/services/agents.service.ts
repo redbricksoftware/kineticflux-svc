@@ -5,8 +5,8 @@ import { DataSource, Not, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import * as argon2 from 'argon2';
 import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentResponseDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AgentAuthService, deriveLookupKey } from './agentAuth.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { AgentAuthService, deriveLookupKey } from './agentAuth.service.js';
 
 const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';
 const OTT_EXPIRY_MS = 60 * 60 * 1000; // 1 hour

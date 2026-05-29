@@ -1,8 +1,8 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Connector } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { ConnectorCatalogService } from '../services/connectorCatalog.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { ConnectorCatalogService } from '../services/connectorCatalog.service.js';
 
 /**
  * Catalog endpoints are auth-required but carry no explicit @RequirePermissions.

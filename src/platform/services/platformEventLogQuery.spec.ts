@@ -1,4 +1,4 @@
-import { encodeCursor, decodeCursor, validateListInput } from './platformEventLogQuery';
+import { encodeCursor, decodeCursor, validateListInput } from './platformEventLogQuery.js';
 
 describe('cursor', () => {
   it('round-trips occurredAt + id', () => {

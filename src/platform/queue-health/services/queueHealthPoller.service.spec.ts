@@ -1,10 +1,10 @@
 // svc/src/platform/queue-health/services/queueHealthPoller.service.spec.ts
-import { QueueHealthPollerService } from './queueHealthPoller.service';
-import { QueueHealthStateService } from './queueHealthState.service';
-import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service';
-import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service';
-import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service';
-import type Redis from 'ioredis';
+import { QueueHealthPollerService } from './queueHealthPoller.service.js';
+import { QueueHealthStateService } from './queueHealthState.service.js';
+import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
+import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
+import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
+import type { Redis } from 'ioredis';
 import type { QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 const w = (id: string): WorkerRowDTO => ({ workerId: id, queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null });

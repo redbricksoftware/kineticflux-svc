@@ -3,16 +3,16 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { AuthModule } from '../auth/auth.module';
-import { TokenSvcModule } from '../token-svc/token-svc.module';
-import { PlatformSettingsModule } from '../platform-settings/platform-settings.module';
-import { FlowRunVertexResultsController } from './controllers/flowRunVertexResults.controller';
-import { VertexPayloadsInternalController } from './controllers/vertexPayloads-internal.controller';
-import { FlowRunVertexResultService } from './services/flowRunVertexResult.service';
-import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule';
-import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule';
-import { VertexPayloadPurgeSchedule, VERTEX_PAYLOAD_PURGE_REDIS_TOKEN } from './services/vertexPayloadPurge.schedule';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
+import { AuthModule } from '../auth/auth.module.js';
+import { TokenSvcModule } from '../token-svc/token-svc.module.js';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
+import { FlowRunVertexResultsController } from './controllers/flowRunVertexResults.controller.js';
+import { VertexPayloadsInternalController } from './controllers/vertexPayloads-internal.controller.js';
+import { FlowRunVertexResultService } from './services/flowRunVertexResult.service.js';
+import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule.js';
+import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule.js';
+import { VertexPayloadPurgeSchedule, VERTEX_PAYLOAD_PURGE_REDIS_TOKEN } from './services/vertexPayloadPurge.schedule.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 
 const ENTITIES = [FlowRunVertexResult, FlowRun];
 

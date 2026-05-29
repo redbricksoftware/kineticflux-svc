@@ -1,5 +1,5 @@
-import { listConnectorInstancesTool } from '../catalog/list-connector-instances.tool';
-import { AssistToolContext } from '../types';
+import { listConnectorInstancesTool } from '../catalog/list-connector-instances.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 function makeInstance(

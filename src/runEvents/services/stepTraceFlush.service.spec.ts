@@ -1,5 +1,5 @@
-import { StepTraceFlushService } from './stepTraceFlush.service';
-import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service';
+import { StepTraceFlushService } from './stepTraceFlush.service.js';
+import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service.js';
 
 function makeContentEvent(runId: string, vertexId: string, ts: string, block: Record<string, unknown>): string {
   return JSON.stringify({

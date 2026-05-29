@@ -1,6 +1,6 @@
-import { PlatformQueueHealthController } from './platformQueueHealth.controller';
-import type { QueueHealthSnapshotService } from '../services/queueHealthSnapshot.service';
-import type { QueueHealthStateService } from '../services/queueHealthState.service';
+import { PlatformQueueHealthController } from './platformQueueHealth.controller.js';
+import type { QueueHealthSnapshotService } from '../services/queueHealthSnapshot.service.js';
+import type { QueueHealthStateService } from '../services/queueHealthState.service.js';
 import type { QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 const snap: QueueHealthSnapshotDTO = { queues: [], workers: [], wedgedCount: 0, recentFailures: [], generatedAt: 'iso' };

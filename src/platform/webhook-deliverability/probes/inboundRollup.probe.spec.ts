@@ -1,4 +1,4 @@
-import { InboundRollupProbe } from './inboundRollup.probe';
+import { InboundRollupProbe } from './inboundRollup.probe.js';
 
 describe('InboundRollupProbe', () => {
   function makeRepo(rows: Array<{ hour: Date; isAccepted: boolean; n: string }>) {

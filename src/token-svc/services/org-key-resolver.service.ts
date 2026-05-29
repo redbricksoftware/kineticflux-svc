@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { TokenSvcClientService } from './token-svc-client.service';
-import { TtlCache } from './ttl-cache';
+import { TokenSvcClientService } from './token-svc-client.service.js';
+import { TtlCache } from './ttl-cache.js';
 
 const ORG_VERIFY_TTL_MS = 5 * 60 * 1000;
 

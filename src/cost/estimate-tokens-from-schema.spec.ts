@@ -1,4 +1,4 @@
-import { estimateTokensFromSchema } from './estimate-tokens-from-schema';
+import { estimateTokensFromSchema } from './estimate-tokens-from-schema.js';
 
 describe('estimateTokensFromSchema', () => {
   it('returns the heuristic for an empty schema', () => {

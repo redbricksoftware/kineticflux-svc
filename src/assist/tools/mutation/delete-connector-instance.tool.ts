@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 const Input = z
   .object({

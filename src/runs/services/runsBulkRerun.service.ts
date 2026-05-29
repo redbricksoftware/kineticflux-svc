@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { In, Repository } from 'typeorm';
-import { RunsEnqueueService } from './runsEnqueue.service';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
 
 const TERMINAL_STATUSES = [RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED];
 

@@ -1,4 +1,4 @@
-import { topErrorReason } from './topErrorReason';
+import { topErrorReason } from './topErrorReason.js';
 
 describe('topErrorReason', () => {
   it('picks the max-count code', () => {

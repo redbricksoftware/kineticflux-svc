@@ -4,17 +4,17 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
-import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { RunArtifactsController } from './controllers/run-artifacts.controller';
-import { RunArtifactsInternalController } from './controllers/run-artifacts-internal.controller';
-import { ArtifactRetentionScheduler } from './eventControllers/artifact-retention.scheduler';
-import { ArtifactAuditEventController } from './eventControllers/artifact-audit.event-controller';
-import { RunArtifactService } from './services/run-artifact.service';
-import { S3ArtifactStore } from './services/s3-artifact-store.service';
-import { SignedUrlService } from './services/signed-url.service';
-import { ArtifactValidationService } from './services/artifact-validation.service';
-import { AuthModule } from '../auth/auth.module';
+import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { RunArtifactsController } from './controllers/run-artifacts.controller.js';
+import { RunArtifactsInternalController } from './controllers/run-artifacts-internal.controller.js';
+import { ArtifactRetentionScheduler } from './eventControllers/artifact-retention.scheduler.js';
+import { ArtifactAuditEventController } from './eventControllers/artifact-audit.event-controller.js';
+import { RunArtifactService } from './services/run-artifact.service.js';
+import { S3ArtifactStore } from './services/s3-artifact-store.service.js';
+import { SignedUrlService } from './services/signed-url.service.js';
+import { ArtifactValidationService } from './services/artifact-validation.service.js';
+import { AuthModule } from '../auth/auth.module.js';
 
 const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
 

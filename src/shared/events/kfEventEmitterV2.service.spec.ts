@@ -1,5 +1,5 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { KFEventEmitterV2 } from './kfEventEmitterV2.service';
+import { KFEventEmitterV2 } from './kfEventEmitterV2.service.js';
 
 describe('KFEventEmitterV2', () => {
   it('emits the event with the correct name and payload', async () => {

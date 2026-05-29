@@ -1,5 +1,5 @@
-import { HealthProbeRegistry } from './healthProbeRegistry';
-import type { HealthProbe } from './healthProbe.interface';
+import { HealthProbeRegistry } from './healthProbeRegistry.js';
+import type { HealthProbe } from './healthProbe.interface.js';
 
 function fakeProbe(id: string): HealthProbe {
   return { id, kind: 'service', displayName: id, probe: async () => ({ status: 'up' }) };

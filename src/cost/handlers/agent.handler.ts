@@ -1,8 +1,8 @@
 // svc/src/cost/handlers/agent.handler.ts
-import type { AgentHandlerInput, CostRangeStringified } from './types';
-import type { ModelPricing } from '../pricing-table';
+import type { AgentHandlerInput, CostRangeStringified } from './types.js';
+import type { ModelPricing } from '../pricing-table.js';
 
-export type { AgentHandlerInput, CostRangeStringified } from './types';
+export type { AgentHandlerInput, CostRangeStringified } from './types.js';
 
 // Per spec 2026-05-10-cost-estimator-accuracy §5.7: with a real tokenizer
 // (js-tiktoken), the chars/4 inaccuracy that justified 1.25× is gone. Residual

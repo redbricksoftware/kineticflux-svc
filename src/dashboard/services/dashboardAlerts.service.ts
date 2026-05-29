@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { AlertSourceENUM, DashboardAlertDTO } from '@kineticflux/shared-dto';
 import type { AlertRowDTO } from '@kineticflux/shared-dto';
-import { AlertsQueryService } from '../../alerts/services/alertsQuery.service';
+import { AlertsQueryService } from '../../alerts/services/alertsQuery.service.js';
 
 const DASHBOARD_WINDOW_MS = 60 * 60 * 1000; // last 1h, per spec §5.A widget 5
 const DASHBOARD_LIMIT = 10;

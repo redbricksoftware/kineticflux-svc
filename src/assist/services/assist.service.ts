@@ -17,18 +17,18 @@ import {
   StartAssistMessageDTO,
   uuidv7,
 } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AssistConversation } from '../entities/assist-conversation.entity';
-import { AssistMessage } from '../entities/assist-message.entity';
-import { ASSIST_EVENTS } from '../events/assist.events';
-import { CostCalculatorService } from './cost-calculator.service';
-import { CanvasSummaryService } from './canvas-summary.service';
-import { FlowTemplateContextService } from './flow-template-context.service';
-import { AssistStreamService, SseSink } from './assist-stream.service';
-import { ASSIST_TOOLS } from '../tools/registry';
-import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types';
-import { buildSystemPrompt } from '../prompts/system-prompt.template';
-import { AssistConfigService } from '../../assist-config/services/assist-config.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { AssistConversation } from '../entities/assist-conversation.entity.js';
+import { AssistMessage } from '../entities/assist-message.entity.js';
+import { ASSIST_EVENTS } from '../events/assist.events.js';
+import { CostCalculatorService } from './cost-calculator.service.js';
+import { CanvasSummaryService } from './canvas-summary.service.js';
+import { FlowTemplateContextService } from './flow-template-context.service.js';
+import { AssistStreamService, SseSink } from './assist-stream.service.js';
+import { ASSIST_TOOLS } from '../tools/registry.js';
+import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
+import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
+import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 

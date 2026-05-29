@@ -1,9 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { LastRunVertexOutputDTO } from '@kineticflux/shared-dto';
-import { LastRunOutputController } from './last-run-output.controller';
-import { LastRunOutputService } from '../services/last-run-output.service';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
+import { LastRunOutputController } from './last-run-output.controller.js';
+import { LastRunOutputService } from '../services/last-run-output.service.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = 'flow-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

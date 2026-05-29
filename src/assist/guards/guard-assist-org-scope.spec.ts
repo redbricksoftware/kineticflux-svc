@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { guardAssistOrgScope } from './guard-assist-org-scope';
+import { guardAssistOrgScope } from './guard-assist-org-scope.js';
 
 describe('guardAssistOrgScope', () => {
   it('returns silently when actor and target orgs match', () => {

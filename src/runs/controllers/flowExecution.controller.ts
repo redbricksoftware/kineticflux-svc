@@ -2,15 +2,15 @@ import { Body, Controller, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs
 import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { FlowRun, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
-import { CurrentUser } from '../../auth/decorators/user.decorator';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { EnqueueRunRequestDTO } from '../dto/enqueueRun.dto';
-import { RunVertexRequestDTO } from '../dto/runVertex.dto';
-import { RunsEnqueueService } from '../services/runsEnqueue.service';
-import { VertexRunService } from '../services/vertexRun.service';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { EnqueueRunRequestDTO } from '../dto/enqueueRun.dto.js';
+import { RunVertexRequestDTO } from '../dto/runVertex.dto.js';
+import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
+import { VertexRunService } from '../services/vertexRun.service.js';
 
 class EnqueuedRunResponseDTO {
   @ApiProperty({ description: 'Id of the newly-enqueued flow run', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })

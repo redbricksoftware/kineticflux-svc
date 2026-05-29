@@ -30,7 +30,8 @@ import {
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
-import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity';
+import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
+import { MIGRATIONS } from './migrations/index.js';
 
 loadEnv();
 
@@ -72,7 +73,7 @@ export const AppDataSource = new DataSource({
     User,
     WebhookDelivery,
   ],
-  migrations: ['src/migrations/*.ts'],
+  migrations: MIGRATIONS,
   migrationsTransactionMode: 'each',
   synchronize: false,
   logging: false,

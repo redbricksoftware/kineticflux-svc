@@ -3,9 +3,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { CreateTriggerDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { randomBytes } from 'crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { TriggerPollScheduler } from './triggerPollScheduler.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 
 const SECRET_BYTES = 32;
 

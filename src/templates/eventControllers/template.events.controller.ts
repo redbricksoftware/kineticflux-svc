@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED, type TemplateMutationPayload } from '../events/template.events';
+import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED, type TemplateMutationPayload } from '../events/template.events.js';
 
 /**
  * Stub event controller for template mutations.

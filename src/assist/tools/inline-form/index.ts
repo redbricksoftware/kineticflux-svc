@@ -1,1 +1,1 @@
-export * from './request-user-input.tool';
+export * from './request-user-input.tool.js';

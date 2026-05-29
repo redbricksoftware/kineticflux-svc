@@ -1,5 +1,5 @@
 // svc/src/platform/cost-usage-rollup/helpers/mergeOrgRows.spec.ts
-import { mergeOrgRows } from './mergeOrgRows';
+import { mergeOrgRows } from './mergeOrgRows.js';
 
 describe('mergeOrgRows', () => {
   it('merges left-only org row with zero compute', () => {

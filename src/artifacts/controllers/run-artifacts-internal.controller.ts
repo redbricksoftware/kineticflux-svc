@@ -8,8 +8,8 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { IsArray, ValidateNested, ArrayMinSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
-import { InternalRunnerGuard } from '../guards/internal-runner.guard';
-import { RunArtifactService } from '../services/run-artifact.service';
+import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
+import { RunArtifactService } from '../services/run-artifact.service.js';
 
 class BatchCreateArtifactsBody {
   @ApiProperty({

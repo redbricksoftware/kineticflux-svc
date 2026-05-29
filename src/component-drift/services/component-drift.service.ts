@@ -5,7 +5,7 @@ import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowCompone
 import { COMPONENT_NODE_TYPE, type ComponentNodeData } from '@kineticflux/shared-dto/components/component-node.dto';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 
 @Injectable()
 export class ComponentDriftService {

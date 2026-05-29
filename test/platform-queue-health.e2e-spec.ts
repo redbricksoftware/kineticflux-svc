@@ -40,12 +40,12 @@ import { getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { Flow, FlowRun, Organization, Permission, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, PermissionENUM } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider';
-import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+import { AppModule } from '../src/app.module.js';
+import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider.js';
+import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
 // ---------------------------------------------------------------------------

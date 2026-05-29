@@ -1,5 +1,5 @@
 import { DataSource } from 'typeorm';
-import { isInPlatformContext } from '../../platform/helpers/withPlatformContext';
+import { isInPlatformContext } from '../../platform/helpers/withPlatformContext.js';
 
 export class MissingOrgFilterError extends Error {
   constructor(table: string, sql: string) {

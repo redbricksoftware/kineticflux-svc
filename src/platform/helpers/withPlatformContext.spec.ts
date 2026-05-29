@@ -1,4 +1,4 @@
-import { withPlatformContext, isInPlatformContext, getPlatformContext } from './withPlatformContext';
+import { withPlatformContext, isInPlatformContext, getPlatformContext } from './withPlatformContext.js';
 
 describe('withPlatformContext', () => {
   it('exposes platform-context inside the callback', async () => {

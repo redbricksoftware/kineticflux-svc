@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, SignatureStrategyENUM, Trigger, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
-import { TriggerCrudService } from './triggerCrud.service';
+import { TriggerCrudService } from './triggerCrud.service.js';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
 const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';

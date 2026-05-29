@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
-import { TriggersModule } from '../../triggers/triggers.module';
-import { SqsPollProvider } from './sqs-poll.provider';
+import { TriggersModule } from '../../triggers/triggers.module.js';
+import { SqsPollProvider } from './sqs-poll.provider.js';
 
 /**
  * Wires the SQS polling trigger into the trigger scheduler.

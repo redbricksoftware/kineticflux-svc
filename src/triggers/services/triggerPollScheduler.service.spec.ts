@@ -3,24 +3,39 @@
  * level with factory functions because their transitive deps
  * (@kineticflux/runner → @octokit/rest) are pure-ESM and cannot be required
  * by Jest's CommonJS transform pipeline.
+ *
+ * Under native ESM, jest.unstable_mockModule + dynamic import is used so that
+ * mocks are registered before the SUT is imported.
  */
-jest.mock('../../runs/services/runsEnqueue.service', () => ({
-  RunsEnqueueService: jest.fn(),
-}));
-jest.mock('../../connectors/internal/connectorInstanceInternal.service', () => ({
-  ConnectorInstanceInternalService: jest.fn(),
-}));
-
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
-import { TriggerPollScheduler, TRIGGER_POLL_QUEUE, PollFunction } from './triggerPollScheduler.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import type { PollFunction } from './triggerPollScheduler.service.js';
+
+// Under jest ESM + ts-jest, jest.unstable_mockModule for relative-path modules
+// must use absolute paths (file:// URL) because jest resolves relative specifiers
+// from the setup-file context, not from the spec file.  We construct the
+// absolute path at spec-evaluation time via import.meta.url so the URL is
+// always correct regardless of where jest resolves from.
+jest.unstable_mockModule(
+  new URL('../../runs/services/runsEnqueue.service.ts', import.meta.url).href,
+  () => ({ RunsEnqueueService: jest.fn() }),
+);
+jest.unstable_mockModule(
+  new URL('../../connectors/internal/connectorInstanceInternal.service.ts', import.meta.url).href,
+  () => ({ ConnectorInstanceInternalService: jest.fn() }),
+);
+
+const { TriggerPollScheduler, TRIGGER_POLL_QUEUE } = await import('./triggerPollScheduler.service.js');
+const { RunsEnqueueService: RunsEnqueueServiceCls } = await import('../../runs/services/runsEnqueue.service.js');
+const { ConnectorInstanceInternalService: ConnectorInstanceInternalServiceCls } = await import('../../connectors/internal/connectorInstanceInternal.service.js');
+const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const TRIGGER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -114,9 +129,9 @@ describe('TriggerPollScheduler', () => {
         { provide: getRepositoryToken(TriggerPollCursor, 'read'), useValue: cursorsRead },
         { provide: getRepositoryToken(TriggerPollCursor), useValue: cursorsWrite },
         { provide: getQueueToken(TRIGGER_POLL_QUEUE), useValue: pollQueue },
-        { provide: RunsEnqueueService, useValue: enqueueService },
-        { provide: ConnectorInstanceInternalService, useValue: connectorInternal },
-        { provide: KFEventEmitterV2, useValue: events },
+        { provide: RunsEnqueueServiceCls, useValue: enqueueService },
+        { provide: ConnectorInstanceInternalServiceCls, useValue: connectorInternal },
+        { provide: KFEventEmitterV2Cls, useValue: events },
       ],
     }).compile();
 

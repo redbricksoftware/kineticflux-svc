@@ -2,7 +2,7 @@
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { ComponentManifestDTO, OutputDefinitionDTO } from '@kineticflux/shared-dto/components/component.dto';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
-import { topoSortVertices } from './topo-sort';
+import { topoSortVertices } from './topo-sort.js';
 
 export interface SizePropagationResult {
   /** Resolved char size of each vertex's output, keyed by vertex id. */

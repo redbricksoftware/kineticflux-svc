@@ -1,7 +1,7 @@
 import { Permission, RoleMembership, User } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { UserService } from './user.service';
+import { UserService } from './user.service.js';
 
 interface QbState {
   comments: string[];

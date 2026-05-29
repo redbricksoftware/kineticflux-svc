@@ -6,10 +6,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { AppModule } from '../src/app.module';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
-import { MCP_EVENTS, type McpToolInvokedPayload } from '../src/mcp/events/mcp.events';
+import { AppModule } from '../src/app.module.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { MCP_EVENTS, type McpToolInvokedPayload } from '../src/mcp/events/mcp.events.js';
 
 jest.setTimeout(60000);
 

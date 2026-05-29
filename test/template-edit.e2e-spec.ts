@@ -19,11 +19,11 @@ import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
 import { Flow, FlowRun, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { TemplateTestRunService } from '../src/templates/services/templateTestRun.service';
-import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures';
+import { AppModule } from '../src/app.module.js';
+import { TemplateTestRunService } from '../src/templates/services/templateTestRun.service.js';
+import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 
 // ─── Platform-admin bootstrapper (TEMPLATE_EDIT + FLOW_EXECUTE) ────────────────
 

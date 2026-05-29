@@ -2,8 +2,8 @@ import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 function makeDataSourceMock() {
   return {

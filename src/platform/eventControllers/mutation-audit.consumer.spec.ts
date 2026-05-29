@@ -1,6 +1,6 @@
 import { Repository } from 'typeorm';
 import { PlatformAuditLog } from '@kineticflux/shared-dto';
-import { MutationAuditConsumer } from './mutation-audit.consumer';
+import { MutationAuditConsumer } from './mutation-audit.consumer.js';
 
 const SYSTEM_USER = '00000000-0000-0000-0000-000000000000';
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

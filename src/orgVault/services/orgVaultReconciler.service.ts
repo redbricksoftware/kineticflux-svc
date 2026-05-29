@@ -2,7 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, Repository } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Boot-time reconciler that detects "stranded" vault rows — rows in

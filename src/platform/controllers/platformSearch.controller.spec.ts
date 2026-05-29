@@ -1,10 +1,10 @@
 import { Test } from '@nestjs/testing';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformSearchController } from './platformSearch.controller';
-import { PlatformSearchService } from '../services/platformSearch.service';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformSearchController } from './platformSearch.controller.js';
+import { PlatformSearchService } from '../services/platformSearch.service.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 
 describe('PlatformSearchController', () => {
   let ctrl: PlatformSearchController;

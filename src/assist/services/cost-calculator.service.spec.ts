@@ -1,6 +1,6 @@
-import { CostCalculatorService } from './cost-calculator.service';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
-import type { ModelPricing } from '../../cost/pricing-table';
+import { CostCalculatorService } from './cost-calculator.service.js';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import type { ModelPricing } from '../../cost/pricing-table.js';
 
 function makeCache(table: Record<string, ModelPricing>): PricingCacheService {
   return {

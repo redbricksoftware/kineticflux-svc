@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { ProServiceLLMProvider, QuoteTextInput, QuoteText } from './pro-service-llm-provider.interface';
+import { ProServiceLLMProvider, QuoteTextInput, QuoteText } from './pro-service-llm-provider.interface.js';
 
 @Injectable()
 export class StubProServiceLLMProvider implements ProServiceLLMProvider {

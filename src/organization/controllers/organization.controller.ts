@@ -1,12 +1,12 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
-import { CurrentUser } from '../../auth/decorators/user.decorator';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { OrganizationService } from '../services/organization.service';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { OrganizationService } from '../services/organization.service.js';
 
 @ApiTags('Organizations')
 @ApiBearerAuth()

@@ -1,4 +1,4 @@
-import { BOOTSTRAP_PRICING } from './pricing-table';
+import { BOOTSTRAP_PRICING } from './pricing-table.js';
 
 describe('BOOTSTRAP_PRICING', () => {
   it('contains the three Anthropic rates with cache pricing', () => {

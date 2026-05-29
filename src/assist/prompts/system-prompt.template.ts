@@ -1,6 +1,6 @@
 // svc/src/assist/prompts/system-prompt.template.ts
-import { ASSIST_TOOLS } from '../tools/registry';
-import { AssistToolDefinition } from '../tools/types';
+import { ASSIST_TOOLS } from '../tools/registry.js';
+import { AssistToolDefinition } from '../tools/types.js';
 
 export interface SystemPromptInputs {
   canvasSummary: string;

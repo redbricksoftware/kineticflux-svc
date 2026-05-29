@@ -2,8 +2,8 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ImpersonationElevation, ImpersonationSession, Organization, RoleMembership, User } from '@kineticflux/shared-dto';
-import { PlatformImpersonationService } from './platformImpersonation.service';
-import { PlatformAuditLogService } from './platformAuditLog.service';
+import { PlatformImpersonationService } from './platformImpersonation.service.js';
+import { PlatformAuditLogService } from './platformAuditLog.service.js';
 
 const ADMIN = 'admin-id';
 const TARGET = 'target-id';

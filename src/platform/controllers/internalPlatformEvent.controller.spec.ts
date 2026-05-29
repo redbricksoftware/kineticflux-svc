@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { InternalPlatformEventController } from './internalPlatformEvent.controller';
-import { PlatformEventLogService } from '../services/platformEventLog.service';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { InternalPlatformEventController } from './internalPlatformEvent.controller.js';
+import { PlatformEventLogService } from '../services/platformEventLog.service.js';
 
 describe('InternalPlatformEventController', () => {
   let ctrl: InternalPlatformEventController;

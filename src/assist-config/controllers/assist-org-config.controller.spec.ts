@@ -1,5 +1,5 @@
 import { AssistModeENUM, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import { AssistOrgConfigController } from './assist-org-config.controller';
+import { AssistOrgConfigController } from './assist-org-config.controller.js';
 
 describe('AssistOrgConfigController', () => {
   let svc: { getOrgConfigView: jest.Mock; updateOrgConfig: jest.Mock };

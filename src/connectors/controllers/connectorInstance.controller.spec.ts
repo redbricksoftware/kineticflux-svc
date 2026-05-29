@@ -1,9 +1,9 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, NodeTypeENUM, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { ConnectorInstanceController } from './connectorInstance.controller';
-import { ConnectorInstanceService } from '../services/connectorInstance.service';
-import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service';
+import { ConnectorInstanceController } from './connectorInstance.controller.js';
+import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
+import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const INSTANCE_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

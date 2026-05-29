@@ -8,11 +8,11 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { VaultClient } from './vault.client';
-import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service';
-import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util';
-import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { VaultClient } from './vault.client.js';
+import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
+import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util.js';
+import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
 export interface UpdateSecretRefPayload {
   name?: string;

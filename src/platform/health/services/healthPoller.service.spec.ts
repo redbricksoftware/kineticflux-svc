@@ -1,10 +1,10 @@
 // svc/src/platform/health/services/healthPoller.service.spec.ts
-import type Redis from 'ioredis';
-import type { HealthProbe } from '../probes/healthProbe.interface';
-import { HealthProbeRegistry } from '../probes/healthProbeRegistry';
-import { HealthPollerService } from './healthPoller.service';
-import type { HealthStateService } from './healthState.service';
-import type { HealthTransitionWriterService } from './healthTransitionWriter.service';
+import type { Redis } from 'ioredis';
+import type { HealthProbe } from '../probes/healthProbe.interface.js';
+import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
+import { HealthPollerService } from './healthPoller.service.js';
+import type { HealthStateService } from './healthState.service.js';
+import type { HealthTransitionWriterService } from './healthTransitionWriter.service.js';
 
 /**
  * Hand-rolled Redis mock that implements the minimal surface needed by HealthPollerService:

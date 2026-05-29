@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ComponentIntegrationMinutes, OrgProServiceConfig, ProServiceQuoteSettings, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
-import { encryptSecret } from '../utils/encrypt-secret';
+import { encryptSecret } from '../utils/encrypt-secret.js';
 
 const SINGLETON_ID: 'singleton' = 'singleton';
 

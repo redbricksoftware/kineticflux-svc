@@ -1,5 +1,5 @@
-import { suggestProServiceQuoteTool } from '../pro-service-quote/suggest-pro-service-quote.tool';
-import { AssistToolContext } from '../types';
+import { suggestProServiceQuoteTool } from '../pro-service-quote/suggest-pro-service-quote.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(): AssistToolContext {

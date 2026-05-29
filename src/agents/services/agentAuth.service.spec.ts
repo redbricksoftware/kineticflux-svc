@@ -2,7 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
-import { AgentAuthService, AgentContext, deriveLookupKey } from './agentAuth.service';
+import { AgentAuthService, AgentContext, deriveLookupKey } from './agentAuth.service.js';
 import * as argon2 from 'argon2';
 
 describe('AgentAuthService', () => {

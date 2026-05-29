@@ -1,7 +1,7 @@
 import type { Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
-import { WebhookRunsController } from './webhook-runs.controller';
-import type { WebhookRunsService } from '../services/webhook-runs.service';
+import { WebhookRunsController } from './webhook-runs.controller.js';
+import type { WebhookRunsService } from '../services/webhook-runs.service.js';
 
 const FLOW_ID = '019e1711-ef2a-7935-9374-bb1d0389b913';
 const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';

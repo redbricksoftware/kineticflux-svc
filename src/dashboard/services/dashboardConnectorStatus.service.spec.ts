@@ -1,5 +1,5 @@
 import { ConnectorHealthStatusENUM, TimeRangeENUM } from '@kineticflux/shared-dto';
-import { DashboardConnectorStatusService } from './dashboardConnectorStatus.service';
+import { DashboardConnectorStatusService } from './dashboardConnectorStatus.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const NOW = new Date('2026-05-09T12:00:00.000Z');

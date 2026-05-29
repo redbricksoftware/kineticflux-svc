@@ -2,11 +2,11 @@ import { Controller, Get, Headers, Logger, Param, ParseUUIDPipe, Res, UseFilters
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { GlobalExceptionFilter } from '../../exception.filter';
-import { RunEventsService } from '../services/runEvents.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { GlobalExceptionFilter } from '../../exception.filter.js';
+import { RunEventsService } from '../services/runEvents.service.js';
 
 @ApiTags('Runs')
 @ApiBearerAuth()

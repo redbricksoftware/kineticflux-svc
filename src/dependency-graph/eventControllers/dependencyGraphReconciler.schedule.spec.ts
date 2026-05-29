@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Organization } from '@kineticflux/shared-dto';
-import { DependencyGraphService } from '../services/dependencyGraph.service';
-import { DependencyGraphReconcilerSchedule } from './dependencyGraphReconciler.schedule';
+import { DependencyGraphService } from '../services/dependencyGraph.service.js';
+import { DependencyGraphReconcilerSchedule } from './dependencyGraphReconciler.schedule.js';
 
 describe('DependencyGraphReconcilerSchedule', () => {
   let schedule: DependencyGraphReconcilerSchedule;

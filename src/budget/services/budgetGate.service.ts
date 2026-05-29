@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { BudgetExceededException } from '../exceptions/budgetExceeded.exception';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
 

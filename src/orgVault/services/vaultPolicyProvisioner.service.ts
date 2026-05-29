@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { VaultClient } from '../../secretRefs/services/vault.client';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Name of the ACL policy svc attaches to every per-request child token it

@@ -1,4 +1,4 @@
-import { assertVaultProductionConfig } from './vaultStartupAssertions';
+import { assertVaultProductionConfig } from './vaultStartupAssertions.js';
 
 describe('assertVaultProductionConfig', () => {
   const orig = process.env;

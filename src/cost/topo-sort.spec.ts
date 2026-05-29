@@ -1,4 +1,4 @@
-import { topoSortVertices, GraphCycleError } from './topo-sort';
+import { topoSortVertices, GraphCycleError } from './topo-sort.js';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 
 function graph(nodes: string[], edges: Array<[string, string]>): FlowGraph {

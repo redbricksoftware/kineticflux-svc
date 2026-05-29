@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
-import { LogMailerService } from './logMailer.service';
-import { MailService } from './mail.service';
+import { LogMailerService } from './logMailer.service.js';
+import { MailService } from './mail.service.js';
 
 @Module({
   providers: [

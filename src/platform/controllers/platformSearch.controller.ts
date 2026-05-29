@@ -2,12 +2,12 @@ import { Controller, Get, Logger, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformSearchService } from '../services/platformSearch.service';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformSearchService } from '../services/platformSearch.service.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 
 @ApiTags('Platform — Search')
 @ApiBearerAuth()

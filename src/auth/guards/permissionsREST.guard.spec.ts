@@ -1,7 +1,7 @@
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { PermissionsRESTGuard } from './permissionsREST.guard';
+import { PermissionsRESTGuard } from './permissionsREST.guard.js';
 
 function buildContext(opts: { required: PermissionENUM[] | undefined; user: unknown; params?: Record<string, string>; impersonation?: unknown }): ExecutionContext {
   return {

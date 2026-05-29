@@ -74,24 +74,24 @@ import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connector
 import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
 import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
 import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
-import { isBlockedSsrfHostname } from '../internal/ssrf-guard';
-import { MarketoTokenService } from './marketoToken.service';
-import { PaypalTokenService } from './paypalToken.service';
-import { SfmcTokenService } from './sfmcToken.service';
-import { PaylocityTokenService } from './paylocityToken.service';
-import { CventTokenService } from './cventToken.service';
-import { CoupaTokenService } from './coupaToken.service';
+import { isBlockedSsrfHostname } from '../internal/ssrf-guard.js';
+import { MarketoTokenService } from './marketoToken.service.js';
+import { PaypalTokenService } from './paypalToken.service.js';
+import { SfmcTokenService } from './sfmcToken.service.js';
+import { PaylocityTokenService } from './paylocityToken.service.js';
+import { CventTokenService } from './cventToken.service.js';
+import { CoupaTokenService } from './coupaToken.service.js';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { StringUtil } from '../../utils/string.util';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { ConnectorRegistryService } from './connectorRegistry.service';
-import { GoogleOauthService } from './googleOauth.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { StringUtil } from '../../utils/string.util.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { ConnectorRegistryService } from './connectorRegistry.service.js';
+import { GoogleOauthService } from './googleOauth.service.js';
 
 @Injectable()
 export class ConnectorInstanceService {

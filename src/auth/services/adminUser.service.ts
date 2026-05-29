@@ -3,8 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
 import { IsNull, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { assertPasswordStrength } from '../utils/passwordStrength.util';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 // SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.

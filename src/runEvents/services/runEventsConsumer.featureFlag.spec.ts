@@ -8,9 +8,9 @@
  * The flag is read at call time (not construction time) so tests can flip
  * process.env between cases without re-instantiating the consumer.
  */
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
-import { RunEventsConsumerService } from './runEventsConsumer.service';
+import { RunEventsConsumerService } from './runEventsConsumer.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers / mocks  (same shape as runEventsConsumer.usage.spec.ts)

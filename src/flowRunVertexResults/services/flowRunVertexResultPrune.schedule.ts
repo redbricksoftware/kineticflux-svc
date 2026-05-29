@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import type Redis from 'ioredis';
-import { FlowRunVertexResultService } from './flowRunVertexResult.service';
+import type { Redis } from 'ioredis';
+import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
 export const VERTEX_RESULT_RETENTION_DAYS_TOKEN = 'VERTEX_RESULT_RETENTION_DAYS';
 export const VERTEX_RESULT_PRUNE_REDIS_TOKEN = 'VERTEX_RESULT_PRUNE_REDIS';

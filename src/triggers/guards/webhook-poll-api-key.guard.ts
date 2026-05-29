@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { constantTimeStringEqual } from '@kineticflux/runner';
 import { SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, Trigger } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Authenticates polling GETs against /webhooks/:flowId/:triggerId/runs/:flowRunId.

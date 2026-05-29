@@ -1,6 +1,6 @@
 import { Connector } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
-import { ConnectorSeedService } from './connectorSeed.service';
+import { ConnectorSeedService } from './connectorSeed.service.js';
 
 function buildConnectorRow(vendor: string): Connector {
   return {

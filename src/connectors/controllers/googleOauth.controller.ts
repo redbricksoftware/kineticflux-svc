@@ -3,12 +3,12 @@ import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { GoogleOauthService } from '../services/googleOauth.service';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { GoogleOauthService } from '../services/googleOauth.service.js';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
 // NOT throttled — Google chooses when to redirect back so throttling there

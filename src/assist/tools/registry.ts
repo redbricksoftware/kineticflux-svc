@@ -1,11 +1,11 @@
 // svc/src/assist/tools/registry.ts
-import { AssistToolDefinition } from './types';
-import { listCategoriesTool, searchComponentsTool, getComponentSchemaTool, listCompatibleOutputsTool, getTemplateInstructionsTool, listConnectorInstancesTool, getCredentialSchemaTool } from './catalog';
-import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool, createConnectorInstanceTool, testCredentialsTool, updateConnectorInstanceTool, deleteConnectorInstanceTool } from './mutation';
-import { requestUserInputTool } from './inline-form';
-import { listUserVariablesTool } from './secrets';
-import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool';
-import { suggestProServiceQuoteTool } from './pro-service-quote/suggest-pro-service-quote.tool';
+import { AssistToolDefinition } from './types.js';
+import { listCategoriesTool, searchComponentsTool, getComponentSchemaTool, listCompatibleOutputsTool, getTemplateInstructionsTool, listConnectorInstancesTool, getCredentialSchemaTool } from './catalog/index.js';
+import { addNodeTool, addEdgeTool, setFieldValueTool, applyTemplateTool, createConnectorInstanceTool, testCredentialsTool, updateConnectorInstanceTool, deleteConnectorInstanceTool } from './mutation/index.js';
+import { requestUserInputTool } from './inline-form/index.js';
+import { listUserVariablesTool } from './secrets/index.js';
+import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool.js';
+import { suggestProServiceQuoteTool } from './pro-service-quote/suggest-pro-service-quote.tool.js';
 
 /**
  * Single source of truth for Assist tools. Tasks 13-16 + 34 populate the

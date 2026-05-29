@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
-import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
+import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 
 export type ProvisionByOrgIdResult = 'provisioned' | 'org_not_found';
 

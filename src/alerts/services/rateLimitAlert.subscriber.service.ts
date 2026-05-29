@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit, OnApplicationShutdown } from '@nestjs/common';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { AlertService } from './alerts.service';
+import { AlertService } from './alerts.service.js';
 
 /**
  * Redis Pub/Sub channel published by the worker-side `RedisRateLimiter` when

@@ -3,10 +3,10 @@ import { Reflector } from '@nestjs/core';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Category, CategoryRowDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
-import { CategoryService } from '../services/category.service';
-import { CategoryController } from './category.controller';
-import { CategoryReadController } from './category-read.controller';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { CategoryService } from '../services/category.service.js';
+import { CategoryController } from './category.controller.js';
+import { CategoryReadController } from './category-read.controller.js';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
 const CAT_ID = '00000000-0000-0000-0000-000000000002';

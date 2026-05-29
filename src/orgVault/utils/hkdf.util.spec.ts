@@ -1,4 +1,4 @@
-import { deriveKDerived } from './hkdf.util';
+import { deriveKDerived } from './hkdf.util.js';
 
 describe('deriveKDerived', () => {
   const orgToken = 'SomeOrgToken123';

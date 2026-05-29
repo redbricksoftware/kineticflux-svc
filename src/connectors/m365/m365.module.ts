@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { MicrosoftOauthController } from './microsoft-oauth.controller';
+import { MicrosoftOauthController } from './microsoft-oauth.controller.js';
 
 /**
  * Microsoft 365 OAuth ingress module.

@@ -3,12 +3,12 @@ import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swa
 import { map, Observable } from 'rxjs';
 import { PlatformHealthSnapshotDTO } from '@kineticflux/shared-dto/platform/platformHealth.dto';
 import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
-import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../../guards/platformAdmin.guard';
-import { RequirePermissions } from '../../../auth/decorators/permissions.decorator';
-import { HealthSseBroadcasterService } from '../services/healthSseBroadcaster.service';
-import { PlatformHealthReadService } from '../services/platformHealthRead.service';
+import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../../guards/platformAdmin.guard.js';
+import { RequirePermissions } from '../../../auth/decorators/permissions.decorator.js';
+import { HealthSseBroadcasterService } from '../services/healthSseBroadcaster.service.js';
+import { PlatformHealthReadService } from '../services/platformHealthRead.service.js';
 
 interface MessageEvent {
   data: string;

@@ -1,4 +1,4 @@
-import { SecretAccessLogPruneSchedule } from './secretAccessLogPrune.schedule';
+import { SecretAccessLogPruneSchedule } from './secretAccessLogPrune.schedule.js';
 
 describe('SecretAccessLogPruneSchedule', () => {
   it('calls service.pruneOlderThan with the configured retention days', async () => {

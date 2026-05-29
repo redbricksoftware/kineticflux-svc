@@ -1,5 +1,5 @@
 // svc/src/platform/health/services/healthRetentionPrune.cron.spec.ts
-import { HealthRetentionPruneCron } from './healthRetentionPrune.cron';
+import { HealthRetentionPruneCron } from './healthRetentionPrune.cron.js';
 
 describe('HealthRetentionPruneCron', () => {
   it('deletes transitions older than 48h', async () => {

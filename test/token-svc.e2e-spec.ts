@@ -6,13 +6,13 @@ import { Readable } from 'node:stream';
 import nock from 'nock';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { GlobalExceptionFilter } from '../src/exception.filter';
-import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service';
+import { AppModule } from '../src/app.module.js';
+import { GlobalExceptionFilter } from '../src/exception.filter.js';
+import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service.js';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
-import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
+import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 
 /**
  * Token-svc proxy e2e suite — covers admin routes (Batch A).

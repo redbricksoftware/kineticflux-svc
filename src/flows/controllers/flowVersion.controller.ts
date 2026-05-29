@@ -2,13 +2,13 @@ import { Body, Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Param, P
 import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsBoolean, IsOptional } from 'class-validator';
 import { Flow, FlowVersionDetailDTO, FlowVersionRowDTO, PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { FlowVersionService } from '../services/flowVersion.service';
-import { FlowService } from '../services/flow.service';
-import { FlowLockService } from '../services/flowLock.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { FlowVersionService } from '../services/flowVersion.service.js';
+import { FlowService } from '../services/flow.service.js';
+import { FlowLockService } from '../services/flowLock.service.js';
 
 class UnlockBodyDTO {
   @ApiPropertyOptional({

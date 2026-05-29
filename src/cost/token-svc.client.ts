@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { ModelPricing } from './pricing-table';
+import type { ModelPricing } from './pricing-table.js';
 
 export interface CatalogSnapshot {
   modelsBySlug: Record<string, ModelPricing>;

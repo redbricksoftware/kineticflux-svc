@@ -5,14 +5,14 @@ import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageR
 import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
 import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { TokenSvcClientService } from '../services/token-svc-client.service';
-import { OrgKeyResolverService } from '../services/org-key-resolver.service';
-import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service';
-import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service';
-import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { TokenSvcClientService } from '../services/token-svc-client.service.js';
+import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
+import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
+import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
+import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 
 /** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
  *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */

@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
 import { ImpersonationElevation, ImpersonationSession, Organization, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import type { ImpersonationCurrentDTO, ImpersonationElevationDTO, ImpersonationEndReason, ImpersonationHistoryListDTO, ImpersonationSessionDetailDTO, ImpersonationSessionDTO } from '@kineticflux/shared-dto';
-import { PlatformAuditLogService } from './platformAuditLog.service';
+import { PlatformAuditLogService } from './platformAuditLog.service.js';
 
 export interface StartImpersonationInput {
   adminUserId: string;

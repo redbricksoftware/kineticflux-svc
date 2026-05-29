@@ -5,8 +5,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Agent } from '@kineticflux/shared-dto';
 import type { Request, Response } from 'express';
-import { AgentAuthService } from '../services/agentAuth.service';
-import { AgentDispatcherService } from '../services/agentDispatcher.service';
+import { AgentAuthService } from '../services/agentAuth.service.js';
+import { AgentDispatcherService } from '../services/agentDispatcher.service.js';
 
 @Controller('agent')
 @ApiTags('agent-runtime')

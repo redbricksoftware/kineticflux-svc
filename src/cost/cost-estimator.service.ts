@@ -4,13 +4,13 @@ import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.enti
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
-import { propagateSizes, type SizePropagationResult } from './size-propagation';
-import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers';
-import type { CostRangeStringified } from './handlers/types';
-import { estimateTokensFromSchema } from './estimate-tokens-from-schema';
-import { estimateLlmCallCost } from './estimate-llm-call-cost';
-import { PricingCacheService } from './pricing-cache.service';
-import { charsToTokens, countTokens } from './tokenizer';
+import { propagateSizes, type SizePropagationResult } from './size-propagation.js';
+import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers/index.js';
+import type { CostRangeStringified } from './handlers/types.js';
+import { estimateTokensFromSchema } from './estimate-tokens-from-schema.js';
+import { estimateLlmCallCost } from './estimate-llm-call-cost.js';
+import { PricingCacheService } from './pricing-cache.service.js';
+import { charsToTokens, countTokens } from './tokenizer.js';
 
 const DEFAULT_MAX_OUT_TOKENS = 4096;
 

@@ -1,8 +1,8 @@
 import { BadRequestException, Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InternalPlatformEventPostBodyDTO } from '@kineticflux/shared-dto/platform/internalPlatformEvent.dto';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard';
-import { PlatformEventLogService } from '../services/platformEventLog.service';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { PlatformEventLogService } from '../services/platformEventLog.service.js';
 
 const FIVE_MIN_MS = 5 * 60_000;
 

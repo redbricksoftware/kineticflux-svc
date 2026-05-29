@@ -2,9 +2,9 @@ import { CallHandler, ExecutionContext, Injectable, Logger, NestInterceptor } fr
 import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
 import { finalize } from 'rxjs/operators';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
-import { AUDIT_PLATFORM_ACCESS_KEY, AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator';
-import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { AUDIT_PLATFORM_ACCESS_KEY, AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
+import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
 
 @Injectable()
 export class AuditPlatformAccessInterceptor implements NestInterceptor {

@@ -6,9 +6,9 @@ import { defaultRegistry } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { z } from 'zod';
-import { AppModule } from '../../src/app.module';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import { AppModule } from '../../src/app.module.js';
+import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
 class EchoComponent {
   static displayName = 'Echo';

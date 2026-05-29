@@ -1,4 +1,4 @@
-import { ComponentDriftController } from './component-drift.controller';
+import { ComponentDriftController } from './component-drift.controller.js';
 
 describe('ComponentDriftController', () => {
   it('delegates to the service with (orgId, flowId)', async () => {

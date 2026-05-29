@@ -1,4 +1,4 @@
-import { PlatformConnectorVendorHealthController } from './platformConnectorVendorHealth.controller';
+import { PlatformConnectorVendorHealthController } from './platformConnectorVendorHealth.controller.js';
 
 describe('PlatformConnectorVendorHealthController', () => {
   it('delegates to snapshotSvc.build()', async () => {

@@ -3,10 +3,10 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
-import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service';
-import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
+import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;

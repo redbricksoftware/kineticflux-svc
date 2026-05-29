@@ -1,5 +1,5 @@
 // svc/src/platform/cost-usage-rollup/services/costUsageSnapshot.service.spec.ts
-import { CostUsageSnapshotService } from './costUsageSnapshot.service';
+import { CostUsageSnapshotService } from './costUsageSnapshot.service.js';
 
 function mkOrgRepo(rows: Array<{ organizationId: string; name: string }>) {
   return {

@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
-import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service';
+import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service.js';
 
 const REDIS_TOKEN = 'STREAM_REDIS_CLIENT';
 

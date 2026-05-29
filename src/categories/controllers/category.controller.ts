@@ -2,10 +2,10 @@ import { Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, 
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CategoryRowDTO, CreateCategoryDTO, PermissionENUM, UpdateCategoryDTO } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CategoryService } from '../services/category.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CategoryService } from '../services/category.service.js';
 
 type AuthedRequest = Request & { user: { sub: string } };
 

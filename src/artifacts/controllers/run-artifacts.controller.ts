@@ -3,12 +3,12 @@ import { ApiBearerAuth, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/run-artifact.response.dto';
 import { ListRunArtifactsResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/list-run-artifacts.response.dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { CurrentUser } from '../../auth/decorators/user.decorator';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
-import { RunArtifactService } from '../services/run-artifact.service';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RunArtifactService } from '../services/run-artifact.service.js';
 
 /**
  * Public REST surface for RunArtifact:

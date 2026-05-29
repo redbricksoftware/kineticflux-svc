@@ -2,12 +2,12 @@
 import { Controller, Get, Header, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { QueueMetricsService, QueueMetric } from './queueMetrics.service';
-import { QueueMetricsExporterService } from './queueMetricsExporter.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { QueueMetricsService, QueueMetric } from './queueMetrics.service.js';
+import { QueueMetricsExporterService } from './queueMetricsExporter.service.js';
 
 export interface QueueMetricsResponse {
   queues: QueueMetric[];

@@ -1,6 +1,6 @@
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { PERMISSIONS_KEY, RequirePermissions } from './permissions.decorator';
+import { PERMISSIONS_KEY, RequirePermissions } from './permissions.decorator.js';
 
 describe('@RequirePermissions', () => {
   const reflector = new Reflector();

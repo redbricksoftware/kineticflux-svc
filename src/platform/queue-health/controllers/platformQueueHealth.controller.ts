@@ -2,12 +2,12 @@ import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
-import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../../guards/platformAdmin.guard';
-import { RequirePermissions } from '../../../auth/decorators/permissions.decorator';
-import { QueueHealthSnapshotService } from '../services/queueHealthSnapshot.service';
-import { QueueHealthStateService } from '../services/queueHealthState.service';
+import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../../guards/platformAdmin.guard.js';
+import { RequirePermissions } from '../../../auth/decorators/permissions.decorator.js';
+import { QueueHealthSnapshotService } from '../services/queueHealthSnapshot.service.js';
+import { QueueHealthStateService } from '../services/queueHealthState.service.js';
 
 @ApiTags('Platform Queue Health')
 @ApiBearerAuth()

@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken } from '@nestjs/typeorm';
-import { PlatformSearchService } from './platformSearch.service';
+import { PlatformSearchService } from './platformSearch.service.js';
 
 describe('PlatformSearchService', () => {
   let svc: PlatformSearchService;

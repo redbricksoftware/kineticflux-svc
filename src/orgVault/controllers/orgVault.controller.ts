@@ -2,19 +2,19 @@ import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGu
 import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { OrgVaultService } from '../services/orgVault.service';
-import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto';
-import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto';
-import { RotatePreviewDTO } from '../dtos/rotatePreview.dto';
-import { RotateCommitDTO } from '../dtos/rotateCommit.dto';
-import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto';
-import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto';
-import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto';
-import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto';
-import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { OrgVaultService } from '../services/orgVault.service.js';
+import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
+import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
+import { RotatePreviewDTO } from '../dtos/rotatePreview.dto.js';
+import { RotateCommitDTO } from '../dtos/rotateCommit.dto.js';
+import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto.js';
+import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto.js';
+import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto.js';
+import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto.js';
+import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto.js';
 
 @ApiTags('OrgVault')
 @ApiBearerAuth()

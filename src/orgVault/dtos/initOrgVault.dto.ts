@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
-import { RecoveryShareConfigDTO } from './recoveryShareConfig.dto';
+import { RecoveryShareConfigDTO } from './recoveryShareConfig.dto.js';
 
 export class InitOrgVaultDTO {
   @ApiPropertyOptional({

@@ -3,8 +3,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { withPlatformContext } from '../../helpers/withPlatformContext';
-import type { RunnerComputeRow } from '../helpers/mergeOrgRows';
+import { withPlatformContext } from '../../helpers/withPlatformContext.js';
+import type { RunnerComputeRow } from '../helpers/mergeOrgRows.js';
 
 interface RawRow {
   organizationId: string;

@@ -1,6 +1,6 @@
 import { GoneException, UnauthorizedException } from '@nestjs/common';
 import { WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service';
+import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
 
 const baseArgs: WebhookIngressArgs = {
   flowId: 'flow-1',

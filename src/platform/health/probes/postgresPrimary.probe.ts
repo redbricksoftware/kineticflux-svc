@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import type { HealthProbe, ProbeResult } from './healthProbe.interface';
+import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
 
 @Injectable()
 export class PostgresPrimaryProbe implements HealthProbe {

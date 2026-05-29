@@ -2,13 +2,13 @@ import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Alert } from '@kineticflux/shared-dto';
-import { AuthModule } from '../auth/auth.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { RunStatusAlertConsumer } from './eventControllers/runStatus.consumer';
-import { AlertService } from './services/alerts.service';
-import { AlertsQueryService } from './services/alertsQuery.service';
-import { AlertsRetentionService } from './services/alertsRetention.service';
-import { RateLimitAlertSubscriberService } from './services/rateLimitAlert.subscriber.service';
+import { AuthModule } from '../auth/auth.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { RunStatusAlertConsumer } from './eventControllers/runStatus.consumer.js';
+import { AlertService } from './services/alerts.service.js';
+import { AlertsQueryService } from './services/alertsQuery.service.js';
+import { AlertsRetentionService } from './services/alertsRetention.service.js';
+import { RateLimitAlertSubscriberService } from './services/rateLimitAlert.subscriber.service.js';
 
 const ENTITIES = [Alert];
 

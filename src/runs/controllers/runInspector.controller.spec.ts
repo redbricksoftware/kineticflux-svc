@@ -1,8 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { RunInspectorController } from './runInspector.controller';
-import { RunInspectorService } from '../services/runInspector.service';
+import { RunInspectorController } from './runInspector.controller.js';
+import { RunInspectorService } from '../services/runInspector.service.js';
 import { Reflector } from '@nestjs/core';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 
 describe('RunInspectorController', () => {

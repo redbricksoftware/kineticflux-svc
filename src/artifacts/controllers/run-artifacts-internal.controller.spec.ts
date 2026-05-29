@@ -1,9 +1,9 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
-import { RunArtifactsInternalController } from './run-artifacts-internal.controller';
-import { RunArtifactService } from '../services/run-artifact.service';
-import { InternalRunnerGuard } from '../guards/internal-runner.guard';
+import { RunArtifactsInternalController } from './run-artifacts-internal.controller.js';
+import { RunArtifactService } from '../services/run-artifact.service.js';
+import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { Reflector } from '@nestjs/core';
 import { APP_GUARD } from '@nestjs/core';
 import { plainToInstance } from 'class-transformer';

@@ -20,7 +20,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Flow, FlowRun, FlowVersion, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import { type FlowGraph } from '@kineticflux/shared-dto';
-import { bootstrapPlatformUser, bootstrapTestUser, BootstrappedUser } from './authBootstrap';
+import { bootstrapPlatformUser, bootstrapTestUser, BootstrappedUser } from './authBootstrap.js';
 
 // ---------------------------------------------------------------------------
 // Public interface

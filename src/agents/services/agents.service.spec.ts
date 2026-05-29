@@ -4,17 +4,19 @@ import { ConflictException, NotFoundException, UnauthorizedException } from '@ne
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { Agent, AgentStatusENUM, Flow, CreateAgentDto } from '@kineticflux/shared-dto';
-import * as argon2 from 'argon2';
-import { AgentsService } from './agents.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { AgentAuthService, deriveLookupKey } from './agentAuth.service';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
 
 // Argon2 is slow — replace with a fast in-test stub
-jest.mock('argon2', () => ({
+jest.unstable_mockModule('argon2', () => ({
   hash: jest.fn(async (plain: string) => `hashed:${plain}`),
   verify: jest.fn(async (hash: string, plain: string) => hash === `hashed:${plain}`),
   argon2id: 2,
 }));
+
+const { AgentsService } = await import('./agents.service.js');
+const { AgentAuthService, deriveLookupKey } = await import('./agentAuth.service.js');
+const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 
 const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
   ({
@@ -60,7 +62,7 @@ describe('AgentsService', () => {
         { provide: getRepositoryToken(Agent, 'read'), useValue: agentsRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowsRead },
         { provide: getDataSourceToken(), useValue: { manager: dsManager } as unknown as DataSource },
-        { provide: KFEventEmitterV2, useValue: events },
+        { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: AgentAuthService, useValue: auth },
       ],
     }).compile();

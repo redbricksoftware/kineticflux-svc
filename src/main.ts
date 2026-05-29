@@ -1,23 +1,26 @@
-import { initTracing } from './tracing';
-
-initTracing('kf-svc');
-
+// OTEL tracing is initialized by src/instrument.ts, loaded via
+// `node --import ./dist/instrument.js` (see package.json). Under native ESM the
+// old in-file `initTracing()` call would run after all imports are hoisted and
+// evaluated — too late to instrument the libraries main.ts pulls in.
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
+import express from 'express';
+import basicAuth from 'express-basic-auth';
 import helmet from 'helmet';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DataSource } from 'typeorm';
-import { AppModule } from './app.module';
-import { GlobalExceptionFilter } from './exception.filter';
-import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening';
-import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard';
-import { assertAuthProductionConfig } from './auth/services/authStartupAssertions';
-import { assertPostgresVersion } from './db/assertPostgresVersion';
-import { assertMailProductionConfig } from './mail/mailStartupAssertions';
-import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions';
+import { AppModule } from './app.module.js';
+import { GlobalExceptionFilter } from './exception.filter.js';
+import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
+import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
+import { assertPostgresVersion } from './db/assertPostgresVersion.js';
+import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
+import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 
 /**
  * Refuse to boot in production if REDIS_URL appears to be publicly bound.
@@ -144,9 +147,7 @@ async function bootstrap() {
   // The `verify` hook retains the original request bytes on `req.rawBody` so
   // HMAC signatures (which sign the raw body, not the re-serialized JSON) can
   // be recomputed. Both parsers install it.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const express = require('express');
-  const captureRawBody = (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer): void => {
+  const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
     req.rawBody = Buffer.from(buf);
   };
   // Routes whose auth IS the HMAC signature over the raw body need both the raw
@@ -185,8 +186,6 @@ async function bootstrap() {
       if (!swaggerUser || !swaggerPass) {
         throw new Error('FATAL: ENABLE_SWAGGER=true in production requires SWAGGER_USERNAME and SWAGGER_PASSWORD to be set. Refusing to expose Swagger without auth.');
       }
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const basicAuth = require('express-basic-auth');
       app.use(
         '/api/docs',
         basicAuth({

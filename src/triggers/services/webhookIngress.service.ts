@@ -16,11 +16,11 @@ import {
 } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { TriggerSignatureService } from './triggerSignature.service';
-import { WebhookDeliveryService } from './webhookDelivery.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { TriggerSignatureService } from './triggerSignature.service.js';
+import { WebhookDeliveryService } from './webhookDelivery.service.js';
 
 export interface WebhookIngressArgs {
   flowId: string;

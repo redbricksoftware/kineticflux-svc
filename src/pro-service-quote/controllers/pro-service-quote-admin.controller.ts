@@ -1,14 +1,14 @@
 import { Body, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM, ProServiceQuoteRead, ProServiceQuoteSettingsRead, QuoteStatusENUM, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { ProServiceQuoteService } from '../services/pro-service-quote.service';
-import { ProServiceQuoteSettingsService } from '../services/pro-service-quote-settings.service';
-import { WebhookService } from '../services/webhook.service';
-import { decryptSecret } from '../utils/encrypt-secret';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
+import { ProServiceQuoteSettingsService } from '../services/pro-service-quote-settings.service.js';
+import { WebhookService } from '../services/webhook.service.js';
+import { decryptSecret } from '../utils/encrypt-secret.js';
 
 @ApiTags('Pro-Service Quotes (admin)')
 @ApiBearerAuth()

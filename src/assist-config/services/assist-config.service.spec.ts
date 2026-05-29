@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { AssistConfigService } from './assist-config.service';
+import { AssistConfigService } from './assist-config.service.js';
 
 describe('AssistConfigService.validateModeTransition', () => {
   let svc: AssistConfigService;

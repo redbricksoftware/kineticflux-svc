@@ -2,9 +2,9 @@ import { BadRequestException, ServiceUnavailableException } from '@nestjs/common
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
-import { RingcentralOauthService } from './ringcentralOauth.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
+import { RingcentralOauthService } from './ringcentralOauth.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

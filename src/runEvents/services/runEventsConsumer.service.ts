@@ -1,37 +1,23 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { hostname } from 'node:os';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
 import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/connectorApiCallWire.dto';
-import { computeCostMicrosLocal } from '../../cost/compute-cost-micros';
-import { PricingCacheService } from '../../cost/pricing-cache.service';
-import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
-import { STREAM_REDIS_CLIENT } from './runEvents.service';
-import { StepTraceFlushService } from './stepTraceFlush.service';
+import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
+import { StepTraceFlushService } from './stepTraceFlush.service.js';
+import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY } from '../runEvents.constants.js';
 
-/**
- * Shared Redis Stream key — must match the runner's
- * `RUN_EVENTS_STREAM_KEY` (Option A migration step 1, spec §4).
- *
- * Override via `RUN_EVENTS_STREAM_KEY` env var for isolated test
- * environments where a local dev server shares the same Redis instance.
- */
-export const RUN_EVENTS_STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:run-events';
-
-/** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
-export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?? 'vertex-results-persistence';
-
-/**
- * Dead-letter stream for entries that fail upsert 3 times in a row. The
- * reaper writes the original entry payload here and ACKs the original to
- * release it from the pending list.
- */
-export const RUN_EVENTS_DLQ_STREAM_KEY = process.env.RUN_EVENTS_DLQ_STREAM_KEY ?? 'kf:run-events:dlq';
+// Re-exported from the leaf constants module (see runEvents.constants.ts for
+// why) so existing importers of these names from this file keep working.
+export { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY } from '../runEvents.constants.js';
 
 const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;

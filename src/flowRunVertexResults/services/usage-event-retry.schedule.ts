@@ -3,7 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
 const BATCH = 200;
 const MAX_AGE_HOURS = 24;

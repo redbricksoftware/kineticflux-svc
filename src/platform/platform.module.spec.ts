@@ -1,5 +1,9 @@
 import { readFileSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'node:url';
+
+// Native ESM has no __dirname; derive it from import.meta.url.
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Guards that the cron-driven partition services are registered as providers in
@@ -27,6 +31,6 @@ describe('PlatformModule providers (structural)', () => {
   });
 
   it('imports PartitionArchivalService from its service module', () => {
-    expect(moduleSource).toContain("import { PartitionArchivalService } from './services/partitionArchival.service'");
+    expect(moduleSource).toContain("import { PartitionArchivalService } from './services/partitionArchival.service.js'");
   });
 });

@@ -1,5 +1,5 @@
 import { DataSource } from 'typeorm';
-import { ConnectionPoolProbe } from './connectionPool.probe';
+import { ConnectionPoolProbe } from './connectionPool.probe.js';
 
 function makeDs(totalCount: number, idleCount: number, waitingCount: number): DataSource {
   return {

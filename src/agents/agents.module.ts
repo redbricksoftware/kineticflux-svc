@@ -2,16 +2,16 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Agent, FlowRun, Flow, FlowVersion } from '@kineticflux/shared-dto';
-import { AgentAuthService } from './services/agentAuth.service';
-import { AgentsService } from './services/agents.service';
-import { AgentRuntimeService } from './services/agentRuntime.service';
-import { AgentBearerGuard } from './guards/agentBearer.guard';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { AgentsAdminController } from './controllers/agentsAdmin.controller';
-import { AgentRegisterController } from './controllers/agentRegister.controller';
-import { AgentRuntimeController } from './controllers/agentRuntime.controller';
-import { AgentDispatcherService } from './services/agentDispatcher.service';
-import { AgentStreamController } from './controllers/agentStream.controller';
+import { AgentAuthService } from './services/agentAuth.service.js';
+import { AgentsService } from './services/agents.service.js';
+import { AgentRuntimeService } from './services/agentRuntime.service.js';
+import { AgentBearerGuard } from './guards/agentBearer.guard.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { AgentsAdminController } from './controllers/agentsAdmin.controller.js';
+import { AgentRegisterController } from './controllers/agentRegister.controller.js';
+import { AgentRuntimeController } from './controllers/agentRuntime.controller.js';
+import { AgentDispatcherService } from './services/agentDispatcher.service.js';
+import { AgentStreamController } from './controllers/agentStream.controller.js';
 
 @Module({
   imports: [

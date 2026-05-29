@@ -35,15 +35,15 @@ import {
   User,
   VertexResultStatusENUM,
 } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { TokenSvcClientService } from '../src/token-svc/services/token-svc-client.service';
+import { AppModule } from '../src/app.module.js';
+import { TokenSvcClientService } from '../src/token-svc/services/token-svc-client.service.js';
 import {
   bootstrapPlatformUser,
   bootstrapTestUser,
   deleteBootstrappedUser,
   type BootstrappedUser,
-} from './helpers/authBootstrap';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+} from './helpers/authBootstrap.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 
 describe('GET /platform/cost-usage (e2e)', () => {
   let app: INestApplication;

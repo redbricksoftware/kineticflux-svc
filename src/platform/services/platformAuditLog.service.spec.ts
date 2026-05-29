@@ -1,7 +1,7 @@
 import { EntityManager, Repository } from 'typeorm';
 import { PlatformAuditLog } from '@kineticflux/shared-dto';
-import { PlatformAuditLogService } from './platformAuditLog.service';
-import { withImpersonationContext } from '../helpers/impersonationContext.als';
+import { PlatformAuditLogService } from './platformAuditLog.service.js';
+import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 describe('PlatformAuditLogService', () => {
   let svc: PlatformAuditLogService;

@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { PaylocityTokenService } from './paylocityToken.service';
+import { PaylocityTokenService } from './paylocityToken.service.js';
 
 const MOCK_CLIENT_ID = 'testclientid';
 const MOCK_CLIENT_SECRET = 'testclientsecret';

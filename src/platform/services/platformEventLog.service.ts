@@ -2,10 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Organization, PlatformEventLog, PlatformEventLogDTO, PlatformEventLogListDTO, User } from '@kineticflux/shared-dto';
-import { redactEvent, applySizeCap } from './platformEventLogRedaction';
-import { PlatformEventLogStream } from './platformEventLogStream';
-import { decodeCursor, encodeCursor, ListInput, validateListInput } from './platformEventLogQuery';
-import { getImpersonationContext } from '../helpers/impersonationContext.als';
+import { redactEvent, applySizeCap } from './platformEventLogRedaction.js';
+import { PlatformEventLogStream } from './platformEventLogStream.js';
+import { decodeCursor, encodeCursor, ListInput, validateListInput } from './platformEventLogQuery.js';
+import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 export interface RecordInput {
   eventName: string;

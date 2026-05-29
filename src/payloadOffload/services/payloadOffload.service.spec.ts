@@ -1,4 +1,4 @@
-import { PayloadOffloadService, OFFLOAD_REF_KEY } from './payloadOffload.service';
+import { PayloadOffloadService, OFFLOAD_REF_KEY } from './payloadOffload.service.js';
 
 describe('PayloadOffloadService', () => {
   let service: PayloadOffloadService;

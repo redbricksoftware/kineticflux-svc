@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { constantTimeStringEqual } from '@kineticflux/runner';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy';
+import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**
  * Bearer-token style auth: the trigger's stored secret is sent verbatim in

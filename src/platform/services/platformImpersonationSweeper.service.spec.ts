@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
-import { PlatformImpersonationSweeperService } from './platformImpersonationSweeper.service';
-import { PlatformImpersonationService } from './platformImpersonation.service';
+import { PlatformImpersonationSweeperService } from './platformImpersonationSweeper.service.js';
+import { PlatformImpersonationService } from './platformImpersonation.service.js';
 
 describe('PlatformImpersonationSweeperService', () => {
   let svc: PlatformImpersonationSweeperService;

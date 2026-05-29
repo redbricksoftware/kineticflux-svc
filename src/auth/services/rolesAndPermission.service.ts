@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 @Injectable()
 export class RolesAndPermissionService {

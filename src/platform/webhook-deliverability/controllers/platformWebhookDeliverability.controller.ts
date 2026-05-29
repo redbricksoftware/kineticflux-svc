@@ -2,11 +2,11 @@ import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { WebhookDeliverabilitySnapshotDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { PermissionENUM } from '@kineticflux/shared-dto/enums/index';
-import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../../guards/platformAdmin.guard';
-import { RequirePermissions } from '../../../auth/decorators/permissions.decorator';
-import { WebhookDeliverabilitySnapshotService } from '../services/webhookDeliverabilitySnapshot.service';
+import { AccessTokenGuard } from '../../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../../guards/platformAdmin.guard.js';
+import { RequirePermissions } from '../../../auth/decorators/permissions.decorator.js';
+import { WebhookDeliverabilitySnapshotService } from '../services/webhookDeliverabilitySnapshot.service.js';
 
 @ApiTags('Platform Webhook Deliverability')
 @ApiBearerAuth()

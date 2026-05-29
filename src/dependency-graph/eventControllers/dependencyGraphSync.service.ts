@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { NodeTypeENUM } from '@kineticflux/shared-dto';
-import { DependencyGraphService } from '../services/dependencyGraph.service';
+import { DependencyGraphService } from '../services/dependencyGraph.service.js';
 
 @Injectable()
 export class DependencyGraphSyncService {

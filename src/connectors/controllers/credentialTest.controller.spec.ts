@@ -1,11 +1,11 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
-import { CredentialTestController } from './credentialTest.controller';
-import { ConnectorRegistryService } from '../services/connectorRegistry.service';
+import { CredentialTestController } from './credentialTest.controller.js';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
 
 describe('CredentialTestController', () => {
   let ctl: CredentialTestController;

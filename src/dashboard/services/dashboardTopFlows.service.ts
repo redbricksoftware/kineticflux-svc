@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, TimeRangeENUM, TopFlowsRowDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { resolveDashboardWindow } from './dashboardWindow.util';
+import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 interface TopFlowsRow {
   flowId: string;

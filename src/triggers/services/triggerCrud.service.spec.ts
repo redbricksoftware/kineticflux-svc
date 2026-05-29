@@ -1,7 +1,7 @@
 import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO } from '@kineticflux/shared-dto';
-import { TriggerCrudService } from './triggerCrud.service';
+import { TriggerCrudService } from './triggerCrud.service.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

@@ -1,6 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
-import { WebhookPollRateLimitGuard, WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from './webhook-poll-rate-limit.guard';
+import { WebhookPollRateLimitGuard, WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from './webhook-poll-rate-limit.guard.js';
 
 const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';
 

@@ -1,9 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import { ComponentController } from './component.controller';
-import { ComponentService } from '../services/component.service';
-import { LoadOptionsService } from '../services/loadOptions.service';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { ComponentController } from './component.controller.js';
+import { ComponentService } from '../services/component.service.js';
+import { LoadOptionsService } from '../services/loadOptions.service.js';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 
 describe('ComponentController', () => {

@@ -2,12 +2,12 @@ import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Response } from 'express';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '@kineticflux/shared-dto/run-events';
-import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor';
-import { KFMetrics } from '../../shared/metrics/kfMetrics';
+import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
 export const STREAM_REDIS_CLIENT = 'STREAM_REDIS_CLIENT';

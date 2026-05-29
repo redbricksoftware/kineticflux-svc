@@ -1,8 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service';
-import { ConnectorRegistryService } from '../services/connectorRegistry.service';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const SECRET_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

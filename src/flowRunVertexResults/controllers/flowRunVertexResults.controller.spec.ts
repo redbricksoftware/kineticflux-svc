@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { FlowRunVertexResultDTO, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunVertexResultsController } from './flowRunVertexResults.controller';
-import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service';
+import { FlowRunVertexResultsController } from './flowRunVertexResults.controller.js';
+import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 
 describe('FlowRunVertexResultsController', () => {
   let controller: FlowRunVertexResultsController;

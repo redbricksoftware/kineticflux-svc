@@ -1,4 +1,4 @@
-import { SvcProbe } from './svc.probe';
+import { SvcProbe } from './svc.probe.js';
 
 const originalEnv = process.env;
 

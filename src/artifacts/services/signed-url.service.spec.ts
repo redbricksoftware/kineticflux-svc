@@ -3,22 +3,23 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { SignedUrlService } from './signed-url.service';
+import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 
 // Mock getSignedUrl from @aws-sdk/s3-request-presigner
-jest.mock('@aws-sdk/s3-request-presigner', () => ({
-  getSignedUrl: jest.fn().mockResolvedValue('https://mock-signed-url.s3.amazonaws.com/key'),
+const getSignedUrl = jest.fn().mockResolvedValue('https://mock-signed-url.s3.amazonaws.com/key');
+jest.unstable_mockModule('@aws-sdk/s3-request-presigner', () => ({
+  getSignedUrl,
 }));
 
 // Mock S3Client to avoid real AWS calls
-jest.mock('@aws-sdk/client-s3', () => ({
+jest.unstable_mockModule('@aws-sdk/client-s3', () => ({
   S3Client: jest.fn().mockImplementation(() => ({})),
-  GetObjectCommand: jest.fn().mockImplementation((params) => ({ params })),
-  DeleteObjectCommand: jest.fn().mockImplementation((params) => ({ params })),
+  GetObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
+  DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
 }));
 
-const { getSignedUrl } = jest.requireMock('@aws-sdk/s3-request-presigner') as { getSignedUrl: jest.Mock };
+const { VaultClient: VaultClientCls } = await import('../../secretRefs/services/vault.client.js');
+const { SignedUrlService } = await import('./signed-url.service.js');
 
 const ORG_ID = 'aaaa0000-0000-0000-0000-000000000001';
 const ARTIFACT_ID = 'dddd0000-0000-0000-0000-000000000004';
@@ -64,7 +65,7 @@ describe('SignedUrlService', () => {
     vault = { read: jest.fn() };
 
     const module = await Test.createTestingModule({
-      providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: VaultClient, useValue: vault }],
+      providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: VaultClientCls, useValue: vault }],
     }).compile();
 
     service = module.get(SignedUrlService);

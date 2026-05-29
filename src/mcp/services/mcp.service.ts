@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { Request } from 'express';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { McpToolDispatcher } from './mcp-tool-dispatcher.service';
+import { McpToolDispatcher } from './mcp-tool-dispatcher.service.js';
 
 @Injectable()
 export class McpService {

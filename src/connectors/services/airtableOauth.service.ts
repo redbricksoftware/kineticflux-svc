@@ -1,13 +1,13 @@
 import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 interface StatePayload {
   organizationId: string;

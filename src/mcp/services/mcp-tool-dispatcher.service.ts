@@ -3,11 +3,11 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types';
-import { evaluateUserPermissions } from '../../auth/services/permission-evaluator';
-import { RequestUser } from '../../auth/decorators/user.decorator';
-import { McpAuditService } from './mcp-audit.service';
-import { McpToolInvokedPayload, McpToolOutcome } from '../events/mcp.events';
+import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types.js';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+import { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { McpAuditService } from './mcp-audit.service.js';
+import { McpToolInvokedPayload, McpToolOutcome } from '../events/mcp.events.js';
 
 export const MCP_TOOLS_TOKEN = 'MCP_TOOLS';
 export const MCP_TOOL_SERVICES_TOKEN = 'MCP_TOOL_SERVICES';

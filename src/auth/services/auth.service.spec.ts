@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
-import { AuthService } from './auth.service';
+import type { AuthService as AuthServiceType } from './auth.service.js';
 
 // Mirror auth.service.ts's hashJti — sha256 hex of the JTI used as the
 // indexed lookup key for refresh sessions.
@@ -11,12 +11,16 @@ const hashJti = (jti: string) => createHash('sha256').update(jti).digest('hex');
 
 const TEST_PWHASH = '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10)
 
-jest.mock('bcrypt', () => ({
+const fakeBcrypt = {
   compare: jest.fn(async (plain: string, hash: string) => plain === 'right-password' && hash === TEST_PWHASH),
   hash: jest.fn(async (plain: string) => `hashed:${plain}`),
+};
+jest.unstable_mockModule('bcrypt', () => ({
+  compare: fakeBcrypt.compare,
+  hash: fakeBcrypt.hash,
 }));
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const fakeBcrypt = require('bcrypt') as { compare: jest.Mock; hash: jest.Mock };
+
+const { AuthService } = await import('./auth.service.js');
 
 function fakeMailer(): { send: jest.Mock } {
   return { send: jest.fn(async () => undefined) };

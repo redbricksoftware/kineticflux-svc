@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { BOOTSTRAP_PRICING, type ModelPricing } from './pricing-table';
-import { TokenSvcClient } from './token-svc.client';
+import { BOOTSTRAP_PRICING, type ModelPricing } from './pricing-table.js';
+import { TokenSvcClient } from './token-svc.client.js';
 
 export interface PricingCacheConfig {
   ttlMs: number;

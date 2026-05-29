@@ -1,17 +1,16 @@
 import { Test } from '@nestjs/testing';
 import { INestApplication, NotFoundException, HttpException, ValidationPipe } from '@nestjs/common';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const request = require('supertest') as typeof import('supertest');
-import { CostEstimatorController } from './cost-estimator.controller';
-import { CostEstimatorService } from './cost-estimator.service';
-import { FlowSampleSizesService } from './flow-sample-sizes.service';
+import request from 'supertest';
+import { CostEstimatorController } from './cost-estimator.controller.js';
+import { CostEstimatorService } from './cost-estimator.service.js';
+import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto/runs/flowRunVertexResult.entity';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
-import { AccessTokenGuard } from '../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard';
+import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
 
 describe('CostEstimatorController', () => {
   let ctrl: CostEstimatorController;

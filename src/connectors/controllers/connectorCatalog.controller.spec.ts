@@ -1,8 +1,8 @@
 import { NotFoundException } from '@nestjs/common';
 import { Connector } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
-import { ConnectorCatalogController } from './connectorCatalog.controller';
-import { ConnectorCatalogService } from '../services/connectorCatalog.service';
+import { ConnectorCatalogController } from './connectorCatalog.controller.js';
+import { ConnectorCatalogService } from '../services/connectorCatalog.service.js';
 
 function buildConnector(): Connector {
   return {

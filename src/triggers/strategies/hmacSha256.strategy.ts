@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
 import { verifyHmacSignature } from '@kineticflux/runner';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy';
+import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**
  * Generic HMAC-SHA256 verifier. Body bytes signed verbatim; if a timestamp

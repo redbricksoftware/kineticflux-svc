@@ -2,8 +2,8 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Flow, FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { ListRunsQueryDTO } from '../dto/listRuns.dto';
-import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto';
+import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
+import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
 
 @Injectable()
 export class RunsQueryService {

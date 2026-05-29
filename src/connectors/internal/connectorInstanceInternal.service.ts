@@ -2,15 +2,15 @@ import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnav
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client';
-import { isTransientMintError } from './mintErrorClassifier';
-import { ConnectorRegistryService } from '../services/connectorRegistry.service';
-import { MarketoTokenService } from '../services/marketoToken.service';
-import { PaypalTokenService } from '../services/paypalToken.service';
-import { SfmcTokenService } from '../services/sfmcToken.service';
-import { PaylocityTokenService } from '../services/paylocityToken.service';
-import { CventTokenService } from '../services/cventToken.service';
-import { CoupaTokenService } from '../services/coupaToken.service';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { isTransientMintError } from './mintErrorClassifier.js';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+import { MarketoTokenService } from '../services/marketoToken.service.js';
+import { PaypalTokenService } from '../services/paypalToken.service.js';
+import { SfmcTokenService } from '../services/sfmcToken.service.js';
+import { PaylocityTokenService } from '../services/paylocityToken.service.js';
+import { CventTokenService } from '../services/cventToken.service.js';
+import { CoupaTokenService } from '../services/coupaToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that

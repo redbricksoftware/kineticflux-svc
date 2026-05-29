@@ -5,9 +5,9 @@ import { Repository } from 'typeorm';
 import { Queue } from 'bullmq';
 import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service';
-import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 
 /**
  * Vendor poll function signature. Mirrors runner's PollFunction type — kept

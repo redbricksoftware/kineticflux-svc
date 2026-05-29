@@ -3,15 +3,15 @@ import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiTa
 import { IsBooleanString, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { AuditPlatformAccess } from '../decorators/auditPlatformAccess.decorator';
-import { PlatformFlowDetailDTO, PlatformFlowListDTO } from '../dto/platformFlows.dto';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformFlowsService } from '../services/platformFlows.service';
-import { withPlatformContext } from '../helpers/withPlatformContext';
-import type { PlatformRequest } from '../helpers/platformRequest';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { AuditPlatformAccess } from '../decorators/auditPlatformAccess.decorator.js';
+import { PlatformFlowDetailDTO, PlatformFlowListDTO } from '../dto/platformFlows.dto.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformFlowsService } from '../services/platformFlows.service.js';
+import { withPlatformContext } from '../helpers/withPlatformContext.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 class PlatformFlowsQueryDTO {
   @IsOptional() @IsString() cursor?: string;

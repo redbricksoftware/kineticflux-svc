@@ -1,4 +1,4 @@
-import { parseVendor } from './parseVendor';
+import { parseVendor } from './parseVendor.js';
 
 describe('parseVendor', () => {
   const cases: Array<[string | null | undefined, string]> = [

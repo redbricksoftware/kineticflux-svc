@@ -1,6 +1,6 @@
 import { Repository } from 'typeorm';
 import { FlowRun, Organization } from '@kineticflux/shared-dto';
-import { PlatformDashboardService } from './platformDashboard.service';
+import { PlatformDashboardService } from './platformDashboard.service.js';
 
 describe('PlatformDashboardService', () => {
   let svc: PlatformDashboardService;

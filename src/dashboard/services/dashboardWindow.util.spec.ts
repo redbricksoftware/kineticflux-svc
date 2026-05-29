@@ -1,5 +1,5 @@
 import { TimeRangeENUM } from '@kineticflux/shared-dto';
-import { resolveDashboardWindow } from './dashboardWindow.util';
+import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 describe('resolveDashboardWindow', () => {
   const NOW = new Date('2026-05-09T12:00:00.000Z');

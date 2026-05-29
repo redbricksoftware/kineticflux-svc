@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
-import { PricingCacheService } from './pricing-cache.service';
-import { TokenSvcClient } from './token-svc.client';
-import { BOOTSTRAP_PRICING } from './pricing-table';
+import { PricingCacheService } from './pricing-cache.service.js';
+import { TokenSvcClient } from './token-svc.client.js';
+import { BOOTSTRAP_PRICING } from './pricing-table.js';
 
 function makeClient(snapshot: Record<string, { inputPerMtok: number; outputPerMtok: number }> | Error): TokenSvcClient {
   return {

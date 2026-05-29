@@ -1,13 +1,13 @@
 import { Body, Controller, Get, Param, Put, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser } from '../../auth/decorators/user.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { GlobalExceptionFilter } from '../../exception.filter';
-import { PlatformSettingsService } from '../services/platform-settings.service';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { GlobalExceptionFilter } from '../../exception.filter.js';
+import { PlatformSettingsService } from '../services/platform-settings.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 @ApiTags('Platform Settings')
 @UseFilters(GlobalExceptionFilter)

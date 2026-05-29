@@ -1,4 +1,4 @@
-import { TokenSvcProbe } from './tokenSvc.probe';
+import { TokenSvcProbe } from './tokenSvc.probe.js';
 
 const originalEnv = process.env;
 

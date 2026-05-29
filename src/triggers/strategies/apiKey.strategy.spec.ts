@@ -1,4 +1,4 @@
-import { ApiKeyStrategy } from './apiKey.strategy';
+import { ApiKeyStrategy } from './apiKey.strategy.js';
 
 describe('ApiKeyStrategy', () => {
   const strategy = new ApiKeyStrategy();

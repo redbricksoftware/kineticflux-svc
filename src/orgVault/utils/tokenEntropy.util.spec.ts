@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { assertOrgTokenEntropy } from './tokenEntropy.util';
+import { assertOrgTokenEntropy } from './tokenEntropy.util.js';
 
 describe('assertOrgTokenEntropy', () => {
   it('accepts a long random base58 token (44 chars) without throwing', () => {

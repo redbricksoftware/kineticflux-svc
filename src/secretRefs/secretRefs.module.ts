@@ -1,15 +1,15 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FlowSecretBinding, OrganizationVault, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
-import { AuthModule } from '../auth/auth.module';
-import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { SecretRefController } from './controllers/secretRef.controller';
-import { SecretRefService } from './services/secretRef.service';
-import { VaultClient } from './services/vault.client';
-import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider';
-import { SecretAccessLogService } from './services/secretAccessLog.service';
-import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule';
+import { AuthModule } from '../auth/auth.module.js';
+import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefController } from './controllers/secretRef.controller.js';
+import { SecretRefService } from './services/secretRef.service.js';
+import { VaultClient } from './services/vault.client.js';
+import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider.js';
+import { SecretAccessLogService } from './services/secretAccessLog.service.js';
+import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule.js';
 
 const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';

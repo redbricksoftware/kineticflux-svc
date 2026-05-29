@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
-import { TokenSvcProvisioningService } from './token-svc-provisioning.service';
+import { TokenSvcProvisioningService } from './token-svc-provisioning.service.js';
 import { Repository } from 'typeorm';
-import { TokenWebhookConfig } from '../entities/token-webhook-config.entity';
+import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { Organization } from '@kineticflux/shared-dto';
 
 jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);

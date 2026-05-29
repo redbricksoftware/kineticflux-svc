@@ -5,7 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
-import { ENTITIES } from '../app.module';
+import { ENTITIES } from '../app.module.js';
 
 describe('runs data model — smoke', () => {
   let moduleRef: TestingModule;

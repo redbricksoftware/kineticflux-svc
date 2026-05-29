@@ -1,9 +1,9 @@
 import { Test } from '@nestjs/testing';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformImpersonationController } from './platformImpersonation.controller';
-import { PlatformImpersonationService } from '../services/platformImpersonation.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformImpersonationController } from './platformImpersonation.controller.js';
+import { PlatformImpersonationService } from '../services/platformImpersonation.service.js';
 
 describe('PlatformImpersonationController', () => {
   let ctrl: PlatformImpersonationController;

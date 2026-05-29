@@ -1,10 +1,10 @@
 import { Test } from '@nestjs/testing';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformLookupController } from './platformLookup.controller';
-import { PlatformLookupService } from '../services/platformLookup.service';
-import { PlatformAuditLogService } from '../services/platformAuditLog.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformLookupController } from './platformLookup.controller.js';
+import { PlatformLookupService } from '../services/platformLookup.service.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 
 describe('PlatformLookupController', () => {
   let ctrl: PlatformLookupController;

@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { PartitionMaintenanceService } from './partitionMaintenance.service';
+import { PartitionMaintenanceService } from './partitionMaintenance.service.js';
 
 describe('PartitionMaintenanceService', () => {
   let svc: PartitionMaintenanceService;

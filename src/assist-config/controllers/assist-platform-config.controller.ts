@@ -1,12 +1,12 @@
 import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AssistPlatformConfigViewDTO, PermissionENUM, UpdateAssistPlatformConfigDTO } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { AssistConfigService } from '../services/assist-config.service';
-import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AssistConfigService } from '../services/assist-config.service.js';
+import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service.js';
 
 class AssistModelEntryDTO {
   @ApiProperty({ description: 'Provider this model entry belongs to.', example: 'ANTHROPIC', type: String })

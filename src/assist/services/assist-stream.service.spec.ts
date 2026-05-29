@@ -1,4 +1,4 @@
-import { AssistStreamService, SseSink, createSseSink } from './assist-stream.service';
+import { AssistStreamService, SseSink, createSseSink } from './assist-stream.service.js';
 
 class FakeSink implements SseSink {
   events: string[] = [];

@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Alert, AlertRowDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { ListAlertsQueryDTO } from '../dto/listAlerts.dto';
+import { ListAlertsQueryDTO } from '../dto/listAlerts.dto.js';
 
 const DEFAULT_SINCE_MS = 60 * 60 * 1000; // last hour
 const DEFAULT_LIMIT = 50;

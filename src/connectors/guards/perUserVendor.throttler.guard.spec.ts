@@ -1,4 +1,4 @@
-import { PerUserVendorThrottlerGuard, MAX_VENDOR_TRACKER_LEN } from './perUserVendor.throttler.guard';
+import { PerUserVendorThrottlerGuard, MAX_VENDOR_TRACKER_LEN } from './perUserVendor.throttler.guard.js';
 
 describe('PerUserVendorThrottlerGuard', () => {
   let guard: PerUserVendorThrottlerGuard;

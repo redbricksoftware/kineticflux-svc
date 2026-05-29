@@ -4,10 +4,10 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, SecretRef, User } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { VaultClient } from '../src/secretRefs/services/vault.client';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures';
+import { AppModule } from '../src/app.module.js';
+import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 
 /**
  * E2E coverage for the Assist Config endpoints.

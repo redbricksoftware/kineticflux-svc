@@ -28,9 +28,9 @@ import {
   WebhookDelivery,
   WebhookDeliveryResultENUM,
 } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
+import { AppModule } from '../src/app.module.js';
+import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 
 describe('GET /platform/webhook-deliverability (e2e)', () => {
   let app: INestApplication;

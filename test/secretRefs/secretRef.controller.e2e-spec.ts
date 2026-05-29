@@ -4,11 +4,11 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { Flow, FlowSecretBinding, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
-import { AppModule } from '../../src/app.module';
-import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client';
-import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures';
+import { AppModule } from '../../src/app.module.js';
+import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
+import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 
 describe('SecretRef CRUD (e2e)', () => {
   let app: INestApplication;

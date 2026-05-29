@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './streamToPubSubBridge.service';
-import { STREAM_REDIS_CLIENT } from './runEvents.service';
+import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './streamToPubSubBridge.service.js';
+import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 
 describe('StreamToPubSubBridge', () => {
   let bridge: StreamToPubSubBridge;

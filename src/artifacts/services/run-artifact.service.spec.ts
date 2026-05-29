@@ -4,9 +4,9 @@ import { Test } from '@nestjs/testing';
 import { LessThan, Repository } from 'typeorm';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SignedUrlService } from './signed-url.service';
-import { RunArtifactService } from './run-artifact.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SignedUrlService } from './signed-url.service.js';
+import { RunArtifactService } from './run-artifact.service.js';
 
 const ORG_A = 'aaaa0000-0000-0000-0000-000000000001';
 const ORG_B = 'bbbb0000-0000-0000-0000-000000000002';

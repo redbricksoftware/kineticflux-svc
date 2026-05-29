@@ -4,15 +4,15 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { AssistConversation } from '../src/assist/entities/assist-conversation.entity';
-import { AssistMessage } from '../src/assist/entities/assist-message.entity';
-import { AssistService } from '../src/assist/services/assist.service';
-import { AssistConfigService } from '../src/assist-config/services/assist-config.service';
-import { VaultClient } from '../src/secretRefs/services/vault.client';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures';
-import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-mock';
+import { AppModule } from '../src/app.module.js';
+import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
+import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
+import { AssistService } from '../src/assist/services/assist.service.js';
+import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
+import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
+import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-mock.js';
 
 /**
  * End-to-end coverage for the flow-level Assist surface. Drives Anthropic

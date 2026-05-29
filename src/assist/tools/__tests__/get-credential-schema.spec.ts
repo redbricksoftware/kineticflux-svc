@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
-import { getCredentialSchemaTool } from '../catalog/get-credential-schema.tool';
-import { AssistToolContext } from '../types';
+import { getCredentialSchemaTool } from '../catalog/get-credential-schema.tool.js';
+import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(getSchemaMock: jest.Mock, orgId = 'org-abc'): AssistToolContext {

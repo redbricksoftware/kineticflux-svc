@@ -1,9 +1,9 @@
 import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { StringUtil } from '../../utils/string.util';
-import { PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator';
-import { evaluateUserPermissions } from '../services/permission-evaluator';
+import { StringUtil } from '../../utils/string.util.js';
+import { PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator.js';
+import { evaluateUserPermissions } from '../services/permission-evaluator.js';
 
 interface RequestUser {
   sub: string;

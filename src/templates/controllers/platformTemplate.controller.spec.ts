@@ -3,10 +3,10 @@ import { Reflector } from '@nestjs/core';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PermissionENUM, Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
-import { TemplateService } from '../services/template.service';
-import { PlatformTemplateController } from './platformTemplate.controller';
-import { PlatformTemplateReadController } from './platformTemplateRead.controller';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { TemplateService } from '../services/template.service.js';
+import { PlatformTemplateController } from './platformTemplate.controller.js';
+import { PlatformTemplateReadController } from './platformTemplateRead.controller.js';
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────────
 

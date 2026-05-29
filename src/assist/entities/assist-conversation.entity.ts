@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, Index, OneToMany, UpdateDateColumn } from 'typeorm';
 import { PrimaryUuidV7Column } from '@kineticflux/shared-dto';
-import { AssistMessage } from './assist-message.entity';
+import { AssistMessage } from './assist-message.entity.js';
 
 @Entity('assist_conversations')
 @Index('assist_conversations_active_per_flow', ['organizationId', 'flowId'], { unique: true, where: 'archived = false' })

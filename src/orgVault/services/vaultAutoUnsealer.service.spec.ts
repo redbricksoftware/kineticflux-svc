@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { VaultAutoUnsealerService } from './vaultAutoUnsealer.service';
+import { VaultAutoUnsealerService } from './vaultAutoUnsealer.service.js';
 
 describe('VaultAutoUnsealerService', () => {
   let svc: VaultAutoUnsealerService;

@@ -1,4 +1,4 @@
-import { UsageEventRetrySchedule } from './usage-event-retry.schedule';
+import { UsageEventRetrySchedule } from './usage-event-retry.schedule.js';
 
 /** Build a minimal row as the raw query would return it. */
 function makeRow(overrides: Partial<ReturnType<typeof baseRow>> = {}) {

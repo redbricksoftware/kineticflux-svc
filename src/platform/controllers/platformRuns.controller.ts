@@ -3,14 +3,14 @@ import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swa
 import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { PlatformFailedRunsListDTO } from '../dto/platformRuns.dto';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformRunsService } from '../services/platformRuns.service';
-import { withPlatformContext } from '../helpers/withPlatformContext';
-import type { PlatformRequest } from '../helpers/platformRequest';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformFailedRunsListDTO } from '../dto/platformRuns.dto.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformRunsService } from '../services/platformRuns.service.js';
+import { withPlatformContext } from '../helpers/withPlatformContext.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 class PlatformRunsQueryDTO {
   @IsOptional() @IsString() cursor?: string;

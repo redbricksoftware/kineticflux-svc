@@ -1,6 +1,6 @@
 import { DataSource } from 'typeorm';
-import { installMissingOrgFilterGuard, MissingOrgFilterError } from './missing-org-filter.guard';
-import { withPlatformContext } from '../../platform/helpers/withPlatformContext';
+import { installMissingOrgFilterGuard, MissingOrgFilterError } from './missing-org-filter.guard.js';
+import { withPlatformContext } from '../../platform/helpers/withPlatformContext.js';
 
 type QueryFn = (sql: string, ...rest: unknown[]) => Promise<unknown>;
 

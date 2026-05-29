@@ -1,4 +1,4 @@
-import { VendorBreakdownProbe } from './vendorBreakdown.probe';
+import { VendorBreakdownProbe } from './vendorBreakdown.probe.js';
 
 describe('VendorBreakdownProbe', () => {
   function makeRepo(rows: Array<{ vendor: string; status: string; error_code: string | null; error_type: string | null; n: string }>) {

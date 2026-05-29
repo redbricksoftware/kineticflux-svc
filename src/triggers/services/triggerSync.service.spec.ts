@@ -1,7 +1,7 @@
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { EntityManager, Repository } from 'typeorm';
-import { TriggerCrudService } from './triggerCrud.service';
-import { TriggerSyncService } from './triggerSync.service';
+import { TriggerCrudService } from './triggerCrud.service.js';
+import { TriggerSyncService } from './triggerSync.service.js';
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = '33333333-3333-3333-3333-333333333333';

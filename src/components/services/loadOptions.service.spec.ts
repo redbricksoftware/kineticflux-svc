@@ -1,6 +1,6 @@
-import { LoadOptionsService, LoadOptionsServiceOptions } from './loadOptions.service';
+import { LoadOptionsService, LoadOptionsServiceOptions } from './loadOptions.service.js';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
-import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service';
+import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 
 const llmManifest: ComponentManifestDTO = {
   componentId: 'kineticflux.llm',

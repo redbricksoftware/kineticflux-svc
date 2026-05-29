@@ -13,7 +13,7 @@
 import { randomUUID } from 'crypto';
 import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowSecretBinding, FlowVersion, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
-import { seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures';
+import { seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
 /**
  * Seeds an org + flow whose draft version graph contains a single component

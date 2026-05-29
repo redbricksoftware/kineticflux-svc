@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRunVertexResult, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { VendorFailureRowDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { Repository } from 'typeorm';
-import { withPlatformContext } from '../../helpers/withPlatformContext';
+import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 
 type RawRow = {
   flowRunVertexResultId: string;

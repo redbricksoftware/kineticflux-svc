@@ -1,4 +1,4 @@
-import { TtlCache } from './ttl-cache';
+import { TtlCache } from './ttl-cache.js';
 
 describe('TtlCache', () => {
   beforeEach(() => jest.useFakeTimers({ now: new Date('2026-05-09T00:00:00Z') }));

@@ -3,10 +3,10 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
-import { AppModule } from '../src/app.module';
-import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap';
-import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg';
-import { PlatformImpersonationSweeperService } from '../src/platform/services/platformImpersonationSweeper.service';
+import { AppModule } from '../src/app.module.js';
+import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { PlatformImpersonationSweeperService } from '../src/platform/services/platformImpersonationSweeper.service.js';
 
 describe('Platform impersonation — sweeper (e2e)', () => {
   let app: INestApplication;

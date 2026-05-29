@@ -1,13 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, Organization, RoleMembership, WebhookDelivery } from '@kineticflux/shared-dto';
-import { AuthModule } from '../../auth/auth.module';
-import { PlatformAdminGuard } from '../guards/platformAdmin.guard';
-import { PlatformWebhookDeliverabilityController } from './controllers/platformWebhookDeliverability.controller';
-import { WebhookDeliverabilitySnapshotService } from './services/webhookDeliverabilitySnapshot.service';
-import { InboundRollupProbe } from './probes/inboundRollup.probe';
-import { VendorBreakdownProbe } from './probes/vendorBreakdown.probe';
-import { OutboundDlqProbe } from './probes/outboundDlq.probe';
+import { AuthModule } from '../../auth/auth.module.js';
+import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
+import { PlatformWebhookDeliverabilityController } from './controllers/platformWebhookDeliverability.controller.js';
+import { WebhookDeliverabilitySnapshotService } from './services/webhookDeliverabilitySnapshot.service.js';
+import { InboundRollupProbe } from './probes/inboundRollup.probe.js';
+import { VendorBreakdownProbe } from './probes/vendorBreakdown.probe.js';
+import { OutboundDlqProbe } from './probes/outboundDlq.probe.js';
 
 const ENTITIES = [WebhookDelivery, Flow, Organization, RoleMembership];
 

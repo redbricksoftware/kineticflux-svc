@@ -1,4 +1,4 @@
-import { proposeConfigUpdateTool } from '../propose-config-update.tool';
+import { proposeConfigUpdateTool } from '../propose-config-update.tool.js';
 
 describe('propose_config_update', () => {
   it('echoes patch + rationale (no transformation in handler)', async () => {

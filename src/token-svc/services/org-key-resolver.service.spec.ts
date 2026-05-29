@@ -1,6 +1,6 @@
 import { BadGatewayException, NotFoundException } from '@nestjs/common';
-import { TokenSvcClientService } from './token-svc-client.service';
-import { OrgKeyResolverService } from './org-key-resolver.service';
+import { TokenSvcClientService } from './token-svc-client.service.js';
+import { OrgKeyResolverService } from './org-key-resolver.service.js';
 
 describe('OrgKeyResolverService', () => {
   let client: jest.Mocked<TokenSvcClientService>;

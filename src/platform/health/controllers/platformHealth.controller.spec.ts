@@ -1,4 +1,4 @@
-import { PlatformHealthController } from './platformHealth.controller';
+import { PlatformHealthController } from './platformHealth.controller.js';
 
 describe('PlatformHealthController', () => {
   it('delegates snapshot to the read service', async () => {

@@ -1,12 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service';
-import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig } from './microsoftOauthBase.service';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig } from './microsoftOauthBase.service.js';
 
 const POWER_BI_SCOPES = [
   'https://analysis.windows.net/powerbi/api/.default',

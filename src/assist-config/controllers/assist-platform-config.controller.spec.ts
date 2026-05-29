@@ -1,6 +1,6 @@
 import { AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import { AssistPlatformConfigController } from './assist-platform-config.controller';
-import type { RequestUser } from '../../auth/decorators/user.decorator';
+import { AssistPlatformConfigController } from './assist-platform-config.controller.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 describe('AssistPlatformConfigController', () => {
   let svc: { getPlatformConfigView: jest.Mock; updatePlatformConfig: jest.Mock };

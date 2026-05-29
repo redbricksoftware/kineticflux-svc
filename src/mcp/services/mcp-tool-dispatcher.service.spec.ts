@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { Test } from '@nestjs/testing';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../../assist/tools/types';
-import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service';
-import { McpAuditService } from './mcp-audit.service';
+import { AssistToolDefinition } from '../../assist/tools/types.js';
+import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
+import { McpAuditService } from './mcp-audit.service.js';
 
 const orgA = '00000000-0000-4000-8000-000000000001';
 const orgB = '00000000-0000-4000-8000-000000000002';

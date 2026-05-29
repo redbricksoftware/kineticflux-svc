@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { ConnectorInstanceUsage, FlowVersion } from '@kineticflux/shared-dto';
 import { EntityManager } from 'typeorm';
-import { FlowVersionService } from './flowVersion.service';
+import { FlowVersionService } from './flowVersion.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

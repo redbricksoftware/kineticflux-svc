@@ -1,6 +1,6 @@
 import { ExecutionContext } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
-import { CurrentUser, RequestUser } from './user.decorator';
+import { CurrentUser, RequestUser } from './user.decorator.js';
 
 function buildCtx(user: unknown): ExecutionContext {
   return {

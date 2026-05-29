@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { MailService, SendMailParams } from './mail.service';
+import { MailService, SendMailParams } from './mail.service.js';
 
 @Injectable()
 export class LogMailerService extends MailService {

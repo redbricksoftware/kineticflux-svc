@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { WebhookDeliverabilitySnapshotDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
-import { InboundRollupProbe } from '../probes/inboundRollup.probe';
-import { VendorBreakdownProbe } from '../probes/vendorBreakdown.probe';
-import { OutboundDlqProbe } from '../probes/outboundDlq.probe';
+import { InboundRollupProbe } from '../probes/inboundRollup.probe.js';
+import { VendorBreakdownProbe } from '../probes/vendorBreakdown.probe.js';
+import { OutboundDlqProbe } from '../probes/outboundDlq.probe.js';
 
 @Injectable()
 export class WebhookDeliverabilitySnapshotService {

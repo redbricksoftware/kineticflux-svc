@@ -1,4 +1,4 @@
-import { FlowSampleSizesService } from './flow-sample-sizes.service';
+import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 

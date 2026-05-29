@@ -1,4 +1,4 @@
-import { WebhookDeliverabilitySnapshotService } from './webhookDeliverabilitySnapshot.service';
+import { WebhookDeliverabilitySnapshotService } from './webhookDeliverabilitySnapshot.service.js';
 
 describe('WebhookDeliverabilitySnapshotService', () => {
   it('composes the three probes in parallel and stamps snapshotAt', async () => {

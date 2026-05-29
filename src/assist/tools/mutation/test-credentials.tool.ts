@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { BadRequestException, HttpException, MethodNotAllowedException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { AssistToolDefinition } from '../types';
+import { AssistToolDefinition } from '../types.js';
 
 const Input = z
   .object({

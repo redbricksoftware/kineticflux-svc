@@ -4,9 +4,9 @@ import { Test } from '@nestjs/testing';
 import { FlowRun, FlowRunVertexResult, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { AppModule } from '../../src/app.module';
-import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures';
-import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap';
+import { AppModule } from '../../src/app.module.js';
+import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
 async function seedFlowRun(ds: DataSource, orgId: string, flowId: string): Promise<FlowRun> {
   const repo = ds.getRepository(FlowRun);

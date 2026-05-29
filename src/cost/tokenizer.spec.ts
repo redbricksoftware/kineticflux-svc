@@ -1,4 +1,4 @@
-import { CHARS_PER_TOKEN_BY_ENCODING, charsToTokens, countTokens, resolveEncoding } from './tokenizer';
+import { CHARS_PER_TOKEN_BY_ENCODING, charsToTokens, countTokens, resolveEncoding } from './tokenizer.js';
 
 describe('resolveEncoding', () => {
   it('returns o200k_base for gpt-5 family', () => {

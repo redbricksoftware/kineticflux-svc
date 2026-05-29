@@ -5,8 +5,8 @@ import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 // Mock @kineticflux/runner to avoid ESM transitive resolution issues
 jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [] }));
 
-import { RunsBulkRerunService } from './runsBulkRerun.service';
-import { RunsEnqueueService } from './runsEnqueue.service';
+import { RunsBulkRerunService } from './runsBulkRerun.service.js';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
 
 describe('RunsBulkRerunService', () => {
   let service: RunsBulkRerunService;

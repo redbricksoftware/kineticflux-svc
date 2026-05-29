@@ -1,4 +1,4 @@
-import { isTransientMintError } from './mintErrorClassifier';
+import { isTransientMintError } from './mintErrorClassifier.js';
 
 describe('isTransientMintError (M16)', () => {
   it('treats network-unreachable failures as transient', () => {

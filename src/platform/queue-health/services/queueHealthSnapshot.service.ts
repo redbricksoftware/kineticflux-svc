@@ -2,10 +2,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import type { QueueHealthSnapshotDTO, QueueDepthDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
-import { QueueDepthProbe } from '../probes/queueDepth.probe';
-import { LiveWorkersProbe } from '../probes/liveWorkers.probe';
-import { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe';
-import { RecentFailuresProbe } from '../probes/recentFailures.probe';
+import { QueueDepthProbe } from '../probes/queueDepth.probe.js';
+import { LiveWorkersProbe } from '../probes/liveWorkers.probe.js';
+import { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe.js';
+import { RecentFailuresProbe } from '../probes/recentFailures.probe.js';
 
 export const QUEUE_NAMES: ReadonlyArray<QueueDepthDTO['name']> = ['runs-default', 'runs-high', 'runs-low'];
 

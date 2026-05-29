@@ -1,13 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AssistOrgConfig, AssistPlatformConfig, Organization, SecretRef } from '@kineticflux/shared-dto';
-import { CostModule } from '../cost/cost.module';
-import { SecretRefsModule } from '../secretRefs/secretRefs.module';
-import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service';
-import { AssistOrgConfigController } from './controllers/assist-org-config.controller';
-import { AssistPlatformConfigController } from './controllers/assist-platform-config.controller';
-import { AssistConfigService } from './services/assist-config.service';
-import { AssistModelRegistryService } from './services/assist-model-registry.service';
+import { CostModule } from '../cost/cost.module.js';
+import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { AssistOrgConfigController } from './controllers/assist-org-config.controller.js';
+import { AssistPlatformConfigController } from './controllers/assist-platform-config.controller.js';
+import { AssistConfigService } from './services/assist-config.service.js';
+import { AssistModelRegistryService } from './services/assist-model-registry.service.js';
 
 @Module({
   imports: [TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, Organization, SecretRef]), TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, Organization, SecretRef], 'read'), SecretRefsModule, CostModule],

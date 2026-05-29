@@ -3,13 +3,13 @@ import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator';
-import { ShopifyOauthService } from '../services/shopifyOauth.service';
-import { ShopifyOauthStartDTO } from './shopifyOauthController.start.dto';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { ShopifyOauthService } from '../services/shopifyOauth.service.js';
+import { ShopifyOauthStartDTO } from './shopifyOauthController.start.dto.js';
+import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
 
 // 5 starts / minute / IP. Prevents abuse where a script repeatedly initiates
 // OAuth flows and mints fresh cryptographic state. /callback is NOT throttled —

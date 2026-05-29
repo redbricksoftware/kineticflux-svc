@@ -1,17 +1,16 @@
 import { ConflictException, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, UpdateFlowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
-import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
-import { FlowGraphValidator } from './flowGraph.validator';
-import { FlowVersionService } from './flowVersion.service';
-import { FlowService } from './flow.service';
-import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
+import type { FlowGraphValidator } from './flowGraph.validator.js';
+import type { FlowVersionService } from './flowVersion.service.js';
+import type { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 
 // Inject a fake manifest with a SECRET input so the unit test can exercise the
 // rebuildBindings event-emission path without depending on runner's real manifests.
-// NOTE: jest.mock is hoisted before variable declarations so we use string literals.
-jest.mock('@kineticflux/runner', () => ({
+// Under ESM, jest.unstable_mockModule must precede the dynamic import of the SUT.
+jest.unstable_mockModule('@kineticflux/runner', () => ({
   ALL_MANIFESTS: [
     {
       componentId: 'test-component.with-secret',
@@ -21,6 +20,8 @@ jest.mock('@kineticflux/runner', () => ({
     },
   ],
 }));
+
+const { FlowService } = await import('./flow.service.js');
 
 const FAKE_COMPONENT_ID = 'test-component.with-secret';
 const FAKE_SECRET_INPUT_NAME = 'apiKey';

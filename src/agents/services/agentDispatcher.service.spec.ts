@@ -2,8 +2,8 @@
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
-import { AgentDispatcherService } from './agentDispatcher.service';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
+import { AgentDispatcherService } from './agentDispatcher.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { Response } from 'express';
 
 // ---------------------------------------------------------------------------

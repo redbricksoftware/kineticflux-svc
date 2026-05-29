@@ -1,4 +1,4 @@
-import { InternalRunnerGuard } from './internal-runner.guard';
+import { InternalRunnerGuard } from './internal-runner.guard.js';
 import { UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { createHmac } from 'crypto';

@@ -1,6 +1,6 @@
 import { Repository } from 'typeorm';
 import { PlatformSetting } from '@kineticflux/shared-dto';
-import { PlatformSettingsService } from './platform-settings.service';
+import { PlatformSettingsService } from './platform-settings.service.js';
 
 type MockWriteRepo = jest.Mocked<Pick<Repository<PlatformSetting>, 'createQueryBuilder'>>;
 type MockReadRepo = jest.Mocked<Pick<Repository<PlatformSetting>, 'findOne' | 'find'>>;
