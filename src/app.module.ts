@@ -51,6 +51,7 @@ import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
+import { MIGRATIONS } from './migrations/index.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from './assist/entities/assist-message.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
@@ -186,7 +187,7 @@ export const ENTITIES = [
       // captured in a migration; see migrations/1700000000000-InitialSchema.ts).
       synchronize: false,
       migrationsRun: true,
-      migrations: [`${__dirname}/migrations/*{.ts,.js}`],
+      migrations: MIGRATIONS,
       // 'each' wraps every migration in its own transaction unless the migration
       // explicitly sets `transaction = false` (e.g. ALTER TYPE … ADD VALUE which
       // must commit before subsequent statements can reference the new enum value).
