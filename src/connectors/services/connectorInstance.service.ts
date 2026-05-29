@@ -74,6 +74,8 @@ import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connector
 import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
 import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
 import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
+import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mongodb-connection-string-credentials.dto';
+import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
 import { isBlockedSsrfHostname } from '../internal/ssrf-guard.js';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
@@ -1586,6 +1588,37 @@ export class ConnectorInstanceService {
         this.enforceHostSsrfGuard(instance.server, 'MSSQL');
         break;
       }
+      case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING: {
+        // MongoDB credential — connectionString (Vault, password-typed) + optional database (metadata).
+        // Validates the shape via MongoDbConnectionStringCredentialsDTO. connectionString length is
+        // the primary server-side check; URI-format validation is deferred to the MongoDB driver.
+        // TODO(S7): add SSRF guard on the host embedded in connectionString.
+        // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+        const instance = plainToInstance(MongoDbConnectionStringCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid MongoDB credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
+      case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY: {
+        // WooCommerce credential — storeUrl (metadata, text-typed) + consumerKey (Vault) + consumerSecret (Vault).
+        // Validates the shape via WoocommerceApiKeyCredentialsDTO.
+        // TODO(S7): add SSRF guard on storeUrl.
+        // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+        const instance = plainToInstance(WoocommerceApiKeyCredentialsDTO, credsJson);
+        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
+        if (errors.length > 0) {
+          throw new BadRequestException({
+            message: 'Invalid WooCommerce credentials',
+            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+        break;
+      }
       default:
         // credsJson supplied for an auth type not yet supported for inline credential
         // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
@@ -1813,6 +1846,10 @@ export class ConnectorInstanceService {
         return CoupaOAuth2CredentialsDTO;
       case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY:
         return AzureCosmosKeyCredentialsDTO;
+      case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING:
+        return MongoDbConnectionStringCredentialsDTO;
+      case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY:
+        return WoocommerceApiKeyCredentialsDTO;
       default:
         return null;
     }

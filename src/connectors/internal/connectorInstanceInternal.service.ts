@@ -146,6 +146,39 @@ export interface ResolvedAzureCosmosCredentials {
 }
 
 /**
+ * Credential shape for a MongoDB ConnectorInstance
+ * (authType=MONGODB_CONNECTION_STRING).
+ *
+ * connectionString is the full MongoDB URI (e.g.
+ * `mongodb+srv://user:pass@cluster.mongodb.net/mydb`), pulled from Vault.
+ * database is an optional override from instance.metadata that replaces the
+ * database segment of the URI when present.
+ *
+ * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+ */
+export interface ResolvedMongoDbCredentials {
+  readonly connectionString: string;
+  readonly database?: string;
+}
+
+/**
+ * Credential shape for a WooCommerce ConnectorInstance
+ * (authType=WOOCOMMERCE_API_KEY).
+ *
+ * storeUrl comes from instance.metadata (text-typed, non-secret).
+ * consumerKey and consumerSecret come from Vault (both password-typed).
+ *
+ * // TODO(S7): add SSRF guard on storeUrl at svc validate time.
+ *
+ * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+ */
+export interface ResolvedWoocommerceCredentials {
+  readonly storeUrl: string;
+  readonly consumerKey: string;
+  readonly consumerSecret: string;
+}
+
+/**
  * Credential shape for a Salesforce ConnectorInstance
  * (authType=SALESFORCE_USERPASS). loginUrl is non-sensitive (stitched in
  * from metadata); username/password/securityToken come from Vault.
@@ -1051,7 +1084,17 @@ export type ResolvedConnectorCredentialsEnvelope =
   // @azure/cosmos SDK signs outbound requests locally using HMAC-SHA256 — no JIT token mint.
   // SSRF guard enforced at test-credential time: endpoint must match
   // /^https:\/\/[A-Za-z0-9][A-Za-z0-9-]{0,62}\.documents\.azure\.com(:\d{1,5})?\/?$/
-  | { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY; creds: ResolvedAzureCosmosCredentials };
+  | { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY; creds: ResolvedAzureCosmosCredentials }
+  // MongoDB connection-string auth: connectionString is the full MongoDB URI (Vault);
+  // database is an optional override from instance.metadata. Dedicated authType so the
+  // resolver reads parsed.connectionString rather than the generic parsed.apiKey.
+  // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+  | { authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING; creds: ResolvedMongoDbCredentials }
+  // WooCommerce REST API auth: consumerKey + consumerSecret in Vault; storeUrl in metadata.
+  // Dedicated authType so the resolver reads parsed.consumerKey/consumerSecret rather than
+  // the generic parsed.apiKey. TODO(S7): add SSRF guard on storeUrl at validate time.
+  // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+  | { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY; creds: ResolvedWoocommerceCredentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1131,6 +1174,12 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.CVENT_OAUTH2,
   ConnectorAuthTypeENUM.COUPA_OAUTH2,
   ConnectorAuthTypeENUM.AZURE_COSMOS_KEY,
+  // Dedicated auth types that replace the generic API_KEY arm for vendors
+  // whose vault payloads don't fit the `{ apiKey }` shape. Adding them here
+  // removes the UNSUPPORTED_AUTH_TYPE gate so the dispatch arms below can run.
+  // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+  ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+  ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1349,6 +1398,21 @@ export class ConnectorInstanceInternalService {
       // the generic API_KEY arm so apiSecret is not silently dropped.
       const creds = this.materialiseJobvite(connectorInstanceId, parsed);
       return { vendor: 'jobvite', authType: ConnectorAuthTypeENUM.API_KEY, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING) {
+      // MongoDB stores the full connection URI as a single password-typed field
+      // ('connectionString') in Vault, with an optional database override in metadata.
+      // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+      const creds = this.materialiseMongoDb(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY) {
+      // WooCommerce stores consumerKey + consumerSecret in Vault; storeUrl in metadata.
+      // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+      const creds = this.materialiseWoocommerce(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY, creds };
     }
 
     if (authType === ConnectorAuthTypeENUM.API_KEY) {
@@ -1961,6 +2025,70 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiSecret`);
     }
     return { apiKey, apiSecret };
+  }
+
+  /**
+   * Resolve MongoDB credentials (authType=MONGODB_CONNECTION_STRING).
+   *
+   * The credential schema stores `connectionString` as a password-typed field
+   * (→ Vault JSON `{ connectionString: "..." }`). The optional `database`
+   * override is text-typed (→ instance.metadata).
+   *
+   * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+   */
+  private materialiseMongoDb(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedMongoDbCredentials {
+    const connectionString = parsed.connectionString;
+    if (typeof connectionString !== 'string' || !connectionString) {
+      throw new BadRequestException(
+        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing connectionString`,
+      );
+    }
+    const metadata = (instance.metadata ?? {}) as Record<string, unknown>;
+    const database =
+      typeof metadata.database === 'string' && metadata.database ? metadata.database : undefined;
+    return { connectionString, ...(database !== undefined ? { database } : {}) };
+  }
+
+  /**
+   * Resolve WooCommerce credentials (authType=WOOCOMMERCE_API_KEY).
+   *
+   * The credential schema stores `consumerKey` and `consumerSecret` as
+   * password-typed fields (→ Vault JSON `{ consumerKey, consumerSecret }`),
+   * and `storeUrl` as a text-typed field (→ instance.metadata).
+   *
+   * // TODO(S7): add SSRF guard on storeUrl at svc validate time.
+   *
+   * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+   */
+  private materialiseWoocommerce(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedWoocommerceCredentials {
+    const consumerKey = parsed.consumerKey;
+    const consumerSecret = parsed.consumerSecret;
+    if (typeof consumerKey !== 'string' || !consumerKey) {
+      throw new BadRequestException(
+        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerKey`,
+      );
+    }
+    if (typeof consumerSecret !== 'string' || !consumerSecret) {
+      throw new BadRequestException(
+        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerSecret`,
+      );
+    }
+    const metadata = (instance.metadata ?? {}) as Record<string, unknown>;
+    const storeUrl = metadata.storeUrl;
+    if (typeof storeUrl !== 'string' || !storeUrl) {
+      throw new BadRequestException(
+        `ConnectorInstance ${connectorInstanceId} metadata.storeUrl is missing or not a string`,
+      );
+    }
+    return { storeUrl, consumerKey, consumerSecret };
   }
 
   private materialiseTwilio(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedTwilioCredentials {

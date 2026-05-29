@@ -872,4 +872,171 @@ describe('ConnectorInstanceInternalService', () => {
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // MongoDB (MONGODB_CONNECTION_STRING) — CRITICAL fix audit ref:
+  // 2026-05-29-runner-connectors-security.md
+  // ---------------------------------------------------------------------------
+
+  function buildMongoDbInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+    return {
+      connectorInstanceId: INSTANCE_ID,
+      organizationId: ORG_ID,
+      connectorId: 'mongodb-connector-id',
+      name: 'My MongoDB Atlas',
+      secretRefId: SECRET_REF_ID,
+      enabled: true,
+      lastUsedAt: null,
+      metadata: {
+        database: 'production',
+      },
+      connector: { vendor: 'mongodb', authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING } as any,
+      standardFields: {} as any,
+      ...overrides,
+    } as ConnectorInstance;
+  }
+
+  describe('resolveCredentialsEnvelope (MONGODB_CONNECTION_STRING)', () => {
+    it('returns a MONGODB_CONNECTION_STRING envelope with connectionString from Vault and database from metadata', async () => {
+      const instance = buildMongoDbInstance();
+      const vaultValue = JSON.stringify({ connectionString: 'mongodb+srv://user:pass@cluster.mongodb.net/mydb' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING);
+      const creds = result.creds as { connectionString: string; database?: string };
+      expect(creds.connectionString).toBe('mongodb+srv://user:pass@cluster.mongodb.net/mydb');
+      expect(creds.database).toBe('production');
+    });
+
+    it('returns envelope without database field when metadata.database is absent', async () => {
+      const instance = buildMongoDbInstance({ metadata: {} });
+      const vaultValue = JSON.stringify({ connectionString: 'mongodb://localhost:27017' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING);
+      const creds = result.creds as { connectionString: string; database?: string };
+      expect(creds.connectionString).toBe('mongodb://localhost:27017');
+      expect(creds.database).toBeUndefined();
+    });
+
+    it('throws BadRequestException when connectionString is missing from Vault — not apiKey', async () => {
+      // This is the regression test: before the fix, the generic materialiseApiKey
+      // arm threw "missing apiKey". After the fix it throws "missing connectionString".
+      const instance = buildMongoDbInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'should-not-be-here' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when connectionString is an empty string', async () => {
+      const instance = buildMongoDbInstance();
+      const vaultValue = JSON.stringify({ connectionString: '' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('does not fall through to the generic API_KEY arm (regression guard)', async () => {
+      // Verify that a MongoDB instance with the new authType never hits
+      // materialiseApiKey, which would throw "missing apiKey".
+      const instance = buildMongoDbInstance();
+      const vaultValue = JSON.stringify({ connectionString: 'mongodb+srv://u:p@h/db' });
+      const { svc } = build({ instance, vaultValue });
+
+      // Should resolve without throwing (proving materialiseMongoDb was called,
+      // not materialiseApiKey which would throw "missing apiKey").
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // WooCommerce (WOOCOMMERCE_API_KEY) — CRITICAL fix audit ref:
+  // 2026-05-29-runner-connectors-security.md
+  // ---------------------------------------------------------------------------
+
+  function buildWoocommerceInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+    return {
+      connectorInstanceId: INSTANCE_ID,
+      organizationId: ORG_ID,
+      connectorId: 'woocommerce-connector-id',
+      name: 'My WooCommerce Store',
+      secretRefId: SECRET_REF_ID,
+      enabled: true,
+      lastUsedAt: null,
+      metadata: {
+        storeUrl: 'https://mystore.example.com',
+      },
+      connector: { vendor: 'woocommerce', authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY } as any,
+      standardFields: {} as any,
+      ...overrides,
+    } as ConnectorInstance;
+  }
+
+  describe('resolveCredentialsEnvelope (WOOCOMMERCE_API_KEY)', () => {
+    it('returns a WOOCOMMERCE_API_KEY envelope with storeUrl from metadata and consumerKey/consumerSecret from Vault', async () => {
+      const instance = buildWoocommerceInstance();
+      const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123', consumerSecret: 'cs_xyz789' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY);
+      const creds = result.creds as { storeUrl: string; consumerKey: string; consumerSecret: string };
+      expect(creds.storeUrl).toBe('https://mystore.example.com');
+      expect(creds.consumerKey).toBe('ck_abc123');
+      expect(creds.consumerSecret).toBe('cs_xyz789');
+    });
+
+    it('throws BadRequestException when consumerKey is missing from Vault — not apiKey', async () => {
+      // Regression test: before the fix, the generic materialiseApiKey arm
+      // threw "missing apiKey". After the fix it throws "missing consumerKey".
+      const instance = buildWoocommerceInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'should-not-be-here' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when consumerSecret is missing from Vault', async () => {
+      const instance = buildWoocommerceInstance();
+      const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when consumerKey is an empty string', async () => {
+      const instance = buildWoocommerceInstance();
+      const vaultValue = JSON.stringify({ consumerKey: '', consumerSecret: 'cs_xyz789' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when metadata.storeUrl is missing', async () => {
+      const instance = buildWoocommerceInstance({ metadata: {} });
+      const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123', consumerSecret: 'cs_xyz789' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('does not fall through to the generic API_KEY arm (regression guard)', async () => {
+      // Verify that a WooCommerce instance with the new authType never hits
+      // materialiseApiKey, which would throw "missing apiKey".
+      const instance = buildWoocommerceInstance();
+      const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123', consumerSecret: 'cs_xyz789' });
+      const { svc } = build({ instance, vaultValue });
+
+      // Should resolve without throwing (proving materialiseWoocommerce was called).
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY);
+    });
+  });
 });
