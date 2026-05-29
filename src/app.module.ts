@@ -1,7 +1,7 @@
-import { Module } from '@nestjs/common';
+import { ClassSerializerInterceptor, Module } from '@nestjs/common';
 import { KFLoggerModule } from '@kineticflux/logger';
 import { ConfigModule } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -272,6 +272,16 @@ export const ENTITIES = [
     PlatformSettingsModule,
   ],
   controllers: [AppController],
-  providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [
+    AppService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // SECURITY (shared-dto MEDIUM-4): without a global ClassSerializerInterceptor
+    // every @Exclude() on an entity/DTO is inert and would silently serialize
+    // secret/PII columns (e.g. Agent.sessionTokenHash) into responses. Register
+    // it globally so @Exclude / @Expose / @Transform are honored everywhere.
+    // Most svc endpoints return hand-built plain-object DTOs (passed through
+    // untouched); this protects any endpoint that returns a raw class instance.
+    { provide: APP_INTERCEPTOR, useClass: ClassSerializerInterceptor },
+  ],
 })
 export class AppModule {}
