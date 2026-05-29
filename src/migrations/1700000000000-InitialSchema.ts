@@ -138,7 +138,20 @@ CREATE TYPE public.connectors_authtype_enum AS ENUM (
     'LINEAR_API_KEY',
     'LINEAR_OAUTH2',
     'REDIS_CONNECTION',
-    'RABBITMQ_USERPASS'
+    'RABBITMQ_USERPASS',
+    'PAYPAL_OAUTH2',
+    'QUICKBOOKS_OAUTH2',
+    'XERO_OAUTH2',
+    'MARKETO_OAUTH2',
+    'SFMC_OAUTH2',
+    'PINTEREST_OAUTH2',
+    'LINKEDIN_OAUTH2',
+    'RINGCENTRAL_OAUTH2',
+    'ZOOM_OAUTH2',
+    'PAYLOCITY_OAUTH2',
+    'COUPA_OAUTH2',
+    'CVENT_OAUTH2',
+    'AZURE_COSMOS_KEY'
 );
 
 CREATE TYPE public.connectors_category_enum AS ENUM (
@@ -156,7 +169,8 @@ CREATE TYPE public.connectors_category_enum AS ENUM (
     'HRIS',
     'CRM_SALES',
     'ECOMMERCE',
-    'PROJECT_MANAGEMENT'
+    'PROJECT_MANAGEMENT',
+    'SUPPORT'
 );
 
 CREATE TYPE public.connectors_status_enum AS ENUM (
@@ -374,7 +388,9 @@ CREATE TYPE public.webhook_deliveries_result_enum AS ENUM (
     'TRIGGER_DISABLED',
     'NOT_FOUND',
     'BAD_REQUEST',
-    'ERROR'
+    'ERROR',
+    'FLOW_DELETED',
+    'TRIGGER_UNPUBLISHED'
 );
 
 CREATE TABLE public.agents (
