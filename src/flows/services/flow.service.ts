@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { InjectRepository } from '@nestjs/typeorm';
 import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service';
@@ -107,7 +107,10 @@ export class FlowService {
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId, organizationId, deletedAt: IsNull() },
-      relations: ['draftVersion', 'publishedVersion'],
+      relations: {
+        draftVersion: true,
+        publishedVersion: true
+      },
     });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
     // Surface the draft graph (or published, fallback) on the entity itself so
@@ -174,7 +177,9 @@ export class FlowService {
 
     const versionMap = new Map<string, FlowVersion>();
     if (draftVersionIds.length > 0) {
-      const versions = await this.versionRead.findByIds(draftVersionIds);
+      const versions = await this.versionRead.findBy({
+        flowVersionId: In(draftVersionIds),
+      });
       for (const v of versions) {
         versionMap.set(v.flowVersionId, v);
       }
@@ -289,7 +294,10 @@ export class FlowService {
       // cache by flowId and expect nested draftVersion/publishedVersion.
       const reloaded = await em.findOne(Flow, {
         where: { flowId, organizationId },
-        relations: ['draftVersion', 'publishedVersion'],
+        relations: {
+          draftVersion: true,
+          publishedVersion: true
+        },
       });
       return { flow: reloaded ?? flow, triggerSecrets };
     });

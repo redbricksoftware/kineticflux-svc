@@ -54,7 +54,9 @@ async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<
   const permByEnum = new Map(allPerms.map((p) => [p.permissionENUM, p]));
   const grantedRolePerms = await rolePermRepo.find({
     where: { role: { roleId: platformAdminRole.roleId } },
-    relations: ['permission'],
+    relations: {
+      permission: true
+    },
   });
   const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
 
@@ -281,7 +283,9 @@ describe('Categories (e2e)', () => {
       // Confirm the template is tagged with the category
       const beforeDelete = await ds.getRepository(Template).findOne({
         where: { templateId: template.templateId },
-        relations: ['categories'],
+        relations: {
+          categories: true
+        },
       });
       expect(beforeDelete?.categories.length).toBe(1);
 
@@ -291,7 +295,9 @@ describe('Categories (e2e)', () => {
       // Template still exists
       const afterDelete = await ds.getRepository(Template).findOne({
         where: { templateId: template.templateId },
-        relations: ['categories'],
+        relations: {
+          categories: true
+        },
       });
       expect(afterDelete).not.toBeNull();
       // Template now has 0 categories (join row was cascaded away)

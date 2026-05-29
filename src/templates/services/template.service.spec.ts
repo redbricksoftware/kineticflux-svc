@@ -183,7 +183,7 @@ describe('TemplateService', () => {
     };
 
     categoryRead = {
-      findByIds: jest.fn(),
+      findBy: jest.fn(),
     };
 
     events = {
@@ -380,7 +380,7 @@ describe('TemplateService', () => {
       flowRead.findOne.mockResolvedValue(makeFlow());
       // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
       seedFlowVersion();
-      categoryRead.findByIds.mockResolvedValue([]);
+      categoryRead.findBy.mockResolvedValue([]);
       // _reload
       templateRead.findOne.mockResolvedValue(makeTemplate({ templateId: TPL_ID }));
     });
@@ -457,7 +457,7 @@ describe('TemplateService', () => {
         hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       });
 
-      categoryRead.findByIds.mockResolvedValue([]); // none found
+      categoryRead.findBy.mockResolvedValue([]); // none found
       await expect(service.create(makeCreateDTO({ categoryIds: [CAT_ID] }), caller)).rejects.toBeInstanceOf(UnprocessableEntityException);
     });
 
@@ -513,7 +513,7 @@ describe('TemplateService', () => {
       flowRead.findOne.mockResolvedValue(makeFlow());
       // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
-      categoryRead.findByIds.mockResolvedValue([]);
+      categoryRead.findBy.mockResolvedValue([]);
       templateRead.findOne.mockResolvedValue(makeTemplate());
       // update() goes through dataSource.transaction — default mock suffices
     });
@@ -536,7 +536,7 @@ describe('TemplateService', () => {
     it('replaces categories when categoryIds provided', async () => {
       const caller = makePlatformAdminCaller();
       const cat = makeCategory();
-      categoryRead.findByIds.mockResolvedValue([cat]);
+      categoryRead.findBy.mockResolvedValue([cat]);
 
       let savedEntity: Partial<Template> | undefined;
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
@@ -662,7 +662,7 @@ describe('TemplateService', () => {
 
     it('categoryIds replacement: validates then sets categories', async () => {
       const cat = makeCategory();
-      categoryRead.findByIds.mockResolvedValue([cat]);
+      categoryRead.findBy.mockResolvedValue([cat]);
 
       let saved: Partial<Template> | undefined;
       templateWrite.save.mockImplementation(async (entity) => {
@@ -1052,7 +1052,7 @@ describe('TemplateService', () => {
       // PLATFORM-scoped template: cross-org QB path for _loadSourceFlow
       flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
-      categoryRead.findByIds.mockResolvedValue([]);
+      categoryRead.findBy.mockResolvedValue([]);
 
       // _assertLockVersion passes (lockVersions match), but the DB save races and throws
       dataSource.transaction.mockImplementationOnce(async () => {
@@ -1160,7 +1160,7 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     const templateRepo = { findOne: jest.fn().mockResolvedValue(makeTemplate()) } as unknown as Repository<Template>;
     const flowRepo = { findOne: args.flowReadFind, createQueryBuilder: args.flowReadCreateQueryBuilder } as unknown as Repository<Flow>;
     const flowVersionRepo = makeFlowVersionRepo(args.flow);
-    const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
+    const categoryRepo = { findBy: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
     return new TemplateService(
       templateRepo, // write
       templateRepo, // read
@@ -1207,7 +1207,7 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     } as unknown as Repository<Template>;
     const flowRepo = { findOne: t.flowReadFind, createQueryBuilder: t.flowReadCreateQueryBuilder } as unknown as Repository<Flow>;
     const flowVersionRepo = makeFlowVersionRepo(t.flow);
-    const categoryRepo = { findByIds: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
+    const categoryRepo = { findBy: jest.fn().mockResolvedValue([]) } as unknown as Repository<Category>;
     const svc = new TemplateService(templateRepo, templateRepo, flowRepo, flowVersionRepo, categoryRepo, t.dataSource as unknown as DataSource, t.events as unknown as KFEventEmitterV2);
 
     const dto: CreateTemplateDTO = {

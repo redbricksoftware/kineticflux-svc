@@ -1184,7 +1184,9 @@ export class ConnectorInstanceInternalService {
     // Lookup the instance (no org-scoping — internal path, guarded by InternalRunnerGuard)
     const instance = await this.instanceRead.findOne({
       where: { connectorInstanceId },
-      relations: ['connector'],
+      relations: {
+        connector: true
+      },
     });
 
     if (!instance) {

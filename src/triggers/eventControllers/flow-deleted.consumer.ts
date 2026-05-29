@@ -150,7 +150,9 @@ export class FlowDeletedTriggerConsumer {
   private async drainQueuedRunsForFlow(flowId: string, organizationId: string): Promise<void> {
     const queuedRuns = await this.flowRunsRead.find({
       where: { flowId, organizationId, status: RunStatusENUM.QUEUED },
-      select: ['flowRunId'],
+      select: {
+        flowRunId: true
+      },
     });
 
     if (queuedRuns.length === 0) {

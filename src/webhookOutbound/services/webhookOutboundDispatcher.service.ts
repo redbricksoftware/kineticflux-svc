@@ -59,7 +59,10 @@ export class WebhookOutboundDispatcherService {
   async dispatchIfConfigured(eventName: string, payload: RunTerminalEventPayload): Promise<void> {
     const flow = await this.flowRepo.findOne({
       where: { flowId: payload.flowId, organizationId: payload.organizationId },
-      select: ['webhookUrl', 'webhookSecretRefId'],
+      select: {
+        webhookUrl: true,
+        webhookSecretRefId: true
+      },
     });
 
     if (!flow?.webhookUrl) return;
@@ -67,7 +70,14 @@ export class WebhookOutboundDispatcherService {
     // Look up the FlowRun to get timing/cost/attempt details
     const run = await this.flowRunRepo.findOne({
       where: { flowRunId: payload.flowRunId, organizationId: payload.organizationId },
-      select: ['status', 'startedAt', 'finishedAt', 'attempt', 'totalCostMicros', 'triggeredBy'],
+      select: {
+        status: true,
+        startedAt: true,
+        finishedAt: true,
+        attempt: true,
+        totalCostMicros: true,
+        triggeredBy: true
+      },
     });
 
     const status = run?.status ?? eventNameToStatus(eventName);

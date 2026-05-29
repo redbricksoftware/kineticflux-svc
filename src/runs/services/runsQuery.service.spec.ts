@@ -32,7 +32,7 @@ describe('RunsQueryService', () => {
     const out = await service.get('org-1', 'fr-1');
     expect(runsReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowRunId: 'fr-1', organizationId: 'org-1' },
-      relations: ['flowVersion'],
+      relations: { flowVersion: true },
     });
     expect(out.flowRunId).toBe('fr-1');
   });

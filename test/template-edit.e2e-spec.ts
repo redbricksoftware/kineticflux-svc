@@ -64,7 +64,9 @@ async function bootstrapPlatformAdminWithFlowExecute(ds: DataSource, jwt: JwtSer
   const permByEnum = new Map(allPerms.map((p) => [p.permissionENUM, p]));
   const grantedRolePerms = await rolePermRepo.find({
     where: { role: { roleId: platformAdminRole.roleId } },
-    relations: ['permission'],
+    relations: {
+      permission: true
+    },
   });
   const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
 

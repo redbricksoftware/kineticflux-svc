@@ -89,7 +89,9 @@ export class PlatformFlowsService {
   async getFlowDetail(orgId: string, flowId: string): Promise<PlatformFlowDetailDTO> {
     const flow = await this.flows.findOne({
       where: { flowId, organizationId: orgId },
-      relations: ['organization'],
+      relations: {
+        organization: true
+      },
     });
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found.`);

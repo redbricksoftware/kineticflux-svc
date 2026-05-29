@@ -263,7 +263,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
     ]);
     expect((roleReadRepo.findOne as jest.Mock).mock.calls.at(-1)?.[0]).toEqual({
       where: { roleId: 'r1' },
-      relations: ['rolePermissions'],
+      relations: { rolePermissions: true },
     });
     expect(out).toBe(roleWithRels);
   });

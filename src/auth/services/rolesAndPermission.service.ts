@@ -130,7 +130,9 @@ export class RolesAndPermissionService {
     // same DB. If stronger consistency is needed, switch to this.roleRepo.
     const reloaded = await this.roleReadRepo.findOne({
       where: { roleId },
-      relations: ['rolePermissions'],
+      relations: {
+        rolePermissions: true
+      },
     });
     if (!reloaded) {
       throw new NotFoundException(`Role not found: ${roleId}`);

@@ -72,7 +72,12 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
     // proportional to the live-vault count.
     const candidates = await this.orgVaultRead.find({
       where: { status: In([OrgVaultStatusENUM.ACTIVE, OrgVaultStatusENUM.LOCKED]) },
-      select: ['orgVaultId', 'organizationId', 'transitKeyName', 'status'],
+      select: {
+        orgVaultId: true,
+        organizationId: true,
+        transitKeyName: true,
+        status: true
+      },
     });
 
     if (candidates.length === 0) {

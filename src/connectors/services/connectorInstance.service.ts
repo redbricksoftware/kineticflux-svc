@@ -132,7 +132,9 @@ export class ConnectorInstanceService {
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
     return this.instanceRead.find({
       where: { organizationId },
-      relations: ['connector'],
+      relations: {
+        connector: true
+      },
       order: { name: 'ASC' },
     });
   }
@@ -140,7 +142,9 @@ export class ConnectorInstanceService {
   async findById(organizationId: string, connectorInstanceId: string): Promise<ConnectorInstance> {
     const row = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
-      relations: ['connector'],
+      relations: {
+        connector: true
+      },
     });
     if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     return row;

@@ -19,7 +19,9 @@ export class PlatformAdminGuard implements CanActivate {
     }
     const membership = await this.memberships.findOne({
       where: { userId: req.user.sub, organizationId: IsNull() },
-      relations: ['role'],
+      relations: {
+        role: true
+      },
     });
     if (!membership || !membership.role || membership.role.roleENUM === null || !PLATFORM_ROLES.has(membership.role.roleENUM)) {
       throw new ForbiddenException('Platform-admin role required.');

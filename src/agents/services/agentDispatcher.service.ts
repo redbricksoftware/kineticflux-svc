@@ -155,7 +155,10 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
             retryAvailableAt: LessThanOrEqual(now),
           },
         ],
-        select: ['flowRunId', 'executionTargetAgentId'],
+        select: {
+          flowRunId: true,
+          executionTargetAgentId: true
+        },
       });
 
       for (const run of runs) {
@@ -271,7 +274,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     try {
       const run = await this.flowRunsRead.findOne({
         where: { flowRunId, organizationId },
-        select: ['executionTargetAgentId'],
+        select: {
+          executionTargetAgentId: true
+        },
       });
       return run?.executionTargetAgentId ?? null;
     } catch (err) {

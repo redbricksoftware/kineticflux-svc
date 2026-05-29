@@ -49,7 +49,9 @@ export class PlatformImpersonationService {
     // Reject impersonating other platform admins.
     const platformMembership = await this.memberships.findOne({
       where: { userId: input.targetUserId, organizationId: IsNull() },
-      relations: ['role'],
+      relations: {
+        role: true
+      },
     });
     if (platformMembership && platformMembership.role && platformMembership.role.roleENUM !== null && PLATFORM_ROLES.has(platformMembership.role.roleENUM)) {
       throw new ForbiddenException({ code: 'TARGET_IS_PLATFORM_ADMIN' });

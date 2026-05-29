@@ -21,7 +21,7 @@ export class ComponentDriftService {
   async computeDrift(organizationId: string, flowId: string): Promise<FlowComponentDriftDTO> {
     const flow = await this.flowRepo.findOne({
       where: { organizationId, flowId },
-      select: ['publishedVersionId', 'draftVersionId'] as never,
+      select: { publishedVersionId: true, draftVersionId: true },
     });
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found.`);
@@ -35,7 +35,7 @@ export class ComponentDriftService {
 
     const fv = await this.flowVersionRepo.findOne({
       where: { organizationId, flowVersionId: versionId },
-      select: ['flowVersionId', 'data'] as never,
+      select: { flowVersionId: true, data: true },
     });
     if (!fv) {
       throw new NotFoundException(`Flow version ${versionId} not found.`);

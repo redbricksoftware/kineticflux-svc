@@ -1,7 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
-import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository } from 'typeorm';
+import {
+  DataSource,
+  OptimisticLockVersionMismatchError,
+  QueryFailedError,
+  Repository,
+  In,
+} from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events';
 import { applyBlanking } from './templateBlanking';
@@ -596,7 +602,9 @@ export class TemplateService {
   private async _validateAndLoadCategories(categoryIds: string[]): Promise<Category[]> {
     if (categoryIds.length === 0) return [];
 
-    const found = await this.categoryRead.findByIds(categoryIds);
+    const found = await this.categoryRead.findBy({
+      categoryId: In(categoryIds),
+    });
     const foundIds = new Set(found.map((c) => c.categoryId));
     const unknownCategoryIds = categoryIds.filter((id) => !foundIds.has(id));
 

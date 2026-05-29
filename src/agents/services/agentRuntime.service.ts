@@ -55,7 +55,10 @@ export class AgentRuntimeService {
     if (versionId) {
       const version = await this.ds.manager.findOne(FlowVersion, {
         where: { flowVersionId: versionId },
-        select: ['flowVersionId', 'data'],
+        select: {
+          flowVersionId: true,
+          data: true
+        },
         comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped',
       });
       graphData = version?.data ?? null;
@@ -131,7 +134,10 @@ export class AgentRuntimeService {
         executionTargetAgentId: agentCtx.agentId,
         organizationId: agentCtx.organizationId,
       },
-      select: ['flowRunId', 'status'],
+      select: {
+        flowRunId: true,
+        status: true
+      },
     });
 
     if (!flowRun) {

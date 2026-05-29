@@ -23,7 +23,12 @@ export class RunsBulkRerunService {
   ): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
     const runs = await this.runsReadRepo.find({
       where: { flowRunId: In(flowRunIds), organizationId },
-      select: ['flowRunId', 'flowId', 'inputs', 'status'],
+      select: {
+        flowRunId: true,
+        flowId: true,
+        inputs: true,
+        status: true
+      },
     });
 
     const foundIds = new Set(runs.map((r) => r.flowRunId));

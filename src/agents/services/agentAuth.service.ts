@@ -68,7 +68,14 @@ export class AgentAuthService {
 
     const a = await this.ds.manager.findOne(Agent, {
       where: { status: AgentStatusENUM.ACTIVE, tokenLookupKey: lookupKey },
-      select: ['agentId', 'organizationId', 'status', 'sessionTokenHash', 'runsMaxConcurrent', 'egressIpAllowlist'],
+      select: {
+        agentId: true,
+        organizationId: true,
+        status: true,
+        sessionTokenHash: true,
+        runsMaxConcurrent: true,
+        egressIpAllowlist: true
+      },
     });
 
     if (!a || !a.sessionTokenHash) {
