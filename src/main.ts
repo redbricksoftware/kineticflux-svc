@@ -1,7 +1,7 @@
-import { initTracing } from './tracing.js';
-
-initTracing('kf-svc');
-
+// OTEL tracing is initialized by src/instrument.ts, loaded via
+// `node --import ./dist/instrument.js` (see package.json). Under native ESM the
+// old in-file `initTracing()` call would run after all imports are hoisted and
+// evaluated — too late to instrument the libraries main.ts pulls in.
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
