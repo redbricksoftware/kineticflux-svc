@@ -30,7 +30,22 @@ export interface PollResult {
   nextCursor?: string;
 }
 
-export type PollFunction = (config: TriggerPollConfig, creds: unknown, cursor?: string) => Promise<PollResult>;
+/**
+ * Options threaded into every poll invocation. Mirrors runner's `PollOptions`
+ * (runner/dist/engine/triggers/polling/types) — kept local to avoid importing
+ * runner dist for a pure type, but MUST stay structurally identical or the
+ * registered runner poll functions won't assign to the map.
+ *
+ * `signal` aborts an in-flight poll when the worker is shutting down or the
+ * per-poll deadline elapses; long-poll SDK calls (e.g. SQS WaitTimeSeconds=20)
+ * forward it to their client so a cancel does not block for the full window.
+ */
+export interface PollOptions {
+  signal: AbortSignal;
+  cursor?: string;
+}
+
+export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
 
 export const TRIGGER_POLL_QUEUE = 'trigger-poll';
 
@@ -58,6 +73,14 @@ const MIN_POLL_INTERVAL_MS = 10_000;
 /** Maximum allowed poll interval. */
 const MAX_POLL_INTERVAL_MS = 300_000;
 
+/**
+ * Per-poll execution deadline (ms). Bounds a single `executePoll` so a hung
+ * vendor call (or a long-poll that never returns) cannot run unbounded and
+ * hold a worker slot. Comfortably exceeds the longest long-poll window any
+ * connector uses (SQS WaitTimeSeconds=20). Env-overridable for tuning.
+ */
+const POLL_EXECUTION_TIMEOUT_MS = Number(process.env.POLL_EXECUTION_TIMEOUT_MS ?? 60_000);
+
 export interface PollJobData {
   triggerId: string;
   organizationId: string;
@@ -79,6 +102,12 @@ export interface PollJobData {
 export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(TriggerPollScheduler.name);
   private readonly pollFunctions = new Map<string, PollFunction>();
+  /**
+   * Aborted once on application shutdown. Combined (via `AbortSignal.any`) with
+   * a per-poll timeout so every in-flight poll cancels when the worker is
+   * draining for a rolling deploy.
+   */
+  private readonly shutdownController = new AbortController();
 
   constructor(
     @InjectRepository(Trigger, 'read')
@@ -111,7 +140,9 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
   }
 
   async onApplicationShutdown(): Promise<void> {
-    // BullMQ queues are torn down by the BullMQ module; nothing explicit needed.
+    // Cancel any in-flight poll so long-poll SDK calls don't block the drain.
+    // BullMQ queues are torn down by the BullMQ module; nothing else explicit needed.
+    this.shutdownController.abort();
   }
 
   /**
@@ -260,10 +291,13 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       return;
     }
 
-    // 5. Execute poll.
+    // 5. Execute poll. Abort on worker shutdown or once the per-poll deadline
+    // elapses, whichever comes first — the vendor poll function forwards the
+    // signal to its SDK client so long-polls cancel promptly.
+    const signal = AbortSignal.any([this.shutdownController.signal, AbortSignal.timeout(POLL_EXECUTION_TIMEOUT_MS)]);
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      result = await pollFn({ vendor, componentName, config }, creds, cursor);
+      result = await pollFn({ vendor, componentName, config }, creds, { signal, cursor });
     } catch (err) {
       this.logger.error('Poll function threw an error', { err, triggerId, organizationId, pollKey });
       return;

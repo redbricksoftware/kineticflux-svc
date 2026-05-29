@@ -71,6 +71,7 @@ describe('TriggerPollScheduler', () => {
 
   // QueryBuilder mock used for reconcileRepeatableJobs
   const mockQb = {
+    comment: jest.fn().mockReturnThis(),
     innerJoin: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
@@ -275,11 +276,11 @@ describe('TriggerPollScheduler', () => {
       // Credentials resolved
       expect(connectorInternal.resolveCredentialsEnvelope).toHaveBeenCalledWith(CONNECTOR_INSTANCE_ID);
 
-      // Poll function called with config and cursor
+      // Poll function called with config and opts (signal + cursor)
       expect(mockPollFn).toHaveBeenCalledWith(
         expect.objectContaining({ vendor: 'sqs', componentName: 'SqsReceiveMessages' }),
         expect.anything(), // creds
-        'cursor-v1',
+        expect.objectContaining({ cursor: 'cursor-v1', signal: expect.any(AbortSignal) }),
       );
 
       // Two flow runs enqueued
@@ -317,7 +318,11 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(mockPollFn).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined);
+      expect(mockPollFn).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ cursor: undefined, signal: expect.any(AbortSignal) }),
+      );
     });
 
     it('does not re-throw when poll function throws — logs and returns', async () => {
