@@ -10,6 +10,7 @@ import { InternalRunnerGuard } from '../artifacts/guards/internal-runner.guard.j
 import { FlowExecutionController } from './controllers/flowExecution.controller.js';
 import { FlowLatestVertexOutputController } from './controllers/flowLatestVertexOutput.controller.js';
 import { FlowPartialRunController } from './controllers/flowPartialRun.controller.js';
+import { InternalRunOwnerController } from './controllers/internalRunOwner.controller.js';
 import { InternalRunTerminalController } from './controllers/internalRunTerminal.controller.js';
 import { RunInspectorController } from './controllers/runInspector.controller.js';
 import { RunsController } from './controllers/runs.controller.js';
@@ -27,6 +28,6 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
   imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
   providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
   exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
-  controllers: [FlowExecutionController, FlowPartialRunController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
+  controllers: [FlowExecutionController, FlowPartialRunController, InternalRunOwnerController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
 })
 export class RunsModule {}
