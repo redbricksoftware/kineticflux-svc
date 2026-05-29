@@ -107,17 +107,72 @@ describe('PayloadOffloadService', () => {
 
   describe('resolve', () => {
     it('throws when bucket is not configured', async () => {
-      await expect(service.resolve({ [OFFLOAD_REF_KEY]: 's3://bucket/key', sizeBytes: 100 })).rejects.toThrow(
+      await expect(service.resolve('org1', { [OFFLOAD_REF_KEY]: 's3://bucket/payloads/org1/run1/inputs.json.gz', sizeBytes: 100 })).rejects.toThrow(
         'Payload offload not configured',
       );
+    });
+
+    it('refuses a $ref whose org segment does not match the caller org (IDOR)', async () => {
+      // @ts-expect-error — overriding private fields for the test
+      service.client = { send: jest.fn() };
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      // Caller is org-A; the ref points at org-B's payload key.
+      const crossOrgRef = { [OFFLOAD_REF_KEY]: 's3://test-bucket/payloads/org-B/run-1/result.json.gz', sizeBytes: 100 };
+      await expect(service.resolve('org-A', crossOrgRef)).rejects.toMatchObject({ status: 403 });
+
+      // It must NOT have reached S3.
+      // @ts-expect-error — private field access in test
+      expect(service.client.send).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed / non-payloads ref rather than fetching an arbitrary key', async () => {
+      // @ts-expect-error — overriding private fields for the test
+      service.client = { send: jest.fn() };
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      // A ref that tries to escape the payloads/<org>/ prefix.
+      const evil = { [OFFLOAD_REF_KEY]: 's3://test-bucket/payloads/org-A/../../etc/secret', sizeBytes: 100 };
+      await expect(service.resolve('org-A', evil)).rejects.toMatchObject({ status: 403 });
+      // @ts-expect-error — private field access in test
+      expect(service.client.send).not.toHaveBeenCalled();
+    });
+
+    it('resolves a same-org ref (happy path)', async () => {
+      const gz = (await import('node:zlib')).gzipSync(JSON.stringify({ ok: true }));
+      const stubClient = {
+        send: jest.fn().mockResolvedValue({
+          Body: { transformToByteArray: () => Promise.resolve(new Uint8Array(gz)) },
+        }),
+      };
+      // @ts-expect-error — overriding private fields for the test
+      service.client = stubClient;
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      const ref = { [OFFLOAD_REF_KEY]: 's3://test-bucket/payloads/org-A/run-1/result.json.gz', sizeBytes: gz.length };
+      await expect(service.resolve('org-A', ref)).resolves.toEqual({ ok: true });
+      expect(stubClient.send).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('presignedUrl', () => {
     it('throws when bucket is not configured', async () => {
-      await expect(service.presignedUrl({ [OFFLOAD_REF_KEY]: 's3://bucket/key' })).rejects.toThrow(
+      await expect(service.presignedUrl('org1', { [OFFLOAD_REF_KEY]: 's3://bucket/payloads/org1/run1/inputs.json.gz' })).rejects.toThrow(
         'Payload offload not configured',
       );
+    });
+
+    it('refuses to mint a presigned URL for another org\'s payload (IDOR)', async () => {
+      // @ts-expect-error — overriding private fields for the test
+      service.client = { send: jest.fn() };
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      const crossOrgRef = { [OFFLOAD_REF_KEY]: 's3://test-bucket/payloads/org-B/run-1/result.json.gz' };
+      await expect(service.presignedUrl('org-A', crossOrgRef)).rejects.toMatchObject({ status: 403 });
     });
   });
 

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -75,13 +75,46 @@ export class PayloadOffloadService {
     return { [OFFLOAD_REF_KEY]: `s3://${this.bucket}/${key}`, sizeBytes: raw.length };
   }
 
-  async resolve(ref: { [OFFLOAD_REF_KEY]: string; sizeBytes: number }): Promise<unknown> {
+  /**
+   * Parse the S3 key from a `$ref` URI and assert it belongs to `organizationId`.
+   *
+   * Offloaded keys are always `payloads/<orgId>/<flowRunId>/<field>.json.gz`
+   * (see `uploadSerialized`). The IDOR hole this closes: `resolve`/`presignedUrl`
+   * previously stripped the `s3://<bucket>/` prefix and fetched whatever key the
+   * caller-supplied ref contained — so a ref pointing at `payloads/<otherOrg>/…`
+   * would read another tenant's payload. We now:
+   *   1. require the ref to start with this bucket's `s3://<bucket>/` prefix;
+   *   2. match the key against the strict `payloads/<orgId>/<runId>/<field>.json.gz`
+   *      shape (which also rejects any `..` traversal — a literal `..` segment
+   *      cannot match the UUID-ish segment classes);
+   *   3. assert the `<orgId>` segment equals the calling org.
+   * Any deviation throws 403 BEFORE any S3 call.
+   */
+  private keyForOrg(organizationId: string, uri: string): string {
+    const prefix = `s3://${this.bucket}/`;
+    if (typeof uri !== 'string' || !uri.startsWith(prefix)) {
+      throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_INVALID', message: 'Offloaded payload reference is not recognized.' });
+    }
+    const key = uri.slice(prefix.length);
+    // Strict shape: payloads/<org>/<run>/<inputs|result>.json.gz. Segment class
+    // [A-Za-z0-9_-]+ excludes '/' and '.', so a '..' traversal segment can never match.
+    const match = /^payloads\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+\/(?:inputs|result)\.json\.gz$/.exec(key);
+    if (!match) {
+      throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_INVALID', message: 'Offloaded payload reference is not recognized.' });
+    }
+    if (match[1] !== organizationId) {
+      this.log.warn(`payload-offload ref org mismatch: caller org=${organizationId} ref org=${match[1]}`);
+      throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_ORG_MISMATCH', message: 'Offloaded payload does not belong to this organization.' });
+    }
+    return key;
+  }
+
+  async resolve(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string; sizeBytes: number }): Promise<unknown> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');
     }
 
-    const uri = ref[OFFLOAD_REF_KEY];
-    const key = uri.replace(`s3://${this.bucket}/`, '');
+    const key = this.keyForOrg(organizationId, ref[OFFLOAD_REF_KEY]);
 
     const resp = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     const body = await resp.Body!.transformToByteArray();
@@ -89,13 +122,12 @@ export class PayloadOffloadService {
     return JSON.parse(decompressed.toString());
   }
 
-  async presignedUrl(ref: { [OFFLOAD_REF_KEY]: string }): Promise<string> {
+  async presignedUrl(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string }): Promise<string> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');
     }
 
-    const uri = ref[OFFLOAD_REF_KEY];
-    const key = uri.replace(`s3://${this.bucket}/`, '');
+    const key = this.keyForOrg(organizationId, ref[OFFLOAD_REF_KEY]);
 
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: 300 });
   }
