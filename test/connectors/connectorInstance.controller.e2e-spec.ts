@@ -8,6 +8,15 @@ import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM,
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { jsonBody, httpServer } from '../helpers/http.js';
+
+// ─── Response body shape returned by the connector-instance endpoints ────────
+interface ConnectorInstanceBody {
+  connectorInstanceId: string;
+  name: string;
+  organizationId: string;
+  enabled: boolean;
+}
 
 /**
  * ConnectorInstance controller e2e tests.
@@ -92,56 +101,58 @@ describe('ConnectorInstance CRUD (e2e)', () => {
     let instanceId: string;
 
     it('creates a connector instance and returns 201', async () => {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${orgAId}/connectors`)
         .set('Authorization', `Bearer ${adminA.accessToken}`)
         .send({ connectorId: catalogConnectorId, name: 'E2E System Instance', environment: ConnectorEnvironmentENUM.PRODUCTION })
         .expect(201);
 
-      expect(res.body.connectorInstanceId).toBeDefined();
-      expect(res.body.name).toBe('E2E System Instance');
-      expect(res.body.organizationId).toBe(orgAId);
-      expect(res.body.enabled).toBe(true);
-      instanceId = res.body.connectorInstanceId;
+      const body = jsonBody<ConnectorInstanceBody>(res);
+      expect(body.connectorInstanceId).toBeDefined();
+      expect(body.name).toBe('E2E System Instance');
+      expect(body.organizationId).toBe(orgAId);
+      expect(body.enabled).toBe(true);
+      instanceId = body.connectorInstanceId;
     });
 
     it('lists instances and returns the created one', async () => {
-      const res = await request(app.getHttpServer()).get(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body)).toBe(true);
-      const found = (res.body as any[]).find((i) => i.connectorInstanceId === instanceId);
+      const rows = jsonBody<ConnectorInstanceBody[]>(res);
+      expect(Array.isArray(rows)).toBe(true);
+      const found = rows.find((i) => i.connectorInstanceId === instanceId);
       expect(found).toBeDefined();
     });
 
     it('fetches a single instance by id', async () => {
-      const res = await request(app.getHttpServer()).get(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(200);
 
-      expect(res.body.connectorInstanceId).toBe(instanceId);
+      expect(jsonBody<ConnectorInstanceBody>(res).connectorInstanceId).toBe(instanceId);
     });
 
     it('patches the instance (disable)', async () => {
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ enabled: false }).expect(200);
+      const res = await request(httpServer(app)).patch(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ enabled: false }).expect(200);
 
-      expect(res.body.enabled).toBe(false);
+      expect(jsonBody<ConnectorInstanceBody>(res).enabled).toBe(false);
     });
 
     it('deletes the instance and returns 204', async () => {
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
     });
 
     it('returns 404 after deletion', async () => {
-      await request(app.getHttpServer()).get(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(404);
+      await request(httpServer(app)).get(`/organizations/${orgAId}/connectors/${instanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(404);
     });
   });
 
   // ─── 2. RBAC: member (FLOW_READ only) gets 403 on writes ────────────────
   describe('RBAC: FLOW_READ-only member cannot manage instances', () => {
     it('GET list returns 200 for a FLOW_READ user', async () => {
-      await request(app.getHttpServer()).get(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
+      await request(httpServer(app)).get(`/organizations/${orgAId}/connectors`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
     });
 
     it('POST create returns 403 for a user without CONNECTOR_MANAGE', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post(`/organizations/${orgAId}/connectors`)
         .set('Authorization', `Bearer ${memberA.accessToken}`)
         .send({ connectorId: catalogConnectorId, name: 'Should Fail', environment: ConnectorEnvironmentENUM.PRODUCTION })
@@ -150,33 +161,33 @@ describe('ConnectorInstance CRUD (e2e)', () => {
 
     it('PATCH returns 403 for a user without CONNECTOR_MANAGE', async () => {
       // We need an existing instance — create one as admin first
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post(`/organizations/${orgAId}/connectors`)
         .set('Authorization', `Bearer ${adminA.accessToken}`)
         .send({ connectorId: catalogConnectorId, name: 'RBAC Target', environment: ConnectorEnvironmentENUM.PRODUCTION })
         .expect(201);
 
-      const id = createRes.body.connectorInstanceId as string;
+      const id = jsonBody<ConnectorInstanceBody>(createRes).connectorInstanceId;
 
-      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ enabled: false }).expect(403);
+      await request(httpServer(app)).patch(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ enabled: false }).expect(403);
 
       // Cleanup
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
     });
 
     it('DELETE returns 403 for a user without CONNECTOR_MANAGE', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post(`/organizations/${orgAId}/connectors`)
         .set('Authorization', `Bearer ${adminA.accessToken}`)
         .send({ connectorId: catalogConnectorId, name: 'DELETE RBAC Target', environment: ConnectorEnvironmentENUM.PRODUCTION })
         .expect(201);
 
-      const id = createRes.body.connectorInstanceId as string;
+      const id = jsonBody<ConnectorInstanceBody>(createRes).connectorInstanceId;
 
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
 
       // Cleanup
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/connectors/${id}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
     });
   });
 
@@ -185,28 +196,28 @@ describe('ConnectorInstance CRUD (e2e)', () => {
     let orgAInstanceId: string;
 
     beforeAll(async () => {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${orgAId}/connectors`)
         .set('Authorization', `Bearer ${adminA.accessToken}`)
         .send({ connectorId: catalogConnectorId, name: 'Org Isolation Target', environment: ConnectorEnvironmentENUM.PRODUCTION })
         .expect(201);
-      orgAInstanceId = res.body.connectorInstanceId;
+      orgAInstanceId = jsonBody<ConnectorInstanceBody>(res).connectorInstanceId;
     });
 
     afterAll(async () => {
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/connectors/${orgAInstanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/connectors/${orgAInstanceId}`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(204);
     });
 
     it('org-B list does not contain org-A instances', async () => {
-      const res = await request(app.getHttpServer()).get(`/organizations/${orgBId}/connectors`).set('Authorization', `Bearer ${adminB.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgBId}/connectors`).set('Authorization', `Bearer ${adminB.accessToken}`).expect(200);
 
-      const ids = (res.body as any[]).map((i) => i.connectorInstanceId);
+      const ids = jsonBody<ConnectorInstanceBody[]>(res).map((i) => i.connectorInstanceId);
       expect(ids).not.toContain(orgAInstanceId);
     });
 
     it('GET org-B instance by org-A id returns 403 or 404', async () => {
       // Using org-B token to access org-A's resource path should be denied
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .get(`/organizations/${orgAId}/connectors/${orgAInstanceId}`)
         .set('Authorization', `Bearer ${adminB.accessToken}`)
         .expect((res) => {
@@ -218,11 +229,11 @@ describe('ConnectorInstance CRUD (e2e)', () => {
   // ─── 4. Unauthenticated requests ─────────────────────────────────────────
   describe('unauthenticated requests return 401', () => {
     it('GET list without token returns 401', async () => {
-      await request(app.getHttpServer()).get(`/organizations/${orgAId}/connectors`).expect(401);
+      await request(httpServer(app)).get(`/organizations/${orgAId}/connectors`).expect(401);
     });
 
     it('POST create without token returns 401', async () => {
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/connectors`).send({ connectorId: catalogConnectorId, name: 'No Auth', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(401);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/connectors`).send({ connectorId: catalogConnectorId, name: 'No Auth', environment: ConnectorEnvironmentENUM.PRODUCTION }).expect(401);
     });
   });
 });
