@@ -38,7 +38,7 @@ export class RunsBulkRerunService {
     }
 
     for (const run of runs) {
-      if (!TERMINAL_STATUSES.includes(run.status as RunStatusENUM)) {
+      if (!TERMINAL_STATUSES.includes(run.status)) {
         rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun status=${run.status}` });
         continue;
       }

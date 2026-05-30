@@ -8,14 +8,15 @@ export class StaticTokenProvider implements VaultTokenProvider {
   constructor(private readonly token: string) {
     if (!token) throw new Error('StaticTokenProvider: empty token');
   }
-  async getToken(): Promise<string> {
-    return this.token;
+  getToken(): Promise<string> {
+    return Promise.resolve(this.token);
   }
-  async forceRefresh(): Promise<string> {
-    throw new Error('StaticTokenProvider: cannot refresh a static token');
+  forceRefresh(): Promise<string> {
+    return Promise.reject(new Error('StaticTokenProvider: cannot refresh a static token'));
   }
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     // no-op
+    return Promise.resolve();
   }
 }
 
@@ -54,12 +55,13 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
     return this.exchange();
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     this.stopped = true;
     if (this.renewTimer) {
       clearTimeout(this.renewTimer);
       this.renewTimer = null;
     }
+    return Promise.resolve();
   }
 
   private async exchange(): Promise<string> {

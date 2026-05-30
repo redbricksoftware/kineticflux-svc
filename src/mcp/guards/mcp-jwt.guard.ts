@@ -13,7 +13,7 @@ import type { Response } from 'express';
  */
 @Injectable()
 export class McpJwtAuthGuard extends AuthGuard('jwt') {
-  handleRequest<TUser = any>(err: unknown, user: TUser | false, _info: unknown, context: ExecutionContext): TUser {
+  handleRequest<TUser = unknown>(err: unknown, user: TUser | false, _info: unknown, context: ExecutionContext): TUser {
     if (err || !user) {
       const res = context.switchToHttp().getResponse<Response>();
       res.setHeader('WWW-Authenticate', 'Bearer');

@@ -7,7 +7,6 @@ import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpAuditService } from './mcp-audit.service.js';
-import { McpToolInvokedPayload, McpToolOutcome } from '../events/mcp.events.js';
 
 export const MCP_TOOLS_TOKEN = 'MCP_TOOLS';
 export const MCP_TOOL_SERVICES_TOKEN = 'MCP_TOOL_SERVICES';
@@ -132,7 +131,7 @@ export class McpToolDispatcher {
     const user = (req as { user?: RequestUser }).user;
     const args = params.arguments ?? {};
 
-    const tool = this.tools.find((t) => t.name === params.name && t.mcpReadOnly === true);
+    const tool = this.tools.find((t) => (t.name as string) === params.name && t.mcpReadOnly === true);
     if (!tool) {
       this.audit.record({ userId: user?.sub ?? '', organizationId: null, toolName: params.name, outcome: 'not_found', durationMs: Date.now() - started });
       return notFound(`unknown tool: ${params.name}`);

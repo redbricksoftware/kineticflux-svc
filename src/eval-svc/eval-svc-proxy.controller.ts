@@ -86,11 +86,12 @@ export class EvalSvcProxyController {
 
   private async handleJson(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
     const method = req.method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-    const body = ['POST', 'PUT', 'PATCH'].includes(method) ? req.body : undefined;
+    const body: unknown = ['POST', 'PUT', 'PATCH'].includes(method) ? req.body : undefined;
 
     // L2: Audit log for mutating requests — forensic trail if eval-svc logs are lost.
     if (method !== 'GET') {
-      this.logger.log('eval-svc proxy', { method, path, userId: (req as any).user?.sub });
+      const userId = (req as Request & { user?: { sub?: string } }).user?.sub;
+      this.logger.log('eval-svc proxy', { method, path, userId });
     }
 
     const cookie = req.headers['cookie'];

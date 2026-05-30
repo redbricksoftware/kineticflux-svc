@@ -16,17 +16,17 @@ export class CategoryEventsController {
   private readonly logger = new Logger(CategoryEventsController.name);
 
   @OnEvent(CATEGORY_CREATED)
-  async onCreated(payload: CategoryMutationPayload): Promise<void> {
+  onCreated(payload: CategoryMutationPayload): void {
     this.logger.debug(`category.created: ${JSON.stringify(payload)}`);
   }
 
   @OnEvent(CATEGORY_UPDATED)
-  async onUpdated(payload: CategoryMutationPayload): Promise<void> {
+  onUpdated(payload: CategoryMutationPayload): void {
     this.logger.debug(`category.updated: ${JSON.stringify(payload)}`);
   }
 
   @OnEvent(CATEGORY_DELETED)
-  async onDeleted(payload: CategoryMutationPayload): Promise<void> {
+  onDeleted(payload: CategoryMutationPayload): void {
     this.logger.debug(`category.deleted: ${JSON.stringify(payload)}`);
   }
 }

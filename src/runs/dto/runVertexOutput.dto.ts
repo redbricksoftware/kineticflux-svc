@@ -11,5 +11,5 @@ export class RunVertexOutputDTO {
     type: 'object',
     additionalProperties: true,
   })
-  output: unknown | null;
+  output: unknown;
 }

@@ -22,7 +22,7 @@ export class RunsQueryService {
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
 
     if (row.flowVersion) {
-      (row as any).flowVersionNumber = row.flowVersion.versionNumber;
+      (row as FlowRun & { flowVersionNumber?: number }).flowVersionNumber = row.flowVersion.versionNumber;
     }
 
     return row;

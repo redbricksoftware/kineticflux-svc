@@ -74,7 +74,7 @@ export class DashboardKpisService {
   }
 
   private async aggregateRuns(organizationId: string, start: Date, end: Date): Promise<{ succeeded: number; failed: number; total: number; avgLatencyMs: number | null }> {
-    const rows = await this.runsReadRepo.query(
+    const rows = await this.runsReadRepo.query<RunAggregateRow[]>(
       `SELECT
          COUNT(*) FILTER (WHERE r."status" = 'SUCCEEDED')                 AS succeeded,
          COUNT(*) FILTER (WHERE r."status" IN ('FAILED','TIMED_OUT'))     AS failed,

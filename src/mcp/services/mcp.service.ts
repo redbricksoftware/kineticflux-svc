@@ -11,7 +11,7 @@ export class McpService {
   buildServer(req: Request): Server {
     const server = new Server({ name: 'kf-svc-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
 
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    server.setRequestHandler(ListToolsRequestSchema, () => ({
       tools: this.dispatcher.listForMcp(),
     }));
 

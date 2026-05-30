@@ -3,7 +3,7 @@ import type { DataSource } from 'typeorm';
 const MIN_VERSION_NUM = 180000;
 
 export async function assertPostgresVersion(ds: DataSource): Promise<void> {
-  const rows = await ds.query(`SHOW server_version_num`);
+  const rows = await ds.query<Array<{ server_version_num: string }>>(`SHOW server_version_num`);
   const raw = rows[0]?.server_version_num;
   if (!raw) {
     throw new Error('Could not determine PostgreSQL version (server_version_num not returned).');
