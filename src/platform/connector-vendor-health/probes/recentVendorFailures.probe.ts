@@ -29,11 +29,9 @@ export class RecentVendorFailuresProbe {
   ) {}
 
   async probe(): Promise<VendorFailureRowDTO[]> {
-    const rows = await withPlatformContext(
-      { actorUserId: '__connector_vendor_health__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.repo.query(
-          `SELECT r."flowRunVertexResultId",
+    const rows = await withPlatformContext({ actorUserId: '__connector_vendor_health__', actorRole: 'PLATFORM_ADMIN' }, () =>
+      this.repo.query<RawRow[]>(
+        `SELECT r."flowRunVertexResultId",
                   r."organizationId",
                   o."name"               AS "organizationName",
                   r."flowRunId",
@@ -55,7 +53,7 @@ export class RecentVendorFailuresProbe {
              AND r."createdAt" > now() - interval '7 days'
            ORDER BY r."createdAt" DESC
            LIMIT 50`,
-        ) as Promise<RawRow[]>,
+      ),
     );
 
     return rows.map((r) => ({

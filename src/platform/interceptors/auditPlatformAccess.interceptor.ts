@@ -58,6 +58,9 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
       const targetResourceType = hasDecorator ? (opts.targetResourceType ?? null) : null;
       const targetResourceId = hasDecorator && opts.targetResourceIdParam ? (req.params?.[opts.targetResourceIdParam] ?? null) : null;
       const targetOrgId = req.impersonation?.effectiveOrgId ?? req.params?.orgId ?? null;
+      // Express 5 types req.route as `any`; narrow its path to a string.
+      const rawRoutePath = (req.route as { path?: unknown } | undefined)?.path;
+      const routePath = typeof rawRoutePath === 'string' ? rawRoutePath : undefined;
 
       await this.audit.auditPlatformAction({
         actorUserId: req.user.sub,
@@ -68,7 +71,7 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
         targetResourceId,
         impersonationSessionId: req.impersonation?.sessionId ?? null,
         metadata: {
-          route: req.route?.path ?? req.path ?? null,
+          route: routePath ?? req.path ?? null,
           method: req.method ?? null,
           cursored: !!(req.query && 'cursor' in (req.query as Record<string, unknown>)),
         },

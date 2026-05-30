@@ -17,14 +17,14 @@ export class PartitionArchivalService {
     await qr.connect();
     try {
       for (const table of PARENT_TABLES) {
-        const partitions = await qr.query(
+        const partitions = (await qr.query(
           `
           SELECT inhrelid::regclass::text AS partition_name
           FROM pg_inherits
           WHERE inhparent = $1::regclass
         `,
           [`"${table}"`],
-        );
+        )) as Array<{ partition_name: string }>;
 
         const cutoff = new Date();
         cutoff.setMonth(cutoff.getMonth() - this.retentionMonths);

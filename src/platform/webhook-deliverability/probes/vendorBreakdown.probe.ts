@@ -24,16 +24,14 @@ export class VendorBreakdownProbe {
   ) {}
 
   async probe(): Promise<VendorRowDTO[]> {
-    const rows = await withPlatformContext(
-      { actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.repo.query(
-          `SELECT "userAgent", result, count(*) AS n
+    const rows = await withPlatformContext({ actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' }, () =>
+      this.repo.query<RawRow[]>(
+        `SELECT "userAgent", result, count(*) AS n
            FROM webhook_deliveries
            WHERE direction = 'inbound'
              AND "receivedAt" > now() - interval '24 hours'
            GROUP BY "userAgent", result`,
-        ) as Promise<RawRow[]>,
+      ),
     );
 
     const buckets = new Map<string, Bucket>();

@@ -33,11 +33,14 @@ export class PlatformImpersonationReadOnlyGuard implements CanActivate {
       });
     }
 
+    // Express 5 types `req.route` as `any`; narrow its `path` explicitly so the
+    // fallback chain stays type-safe.
+    const routePath = (req.route as { path?: unknown } | undefined)?.path;
     await this.elevations.insert({
       sessionId: req.impersonation.sessionId,
       requestedAt: new Date(),
       method: req.method,
-      route: req.route?.path ?? req.path ?? '<unknown>',
+      route: (typeof routePath === 'string' ? routePath : undefined) ?? req.path ?? '<unknown>',
       routeParams: req.params && Object.keys(req.params).length > 0 ? req.params : null,
       reason,
       outcome: 'allowed',

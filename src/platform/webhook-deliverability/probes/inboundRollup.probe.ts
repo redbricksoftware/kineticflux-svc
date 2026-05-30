@@ -19,18 +19,16 @@ export class InboundRollupProbe {
   ) {}
 
   async probe(): Promise<{ kpi: InboundKpiDTO; hourly: InboundRollupBucketDTO[] }> {
-    const rows = await withPlatformContext(
-      { actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.repo.query(
-          `SELECT date_trunc('hour', "receivedAt") AS hour,
+    const rows = await withPlatformContext({ actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' }, () =>
+      this.repo.query<RawRow[]>(
+        `SELECT date_trunc('hour', "receivedAt") AS hour,
                   (result = 'ACCEPTED')             AS "isAccepted",
                   count(*)                          AS n
            FROM webhook_deliveries
            WHERE direction = 'inbound'
              AND "receivedAt" > now() - interval '24 hours'
            GROUP BY hour, "isAccepted"`,
-        ) as Promise<RawRow[]>,
+      ),
     );
 
     const buckets = new Map<string, { accepted: number; rejected: number }>();

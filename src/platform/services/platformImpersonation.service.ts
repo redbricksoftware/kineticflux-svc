@@ -229,9 +229,11 @@ function encodeStartedAtCursor(startedAt: Date, id: string): string {
 function decodeStartedAtCursor(cursor: string): { startedAt: Date; id: string } | null {
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf8');
-    const obj = JSON.parse(raw);
-    if (typeof obj?.s !== 'string' || typeof obj?.i !== 'string') return null;
-    return { startedAt: new Date(obj.s), id: obj.i };
+    const obj: unknown = JSON.parse(raw);
+    if (typeof obj !== 'object' || obj === null) return null;
+    const rec = obj as Record<string, unknown>;
+    if (typeof rec.s !== 'string' || typeof rec.i !== 'string') return null;
+    return { startedAt: new Date(rec.s), id: rec.i };
   } catch {
     return null;
   }

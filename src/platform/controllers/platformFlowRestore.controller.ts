@@ -42,7 +42,7 @@ export class PlatformFlowRestoreController {
       throw new ConflictException(`Flow ${flowId} is not soft-deleted`);
     }
 
-    await this.flowWrite.update({ flowId, organizationId: orgId }, { deletedAt: null as unknown as Date, deletedByUserId: null as unknown as string });
+    await this.flowWrite.update({ flowId, organizationId: orgId }, { deletedAt: null, deletedByUserId: null });
 
     const restored = await this.flowRead.createQueryBuilder('f').where('f.flowId = :flowId', { flowId }).andWhere('f.organizationId = :orgId', { orgId }).getOne();
 

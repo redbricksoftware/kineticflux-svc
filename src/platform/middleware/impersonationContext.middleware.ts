@@ -105,8 +105,9 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
         effectiveUserId: active.targetUserId,
         effectiveOrgId: active.targetOrgId,
       },
-      async () => {
+      () => {
         next();
+        return Promise.resolve();
       },
     );
   }

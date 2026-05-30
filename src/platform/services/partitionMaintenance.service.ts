@@ -23,7 +23,6 @@ export class PartitionMaintenanceService {
     const yyyy = String(nextMonth.getFullYear());
     const mm = String(nextMonth.getMonth() + 1).padStart(2, '0');
     const rangeStart = `${nextMonth.getFullYear()}-${mm}-01`;
-    const maYyyy = String(monthAfter.getFullYear());
     const maMm = String(monthAfter.getMonth() + 1).padStart(2, '0');
     const rangeEnd = `${monthAfter.getFullYear()}-${maMm}-01`;
 

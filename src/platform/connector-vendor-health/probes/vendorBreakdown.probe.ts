@@ -31,11 +31,9 @@ export class VendorBreakdownProbe {
   ) {}
 
   async probe(): Promise<ConnectorVendorRowDTO[]> {
-    const rows = await withPlatformContext(
-      { actorUserId: '__connector_vendor_health__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.repo.query(
-          `SELECT vendor,
+    const rows = await withPlatformContext({ actorUserId: '__connector_vendor_health__', actorRole: 'PLATFORM_ADMIN' }, () =>
+      this.repo.query<RawRow[]>(
+        `SELECT vendor,
                   status,
                   error ->> 'code'      AS error_code,
                   error ->> 'errorType' AS error_type,
@@ -44,7 +42,7 @@ export class VendorBreakdownProbe {
            WHERE vendor IS NOT NULL
              AND "createdAt" > now() - interval '24 hours'
            GROUP BY vendor, status, error_code, error_type`,
-        ) as Promise<RawRow[]>,
+      ),
     );
 
     const buckets = new Map<string, Bucket>();

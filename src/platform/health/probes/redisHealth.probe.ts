@@ -11,7 +11,7 @@ export class RedisHealthProbe implements HealthProbe {
   constructor(@Inject(HEALTH_REDIS_TOKEN) private readonly redis: Redis) {}
   async probe(): Promise<ProbeResult> {
     try {
-      const r = await this.redis.ping();
+      const r: string = await this.redis.ping();
       return r === 'PONG' ? { status: 'up' } : { status: 'down', errorSummary: `unexpected ping reply: ${r}` };
     } catch (err) {
       return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };

@@ -26,11 +26,9 @@ export class OutboundDlqProbe {
   ) {}
 
   async probe(): Promise<OutboundDlqRowDTO[]> {
-    const rows = await withPlatformContext(
-      { actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.repo.query(
-          `SELECT d."webhookDeliveryId",
+    const rows = await withPlatformContext({ actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' }, () =>
+      this.repo.query<RawRow[]>(
+        `SELECT d."webhookDeliveryId",
                   d."organizationId",
                   o.name AS "organizationName",
                   d."flowId",
@@ -48,7 +46,7 @@ export class OutboundDlqProbe {
              AND d."receivedAt" > now() - interval '7 days'
            ORDER BY d."receivedAt" DESC
            LIMIT 50`,
-        ) as Promise<RawRow[]>,
+      ),
     );
 
     return rows.map((r) => ({
