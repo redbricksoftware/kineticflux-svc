@@ -692,6 +692,11 @@ export class ConnectorInstanceService {
       }
     }
 
+    // SECURITY (S10): Revoke OAuth tokens at the provider before removing the
+    // row. Best-effort — a revocation failure is logged but MUST NOT block the
+    // delete. The row removal and event emission below always run.
+    await this.revokeOAuthTokenIfApplicable(instance, organizationId);
+
     await this.instanceWrite.remove(instance);
 
     this.events.emit('connector_instance.deleted', {
@@ -699,6 +704,134 @@ export class ConnectorInstanceService {
       organizationId,
       actorUserId,
     });
+  }
+
+  /**
+   * Attempt to revoke OAuth tokens at the provider for connectors that use
+   * OAuth2. Called just before the ConnectorInstance row is removed.
+   *
+   * Coverage (first three highest-traffic OAuth2 connectors per security audit S10):
+   *   - Google   (authType=GOOGLE_OAUTH2)  — revoke refresh token
+   *   - Slack    (authType=BOT_TOKEN)      — revoke bot token via auth.revoke
+   *   - Airtable (authType=AIRTABLE_OAUTH2) — revoke access token
+   *
+   * Best-effort: any error is logged as a warning and swallowed so the delete
+   * always completes. A revocation 4xx/5xx must not leave the user with an
+   * undeletable connector instance.
+   */
+  private async revokeOAuthTokenIfApplicable(
+    instance: ConnectorInstance,
+    organizationId: string,
+  ): Promise<void> {
+    // Resolve effective authType: instance.authType (multi-auth override) or
+    // connector.authType (single-auth singleton). For revocation we need the
+    // connector row to resolve the vendor when authType is null.
+    const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
+    if (!connector) {
+      // Connector catalog row is missing — nothing to revoke.
+      return;
+    }
+
+    const effectiveAuthType = instance.authType ?? connector.authType;
+
+    // Determine whether this authType warrants revocation.
+    const isOAuthRevocable =
+      effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ||
+      effectiveAuthType === ConnectorAuthTypeENUM.BOT_TOKEN ||
+      effectiveAuthType === ConnectorAuthTypeENUM.AIRTABLE_OAUTH2;
+
+    if (!isOAuthRevocable) return;
+
+    // Resolve the Vault secret to extract the token to revoke.
+    if (!instance.secretRefId) return;
+
+    let vaultJson: Record<string, unknown>;
+    try {
+      const raw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+      vaultJson = JSON.parse(raw) as Record<string, unknown>;
+    } catch (err) {
+      this.logger.warn(`OAuth revocation skipped for ConnectorInstance ${instance.connectorInstanceId}: could not resolve vault secret — ${(err as Error).message}`);
+      return;
+    }
+
+    try {
+      switch (effectiveAuthType) {
+        case ConnectorAuthTypeENUM.GOOGLE_OAUTH2: {
+          // Google: revoke the refresh token (or access token as fallback).
+          // POST https://oauth2.googleapis.com/revoke?token=<token>
+          // Revoking the refresh token invalidates all derived access tokens.
+          const token = (typeof vaultJson['refreshToken'] === 'string' ? vaultJson['refreshToken'] : vaultJson['accessToken']) as string | undefined;
+          if (!token) {
+            this.logger.warn(`OAuth revocation skipped for Google ConnectorInstance ${instance.connectorInstanceId}: no token in vault`);
+            return;
+          }
+          const googleResp = await fetch(
+            `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`,
+            { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
+          );
+          if (!googleResp.ok) {
+            this.logger.warn(`Google token revocation returned ${googleResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
+          } else {
+            this.logger.log(`Revoked Google OAuth2 token for ConnectorInstance ${instance.connectorInstanceId}`);
+          }
+          break;
+        }
+
+        case ConnectorAuthTypeENUM.BOT_TOKEN: {
+          // Slack: revoke the bot token via the auth.revoke API method.
+          // POST https://slack.com/api/auth.revoke
+          // Authorization: Bearer <token>
+          const botToken = vaultJson['botToken'] as string | undefined;
+          if (!botToken) {
+            this.logger.warn(`OAuth revocation skipped for Slack ConnectorInstance ${instance.connectorInstanceId}: no botToken in vault`);
+            return;
+          }
+          const slackResp = await fetch('https://slack.com/api/auth.revoke', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${botToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+          });
+          if (!slackResp.ok) {
+            this.logger.warn(`Slack auth.revoke returned ${slackResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
+          } else {
+            const body = await slackResp.json() as Record<string, unknown>;
+            if (body['ok']) {
+              this.logger.log(`Revoked Slack bot token for ConnectorInstance ${instance.connectorInstanceId}`);
+            } else {
+              this.logger.warn(`Slack auth.revoke returned ok=false (${String(body['error'])}) for ConnectorInstance ${instance.connectorInstanceId}`);
+            }
+          }
+          break;
+        }
+
+        case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2: {
+          // Airtable: revoke the access token.
+          // DELETE https://airtable.com/oauth2/v1/token/revoke
+          // with the access token in the Authorization header as a Bearer.
+          const accessToken = vaultJson['accessToken'] as string | undefined;
+          if (!accessToken) {
+            this.logger.warn(`OAuth revocation skipped for Airtable ConnectorInstance ${instance.connectorInstanceId}: no accessToken in vault`);
+            return;
+          }
+          const airtableResp = await fetch('https://airtable.com/oauth2/v1/token/revoke', {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!airtableResp.ok) {
+            this.logger.warn(`Airtable token revocation returned ${airtableResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
+          } else {
+            this.logger.log(`Revoked Airtable OAuth2 token for ConnectorInstance ${instance.connectorInstanceId}`);
+          }
+          break;
+        }
+      }
+    } catch (err) {
+      // Best-effort: network failures, DNS errors, timeouts must not block
+      // the delete. Warn and continue.
+      this.logger.warn(`OAuth revocation failed for ConnectorInstance ${instance.connectorInstanceId} (authType=${effectiveAuthType}): ${(err as Error).message}`);
+    }
   }
 
   /**

@@ -1,0 +1,282 @@
+import {
+  Controller,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  InternalServerErrorException,
+  Logger,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { Request } from 'express';
+import { Repository } from 'typeorm';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { Public } from '../../auth/decorators/public.decorator.js';
+import { timingSafeEqual, createHmac } from 'node:crypto';
+
+// ---------------------------------------------------------------------------
+// Signature verification — Slack Events API scheme
+// ---------------------------------------------------------------------------
+
+/**
+ * Maximum allowed age (in seconds) for a Slack request timestamp.
+ * Requests with a timestamp older than 5 minutes are rejected to prevent
+ * replay attacks.
+ */
+const MAX_TIMESTAMP_AGE_SECONDS = 5 * 60;
+
+/**
+ * Verify a Slack Events API webhook signature.
+ *
+ * Slack's signing scheme (https://api.slack.com/authentication/verifying-requests-from-slack):
+ *   basestring = "v0:{X-Slack-Request-Timestamp}:{rawBody}"
+ *   expected   = "v0=" + HMAC-SHA256(key=signingSecret, data=basestring, encoding=hex)
+ *
+ * Comparison is performed with `crypto.timingSafeEqual` to avoid timing
+ * side-channels. The timestamp replay guard runs BEFORE the HMAC so we
+ * avoid computing the HMAC for obviously stale requests.
+ *
+ * @param rawBody         Raw request body bytes (byte-exact, before any JSON parsing)
+ * @param timestamp       Value of X-Slack-Request-Timestamp header (Unix epoch seconds)
+ * @param signature       Value of X-Slack-Signature header (e.g. "v0=abc...")
+ * @param signingSecret   Per-app Signing Secret from the Slack App dashboard
+ * @param nowSeconds      Current time in seconds (injectable for testing)
+ */
+function verifySlackSignature(
+  rawBody: string,
+  timestamp: string,
+  signature: string,
+  signingSecret: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): boolean {
+  // 1. Replay guard: reject requests older than 5 minutes (or in the future
+  //    by more than 5 minutes, which would indicate clock skew / spoofing).
+  const tsSeconds = parseInt(timestamp, 10);
+  if (isNaN(tsSeconds) || Math.abs(nowSeconds - tsSeconds) > MAX_TIMESTAMP_AGE_SECONDS) {
+    return false;
+  }
+
+  // 2. Compute expected signature using Slack's canonical basestring.
+  const sigBase = `v0:${timestamp}:${rawBody}`;
+  const expectedHex = createHmac('sha256', signingSecret)
+    .update(sigBase, 'utf8')
+    .digest('hex');
+  const expected = `v0=${expectedHex}`;
+
+  // 3. Constant-time comparison (MANDATORY per security spec).
+  //    Buffer lengths must match; a length mismatch leaks no bit info since
+  //    the expected value is always `v0=` + 64 hex chars = 67 bytes.
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(signature, 'utf8');
+
+  if (expectedBuf.length !== actualBuf.length) {
+    return false;
+  }
+
+  return timingSafeEqual(expectedBuf, actualBuf);
+}
+
+// ---------------------------------------------------------------------------
+// Payload normalisation
+// ---------------------------------------------------------------------------
+
+interface SlackTriggerConfig {
+  eventTypes?: string[];
+  [key: string]: unknown;
+}
+
+/**
+ * Normalise a raw Slack Events API payload into the typed trigger output shape
+ * that the runner's SlackEventsTrigger.build() expects via `ctx.inputs.data`.
+ */
+function normalizeSlackPayload(raw: unknown): {
+  event: Record<string, unknown>;
+  teamId: string;
+  raw: unknown;
+} {
+  const p = raw as Record<string, unknown> | null | undefined;
+  const event = (p?.['event'] ?? {}) as Record<string, unknown>;
+  const teamId = typeof p?.['team_id'] === 'string' ? p['team_id'] : '';
+
+  return {
+    event: {
+      type: typeof event['type'] === 'string' ? event['type'] : '',
+      user: typeof event['user'] === 'string' ? event['user'] : undefined,
+      channel: typeof event['channel'] === 'string' ? event['channel'] : undefined,
+      ts: typeof event['ts'] === 'string' ? event['ts'] : undefined,
+      text: typeof event['text'] === 'string' ? event['text'] : undefined,
+    },
+    teamId,
+    raw,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Controller
+// ---------------------------------------------------------------------------
+
+/**
+ * Public Slack Events API webhook ingress. UNAUTHENTICATED at the framework
+ * layer — the HMAC-SHA256 signature on the raw request body IS the auth,
+ * verified inside this handler before any data is trusted or processed.
+ *
+ * Route: POST /triggers/slack/events/:triggerId
+ *
+ * Slack signing scheme (https://api.slack.com/authentication/verifying-requests-from-slack):
+ *   basestring = "v0:{X-Slack-Request-Timestamp}:{rawBody}"
+ *   expected   = "v0=" + HMAC-SHA256(key=signingSecret, data=basestring, encoding=hex)
+ *
+ * Replay protection: timestamp must be within ±5 minutes of current clock.
+ *
+ * url_verification: Slack sends this to confirm the endpoint URL. The
+ * controller handles the challenge AFTER signature verification passes.
+ * Returns 200 + { challenge } JSON for url_verification events.
+ * Returns 204 for normal events (after enqueueing a flow run, if the event
+ * type matches the trigger config).
+ *
+ * On signature mismatch or stale timestamp: 401.
+ * On unknown triggerId: 401 (uniform — no enumeration).
+ * On valid signature but no matching signingSecretRef: 500 (config error).
+ */
+@ApiTags('Webhooks')
+@Controller('triggers/slack/events')
+@Public()
+export class SlackEventsTriggerController {
+  private readonly logger = new Logger(SlackEventsTriggerController.name);
+
+  constructor(
+    @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
+    private readonly secrets: SecretRefService,
+    private readonly runs: RunsEnqueueService,
+  ) {}
+
+  @ApiOperation({
+    summary: 'Slack Events API webhook ingress (public, HMAC-SHA256 authed)',
+    description: [
+      '**Public route — no JWT auth.** The HMAC-SHA256 signature on the raw request body is the only auth.',
+      '',
+      'Slack sends `X-Slack-Signature: v0=<hex>` and `X-Slack-Request-Timestamp: <unix-epoch-seconds>`.',
+      '',
+      'The signing string is `v0:{timestamp}:{rawBody}`. A 5-minute replay window is enforced.',
+      '',
+      'For `url_verification` events (Slack endpoint URL confirmation), returns 200 + `{ challenge }` after signature check.',
+      '',
+      'For all other events, if the event type is in the trigger\'s eventTypes config (or config is empty = all), enqueues a flow run and returns 204.',
+    ].join('\n'),
+  })
+  @ApiHeader({ name: 'X-Slack-Signature', required: true, description: 'v0=<hex-encoded-HMAC-SHA256>.' })
+  @ApiHeader({ name: 'X-Slack-Request-Timestamp', required: true, description: 'Unix epoch seconds (integer string).' })
+  @ApiResponse({ status: 200, description: 'url_verification challenge echoed.' })
+  @ApiResponse({ status: 204, description: 'Signature valid. Run enqueued (or event-type skipped).' })
+  @ApiResponse({ status: 401, description: 'Signature invalid, stale timestamp, or unknown trigger.' })
+
+  @Post(':triggerId')
+  async ingress(
+    @Param('triggerId', ParseUUIDPipe) triggerId: string,
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-slack-signature') signature: string,
+    @Headers('x-slack-request-timestamp') timestamp: string,
+  ): Promise<unknown> {
+    // Fail fast on missing auth headers — before any DB I/O.
+    if (!signature || !timestamp) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    const rawBody = req.rawBody?.toString('utf8') ?? '';
+
+    // Resolve the trigger row. Public path — look up by triggerId only (no
+    // orgId in the URL). The signing secret provides the auth boundary.
+    // Uniform 401 on unknown/non-matching triggers — a 404 would let an
+    // attacker enumerate which triggerIds exist.
+    const trigger = await this.triggersRead.findOne({ where: { triggerId } });
+    if (!trigger) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // Slack triggers are identified by having a config.eventTypes field (array,
+    // possibly empty). A generic KF webhook trigger does not carry this field.
+    const cfg = trigger.config as SlackTriggerConfig;
+    if (!Array.isArray(cfg?.['eventTypes'])) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // Resolve signing secret from Vault.
+    if (!trigger.signingSecretRefId) {
+      this.logger.error(`Slack trigger ${triggerId} has no signingSecretRefId — cannot verify`);
+      throw new InternalServerErrorException({ error: 'internal_error' });
+    }
+
+    let signingSecret: string;
+    try {
+      signingSecret = await this.secrets.resolve(trigger.organizationId, trigger.signingSecretRefId);
+    } catch (err) {
+      this.logger.error(`Failed to resolve signing secret for Slack trigger ${triggerId}: ${(err as Error).message}`);
+      throw new InternalServerErrorException({ error: 'internal_error' });
+    }
+
+    // Verify HMAC-SHA256 signature + replay window.
+    // SECURITY: constant-time comparison via verifySlackSignature.
+    const ok = verifySlackSignature(rawBody, timestamp, signature, signingSecret);
+    if (!ok) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // Parse payload (safe to do post-signature).
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      // Slack always sends valid JSON; log and silently discard.
+      this.logger.warn(`Slack trigger ${triggerId}: invalid JSON body after signature passed`);
+      return;
+    }
+
+    const p = payload as Record<string, unknown>;
+
+    // Handle Slack's url_verification handshake ONLY after signature passes.
+    // Echo the challenge value back in a 200 JSON response.
+    if (p?.['type'] === 'url_verification') {
+      return { challenge: p['challenge'] };
+    }
+
+    // Extract the event type from the event_callback envelope.
+    const event = (p?.['event'] ?? {}) as Record<string, unknown>;
+    const payloadEventType = typeof event['type'] === 'string' ? event['type'] : '';
+
+    // Apply event-type filter from trigger config. An empty array means
+    // "accept all event types".
+    const configuredEventTypes: string[] = Array.isArray(cfg.eventTypes) ? cfg.eventTypes : [];
+    if (configuredEventTypes.length > 0 && !configuredEventTypes.includes(payloadEventType)) {
+      // Valid delivery but this trigger is not subscribed to this event type.
+      // Return 204 so Slack does not retry.
+      return undefined;
+    }
+
+    // Normalise the payload into the typed trigger output shape.
+    const normalized = normalizeSlackPayload(payload);
+
+    await this.runs.enqueue({
+      organizationId: trigger.organizationId,
+      flowId: trigger.flowId,
+      triggeredBy: RunTriggerENUM.WEBHOOK,
+      triggerId: trigger.triggerId,
+      inputs: {
+        [trigger.vertexId]: { data: JSON.stringify(normalized) },
+      },
+    });
+
+    // Return undefined — NestJS sends 200 with empty body by default.
+    // The @HttpCode decorator is intentionally omitted here so url_verification
+    // (above) can return 200 + JSON. For normal events, respond 200 (Slack
+    // considers any 2xx as successful delivery).
+    return undefined;
+  }
+}

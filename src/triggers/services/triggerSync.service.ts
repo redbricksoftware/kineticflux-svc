@@ -8,6 +8,16 @@ const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
 const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
 
 /**
+ * Component IDs for connector-specific triggers that require a Trigger row
+ * with a server-side signingSecretRefId (for webhook signature verification).
+ * These triggers are always signature-required — they do not have a
+ * `requireSignature` toggle.
+ */
+const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set([
+  'slack_events_trigger',
+]);
+
+/**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas
  * `requireSignature` toggle. The toggle is the only UI surface; header
  * names + replay flags are implied by the mode. Future spec may expose
@@ -50,6 +60,7 @@ export class TriggerSyncService {
   async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
     const webhookVertices = this.extractWebhookVertices(graph);
     const manualVertexIds = this.extractManualVertexIds(graph);
+    const connectorWebhookVertices = this.extractConnectorWebhookVertices(graph);
 
     const existingRows = await em.find(Trigger, {
       where: { organizationId, flowId },
@@ -58,7 +69,7 @@ export class TriggerSyncService {
 
     const result: { vertexId: string; signingSecret?: string; pollingSecret?: string }[] = [];
 
-    // For each webhook vertex: insert a new row if missing, or reconcile the
+    // For each generic webhook vertex: insert a new row if missing, or reconcile the
     // existing row's auth-config slice with the canvas toggle.
     for (const { vertexId, requireSignature } of webhookVertices) {
       const desired = configFromToggle(requireSignature);
@@ -81,10 +92,38 @@ export class TriggerSyncService {
       }
     }
 
+    // For each connector-specific webhook trigger (e.g. Slack Events):
+    // Insert a new Trigger row if missing. Connector triggers are always
+    // signature-required. The signingSecretRefId is set by createForVertex.
+    // The trigger config carries connector-specific fields (e.g. eventTypes).
+    for (const { vertexId, componentId, extraConfig } of connectorWebhookVertices) {
+      const existing = existingByVertex.get(vertexId);
+      if (!existing) {
+        // Always use HMAC_SHA256 strategy for connector webhook triggers.
+        const initialConfig: WebhookTriggerConfig = {
+          ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+          ...configFromToggle(true), // requireSignature=true
+          // Merge connector-specific config fields (e.g. eventTypes).
+          ...extraConfig,
+          // Tag the trigger with the originating componentId so ingress
+          // controllers can distinguish connector triggers from generic ones.
+          componentId,
+        };
+        const { signingSecret, pollingSecret } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig as unknown as WebhookTriggerConfig);
+        const entry: { vertexId: string; signingSecret?: string; pollingSecret?: string } = { vertexId };
+        if (signingSecret) entry.signingSecret = signingSecret;
+        if (pollingSecret) entry.pollingSecret = pollingSecret;
+        result.push(entry);
+      }
+      // Existing connector trigger rows are left intact (no auto-reconcile of
+      // eventTypes — those are changed via a dedicated update path).
+    }
+
     // Soft-delete rows whose vertex is gone from the graph.
     const presentVertexIds = new Set([
       ...webhookVertices.map((v) => v.vertexId),
       ...manualVertexIds,
+      ...connectorWebhookVertices.map((v) => v.vertexId),
     ]);
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
@@ -117,6 +156,39 @@ export class TriggerSyncService {
       if (data?.componentId !== WEBHOOK_TRIGGER_COMPONENT_ID) continue;
       const raw = (data as Record<string, unknown>).requireSignature;
       vertices.push({ vertexId: node.id, requireSignature: raw === true });
+    }
+    return vertices;
+  }
+
+  /**
+   * Extract connector-specific webhook trigger vertices (e.g. slack_events_trigger).
+   * These vertices always require HMAC signature verification and carry optional
+   * connector-specific config fields.
+   */
+  private extractConnectorWebhookVertices(graph: FlowGraph): Array<{
+    vertexId: string;
+    componentId: string;
+    extraConfig: Record<string, unknown>;
+  }> {
+    const vertices: Array<{ vertexId: string; componentId: string; extraConfig: Record<string, unknown> }> = [];
+    for (const node of graph.nodes ?? []) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      const data = node.data as ComponentNodeData;
+      const componentId = data?.componentId;
+      if (!componentId || !CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS.has(componentId)) continue;
+
+      // Extract connector-specific config from node data.
+      // For slack_events_trigger, eventTypes is an optional filter array.
+      const raw = data as Record<string, unknown>;
+      const extraConfig: Record<string, unknown> = {};
+
+      if (componentId === 'slack_events_trigger') {
+        // eventTypes: string[] — canvas filter. Defaults to [] (all events).
+        const eventTypes = Array.isArray(raw['eventTypes']) ? raw['eventTypes'] : [];
+        extraConfig['eventTypes'] = eventTypes;
+      }
+
+      vertices.push({ vertexId: node.id, componentId, extraConfig });
     }
     return vertices;
   }

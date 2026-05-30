@@ -99,6 +99,7 @@ import { WebhookOutboundModule } from './webhookOutbound/webhookOutbound.module.
 import { PayloadOffloadModule } from './payloadOffload/payloadOffload.module.js';
 import { ZendeskModule } from './connectors/zendesk/zendesk.module.js';
 import { GitHubModule } from './connectors/github/github.module.js';
+import { SlackWebhookModule } from './connectors/slack/slack.module.js';
 import { SqsModule } from './connectors/sqs/sqs.module.js';
 import { KafkaModule } from './connectors/kafka/kafka.module.js';
 import { PubSubModule } from './connectors/pubsub/pubsub.module.js';
@@ -268,6 +269,7 @@ export const ENTITIES = [
     WebhookOutboundModule,
     ZendeskModule,
     GitHubModule,
+    SlackWebhookModule,
     SqsModule,
     KafkaModule,
     PubSubModule,

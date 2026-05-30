@@ -2880,4 +2880,253 @@ describe('ConnectorInstanceService', () => {
       validateAndRunSpy.mockRestore();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // delete() + OAuth token revocation (S10)
+  // ---------------------------------------------------------------------------
+
+  describe('delete — OAuth token revocation', () => {
+    const SLACK_CONNECTOR_ID = 'cccccccc-1111-1111-1111-111111111111';
+    const GOOGLE_CONNECTOR_ID = 'cccccccc-2222-2222-2222-222222222222';
+    const AIRTABLE_CONNECTOR_ID = 'cccccccc-3333-3333-3333-333333333333';
+    const API_KEY_CONNECTOR_ID = 'cccccccc-4444-4444-4444-444444444444';
+
+    function buildSlackConnector(): Connector {
+      return {
+        connectorId: SLACK_CONNECTOR_ID,
+        vendor: 'slack',
+        displayName: 'Slack',
+        category: ConnectorCategoryENUM.COMMUNICATION,
+        icon: 'slack',
+        authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.BOT_TOKEN],
+        docsUrl: null,
+        status: ConnectorStatusENUM.GA,
+        deprecationNote: null,
+        standardFields: {} as any,
+      };
+    }
+
+    function buildGoogleConnector(): Connector {
+      return {
+        connectorId: GOOGLE_CONNECTOR_ID,
+        vendor: 'google',
+        displayName: 'Google',
+        category: ConnectorCategoryENUM.OTHER,
+        icon: 'google',
+        authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.GOOGLE_OAUTH2],
+        docsUrl: null,
+        status: ConnectorStatusENUM.GA,
+        deprecationNote: null,
+        standardFields: {} as any,
+      };
+    }
+
+    function buildAirtableConnector(): Connector {
+      return {
+        connectorId: AIRTABLE_CONNECTOR_ID,
+        vendor: 'airtable',
+        displayName: 'Airtable',
+        category: ConnectorCategoryENUM.OTHER,
+        icon: 'airtable',
+        authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.AIRTABLE_OAUTH2],
+        docsUrl: null,
+        status: ConnectorStatusENUM.GA,
+        deprecationNote: null,
+        standardFields: {} as any,
+      };
+    }
+
+    function buildApiKeyConnector(): Connector {
+      return {
+        connectorId: API_KEY_CONNECTOR_ID,
+        vendor: 'stripe',
+        displayName: 'Stripe',
+        category: ConnectorCategoryENUM.OTHER,
+        icon: 'stripe',
+        authType: ConnectorAuthTypeENUM.API_KEY,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+        docsUrl: null,
+        status: ConnectorStatusENUM.GA,
+        deprecationNote: null,
+        standardFields: {} as any,
+      };
+    }
+
+    function buildSlackInstance(): ConnectorInstance {
+      return buildInstance({
+        connectorInstanceId: INSTANCE_ID,
+        connectorId: SLACK_CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        connector: buildSlackConnector(),
+      });
+    }
+
+    function buildGoogleInstance(): ConnectorInstance {
+      return buildInstance({
+        connectorInstanceId: INSTANCE_ID,
+        connectorId: GOOGLE_CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        connector: buildGoogleConnector(),
+      });
+    }
+
+    function buildAirtableInstance(): ConnectorInstance {
+      return buildInstance({
+        connectorInstanceId: INSTANCE_ID,
+        connectorId: AIRTABLE_CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        connector: buildAirtableConnector(),
+      });
+    }
+
+    function buildApiKeyInstance(): ConnectorInstance {
+      return buildInstance({
+        connectorInstanceId: INSTANCE_ID,
+        connectorId: API_KEY_CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        connector: buildApiKeyConnector(),
+      });
+    }
+
+    let fetchMock: jest.Mock;
+
+    beforeEach(() => {
+      // Mock the global fetch used for revocation calls.
+      fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      });
+      (globalThis as any).fetch = fetchMock;
+    });
+
+    afterEach(() => {
+      delete (globalThis as any).fetch;
+    });
+
+    // -------------------------------------------------------------------------
+    // Slack: issues auth.revoke call with bot token
+    // -------------------------------------------------------------------------
+
+    it('Slack (BOT_TOKEN): issues auth.revoke call and completes delete', async () => {
+      const slackInstance = buildSlackInstance();
+      const { svc, secretRefService, instanceWrite, events } = build([slackInstance], [buildSlackConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ botToken: 'xoxb-slack-token' }));
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      // Revocation fetch was called once targeting Slack's auth.revoke endpoint.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://slack.com/api/auth.revoke');
+      expect((init as RequestInit).method).toBe('POST');
+      expect((init as RequestInit).headers?.['Authorization']).toBe('Bearer xoxb-slack-token');
+
+      // Row must still be removed and event emitted.
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID }));
+    });
+
+    // -------------------------------------------------------------------------
+    // Google: issues revocation call with refresh token
+    // -------------------------------------------------------------------------
+
+    it('Google (GOOGLE_OAUTH2): issues token revocation call and completes delete', async () => {
+      const googleInstance = buildGoogleInstance();
+      const { svc, secretRefService, instanceWrite } = build([googleInstance], [buildGoogleConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ refreshToken: 'google-refresh-token', accessToken: 'google-access-token' }));
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url] = fetchMock.mock.calls[0];
+      expect(url).toContain('https://oauth2.googleapis.com/revoke');
+      expect(url).toContain(encodeURIComponent('google-refresh-token'));
+
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    // -------------------------------------------------------------------------
+    // Airtable: issues DELETE token revocation call
+    // -------------------------------------------------------------------------
+
+    it('Airtable (AIRTABLE_OAUTH2): issues token revocation call and completes delete', async () => {
+      const airtableInstance = buildAirtableInstance();
+      const { svc, secretRefService, instanceWrite } = build([airtableInstance], [buildAirtableConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ accessToken: 'airtable-access-token', refreshToken: 'airtable-refresh-token' }));
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://airtable.com/oauth2/v1/token/revoke');
+      expect((init as RequestInit).method).toBe('DELETE');
+      expect((init as RequestInit).headers?.['Authorization']).toBe('Bearer airtable-access-token');
+
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    // -------------------------------------------------------------------------
+    // Non-OAuth connector: no revocation call issued
+    // -------------------------------------------------------------------------
+
+    it('API_KEY connector: no revocation fetch call issued', async () => {
+      const apiKeyInstance = buildApiKeyInstance();
+      const { svc, instanceWrite } = build([apiKeyInstance], [buildApiKeyConnector()]);
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      // fetch should never be called for non-OAuth connectors.
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    // -------------------------------------------------------------------------
+    // Revocation failure: swallowed, delete still completes
+    // -------------------------------------------------------------------------
+
+    it('revocation failure is swallowed — delete still removes row and emits event', async () => {
+      const slackInstance = buildSlackInstance();
+      const { svc, secretRefService, instanceWrite, events } = build([slackInstance], [buildSlackConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ botToken: 'xoxb-revoke-fails' }));
+
+      // Simulate a network failure on revocation.
+      fetchMock.mockRejectedValueOnce(new Error('Network error'));
+
+      // Delete must still succeed despite the fetch failure.
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+
+      // Row was removed and event was emitted even though revocation failed.
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID }));
+    });
+
+    // -------------------------------------------------------------------------
+    // Revocation 4xx from provider: still completes the delete
+    // -------------------------------------------------------------------------
+
+    it('revocation 4xx from provider is logged and delete still completes', async () => {
+      const slackInstance = buildSlackInstance();
+      const { svc, secretRefService, instanceWrite } = build([slackInstance], [buildSlackConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ botToken: 'xoxb-already-revoked' }));
+
+      // Provider returns 400 (token already revoked).
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ ok: false, error: 'token_revoked' }) });
+
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+  });
 });

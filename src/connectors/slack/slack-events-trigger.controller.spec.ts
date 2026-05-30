@@ -1,0 +1,362 @@
+import { createHmac } from 'node:crypto';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const SIGNING_SECRET = 'test-signing-secret-1234567890ab';
+const ORG_ID = 'org-uuid-0000-0000-0000-000000000001';
+const TRIGGER_ID = 'trig-uuid-0000-0000-0000-000000000001';
+const FLOW_ID = 'flow-uuid-0000-0000-0000-000000000001';
+const VERTEX_ID = 'vertex-slack-1';
+const SECRET_REF_ID = 'sref-uuid-0000-0000-0000-000000000001';
+
+/** Returns current epoch seconds as a string (fresh enough to pass replay check). */
+function freshTimestamp(): string {
+  return String(Math.floor(Date.now() / 1000));
+}
+
+/** Build a valid Slack HMAC-SHA256 signature for the given body + timestamp. */
+function makeSlackSignature(timestamp: string, body: string, secret = SIGNING_SECRET): string {
+  const sigBase = `v0:${timestamp}:${body}`;
+  const hex = createHmac('sha256', secret).update(sigBase, 'utf8').digest('hex');
+  return `v0=${hex}`;
+}
+
+function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
+  return {
+    triggerId: TRIGGER_ID,
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    vertexId: VERTEX_ID,
+    kind: 'WEBHOOK' as never,
+    name: null,
+    enabled: true,
+    config: {
+      eventTypes: ['message', 'app_mention'],
+    },
+    signingSecretRefId: SECRET_REF_ID,
+    pollingSecretRefId: null,
+    lastTriggeredAt: null,
+    standardFields: {} as never,
+    organization: {} as never,
+    flow: {} as never,
+    signingSecretRef: null,
+    pollingSecretRef: null,
+    ...overrides,
+  } as Trigger;
+}
+
+function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
+  return { rawBody: Buffer.from(body, 'utf8'), headers: {} };
+}
+
+function messageEventBody(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    type: 'event_callback',
+    team_id: 'T001',
+    event: {
+      type: 'message',
+      user: 'U001',
+      channel: 'C001',
+      ts: '1234567890.000001',
+      text: 'hello',
+      ...overrides,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Module setup
+// ---------------------------------------------------------------------------
+
+describe('SlackEventsTriggerController', () => {
+  let controller: SlackEventsTriggerController;
+  let triggersRead: { findOne: jest.Mock };
+  let secrets: { resolve: jest.Mock };
+  let runs: { enqueue: jest.Mock };
+
+  beforeEach(async () => {
+    triggersRead = { findOne: jest.fn() };
+    secrets = { resolve: jest.fn() };
+    runs = { enqueue: jest.fn() };
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [SlackEventsTriggerController],
+      providers: [
+        {
+          provide: getRepositoryToken(Trigger, 'read'),
+          useValue: triggersRead,
+        },
+        {
+          provide: SecretRefService,
+          useValue: secrets,
+        },
+        {
+          provide: RunsEnqueueService,
+          useValue: runs,
+        },
+      ],
+    }).compile();
+
+    controller = module.get(SlackEventsTriggerController);
+  });
+
+  // -------------------------------------------------------------------------
+  // Happy path — event delivery
+  // -------------------------------------------------------------------------
+
+  describe('valid event delivery', () => {
+    it('enqueues a flow run and returns undefined for a valid signed message event', async () => {
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-001', status: 'QUEUED', enqueuedAt: new Date() });
+
+      const req = makeRawBodyRequest(body) as never;
+      const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
+
+      expect(result).toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+
+      const call = runs.enqueue.mock.calls[0][0];
+      expect(call.triggerId).toBe(TRIGGER_ID);
+      expect(call.organizationId).toBe(ORG_ID);
+      expect(call.flowId).toBe(FLOW_ID);
+      expect(call.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
+
+      // Vertex inputs carry normalised payload as JSON string.
+      const vertexInput = call.inputs[VERTEX_ID];
+      const parsed = JSON.parse(vertexInput.data);
+      expect(parsed.event.type).toBe('message');
+      expect(parsed.event.user).toBe('U001');
+      expect(parsed.teamId).toBe('T001');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // url_verification handshake
+  // -------------------------------------------------------------------------
+
+  describe('url_verification', () => {
+    it('echoes challenge and returns 200 when signature is valid', async () => {
+      const ts = freshTimestamp();
+      const body = JSON.stringify({ type: 'url_verification', challenge: 'deadbeef1234' });
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
+
+      expect(result).toEqual({ challenge: 'deadbeef1234' });
+      // No run must be enqueued for a url_verification event.
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('rejects url_verification with a bad signature (401)', async () => {
+      const ts = freshTimestamp();
+      const body = JSON.stringify({ type: 'url_verification', challenge: 'deadbeef' });
+      const badSig = 'v0=' + 'x'.repeat(64);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, badSig, ts)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Bad signature → 401
+  // -------------------------------------------------------------------------
+
+  describe('bad signature', () => {
+    it('throws 401 when signature does not match', async () => {
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const badSig = 'v0=' + 'a'.repeat(64);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, badSig, ts)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws 401 when body is tampered after signing', async () => {
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+      const tamperedBody = body + 'X';
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(tamperedBody) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Stale timestamp → 401
+  // -------------------------------------------------------------------------
+
+  describe('stale timestamp', () => {
+    it('throws 401 when timestamp is more than 5 minutes old', async () => {
+      // Construct a timestamp that is 6 minutes in the past.
+      const staleTs = String(Math.floor(Date.now() / 1000) - 6 * 60);
+      const body = messageEventBody();
+      const sig = makeSlackSignature(staleTs, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, staleTs)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Missing auth headers → 401
+  // -------------------------------------------------------------------------
+
+  describe('missing auth headers', () => {
+    it('throws 401 when signature header is absent', async () => {
+      const req = makeRawBodyRequest('{}') as never;
+      await expect(controller.ingress(TRIGGER_ID, req, '', freshTimestamp())).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws 401 when timestamp header is absent', async () => {
+      const req = makeRawBodyRequest('{}') as never;
+      await expect(controller.ingress(TRIGGER_ID, req, 'v0=' + 'a'.repeat(64), '')).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unknown trigger → 401
+  // -------------------------------------------------------------------------
+
+  describe('unknown trigger', () => {
+    it('throws 401 when trigger row does not exist (no enumeration)', async () => {
+      triggersRead.findOne.mockResolvedValue(null);
+
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws 401 when trigger config has no eventTypes array (wrong trigger kind)', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: {} }));
+
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Missing signingSecretRefId → 500
+  // -------------------------------------------------------------------------
+
+  describe('missing signingSecretRefId', () => {
+    it('throws 500 when trigger has no signingSecretRefId (config error)', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
+
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(InternalServerErrorException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Event-type filter
+  // -------------------------------------------------------------------------
+
+  describe('event-type filter', () => {
+    it('enqueues when event type is in configuredEventTypes', async () => {
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: ['message'] } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({});
+
+      const req = makeRawBodyRequest(body) as never;
+      await controller.ingress(TRIGGER_ID, req, sig, ts);
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('does NOT enqueue when event type is not in configuredEventTypes (but returns success)', async () => {
+      // Trigger is configured for 'app_mention' only; payload is 'message'.
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: ['app_mention'] } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
+
+      // Slack expects a 2xx — not an error; just no enqueue.
+      expect(result).toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('enqueues for all event types when configuredEventTypes is empty', async () => {
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      // Empty eventTypes array = accept all.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: [] } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({});
+
+      const req = makeRawBodyRequest(body) as never;
+      await controller.ingress(TRIGGER_ID, req, sig, ts);
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Controller bootstrap
+  // -------------------------------------------------------------------------
+
+  describe('controller bootstrap', () => {
+    it('is defined', () => {
+      expect(controller).toBeDefined();
+    });
+  });
+});
