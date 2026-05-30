@@ -45,14 +45,16 @@ export class ArtifactValidationService {
    * Phase 1: LOCAL_FS is rejected by IsDestination before reaching here.
    * This method is a no-op but correctly structured for Phase 3.
    */
-  async validateForSave(flowGraph: FlowGraph): Promise<ValidationResult> {
+  // Synchronous in Phase 1; kept Promise-returning per the validator contract
+  // (drop no-op async — require-await).
+  validateForSave(flowGraph: FlowGraph): Promise<ValidationResult> {
     const result: ValidationResult = { warnings: [], errors: [] };
 
     const destinations = this.walkFlowGraphForDestinations(flowGraph);
     const localFsDestinations = destinations.filter((d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS);
 
     if (localFsDestinations.length === 0) {
-      return result; // Phase 1: always the case since IsDestination blocks LOCAL_FS
+      return Promise.resolve(result); // Phase 1: always the case since IsDestination blocks LOCAL_FS
     }
 
     // Phase 3 will add: check flow.executionTargetAgentId and runner.selfHosted
@@ -61,7 +63,7 @@ export class ArtifactValidationService {
       result.warnings.push(`Vertex ${d.vertexId} uses LOCAL_FS destination — requires a self-hosted on-prem runner (Phase 3)`);
     }
 
-    return result;
+    return Promise.resolve(result);
   }
 
   /**
@@ -72,17 +74,17 @@ export class ArtifactValidationService {
    *
    * Phase 1: No-op (LOCAL_FS blocked at DTO layer).
    */
-  async validateForEnqueue(flowGraph: FlowGraph, runner: Runner | null): Promise<{ errors: string[] }> {
+  validateForEnqueue(flowGraph: FlowGraph, runner: Runner | null): Promise<{ errors: string[] }> {
     const destinations = this.walkFlowGraphForDestinations(flowGraph);
     const localFsDestinations = destinations.filter((d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS);
 
     if (localFsDestinations.length === 0) {
-      return { errors: [] }; // Phase 1: always the case
+      return Promise.resolve({ errors: [] }); // Phase 1: always the case
     }
 
     // Phase 3 logic (unreachable in Phase 1)
     if (!runner || !runner.selfHosted || !runner.capabilitiesJson?.includes(DestinationKindENUM.LOCAL_FS as unknown as (typeof runner.capabilitiesJson)[0])) {
-      return {
+      return Promise.resolve({
         errors: localFsDestinations.map(
           (d) =>
             ({
@@ -91,10 +93,10 @@ export class ArtifactValidationService {
               kind: DestinationKindENUM.LOCAL_FS,
             }) as unknown as string,
         ),
-      };
+      });
     }
 
-    return { errors: [] };
+    return Promise.resolve({ errors: [] });
   }
 
   /**

@@ -308,7 +308,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
       this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
       this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
-      await this.enqueueRetry('llm', usageBody as Record<string, unknown>, runId, vertexId, Number(eventSeq));
+      await this.enqueueRetry('llm', usageBody, runId, vertexId, Number(eventSeq));
     }
 
     return {

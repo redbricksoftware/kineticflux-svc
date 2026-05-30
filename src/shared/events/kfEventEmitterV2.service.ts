@@ -14,11 +14,12 @@ const EVENT_NAME_REGEX_PERMISSIVE = /^[a-z][a-z_]*(?:\.[a-z][a-z_]*){1,2}$/;
 export class KFEventEmitterV2 {
   constructor(private readonly eventEmitter: EventEmitter2) {}
 
-  async sendMessage(eventName: string, payload: unknown): Promise<void> {
+  sendMessage(eventName: string, payload: unknown): Promise<void> {
     if (!EVENT_NAME_REGEX.test(eventName)) {
-      throw new Error(`event name must match <feature>.<action>: got "${eventName}"`);
+      return Promise.reject(new Error(`event name must match <feature>.<action>: got "${eventName}"`));
     }
     this.eventEmitter.emit(eventName, payload);
+    return Promise.resolve();
   }
 
   /**

@@ -32,7 +32,7 @@ export class AddMongoDbAndWoocommerceAuthTypes1780094969135 implements Migration
     `);
   }
 
-  public async down(queryRunner: QueryRunner): Promise<void> {
+  public down(_queryRunner: QueryRunner): Promise<void> {
     // Postgres does not support removing individual enum values via ALTER TYPE DROP VALUE.
     // To roll back: delete any Connector/ConnectorInstance rows using these values,
     // then recreate the enum type from scratch via a sequence of:

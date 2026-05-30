@@ -22,5 +22,5 @@ export const proposeConfigUpdateTool: AssistToolDefinition<z.infer<typeof Input>
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'popover',
-  handler: async (args) => ({ patch: args.patch, rationale: args.rationale }),
+  handler: (args) => Promise.resolve({ patch: args.patch, rationale: args.rationale }),
 };

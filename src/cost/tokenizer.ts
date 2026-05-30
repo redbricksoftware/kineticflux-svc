@@ -1,4 +1,4 @@
-import { getEncoding, type Tiktoken, type TiktokenEncoding } from 'js-tiktoken';
+import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
 // Per spec §5: gpt-4o+/gpt-5/o-series use o200k_base; older OpenAI uses cl100k_base;
 // Anthropic uses cl100k_base as a proxy (Claude 4 BPE is custom but close enough for

@@ -99,7 +99,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
     }
 
     if (ackIds.length > 0) {
-      await (this.streamRedis as unknown as { xack: (...args: (string | number | string)[]) => Promise<number> }).xack(this.streamKey, this.groupName, ...ackIds);
+      await (this.streamRedis as unknown as { xack: (...args: (string | number)[]) => Promise<number> }).xack(this.streamKey, this.groupName, ...ackIds);
     }
   }
 }

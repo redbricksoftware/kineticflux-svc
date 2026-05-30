@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { ComponentManifestDTO, DropdownInputDTO, LoadOptionsDeclaration } from '@kineticflux/shared-dto';
+import type { ComponentManifestDTO, LoadOptionsDeclaration } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { ssrfFetch } from './ssrfGuard.js';
@@ -133,14 +133,24 @@ export class LoadOptionsService {
       if (!Array.isArray(options)) throw new Error('loadOptions returned non-array');
       return { options };
     } catch (e) {
-      const msg = (e as Error).message ?? String(e);
-      let cleaned = msg;
-      for (const [k, v] of Object.entries(inputs)) {
-        if (SECRET_KEY_REGEX.test(k) && typeof v === 'string') {
-          cleaned = cleaned.split(v).join('<redacted>');
+      // Redact secret input values from the error before re-propagating, so a
+      // loadOptions failure can never leak a credential. We scrub the caught
+      // error's message (and stack) IN PLACE and rethrow the same object — this
+      // preserves the original error chain (no information lost beyond the
+      // redacted secrets) without re-introducing them via a fresh `cause`.
+      const err = e instanceof Error ? e : new Error(String(e));
+      const redact = (text: string): string => {
+        let out = text;
+        for (const [k, v] of Object.entries(inputs)) {
+          if (SECRET_KEY_REGEX.test(k) && typeof v === 'string') {
+            out = out.split(v).join('<redacted>');
+          }
         }
-      }
-      throw new Error(cleaned);
+        return out;
+      };
+      err.message = redact(err.message);
+      if (typeof err.stack === 'string') err.stack = redact(err.stack);
+      throw err;
     }
   }
 }

@@ -3,7 +3,7 @@ import { Body, Controller, Get, HttpException, HttpStatus, NotFoundException, Pa
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, FlowRun, FlowRunVertexResult, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowRunVertexResult, PermissionENUM } from '@kineticflux/shared-dto';
 import { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';

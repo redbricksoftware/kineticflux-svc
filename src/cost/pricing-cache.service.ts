@@ -30,7 +30,7 @@ export class PricingCacheService implements OnModuleInit, OnModuleDestroy {
     this.timer.unref?.();
   }
 
-  async onModuleDestroy(): Promise<void> {
+  onModuleDestroy(): void {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;

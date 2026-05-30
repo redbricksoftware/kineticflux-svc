@@ -225,13 +225,13 @@ export class ComponentAssistService {
           }
         } else if (ev.type === 'content_block_delta') {
           const delta = ev.delta as { type: string; partial_json?: string; text?: string };
-          if (delta.type === 'input_json_delta' && activeToolName === proposeConfigUpdateTool.name) {
+          if (delta.type === 'input_json_delta' && activeToolName === (proposeConfigUpdateTool.name as string)) {
             inputJsonAcc += delta.partial_json ?? '';
           } else if (delta.type === 'text_delta') {
             textForLog += delta.text ?? '';
           }
         } else if (ev.type === 'content_block_stop') {
-          if (activeToolName === proposeConfigUpdateTool.name && inputJsonAcc) {
+          if (activeToolName === (proposeConfigUpdateTool.name as string) && inputJsonAcc) {
             try {
               const parsed = JSON.parse(inputJsonAcc) as { patch?: Record<string, unknown>; rationale?: string };
               proposedPatch = parsed.patch ?? proposedPatch;

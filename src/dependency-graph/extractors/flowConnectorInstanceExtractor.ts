@@ -13,13 +13,13 @@ export class FlowConnectorInstanceExtractor implements EdgeExtractor {
   readonly edgeKind = EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE;
   readonly sourceType = NodeTypeENUM.FLOW;
 
-  async extract(source: ExtractorSource, _ctx: ExtractorContext): Promise<ExtractedEdge[]> {
+  extract(source: ExtractorSource, _ctx: ExtractorContext): Promise<ExtractedEdge[]> {
     const nodes = (source.currentVersion?.data?.nodes ?? []) as Array<{ id?: unknown; data?: Record<string, unknown> }>;
     const out: ExtractedEdge[] = [];
     for (const node of nodes) {
       const vertexId = typeof node?.id === 'string' && node.id.length > 0 ? node.id : null;
       if (!vertexId) continue;
-      const data = (node.data ?? {}) as Record<string, unknown>;
+      const data = node.data ?? {};
       const componentName = typeof data.componentName === 'string' ? data.componentName : typeof data.label === 'string' ? data.label : vertexId;
       const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
       for (const key of CONNECTOR_KEYS) {
@@ -38,6 +38,6 @@ export class FlowConnectorInstanceExtractor implements EdgeExtractor {
         });
       }
     }
-    return out;
+    return Promise.resolve(out);
   }
 }

@@ -88,8 +88,8 @@ export class AssistPlatformConfigController {
   @ApiOkResponse({ type: [AssistModelEntryDTO], description: 'Curated model registry entries.' })
   @Get('models')
   @RequirePermissions(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)
-  async listModels(): Promise<AssistModelEntry[]> {
-    return this.models.list();
+  listModels(): Promise<AssistModelEntry[]> {
+    return Promise.resolve(this.models.list());
   }
 
   @ApiOperation({

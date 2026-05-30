@@ -18,7 +18,7 @@ export class FlowSecretRefExtractor implements EdgeExtractor {
     for (const node of nodes) {
       const id = typeof node?.id === 'string' ? node.id : null;
       if (!id) continue;
-      const data = (node.data ?? {}) as Record<string, unknown>;
+      const data = node.data ?? {};
       const componentName = typeof data.componentName === 'string' ? data.componentName : typeof data.label === 'string' ? data.label : id;
       const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
       nodesById.set(id, { componentName, componentVersion });

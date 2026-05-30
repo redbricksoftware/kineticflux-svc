@@ -75,7 +75,8 @@ async function bootstrap() {
   if (process.env.NODE_ENV === 'production' && trustProxyRaw === undefined) {
     console.warn('[svc] WARNING: NODE_ENV=production but TRUST_PROXY is unset. Defaulting to 1 — set TRUST_PROXY explicitly to silence this warning.');
   }
-  app.getHttpAdapter().getInstance().set('trust proxy', resolveTrustProxy(trustProxyRaw));
+  const expressApp = app.getHttpAdapter().getInstance() as express.Application;
+  expressApp.set('trust proxy', resolveTrustProxy(trustProxyRaw));
   logVaultAuthMethod();
   // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.
   // Wraps both DataSources (default writer + 'read' replica). Early-returns in

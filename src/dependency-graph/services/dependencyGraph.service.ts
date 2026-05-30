@@ -141,7 +141,7 @@ export class DependencyGraphService {
       .orderBy('e.sourceId', 'ASC')
       .limit(limit + 1);
     if (params.cursor) qb.andWhere('e.sourceId > :cursor', { cursor: params.cursor });
-    const rows = (await qb.getRawMany()) as Array<{ sourceId: string }>;
+    const rows = await qb.getRawMany<{ sourceId: string }>();
     const hasMore = rows.length > limit;
     const pageSourceIds = rows.slice(0, limit).map((r) => r.sourceId);
     if (pageSourceIds.length === 0) return { nodes: [], edges: [], nextCursor: null };

@@ -83,7 +83,7 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
         };
         const jobData: UsageRetryJobData = {
           type: 'llm',
-          body: body as Record<string, unknown>,
+          body,
           orgId: row.organizationId,
           flowRunId: row.flowRunId,
           vertexId: row.vertexId,
