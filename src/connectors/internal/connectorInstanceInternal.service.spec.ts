@@ -1,8 +1,18 @@
+import type { Repository } from 'typeorm';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+
+// Minimal stubs for the embedded relation (`connector`) and embedded value
+// (`standardFields`) fields. The service only reads `connector.vendor` /
+// `connector.authType`, so a two-field stub widened to the real relation type
+// is sufficient and keeps the fixtures free of `any`.
+function connectorStub(vendor: string, authType: ConnectorAuthTypeENUM | string): Connector {
+  return { vendor, authType } as unknown as Connector;
+}
+const EMPTY_STANDARD_FIELDS = {} as unknown as StandardFields;
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const SECRET_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -25,8 +35,8 @@ function buildS3Instance(overrides: Partial<ConnectorInstance> = {}): ConnectorI
     // Catalog row authType is S3_ACCESS_KEY in Plan C; we cast the string
     // here because the enum value is added later. The service compares
     // by string so this still exercises the dispatch path correctly.
-    connector: { vendor: 's3', authType: 'S3_ACCESS_KEY' } as any,
-    standardFields: {} as any,
+    connector: connectorStub('s3', 'S3_ACCESS_KEY'),
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   } as ConnectorInstance;
 }
@@ -49,8 +59,8 @@ function buildSftpInstance(overrides: Partial<ConnectorInstance> = {}): Connecto
       username: 'svc',
       authMode: 'password',
     },
-    connector: { vendor: 'sftp', authType: ConnectorAuthTypeENUM.SFTP } as any,
-    standardFields: {} as any,
+    connector: connectorStub('sftp', ConnectorAuthTypeENUM.SFTP),
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   } as ConnectorInstance;
 }
@@ -65,8 +75,8 @@ function buildSlackInstance(overrides: Partial<ConnectorInstance> = {}): Connect
     enabled: true,
     lastUsedAt: null,
     metadata: {},
-    connector: { vendor: 'slack', authType: ConnectorAuthTypeENUM.BOT_TOKEN } as any,
-    standardFields: {} as any,
+    connector: connectorStub('slack', ConnectorAuthTypeENUM.BOT_TOKEN),
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   } as ConnectorInstance;
 }
@@ -81,8 +91,8 @@ function buildStripeInstance(overrides: Partial<ConnectorInstance> = {}): Connec
     enabled: true,
     lastUsedAt: null,
     metadata: {},
-    connector: { vendor: 'stripe', authType: ConnectorAuthTypeENUM.API_KEY } as any,
-    standardFields: {} as any,
+    connector: connectorStub('stripe', ConnectorAuthTypeENUM.API_KEY),
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   } as ConnectorInstance;
 }
@@ -105,8 +115,8 @@ function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): Connector
       clientId: 'adp-client-id-123',
       tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
     },
-    connector: { vendor: 'adp', authType: ConnectorAuthTypeENUM.MTLS_OAUTH2 } as any,
-    standardFields: {} as any,
+    connector: connectorStub('adp', ConnectorAuthTypeENUM.MTLS_OAUTH2),
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   } as ConnectorInstance;
 }
@@ -139,23 +149,22 @@ function build(
 
   // Org-aware findOne: honor the organizationId predicate so cross-org lookups
   // return null (mirrors the real scoped query added for the G2 IDOR fix).
-  const instanceRead = {
-    findOne: jest.fn().mockImplementation((args: { where?: { organizationId?: string } } = {}) => {
-      const whereOrg = args?.where?.organizationId;
-      if (instance && whereOrg != null && (instance as ConnectorInstance).organizationId !== whereOrg) {
-        return Promise.resolve(null);
-      }
-      return Promise.resolve(instance);
-    }),
-  } as any;
+  // Each mock fn is exposed as a standalone handle so assertions reference the
+  // handle directly — never `expect(repo.method)`, which trips unbound-method.
+  const instanceFindOne = jest.fn().mockImplementation((args: { where?: { organizationId?: string } } = {}) => {
+    const whereOrg = args?.where?.organizationId;
+    if (instance && whereOrg != null && instance.organizationId !== whereOrg) {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve(instance);
+  });
+  const instanceRead = { findOne: instanceFindOne } as unknown as Repository<ConnectorInstance>;
 
-  const secretRefRead = {
-    findOne: jest.fn().mockResolvedValue(secretRef),
-  } as any;
+  const secretRefFindOne = jest.fn().mockResolvedValue(secretRef);
+  const secretRefRead = { findOne: secretRefFindOne } as unknown as Repository<SecretRef>;
 
-  const vault = {
-    read: vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue),
-  } as unknown as VaultClient;
+  const vaultReadFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue);
+  const vault = { read: vaultReadFn } as unknown as VaultClient;
 
   // Real ConnectorRegistryService — it has no injected deps, the in-process
   // schema map is build-time-stable, and Fix 1 requires it for the
@@ -163,7 +172,7 @@ function build(
   const registry = new ConnectorRegistryService();
 
   const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry);
-  return { svc, instanceRead, secretRefRead, vault };
+  return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn };
 }
 
 describe('ConnectorInstanceInternalService', () => {
@@ -172,13 +181,13 @@ describe('ConnectorInstanceInternalService', () => {
   // credentials. This is the cross-tenant credential-exfiltration guard.
   describe('org-scoping (G2)', () => {
     it('refuses to resolve a connector instance when the caller org does not own it', async () => {
-      const { svc, instanceRead } = build(); // instance belongs to ORG_ID
+      const { svc, instanceFindOne } = build(); // instance belongs to ORG_ID
       const OTHER_ORG = '99999999-0000-0000-0000-000000000000';
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, OTHER_ORG)).rejects.toBeInstanceOf(NotFoundException);
 
       // The DB query must have carried the organizationId predicate.
-      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ connectorInstanceId: INSTANCE_ID, organizationId: OTHER_ORG }) }));
+      expect(instanceFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID, organizationId: OTHER_ORG } }));
     });
 
     it('resolves normally when the caller org owns the instance', async () => {
@@ -214,34 +223,34 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     it('uses the read replica for instance lookup', async () => {
-      const { svc, instanceRead } = build();
+      const { svc, instanceFindOne } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID, organizationId: ORG_ID } }));
+      expect(instanceFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID, organizationId: ORG_ID } }));
     });
 
     it('uses the read replica for secretRef lookup', async () => {
-      const { svc, secretRefRead } = build();
+      const { svc, secretRefFindOne } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true } }));
+      expect(secretRefFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true } }));
     });
 
     it('refuses to resolve credentials for a soft-deleted / rotated-out SecretRef (H3)', async () => {
       // The instance still points at the ref, but the ref is inactive — the
       // isActive:true filter makes findOne return null, so resolve must 404
       // rather than decrypt a retired secret.
-      const { svc, secretRefRead, vault } = build({ secretRef: null });
+      const { svc, secretRefFindOne, vaultReadFn } = build({ secretRef: null });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(NotFoundException);
-      expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ isActive: true }) }));
-      expect(vault.read).not.toHaveBeenCalled();
+      expect(secretRefFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true } }));
+      expect(vaultReadFn).not.toHaveBeenCalled();
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {
-      const { svc, vault } = build();
+      const { svc, vaultReadFn } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(vault.read).toHaveBeenCalledWith(
+      expect(vaultReadFn).toHaveBeenCalledWith(
         VAULT_PATH,
         expect.objectContaining({
           actorType: SecretAccessActorTypeENUM.SYSTEM,
@@ -273,13 +282,13 @@ describe('ConnectorInstanceInternalService', () => {
     // --- unsupported authType rejected ---
 
     it('throws BadRequestException when connector authType is not in the supported set', async () => {
-      const instance = buildS3Instance({ connector: { vendor: 'slack', authType: ConnectorAuthTypeENUM.OAUTH2 } as any });
+      const instance = buildS3Instance({ connector: connectorStub('slack', ConnectorAuthTypeENUM.OAUTH2) });
       const { svc } = build({ instance });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when connector relation is missing (null authType)', async () => {
-      const instance = buildS3Instance({ connector: null as any });
+      const instance = buildS3Instance({ connector: null as unknown as Connector });
       const { svc } = build({ instance });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
@@ -665,15 +674,15 @@ describe('ConnectorInstanceInternalService', () => {
         enabled: true,
         lastUsedAt: null,
         metadata: {},
-        connector: { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE } as any,
-        standardFields: {} as any,
+        connector: connectorStub('generic_http', ConnectorAuthTypeENUM.NONE),
+        standardFields: EMPTY_STANDARD_FIELDS,
         ...overrides,
       } as ConnectorInstance;
     }
 
     it('returns a generic_http NONE envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.NONE, { secretRefId: null });
-      const { svc, vault } = build({ instance, secretRef: null });
+      const { svc, vaultReadFn } = build({ instance, secretRef: null });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
@@ -681,7 +690,7 @@ describe('ConnectorInstanceInternalService', () => {
         authType: ConnectorAuthTypeENUM.NONE,
         creds: {},
       });
-      expect(vault.read).not.toHaveBeenCalled();
+      expect(vaultReadFn).not.toHaveBeenCalled();
     });
 
     it('returns a generic_http BEARER envelope with {token}', async () => {
@@ -806,23 +815,23 @@ describe('ConnectorInstanceInternalService', () => {
         enabled: true,
         lastUsedAt: null,
         metadata: { baseUrl: 'http://localhost:11434' },
-        connector: { vendor: 'ollama', authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION } as any,
-        standardFields: {} as any,
+        connector: connectorStub('ollama', ConnectorAuthTypeENUM.OLLAMA_CONNECTION),
+        standardFields: EMPTY_STANDARD_FIELDS,
         ...overrides,
       } as ConnectorInstance;
     }
 
     it('returns an OLLAMA_CONNECTION envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
       const instance = buildOllamaInstance();
-      const { svc, vault, secretRefRead } = build({ instance, secretRef: null });
+      const { svc, vaultReadFn, secretRefFindOne } = build({ instance, secretRef: null });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
         creds: { baseUrl: 'http://localhost:11434' },
       });
-      expect(vault.read).not.toHaveBeenCalled();
-      expect(secretRefRead.findOne).not.toHaveBeenCalled();
+      expect(vaultReadFn).not.toHaveBeenCalled();
+      expect(secretRefFindOne).not.toHaveBeenCalled();
     });
 
     it('throws BadRequestException when metadata.baseUrl is missing', async () => {
@@ -856,8 +865,8 @@ describe('ConnectorInstanceInternalService', () => {
         lastUsedAt: null,
         // subdomain is type=text → metadata; accessToken is type=password → Vault
         metadata: { subdomain: 'acmedev' },
-        connector: { vendor: 'zendesk', authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN } as any,
-        standardFields: {} as any,
+        connector: connectorStub('zendesk', ConnectorAuthTypeENUM.ZENDESK_API_TOKEN),
+        standardFields: EMPTY_STANDARD_FIELDS,
         ...overrides,
       } as ConnectorInstance;
     }
@@ -918,8 +927,8 @@ describe('ConnectorInstanceInternalService', () => {
       metadata: {
         database: 'production',
       },
-      connector: { vendor: 'mongodb', authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING } as any,
-      standardFields: {} as any,
+      connector: connectorStub('mongodb', ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING),
+      standardFields: EMPTY_STANDARD_FIELDS,
       ...overrides,
     } as ConnectorInstance;
   }
@@ -1000,8 +1009,8 @@ describe('ConnectorInstanceInternalService', () => {
       metadata: {
         storeUrl: 'https://mystore.example.com',
       },
-      connector: { vendor: 'woocommerce', authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY } as any,
-      standardFields: {} as any,
+      connector: connectorStub('woocommerce', ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY),
+      standardFields: EMPTY_STANDARD_FIELDS,
       ...overrides,
     } as ConnectorInstance;
   }
