@@ -1,7 +1,40 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { PlatformSearchListDTO, PlatformSearchResultDTO } from '@kineticflux/shared-dto';
+import { PlatformSearchListDTO, PlatformSearchResultDTO, type PlatformSearchType } from '@kineticflux/shared-dto';
+
+/** Row shape returned by the global UUID-exact UNION query. */
+interface UuidExactRow {
+  type: PlatformSearchType;
+  id: string;
+  label: string;
+  url: string;
+  oid: string | null;
+}
+
+/** Row shape returned by the email-exact users query. */
+interface EmailExactRow {
+  id: string;
+  email: string;
+  fullName: string | null;
+}
+
+/** Row shape returned by the external-org-id-exact organizations query. */
+interface ExternalOrgIdRow {
+  organizationId: string;
+  name: string;
+  externalOrgId: string;
+}
+
+/** Row shape returned by the free-text trigram UNION query. */
+interface FreeTextRow {
+  type: PlatformSearchType;
+  id: string;
+  label: string;
+  url: string;
+  score: number | string | null;
+  externalOrgId: string | null;
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -37,7 +70,7 @@ export class PlatformSearchService {
   private async uuidExact(uuid: string): Promise<PlatformSearchResultDTO[]> {
     // Schema-corrected: users.userId (not id), users.emailOrUserName (not email)
     // No organizationId column on users — multi-org via roleMemberships
-    const rows: any[] = await this.ds.query(
+    const rows = await this.ds.query<UuidExactRow[]>(
       `/* @cross-org: platform-admin global UUID lookup across flows/runs/orgs/users */
       SELECT * FROM (
         SELECT 'flow' AS type, "flowId"::text AS id, "name" AS label,
@@ -76,7 +109,7 @@ export class PlatformSearchService {
   private async emailExact(email: string): Promise<PlatformSearchResultDTO[]> {
     // Schema-corrected: emailOrUserName (not email), name (not fullName)
     // No organizationId on users (multi-org via roleMemberships)
-    const rows: any[] = await this.ds.query(
+    const rows = await this.ds.query<EmailExactRow[]>(
       `SELECT "userId" AS id, "emailOrUserName" AS email, "name" AS "fullName"
          FROM users
          WHERE LOWER("emailOrUserName") = LOWER($1)
@@ -94,7 +127,7 @@ export class PlatformSearchService {
   }
 
   private async externalOrgIdExact(code: string): Promise<PlatformSearchResultDTO[]> {
-    const rows: any[] = await this.ds.query(
+    const rows = await this.ds.query<ExternalOrgIdRow[]>(
       `SELECT "organizationId", "name", "externalOrgId"
          FROM organizations
          WHERE "externalOrgId" = $1
@@ -119,7 +152,7 @@ export class PlatformSearchService {
     // parentheses when an ORDER BY or LIMIT appears on the individual branch.
     // Without parens, the parser treats the ORDER BY as belonging to the whole
     // UNION and rejects the syntax.
-    const rows: any[] = await this.ds.query(
+    const rows = await this.ds.query<FreeTextRow[]>(
       `/* @cross-org: platform-admin global trigram free-text search across orgs/users/flows */
       SELECT * FROM (
         (

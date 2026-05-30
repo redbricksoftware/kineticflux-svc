@@ -8,6 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformSearchService } from '../services/platformSearch.service.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 @ApiTags('Platform — Search')
 @ApiBearerAuth()
@@ -30,13 +31,13 @@ export class PlatformSearchController {
   @Throttle({ default: { ttl: 60_000, limit: 30 } })
   @Get()
   @ApiOperation({ summary: 'Global cross-org search (UUID / email / external-org-id exact + trigram free-text)' })
-  async search(@Query('q') q: string, @Query('limit') limit?: string, @Req() req?: any) {
+  async search(@Query('q') q: string, @Query('limit') limit: string | undefined, @Req() req: PlatformRequest) {
     const out = await this.svc.search(q, limit ? Number(limit) : undefined);
 
     // Audit, but degrade quietly if it fails — search is a read, not a mutation.
     try {
       await this.audit.auditPlatformAction({
-        actorUserId: req?.user?.sub ?? 'unknown',
+        actorUserId: req.user.sub,
         actorRole: 'PLATFORM_ADMIN',
         action: 'platform.search.executed',
         targetOrgId: null,
