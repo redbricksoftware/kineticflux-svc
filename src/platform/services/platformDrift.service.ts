@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, Organization } from '@kineticflux/shared-dto';
+import { Flow, type FlowComponentDriftDTO, Organization } from '@kineticflux/shared-dto';
 import { ComponentDriftService } from '../../component-drift/services/component-drift.service.js';
 import { PlatformDriftListDTO, PlatformDriftRowDTO } from '../dto/platformDrift.dto.js';
 
@@ -97,7 +97,7 @@ export class PlatformDriftService {
           break batches;
         }
 
-        let perFlow;
+        let perFlow: FlowComponentDriftDTO;
         try {
           perFlow = await this.drift.computeDrift(fr.organizationId, fr.flowId);
         } catch {

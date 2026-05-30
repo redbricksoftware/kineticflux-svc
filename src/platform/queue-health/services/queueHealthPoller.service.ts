@@ -4,7 +4,7 @@ import { Cron } from '@nestjs/schedule';
 import type { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
-import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
+import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
@@ -34,7 +34,7 @@ export class QueueHealthPollerService {
     const acquired = await this.redis.set(LOCK_KEY, this.podId, 'PX', LOCK_TTL_MS, 'NX');
     if (acquired !== 'OK') return;
 
-    let snapshot;
+    let snapshot: QueueHealthSnapshotDTO;
     try {
       snapshot = await this.snapshotSvc.build();
     } catch (err) {
