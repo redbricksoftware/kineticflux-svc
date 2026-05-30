@@ -1,7 +1,15 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import { AssistConfigService } from './assist-config.service.js';
+
+// ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
+// Must be declared BEFORE the dynamic import of the SUT (listOllamaModels uses it).
+const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
+jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync,
+}));
+
+const { AssistConfigService } = await import('./assist-config.service.js');
 
 describe('AssistConfigService.validateModeTransition', () => {
   let svc: AssistConfigService;
@@ -318,54 +326,44 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
   });
 });
 
-describe('AssistConfigService.listOllamaModels — SSRF validation (production only)', () => {
-  // The blocklist is gated on NODE_ENV === 'production' so local-Ollama dev still
-  // works. Force prod here so the SSRF assertions are meaningful — mirrors the
-  // missing-org-filter.guard.spec.ts pattern.
-  const prevEnv = process.env.NODE_ENV;
+describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolving, every env — sec G6)', () => {
+  // These tests verify that listOllamaModels uses assertPublicUrlAsync (DNS-resolving,
+  // all environments) rather than the legacy prod-only isBlockedSsrfHostname.
+  // When assertPublicUrlAsync rejects, listOllamaModels must return { models: [] }
+  // silently (no 500 to the admin UI).
+
   beforeEach(() => {
-    process.env.NODE_ENV = 'production';
-  });
-  afterAll(() => {
-    process.env.NODE_ENV = prevEnv;
+    jest.clearAllMocks();
+    assertPublicUrlAsync.mockResolvedValue(undefined); // default: public host
   });
 
-  it('returns empty models for IPv6 loopback bracket notation', async () => {
-    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
-    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://[::1]:11434');
-    expect(result).toEqual({ models: [] });
-  });
+  function buildSvc() {
+    return new (AssistConfigService as never)(...Array(7).fill(null)) as { listOllamaModels: (u: string) => Promise<{ models: string[] }> };
+  }
 
-  it('returns empty models for IPv6 link-local', async () => {
-    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
-    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://[fe80::1]:11434');
-    expect(result).toEqual({ models: [] });
-  });
-
-  it('returns empty models for localhost (blocked in prod)', async () => {
+  it('returns { models: [] } silently when assertPublicUrlAsync rejects (private host)', async () => {
+    assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
-    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
-    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://localhost:11434');
+    const svc = buildSvc();
+    const result = await svc.listOllamaModels('http://169.254.169.254:11434');
     expect(result).toEqual({ models: [] });
+    // Must NOT call fetch when the SSRF guard rejects
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
-});
 
-describe('AssistConfigService.listOllamaModels — dev mode (NODE_ENV !== production)', () => {
-  const prevEnv = process.env.NODE_ENV;
-  beforeEach(() => {
-    process.env.NODE_ENV = 'development';
-  });
-  afterAll(() => {
-    process.env.NODE_ENV = prevEnv;
+  it('calls assertPublicUrlAsync with the raw baseUrl', async () => {
+    assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+    const svc = buildSvc();
+    await svc.listOllamaModels('http://10.0.0.1:11434');
+    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://10.0.0.1:11434', 'baseUrl');
   });
 
-  it('attempts to fetch from localhost when not in production', async () => {
+  it('fetches from Ollama when assertPublicUrlAsync resolves (public host)', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ models: [{ name: 'gemma4:latest' }] }), { status: 200 }));
-    const svc = new (AssistConfigService as never)(...Array(7).fill(null));
-    const result = await (svc as { listOllamaModels: (u: string) => Promise<{ models: string[] }> }).listOllamaModels('http://localhost:11434');
-    expect(fetchSpy).toHaveBeenCalledWith('http://localhost:11434/api/tags', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    const svc = buildSvc();
+    const result = await svc.listOllamaModels('https://ollama.example.com');
+    expect(fetchSpy).toHaveBeenCalledWith('https://ollama.example.com/api/tags', expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(result).toEqual({ models: ['gemma4:latest'] });
     fetchSpy.mockRestore();
   });

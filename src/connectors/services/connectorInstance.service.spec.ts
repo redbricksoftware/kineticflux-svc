@@ -4,7 +4,24 @@ import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM,
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
-import { ConnectorInstanceService } from './connectorInstance.service.js';
+
+// Mock assertPublicUrlAsync so that validate/create/update paths that call the
+// DNS-resolving SSRF guard don't fail on fake hostnames used in unit tests.
+// Default: resolves (public host). Tests that specifically test private-host
+// blocking should override with mockRejectedValueOnce(new Error('host not allowed')).
+// Sec G6/G7 — replaces legacy prod-only isBlockedSsrfHostname.
+const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
+jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync,
+  assertPublicUrlSync: jest.fn(),
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
+  signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
+  verifyWebhookSignature: jest.fn().mockReturnValue(true),
+  parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
+}));
+
+const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -286,6 +303,13 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
 }
 
 describe('ConnectorInstanceService', () => {
+  // Reset assertPublicUrlAsync to "allow" (public host) before each test so
+  // tests that use fake hostnames don't fail on DNS resolution. Tests that
+  // specifically verify SSRF blocking override this with mockRejectedValueOnce.
+  beforeEach(() => {
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+  });
+
   // ─── listForOrg ───────────────────────────────────────────────────────────
   describe('listForOrg', () => {
     it('returns instances scoped to the given org', async () => {
@@ -414,37 +438,33 @@ describe('ConnectorInstanceService', () => {
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       });
 
-      describe('SSRF host blocklist (NODE_ENV=production)', () => {
-        const originalNodeEnv = process.env.NODE_ENV;
+      // SSRF guard (DNS-resolving, every env — sec G6): when assertPublicUrlAsync
+      // rejects, the create path must throw BadRequestException.
+      describe('SSRF host guard (DNS-resolving, every env)', () => {
         beforeEach(() => {
-          process.env.NODE_ENV = 'production';
-        });
-        afterEach(() => {
-          process.env.NODE_ENV = originalNodeEnv;
+          jest.clearAllMocks();
+          assertPublicUrlAsync.mockResolvedValue(undefined); // default: public host
         });
 
-        const PRIVATE_HOSTS = ['localhost', '127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1'];
-        for (const host of PRIVATE_HOSTS) {
-          it(`rejects host=${host}`, async () => {
-            const { svc, instanceWrite } = build([], [buildSftpConnector()]);
-            instanceWrite.findOne.mockResolvedValue(null);
-            const dto: CreateConnectorInstanceDTO = {
-              connectorId: SFTP_CONNECTOR_ID,
-              name: 'New SFTP',
-              credsJson: { host, username: 'svc', authMode: 'password', password: 'p' },
-            };
-            await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
-          });
-        }
-
-        it('allows host=localhost when NODE_ENV is NOT production (dev gate)', async () => {
-          process.env.NODE_ENV = 'development';
+        it('rejects host when assertPublicUrlAsync throws (private IP)', async () => {
+          assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
           const { svc, instanceWrite } = build([], [buildSftpConnector()]);
           instanceWrite.findOne.mockResolvedValue(null);
           const dto: CreateConnectorInstanceDTO = {
             connectorId: SFTP_CONNECTOR_ID,
             name: 'New SFTP',
-            credsJson: { host: 'localhost', username: 'svc', authMode: 'password', password: 'p' },
+            credsJson: { host: '10.0.0.1', username: 'svc', authMode: 'password', password: 'p' },
+          };
+          await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+        });
+
+        it('allows host when assertPublicUrlAsync resolves (public host)', async () => {
+          const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+          instanceWrite.findOne.mockResolvedValue(null);
+          const dto: CreateConnectorInstanceDTO = {
+            connectorId: SFTP_CONNECTOR_ID,
+            name: 'New SFTP',
+            credsJson: { host: 'sftp.example.com', username: 'svc', authMode: 'password', password: 'p' },
           };
           const res = await svc.create(ORG_A, dto, ACTOR);
           expect(res).toBeDefined();
@@ -452,39 +472,33 @@ describe('ConnectorInstanceService', () => {
       });
 
       // R-1.4 (svc arm): Postgres/MySQL/MSSQL open a raw TCP socket to the
-      // user-supplied host, so the validate-arm applies the same prod-only
-      // SSRF host blocklist used for Redis/RabbitMQ.
-      describe('SQL connector host SSRF blocklist (NODE_ENV=production)', () => {
-        const originalNodeEnv = process.env.NODE_ENV;
+      // user-supplied host, so the validate-arm applies the DNS-resolving
+      // SSRF guard (sec G6).
+      describe('SQL connector host SSRF guard (DNS-resolving, every env)', () => {
         beforeEach(() => {
-          process.env.NODE_ENV = 'production';
-        });
-        afterEach(() => {
-          process.env.NODE_ENV = originalNodeEnv;
+          jest.clearAllMocks();
+          assertPublicUrlAsync.mockResolvedValue(undefined);
         });
 
-        const PRIVATE_HOSTS = ['localhost', '127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1'];
-        for (const host of PRIVATE_HOSTS) {
-          it(`rejects Postgres host=${host}`, async () => {
-            const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
-            instanceWrite.findOne.mockResolvedValue(null);
-            const dto: CreateConnectorInstanceDTO = {
-              connectorId: POSTGRES_CONNECTOR_ID,
-              name: 'New Postgres',
-              credsJson: { host, port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'true' },
-            };
-            await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
-          });
-        }
-
-        it('allows a private Postgres host when NODE_ENV is NOT production (dev gate)', async () => {
-          process.env.NODE_ENV = 'development';
+        it('rejects Postgres host when assertPublicUrlAsync throws (private IP)', async () => {
+          assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
           const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
           instanceWrite.findOne.mockResolvedValue(null);
           const dto: CreateConnectorInstanceDTO = {
             connectorId: POSTGRES_CONNECTOR_ID,
             name: 'New Postgres',
-            credsJson: { host: '127.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'false' },
+            credsJson: { host: '10.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'true' },
+          };
+          await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+        });
+
+        it('allows a public Postgres host when assertPublicUrlAsync resolves', async () => {
+          const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
+          instanceWrite.findOne.mockResolvedValue(null);
+          const dto: CreateConnectorInstanceDTO = {
+            connectorId: POSTGRES_CONNECTOR_ID,
+            name: 'New Postgres',
+            credsJson: { host: 'db.example.com', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'false' },
           };
           const res = await svc.create(ORG_A, dto, ACTOR);
           expect(res).toBeDefined();
@@ -1262,16 +1276,15 @@ describe('ConnectorInstanceService', () => {
           });
         });
 
-        describe('SFTP host SSRF guard on fast-path patch (NODE_ENV=production)', () => {
-          const originalNodeEnv = process.env.NODE_ENV;
+        // SFTP fast-path SSRF guard (DNS-resolving, every env — sec G6)
+        describe('SFTP host SSRF guard on fast-path patch (DNS-resolving)', () => {
           beforeEach(() => {
-            process.env.NODE_ENV = 'production';
-          });
-          afterEach(() => {
-            process.env.NODE_ENV = originalNodeEnv;
+            jest.clearAllMocks();
+            assertPublicUrlAsync.mockResolvedValue(undefined);
           });
 
-          it('SFTP PATCH with private host (10.0.0.5) is rejected (SSRF constraint)', async () => {
+          it('SFTP PATCH with private host is rejected when assertPublicUrlAsync throws (SSRF constraint)', async () => {
+            assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
             const sftpInstance = {
               ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
               authType: ConnectorAuthTypeENUM.SFTP,
@@ -1296,7 +1309,7 @@ describe('ConnectorInstanceService', () => {
             expect(secretRefService.create).not.toHaveBeenCalled();
           });
 
-          it('SFTP PATCH with public host (sftp.example.com) succeeds in production', async () => {
+          it('SFTP PATCH with public host succeeds when assertPublicUrlAsync resolves', async () => {
             const sftpInstance = {
               ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
               authType: ConnectorAuthTypeENUM.SFTP,

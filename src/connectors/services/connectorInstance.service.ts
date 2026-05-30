@@ -76,7 +76,7 @@ import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/cr
 import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
 import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mongodb-connection-string-credentials.dto';
 import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
-import { isBlockedSsrfHostname } from '../internal/ssrf-guard.js';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -924,6 +924,10 @@ export class ConnectorInstanceService {
     const registeredSchema = this.connectorRegistry.tryGetSchema(connector.vendor);
     if (registeredSchema) {
       this.validateCredsViaSchema(registeredSchema, connector.vendor, credsJson);
+      // G7: SSRF guard for schema-registered connectors that accept user-supplied
+      // base URLs or hostnames. Runs after shape validation so format errors
+      // surface first. Uses DNS-resolving assertPublicUrlAsync (every env). Sec G7.
+      await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, credsJson);
       return;
     }
 
@@ -949,7 +953,7 @@ export class ConnectorInstanceService {
         // The blocklist + thrown shape is extracted to enforceSftpHostSsrfGuard
         // so the fast-path credsJsonPatch validator can re-apply the same gate
         // when an edit touches `host` alone (without the full credsJson rotate).
-        this.enforceSftpHostSsrfGuard(instance.host);
+        await this.enforceSftpHostSsrfGuard(instance.host);
         break;
       }
       case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
@@ -1369,7 +1373,7 @@ export class ConnectorInstanceService {
           });
         }
         // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H1)
-        this.enforceHostSsrfGuard(instance.host, 'Redis');
+        await this.enforceHostSsrfGuard(instance.host, 'Redis');
         break;
       }
       case ConnectorAuthTypeENUM.RABBITMQ_USERPASS: {
@@ -1382,7 +1386,7 @@ export class ConnectorInstanceService {
           });
         }
         // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H2)
-        this.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
+        await this.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
         break;
       }
       case ConnectorAuthTypeENUM.OLLAMA_CONNECTION: {
@@ -1560,7 +1564,7 @@ export class ConnectorInstanceService {
         }
         // SSRF guard: these connectors open a raw TCP socket to the supplied host,
         // so the loopback / RFC-1918 / link-local / metadata blocklist applies (R-1.4).
-        this.enforceHostSsrfGuard(instance.host, 'Postgres');
+        await this.enforceHostSsrfGuard(instance.host, 'Postgres');
         break;
       }
       case ConnectorAuthTypeENUM.MYSQL_USERPASS: {
@@ -1572,7 +1576,7 @@ export class ConnectorInstanceService {
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }
-        this.enforceHostSsrfGuard(instance.host, 'MySQL');
+        await this.enforceHostSsrfGuard(instance.host, 'MySQL');
         break;
       }
       case ConnectorAuthTypeENUM.MSSQL_USERPASS: {
@@ -1585,7 +1589,7 @@ export class ConnectorInstanceService {
           });
         }
         // MSSQL DTO names the host field `server`, not `host`.
-        this.enforceHostSsrfGuard(instance.server, 'MSSQL');
+        await this.enforceHostSsrfGuard(instance.server, 'MSSQL');
         break;
       }
       case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING: {
@@ -1716,15 +1720,49 @@ export class ConnectorInstanceService {
     // blocklist is separate. Runs AFTER the class-validator block so format
     // errors surface first.
     if (connector.vendor === 'sftp' && 'host' in patch) {
-      this.enforceSftpHostSsrfGuard(patch.host);
+      await this.enforceSftpHostSsrfGuard(patch.host);
     }
     // Redis Streams
     if (connector.vendor === 'redis-streams' && patch.host !== undefined) {
-      this.enforceHostSsrfGuard(patch.host, 'Redis');
+      await this.enforceHostSsrfGuard(patch.host, 'Redis');
     }
     // RabbitMQ
     if (connector.vendor === 'rabbitmq' && patch.host !== undefined) {
-      this.enforceHostSsrfGuard(patch.host, 'RabbitMQ');
+      await this.enforceHostSsrfGuard(patch.host, 'RabbitMQ');
+    }
+    // G7: schema-registered connectors with URL/host fields — fast-path patch guard
+    if (connector.vendor === 'elasticsearch' && patch.baseUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Elasticsearch');
+    }
+    if (connector.vendor === 'connectwise' && patch.siteUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.siteUrl, 'siteUrl', 'ConnectWise');
+    }
+    if (connector.vendor === 'magento' && patch.domain !== undefined) {
+      await this.enforceHostSsrfGuard(patch.domain, 'Magento');
+    }
+    if (connector.vendor === 'woocommerce' && patch.storeUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.storeUrl, 'storeUrl', 'WooCommerce');
+    }
+    if (connector.vendor === 'splunk' && patch.baseUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Splunk');
+    }
+    if (connector.vendor === 'gitlab' && patch.baseUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'GitLab');
+    }
+    if (connector.vendor === 'zuora' && patch.baseUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Zuora');
+    }
+    if (connector.vendor === 'shopware' && patch.baseUrl !== undefined) {
+      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Shopware');
+    }
+    if (connector.vendor === 'okta' && patch.domain !== undefined) {
+      await this.enforceHostSsrfGuard(patch.domain, 'Okta');
+    }
+    if (connector.vendor === 'databricks' && patch.host !== undefined) {
+      await this.enforceHostSsrfGuard(patch.host, 'Databricks');
+    }
+    if (connector.vendor === 'canvas' && patch.domain !== undefined) {
+      await this.enforceHostSsrfGuard(patch.domain, 'Canvas');
     }
   }
 
@@ -1891,20 +1929,19 @@ export class ConnectorInstanceService {
   }
 
   /**
-   * Production-only SSRF blocklist for SFTP `host`. Shared by `validateCredsShape`
+   * DNS-resolving SSRF guard for SFTP `host`. Shared by `validateCredsShape`
    * (full credsJson) and `validateMetadataPatch` (fast-path partial patch) so
    * both code paths enforce the same gate.
    *
-   * Hostname-only string match — a public DNS name that resolves to a private IP
-   * still bypasses (DNS-rebinding hole tracked platform-wide). Dev gate
-   * (`NODE_ENV !== 'production'`) is preserved because local SFTP targets
-   * (localhost, 127.0.0.1) are common in development.
+   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` — every
+   * environment, DNS-resolving (closes the DNS-rebinding hole). Replaces the
+   * legacy prod-only inline blocklist (sec G6).
    */
-  private enforceSftpHostSsrfGuard(host: unknown): void {
-    if (process.env.NODE_ENV !== 'production') return;
+  private async enforceSftpHostSsrfGuard(host: unknown): Promise<void> {
     if (typeof host !== 'string') return;
-    const blocked = [/^localhost$/i, /^127\./, /^169\.254\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^0\./, /^\[?::1\]?$/, /^\[?fe[89ab][0-9a-f]:/i, /^\[?f[cd][0-9a-f]{2}:/i];
-    if (blocked.some((p) => p.test(host))) {
+    try {
+      await assertPublicUrlAsync(`https://${host}`, 'host');
+    } catch {
       throw new BadRequestException({
         message: 'Invalid SFTP credentials',
         errors: [
@@ -1918,24 +1955,97 @@ export class ConnectorInstanceService {
   }
 
   /**
-   * Production-only SSRF blocklist for host-bearing connector credentials.
-   * Generalised from `enforceSftpHostSsrfGuard` to serve any connector that
-   * accepts a user-supplied hostname. Applied to SFTP, Redis, RabbitMQ (and
-   * should be backfilled to Postgres/MySQL/MSSQL).
+   * DNS-resolving SSRF guard for host-bearing connector credentials. Applied to
+   * SFTP, Redis, RabbitMQ, Postgres, MySQL, MSSQL.
    *
-   * Uses the centralised `isBlockedSsrfHostname` guard from
-   * `connectors/internal/ssrf-guard.ts` so the blocklist stays consistent
-   * across validate and test-credential paths.
+   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` — every
+   * environment, DNS-resolving (closes the DNS-rebinding hole). Replaces the
+   * legacy prod-only `isBlockedSsrfHostname` (sec G6).
    */
-  private enforceHostSsrfGuard(host: unknown, vendorLabel: string): void {
+  private async enforceHostSsrfGuard(host: unknown, vendorLabel: string): Promise<void> {
     if (typeof host !== 'string') return;
-    if (isBlockedSsrfHostname(host)) {
+    try {
+      await assertPublicUrlAsync(`https://${host}`, 'host');
+    } catch {
       throw new BadRequestException({
         message: `Invalid ${vendorLabel} credentials`,
         errors: [
           {
             property: 'host',
             constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
+          },
+        ],
+      });
+    }
+  }
+
+  /**
+   * Dispatch SSRF guards for the G7 union of schema-registered connectors that
+   * carry user-supplied base URLs or hostnames. Called from `validateCredsShape`
+   * after `validateCredsViaSchema` confirms field shape. Sec G7.
+   */
+  private async enforceSchemaRegisteredUrlSsrfGuard(vendor: string, credsJson: Record<string, unknown>): Promise<void> {
+    switch (vendor) {
+      case 'elasticsearch':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');
+        break;
+      case 'connectwise':
+        await this.enforceUrlSsrfGuard(credsJson.siteUrl, 'siteUrl', 'ConnectWise');
+        break;
+      case 'magento':
+        await this.enforceHostSsrfGuard(credsJson.domain, 'Magento');
+        break;
+      case 'woocommerce':
+        await this.enforceUrlSsrfGuard(credsJson.storeUrl, 'storeUrl', 'WooCommerce');
+        break;
+      case 'splunk':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Splunk');
+        break;
+      case 'gitlab':
+        // baseUrl is optional — only guard when provided
+        if (credsJson.baseUrl) await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'GitLab');
+        break;
+      case 'zuora':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zuora');
+        break;
+      case 'shopware':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Shopware');
+        break;
+      case 'okta':
+        await this.enforceHostSsrfGuard(credsJson.domain, 'Okta');
+        break;
+      case 'databricks':
+        await this.enforceHostSsrfGuard(credsJson.host, 'Databricks');
+        break;
+      case 'canvas':
+        await this.enforceHostSsrfGuard(credsJson.domain, 'Canvas');
+        break;
+      case 'sftp':
+        await this.enforceSftpHostSsrfGuard(credsJson.host);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
+   * DNS-resolving SSRF guard for URL-bearing connector credentials (full URL
+   * rather than bare hostname). Applied to Elasticsearch, ConnectWise, Magento,
+   * WooCommerce, Splunk, GitLab, Zuora, Shopware, Okta, Canvas at validate time.
+   *
+   * Sec G7.
+   */
+  private async enforceUrlSsrfGuard(rawUrl: unknown, field: string, vendorLabel: string): Promise<void> {
+    if (typeof rawUrl !== 'string' || !rawUrl) return;
+    try {
+      await assertPublicUrlAsync(rawUrl, field);
+    } catch {
+      throw new BadRequestException({
+        message: `Invalid ${vendorLabel} credentials`,
+        errors: [
+          {
+            property: field,
+            constraints: { ssrf: `${field} must not resolve to a loopback / private / link-local / metadata address` },
           },
         ],
       });

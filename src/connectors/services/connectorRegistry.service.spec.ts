@@ -6,6 +6,21 @@ import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 // they can be referenced in the describe blocks below.  jest.unstable_mockModule
 // must precede the dynamic import of the SUT.
 
+// Mock assertPublicUrlAsync from shared-dto/network (sec G6/G7 — replaces the
+// legacy prod-only isBlockedSsrfHostname gate). Default resolves (public host).
+// Include assertPublicUrlSync + other exports so runner transitive imports pass.
+const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
+const assertPublicUrlSync = jest.fn();
+jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync,
+  assertPublicUrlSync,
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
+  signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
+  verifyWebhookSignature: jest.fn().mockReturnValue(true),
+  parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
+}));
+
 const adpTestCredentials = jest.fn();
 jest.unstable_mockModule('@kineticflux/runner/dist/connectors/adp/index.js', async () => {
   const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/adp/index.js')>('@kineticflux/runner/dist/connectors/adp/index.js');
@@ -91,6 +106,27 @@ jest.unstable_mockModule('@kineticflux/runner/dist/connectors/google/index.js', 
 });
 // generic_http has no test adapter (testable: false) — no mock needed.
 
+// G7: mocks for URL/host-bearing connectors that gained SSRF gates (sec G7).
+// Use jest.requireActual (same pattern as existing mocks above) to preserve
+// the real credential schemas while replacing only the testCredentials fns.
+const elasticsearchTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/elasticsearch/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/elasticsearch/index.js')>('@kineticflux/runner/dist/connectors/elasticsearch/index.js');
+  return { ...actual, elasticsearchTestCredentials };
+});
+
+const woocommerceTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/woocommerce/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/woocommerce/index.js')>('@kineticflux/runner/dist/connectors/woocommerce/index.js');
+  return { ...actual, woocommerceTestCredentials };
+});
+
+const databricksTestCredentials = jest.fn();
+jest.unstable_mockModule('@kineticflux/runner/dist/connectors/databricks/index.js', async () => {
+  const actual = await jest.requireActual<typeof import('@kineticflux/runner/dist/connectors/databricks/index.js')>('@kineticflux/runner/dist/connectors/databricks/index.js');
+  return { ...actual, databricksTestCredentials };
+});
+
 // SUT must be imported AFTER all jest.unstable_mockModule calls.
 const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');
 
@@ -99,6 +135,8 @@ describe('ConnectorRegistryService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // Reset assertPublicUrlAsync to the default "public host, resolves ok" state.
+    assertPublicUrlAsync.mockResolvedValue(undefined);
     const m = await Test.createTestingModule({ providers: [ConnectorRegistryService] }).compile();
     svc = m.get(ConnectorRegistryService);
   });
@@ -504,37 +542,80 @@ describe('ConnectorRegistryService', () => {
       expect(result.reason).toMatch(/Unable to reach Ollama/);
     });
 
-    describe('ollama SSRF gate (prod only)', () => {
-      const origEnv = process.env.NODE_ENV;
-      afterEach(() => {
-        process.env.NODE_ENV = origEnv;
+    describe('ollama SSRF gate (DNS-resolving, every env — sec G6)', () => {
+      it('blocks a private host BEFORE calling the runner adapter (assertPublicUrlAsync rejects)', async () => {
+        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+        const result = await svc.validateAndRun('ollama', { baseUrl: 'http://localhost:11434' });
+        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+        expect(result.reason).toMatch(/not reachable from this host/);
+        expect(ollamaTestCredentials).not.toHaveBeenCalled();
       });
 
-      it('blocks loopback / RFC-1918 / metadata in prod BEFORE calling the runner adapter', async () => {
-        process.env.NODE_ENV = 'production';
-        for (const baseUrl of ['http://localhost:11434', 'http://127.0.0.1:11434', 'http://169.254.169.254:80', 'http://10.0.0.5:11434', 'http://192.168.1.50:11434', 'http://svc.internal:11434']) {
-          ollamaTestCredentials.mockClear();
-          const result = await svc.validateAndRun('ollama', { baseUrl });
-          expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
-          expect(result.reason).toMatch(/not reachable from this host/);
-          expect(ollamaTestCredentials).not.toHaveBeenCalled();
-        }
-      });
-
-      it('allows public hostnames in prod (delegates to runner adapter)', async () => {
-        process.env.NODE_ENV = 'production';
+      it('allows a public host (assertPublicUrlAsync resolves) and delegates to runner adapter', async () => {
         ollamaTestCredentials.mockResolvedValue({ ok: true });
         const result = await svc.validateAndRun('ollama', { baseUrl: 'https://ollama.example.com' });
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://ollama.example.com', 'baseUrl');
         expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
         expect(ollamaTestCredentials).toHaveBeenCalledTimes(1);
       });
+    });
 
-      it('in dev, allows loopback (gate is a no-op)', async () => {
-        process.env.NODE_ENV = 'development';
-        ollamaTestCredentials.mockResolvedValue({ ok: true });
-        const result = await svc.validateAndRun('ollama', { baseUrl: 'http://localhost:11434' });
+    // ─── G7: SSRF gates for URL-bearing connectors ──────────────────────────────
+    describe('G7 SSRF gate — elasticsearch (baseUrl)', () => {
+      const VALID_ES = { baseUrl: 'https://es.example.com:9200', username: 'elastic', password: 'pw' };
+      it('blocks a private baseUrl before calling the runner adapter', async () => {
+        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+        const result = await svc.validateAndRun('elasticsearch', VALID_ES);
+        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+        expect(result.reason).toMatch(/not reachable from this host/);
+        expect(elasticsearchTestCredentials).not.toHaveBeenCalled();
+      });
+
+      it('allows a public baseUrl and delegates to runner adapter', async () => {
+        elasticsearchTestCredentials.mockResolvedValue({ ok: true });
+        const result = await svc.validateAndRun('elasticsearch', VALID_ES);
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith(VALID_ES.baseUrl, 'baseUrl');
         expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
-        expect(ollamaTestCredentials).toHaveBeenCalledTimes(1);
+        expect(elasticsearchTestCredentials).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('G7 SSRF gate — woocommerce (storeUrl)', () => {
+      const VALID_WC = { storeUrl: 'https://myshop.example.com', consumerKey: 'ck_abc', consumerSecret: 'cs_xyz' };
+      it('blocks a private storeUrl before calling the runner adapter', async () => {
+        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+        const result = await svc.validateAndRun('woocommerce', VALID_WC);
+        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+        expect(result.reason).toMatch(/not reachable from this host/);
+        expect(woocommerceTestCredentials).not.toHaveBeenCalled();
+      });
+
+      it('allows a public storeUrl and delegates to runner adapter', async () => {
+        woocommerceTestCredentials.mockResolvedValue({ ok: true });
+        const result = await svc.validateAndRun('woocommerce', VALID_WC);
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith(VALID_WC.storeUrl, 'storeUrl');
+        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+        expect(woocommerceTestCredentials).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('G7 SSRF gate — databricks (host)', () => {
+      const VALID_DB = { host: 'adb-1234.5.azuredatabricks.net', token: 'dapi_abc', httpPath: '/sql/1.0/warehouses/abc' };
+      it('blocks a private host before calling the runner adapter', async () => {
+        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+        const result = await svc.validateAndRun('databricks', VALID_DB);
+        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+        expect(result.reason).toMatch(/not reachable from this host/);
+        expect(databricksTestCredentials).not.toHaveBeenCalled();
+      });
+
+      it('allows a public host and delegates to runner adapter', async () => {
+        databricksTestCredentials.mockResolvedValue({ ok: true });
+        const result = await svc.validateAndRun('databricks', VALID_DB);
+        // assertPublicUrlAsync is called with https://<host> for bare-hostname fields
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith(`https://${VALID_DB.host}`, 'host');
+        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+        expect(databricksTestCredentials).toHaveBeenCalledTimes(1);
       });
     });
 

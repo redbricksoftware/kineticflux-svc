@@ -21,7 +21,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { isBlockedSsrfHostname } from '../../connectors/internal/ssrf-guard.js';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
 export type ResolvedAssistConfig = { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null };
@@ -272,14 +272,15 @@ export class AssistConfigService {
   }
 
   async listOllamaModels(baseUrl: string): Promise<{ models: string[] }> {
-    let parsed: URL;
+    // SSRF guard: DNS-resolving, every environment (replaces the legacy
+    // prod-only string-only isBlockedSsrfHostname check). Returns { models: [] }
+    // silently on a blocked host so the admin UI degrades gracefully rather
+    // than surfacing a 500. Sec G6.
     try {
-      parsed = new URL(baseUrl);
+      await assertPublicUrlAsync(baseUrl, 'baseUrl');
     } catch {
       return { models: [] };
     }
-    if (!['http:', 'https:'].includes(parsed.protocol)) return { models: [] };
-    if (isBlockedSsrfHostname(parsed.hostname)) return { models: [] };
 
     try {
       const url = new URL('/api/tags', baseUrl).toString();
