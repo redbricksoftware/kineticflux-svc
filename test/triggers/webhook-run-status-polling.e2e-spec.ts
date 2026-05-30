@@ -5,8 +5,7 @@ import type { Redis } from 'ioredis';
 import express from 'express';
 import request from 'supertest';
 import { JwtService } from '@nestjs/jwt';
-import { FlowRun, FlowRunKindENUM, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef, Trigger, TriggerKindENUM, WebhookDelivery, SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { signHmacSha256 } from '@kineticflux/runner';
+import { FlowRun, type FlowGraph, FlowRunKindENUM, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef, Trigger, TriggerKindENUM, WebhookDelivery, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
@@ -14,6 +13,30 @@ import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.
 import { WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from '../../src/triggers/guards/webhook-poll-rate-limit.guard.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
+import { jsonBody, httpServer } from '../helpers/http.js';
+
+// ─── Response body shapes ────────────────────────────────────────────────────
+interface TriggerCreateBody {
+  triggerId: string;
+  signingSecret: string;
+  pollingSecret: string;
+}
+interface RunStatusBody {
+  flowRunId: string;
+  flowId: string;
+  triggerId: string;
+  status: RunStatusENUM;
+  enqueuedAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  result: unknown;
+  error: unknown;
+  links: { self: string };
+}
+interface PollErrorBody {
+  error: string;
+}
 
 /**
  * E2e suite for GET /webhooks/:flowId/:triggerId/runs/:flowRunId
@@ -52,7 +75,7 @@ describe('Webhook run-status polling (e2e)', () => {
   // Helpers for creating triggers and runs
   async function createTrigger(fixture: SeededFixture, user: BootstrappedUser): Promise<{ triggerId: string; vertexId: string; signingSecret: string; pollingSecret: string }> {
     const vertexId = `v-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/triggers`)
       .set('Authorization', `Bearer ${user.accessToken}`)
       .send({
@@ -69,28 +92,17 @@ describe('Webhook run-status polling (e2e)', () => {
         },
       })
       .expect(201);
+    const body = jsonBody<TriggerCreateBody>(res);
     // Bug-#19 publish gate: webhook ingress now rejects any trigger whose
     // vertex is not in the published FlowVersion's graph. Patch the published
     // version directly so subsequent fireWebhook() calls hit the happy path.
     await addVertexToPublishedVersion(ds, fixture.flow.flowId, { id: vertexId });
     return {
-      triggerId: res.body.triggerId,
+      triggerId: body.triggerId,
       vertexId,
-      signingSecret: res.body.signingSecret,
-      pollingSecret: res.body.pollingSecret,
+      signingSecret: body.signingSecret,
+      pollingSecret: body.pollingSecret,
     };
-  }
-
-  async function fireWebhook(fixture: SeededFixture, trigger: { triggerId: string; signingSecret: string }): Promise<string> {
-    const body = JSON.stringify({ hello: 'world' });
-    const sig = signHmacSha256({ secret: trigger.signingSecret, body: Buffer.from(body, 'utf8') });
-    const res = await request(app.getHttpServer()).post(`/webhooks/${fixture.flow.flowId}/${trigger.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(202);
-    return res.body.flowRunId as string;
-  }
-
-  async function forceRunStatus(flowRunId: string, status: RunStatusENUM, extra: Partial<FlowRun> = {}): Promise<void> {
-    const updates: Record<string, unknown> = { status, ...extra };
-    await ds.getRepository(FlowRun).update({ flowRunId }, updates);
   }
 
   /**
@@ -104,6 +116,7 @@ describe('Webhook run-status polling (e2e)', () => {
    */
   async function seedFlowRun(fixture: SeededFixture, trigger: { triggerId: string }, status: RunStatusENUM, extra: Partial<FlowRun> = {}): Promise<string> {
     const repo = ds.getRepository(FlowRun);
+    const emptyGraph: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const row = repo.create({
       organizationId: fixture.org.organizationId,
       flowId: fixture.flow.flowId,
@@ -116,7 +129,7 @@ describe('Webhook run-status polling (e2e)', () => {
       parentFlowRunId: null,
       actorUserId: null,
       inputs: {},
-      flowSnapshot: { nodes: [], edges: [] } as any,
+      flowSnapshot: emptyGraph,
       result: null,
       error: null,
       vertexConfigHashes: null,
@@ -129,7 +142,7 @@ describe('Webhook run-status polling (e2e)', () => {
       startedAt: null,
       finishedAt: null,
       ...extra,
-    } as any);
+    });
     const saved = await repo.save(row);
     return saved.flowRunId;
   }
@@ -197,19 +210,20 @@ describe('Webhook run-status polling (e2e)', () => {
     // terminal status before our poll assertion.
     const flowRunId = await seedFlowRun(org, trigger, RunStatusENUM.QUEUED);
 
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
 
+    const body = jsonBody<RunStatusBody>(res);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['retry-after']).toBe('2');
-    expect(res.body.flowRunId).toBe(flowRunId);
-    expect(res.body.flowId).toBe(org.flow.flowId);
-    expect(res.body.triggerId).toBe(trigger.triggerId);
-    expect(res.body.status).toBe(RunStatusENUM.QUEUED);
-    expect(res.body.enqueuedAt).toBeTruthy();
-    expect(res.body.startedAt).toBeNull();
-    expect(res.body.finishedAt).toBeNull();
-    expect(res.body.durationMs).toBeNull();
-    expect(res.body.links.self).toBe(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`);
+    expect(body.flowRunId).toBe(flowRunId);
+    expect(body.flowId).toBe(org.flow.flowId);
+    expect(body.triggerId).toBe(trigger.triggerId);
+    expect(body.status).toBe(RunStatusENUM.QUEUED);
+    expect(body.enqueuedAt).toBeTruthy();
+    expect(body.startedAt).toBeNull();
+    expect(body.finishedAt).toBeNull();
+    expect(body.durationMs).toBeNull();
+    expect(body.links.self).toBe(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`);
   });
 
   it('RUNNING run returns Retry-After: 2', async () => {
@@ -217,11 +231,11 @@ describe('Webhook run-status polling (e2e)', () => {
     // Use seedFlowRun (direct insert) to avoid BullMQ worker race.
     const flowRunId = await seedFlowRun(org, trigger, RunStatusENUM.RUNNING, { startedAt: new Date() });
 
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
 
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['retry-after']).toBe('2');
-    expect(res.body.status).toBe(RunStatusENUM.RUNNING);
+    expect(jsonBody<RunStatusBody>(res).status).toBe(RunStatusENUM.RUNNING);
   });
 
   it('SUCCEEDED run passes through result, computes durationMs, and omits Retry-After', async () => {
@@ -236,17 +250,18 @@ describe('Webhook run-status polling (e2e)', () => {
       result: { outputs: { v1: { value: 'done' } } },
     });
 
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
 
+    const body = jsonBody<RunStatusBody>(res);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['retry-after']).toBeUndefined();
-    expect(res.body.status).toBe(RunStatusENUM.SUCCEEDED);
-    expect(res.body.result).toEqual({ outputs: { v1: { value: 'done' } } });
-    expect(res.body.error).toBeNull();
-    expect(typeof res.body.durationMs).toBe('number');
-    expect(res.body.durationMs).toBeGreaterThan(0);
-    expect(res.body.finishedAt).toBeTruthy();
-    expect(res.body.startedAt).toBeTruthy();
+    expect(body.status).toBe(RunStatusENUM.SUCCEEDED);
+    expect(body.result).toEqual({ outputs: { v1: { value: 'done' } } });
+    expect(body.error).toBeNull();
+    expect(typeof body.durationMs).toBe('number');
+    expect(body.durationMs).toBeGreaterThan(0);
+    expect(body.finishedAt).toBeTruthy();
+    expect(body.startedAt).toBeTruthy();
   });
 
   it('FAILED run echoes error not result, and omits Retry-After', async () => {
@@ -260,13 +275,14 @@ describe('Webhook run-status polling (e2e)', () => {
       result: null,
     });
 
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(200);
 
+    const body = jsonBody<RunStatusBody>(res);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['retry-after']).toBeUndefined();
-    expect(res.body.status).toBe(RunStatusENUM.FAILED);
-    expect(res.body.error).toEqual({ code: 'COMPONENT_ERROR', message: 'Something went wrong' });
-    expect(res.body.result).toBeNull();
+    expect(body.status).toBe(RunStatusENUM.FAILED);
+    expect(body.error).toEqual({ code: 'COMPONENT_ERROR', message: 'Something went wrong' });
+    expect(body.result).toBeNull();
   });
 
   it('cross-trigger isolation: trigger A key cannot read trigger B run → 404', async () => {
@@ -276,9 +292,9 @@ describe('Webhook run-status polling (e2e)', () => {
     const flowRunIdB = await seedFlowRun(org, triggerB, RunStatusENUM.QUEUED);
 
     // Attempt to read trigger B's run using trigger A's polling key (supplying A's triggerId in URL).
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${triggerA.triggerId}/runs/${flowRunIdB}`).set('X-Api-Key', triggerA.pollingSecret).expect(404);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${triggerA.triggerId}/runs/${flowRunIdB}`).set('X-Api-Key', triggerA.pollingSecret).expect(404);
 
-    expect(res.body.error).toBe('not_found');
+    expect(jsonBody<PollErrorBody>(res).error).toBe('not_found');
   });
 
   it('cross-flow isolation: wrong flowId in URL → 404', async () => {
@@ -287,24 +303,24 @@ describe('Webhook run-status polling (e2e)', () => {
 
     // Use a random valid-looking UUID that is NOT the flow's flowId.
     const wrongFlowId = '00000000-0000-4000-8000-000000000001';
-    const res = await request(app.getHttpServer()).get(`/webhooks/${wrongFlowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(404);
+    const res = await request(httpServer(app)).get(`/webhooks/${wrongFlowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(404);
 
     // The guard looks up trigger by (triggerId, flowId). With wrong flowId the
     // trigger row is not found, so the guard returns 404 not_found before the
     // run lookup even happens.
-    expect(res.body.error).toBe('not_found');
+    expect(jsonBody<PollErrorBody>(res).error).toBe('not_found');
   });
 
   it('missing X-Api-Key header returns 401 with error: missing_api_key', async () => {
     const trigger = await createTrigger(org, userEdit);
     const flowRunId = await seedFlowRun(org, trigger, RunStatusENUM.QUEUED);
 
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`)
       // No X-Api-Key header
       .expect(401);
 
-    expect(res.body.error).toBe('missing_api_key');
+    expect(jsonBody<PollErrorBody>(res).error).toBe('missing_api_key');
   });
 
   it('rate limit: pre-filling Redis counter to cap causes the next request to return 429', async () => {
@@ -316,9 +332,9 @@ describe('Webhook run-status polling (e2e)', () => {
     const key = `kf:whpoll:${trigger.triggerId}:rl`;
     await redis.set(key, WEBHOOK_POLL_RATE_LIMIT_PER_MIN, 'EX', 60);
 
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(429);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(429);
 
-    expect(res.body.error).toBe('too_many_requests');
+    expect(jsonBody<PollErrorBody>(res).error).toBe('too_many_requests');
 
     // Clean up so other tests aren't affected.
     await redis.del(key);
@@ -335,9 +351,9 @@ describe('Webhook run-status polling (e2e)', () => {
     const flowRunId = await seedFlowRun(org, trigger, RunStatusENUM.QUEUED);
 
     // Deliberately use signingSecret instead of pollingSecret — must be rejected.
-    const res = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.signingSecret).expect(401);
+    const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.signingSecret).expect(401);
 
-    expect(res.body.error).toBe('invalid_api_key');
+    expect(jsonBody<PollErrorBody>(res).error).toBe('invalid_api_key');
   });
 
   /**
@@ -353,24 +369,24 @@ describe('Webhook run-status polling (e2e)', () => {
     const oldPollingKey = trigger.pollingSecret;
 
     // Confirm the old polling key works before rotation.
-    await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', oldPollingKey).expect(200);
+    await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', oldPollingKey).expect(200);
 
     // Rotate the polling key via the REST endpoint.
-    const rotateRes = await request(app.getHttpServer())
+    const rotateRes = await request(httpServer(app))
       .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/${trigger.vertexId}/rotate`)
       .set('Authorization', `Bearer ${userEdit.accessToken}`)
       .send({ target: 'polling' })
       .expect(200);
 
-    const newPollingKey: string = rotateRes.body.pollingSecret;
+    const newPollingKey: string = jsonBody<TriggerCreateBody>(rotateRes).pollingSecret;
     expect(newPollingKey).toBeTruthy();
     expect(newPollingKey).not.toBe(oldPollingKey);
 
     // Old key must now 401.
-    const oldKeyRes = await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', oldPollingKey).expect(401);
-    expect(oldKeyRes.body.error).toBe('invalid_api_key');
+    const oldKeyRes = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', oldPollingKey).expect(401);
+    expect(jsonBody<PollErrorBody>(oldKeyRes).error).toBe('invalid_api_key');
 
     // New key must succeed.
-    await request(app.getHttpServer()).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', newPollingKey).expect(200);
+    await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', newPollingKey).expect(200);
   });
 });
