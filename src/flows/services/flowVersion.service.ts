@@ -39,7 +39,7 @@ export class FlowVersionService {
     } else {
       // Compute next number inside the transaction to leverage row-level locking
       // that the caller has already acquired (SELECT ... FOR UPDATE on the flow row).
-      const result = await em.query(`SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`, [input.flowId]);
+      const result = await em.query<Array<{ next: number }>>(`SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`, [input.flowId]);
       versionNumber = Number(result[0]?.next ?? 1);
     }
 

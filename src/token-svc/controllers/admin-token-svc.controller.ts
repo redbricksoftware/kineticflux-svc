@@ -223,11 +223,11 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: "Read the proxy module's configured environment (no secrets)" })
   @ApiOkResponse({ type: SystemEnvDTO })
-  async systemEnv(): Promise<SystemEnvDTO> {
-    return {
+  systemEnv(): Promise<SystemEnvDTO> {
+    return Promise.resolve({
       baseUrl: this.config.get<string>('TOKEN_SVC_BASE_URL') ?? '',
       timeoutMs: Number(this.config.get<string>('TOKEN_SVC_TIMEOUT_MS') ?? '10000'),
-    };
+    });
   }
 
   // ─── T20: System admin-keys list ────────────────────────────────────

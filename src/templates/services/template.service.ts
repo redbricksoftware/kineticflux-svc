@@ -311,7 +311,7 @@ export class TemplateService {
       saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
     } catch (err) {
       await this._handleSaveError(err, templateId, dto.lockVersion);
-      throw new Error('unreachable');
+      throw err; // unreachable (_handleSaveError returns never), kept for control-flow + preserves cause
     }
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
@@ -359,7 +359,7 @@ export class TemplateService {
       saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
     } catch (err) {
       await this._handleSaveError(err, templateId, dto.lockVersion);
-      throw new Error('unreachable');
+      throw err; // unreachable (_handleSaveError returns never), kept for control-flow + preserves cause
     }
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {

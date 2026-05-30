@@ -15,6 +15,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
+import type { Readable } from 'node:stream';
 import type { PostAdminUsageDTO } from '../dto/index.js';
 import type { PostConnectorUsageDto } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
@@ -78,9 +79,9 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.run<T>('POST', path, { data: body, headers: this.orgHeaders(orgKey) });
   }
 
-  async adminStream(path: string): Promise<AxiosResponse> {
+  async adminStream(path: string): Promise<AxiosResponse<Readable>> {
     try {
-      return await this.client.request({
+      return await this.client.request<Readable>({
         method: 'GET',
         url: path,
         headers: this.adminHeaders(),

@@ -16,27 +16,27 @@ export class TemplateEventsController {
   private readonly logger = new Logger(TemplateEventsController.name);
 
   @OnEvent(TEMPLATE_CREATED)
-  async onCreated(payload: TemplateMutationPayload): Promise<void> {
+  onCreated(payload: TemplateMutationPayload): void {
     this.logger.debug(`template.created: ${JSON.stringify(payload)}`);
   }
 
   @OnEvent(TEMPLATE_UPDATED)
-  async onUpdated(payload: TemplateMutationPayload): Promise<void> {
+  onUpdated(payload: TemplateMutationPayload): void {
     this.logger.debug(`template.updated: ${JSON.stringify(payload)}`);
   }
 
   @OnEvent(TEMPLATE_ARCHIVED)
-  async onArchived(payload: TemplateMutationPayload): Promise<void> {
+  onArchived(payload: TemplateMutationPayload): void {
     this.logger.debug(`template.archived: ${JSON.stringify(payload)}`);
   }
 
   @OnEvent(TEMPLATE_UNARCHIVED)
-  async onUnarchived(payload: TemplateMutationPayload): Promise<void> {
+  onUnarchived(payload: TemplateMutationPayload): void {
     this.logger.debug(`template.unarchived: ${JSON.stringify(payload)}`);
   }
 
   @OnEvent(TEMPLATE_DELETED)
-  async onDeleted(payload: TemplateMutationPayload): Promise<void> {
+  onDeleted(payload: TemplateMutationPayload): void {
     this.logger.debug(`template.deleted: ${JSON.stringify(payload)}`);
   }
 }

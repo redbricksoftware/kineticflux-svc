@@ -58,7 +58,7 @@ export class TemplateTestRunService {
       const flow = await em.save(Flow, flowData);
 
       // 2. Compute versionNumber = MAX+1 within this transaction.
-      const result = await em.query(`SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`, [flow.flowId]);
+      const result = await em.query<Array<{ next: number }>>(`SELECT COALESCE(MAX("versionNumber"), 0) + 1 AS next FROM "flow_versions" WHERE "flowId" = $1`, [flow.flowId]);
       const versionNumber = Number(result[0]?.next ?? 1);
 
       // 3. Create the FlowVersion row.

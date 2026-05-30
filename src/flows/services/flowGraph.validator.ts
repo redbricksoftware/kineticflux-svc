@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, type DropdownInputDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { plainToInstance } from 'class-transformer';
@@ -37,7 +37,7 @@ export class FlowGraphValidator {
       })
       .map((node) => {
         const componentId = (node.data as ComponentNodeData)?.componentId;
-        const manifest = this.manifestById.get(componentId as string)!;
+        const manifest = this.manifestById.get(componentId)!;
         const secretInputNames = manifest.inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name);
         if (secretInputNames.length === 0) return node;
         const data = { ...(node.data as Record<string, unknown>) };
@@ -559,7 +559,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
             code: 'INVALID_ENUM_VALUE',
             nodeId: node.id,
             inputName: input.name,
-            value: String(value),
+            value: typeof value === 'string' ? value : JSON.stringify(value),
             allowed: [...allowed],
           });
         }

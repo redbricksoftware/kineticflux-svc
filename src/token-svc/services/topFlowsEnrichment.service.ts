@@ -26,7 +26,7 @@ export class TopFlowsEnrichmentService {
     const runIds = response.items.map((i) => i.key);
 
     // Org-scoped FlowRun lookup — cross-org leakage filtered at the DB layer.
-    const flowRuns = await this.flowRunRepo.findBy({ flowRunId: In(runIds), organizationId: orgId as any });
+    const flowRuns = await this.flowRunRepo.findBy({ flowRunId: In(runIds), organizationId: orgId });
     const flowIdByRunId = new Map<string, string>();
     for (const fr of flowRuns) flowIdByRunId.set(fr.flowRunId, fr.flowId);
 
@@ -48,7 +48,7 @@ export class TopFlowsEnrichmentService {
     // Enrich with flow names — deleted flows are tolerated (flowName: null).
     // organizationId predicate is defense-in-depth: flowIds are already org-filtered upstream,
     // but the guard requires every tenant-scoped query to carry the predicate.
-    const flows = await this.flowRepo.findBy({ flowId: In(Array.from(aggByFlowId.keys())), organizationId: orgId as any });
+    const flows = await this.flowRepo.findBy({ flowId: In(Array.from(aggByFlowId.keys())), organizationId: orgId });
     const nameByFlowId = new Map<string, string>();
     for (const f of flows) nameByFlowId.set(f.flowId, f.name);
 

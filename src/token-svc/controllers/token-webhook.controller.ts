@@ -121,7 +121,7 @@ export class TokenWebhookController {
   @HttpCode(HttpStatus.OK)
   @WebhookKindBilling()
   @UseGuards(TokenWebhookSignatureGuard)
-  async receiveBilling(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: BillingWebhookPayload): Promise<{ received: true }> {
+  receiveBilling(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: BillingWebhookPayload): Promise<{ received: true }> {
     this.log.log(`token-svc billing webhook: org=${orgId} period=${payload.period.start}→${payload.period.end} totalCents=${payload.totalCents}`);
 
     this.events.emit('token_webhook.billing.received', {
@@ -134,6 +134,6 @@ export class TokenWebhookController {
       lineItemsUrl: payload.lineItemsUrl,
     });
 
-    return { received: true };
+    return Promise.resolve({ received: true });
   }
 }
