@@ -119,7 +119,7 @@ export class WebhooksController {
     const query: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.query ?? {})) {
       if (typeof v === 'string') query[k] = v;
-      else if (Array.isArray(v)) query[k] = v.join(',');
+      else if (Array.isArray(v)) query[k] = v.filter((item): item is string => typeof item === 'string').join(',');
     }
     const rawBody = req.rawBody ?? Buffer.alloc(0);
 

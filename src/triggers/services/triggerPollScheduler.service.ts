@@ -139,7 +139,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     await this.reconcileRepeatableJobs();
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  onApplicationShutdown(): void {
     // Cancel any in-flight poll so long-poll SDK calls don't block the drain.
     // BullMQ queues are torn down by the BullMQ module; nothing else explicit needed.
     this.shutdownController.abort();

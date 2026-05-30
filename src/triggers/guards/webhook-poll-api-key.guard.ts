@@ -1,9 +1,16 @@
 import { CanActivate, ExecutionContext, Injectable, InternalServerErrorException, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import type { Request } from 'express';
 import { constantTimeStringEqual } from '@kineticflux/runner';
 import { SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, Trigger } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+
+/** Request augmented by this guard with the resolved trigger + org id. */
+interface PollingRequest extends Request {
+  trigger?: Trigger;
+  organizationId?: string;
+}
 
 /**
  * Authenticates polling GETs against /webhooks/:flowId/:triggerId/runs/:flowRunId.
@@ -49,7 +56,7 @@ export class WebhookPollApiKeyGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req: any = ctx.switchToHttp().getRequest();
+    const req = ctx.switchToHttp().getRequest<PollingRequest>();
     const triggerId = req.params?.triggerId;
     const flowId = req.params?.flowId;
     if (typeof triggerId !== 'string' || typeof flowId !== 'string') {

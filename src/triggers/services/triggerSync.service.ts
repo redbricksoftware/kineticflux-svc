@@ -107,7 +107,7 @@ export class TriggerSyncService {
           // controllers can distinguish connector triggers from generic ones.
           componentId,
         };
-        const { signingSecret, pollingSecret } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig as unknown as WebhookTriggerConfig);
+        const { signingSecret, pollingSecret } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
         const entry: { vertexId: string; signingSecret?: string; pollingSecret?: string } = { vertexId };
         if (signingSecret) entry.signingSecret = signingSecret;
         if (pollingSecret) entry.pollingSecret = pollingSecret;

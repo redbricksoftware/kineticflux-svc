@@ -5,6 +5,11 @@ import type { QueryDeepPartialEntity } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
+/** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
+function isPgUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
+}
+
 /**
  * Inputs to the consumer's per-event upsert. The consumer pre-computes these
  * fields from the wire RunEvent + FlowRun snapshot lookup; the service is
@@ -386,7 +391,6 @@ export class FlowRunVertexResultService {
       // The row-level lock prevents concurrent consumer pods (Redis pending
       // reaper + main consumer) from both reading seqApplied=false and
       // double-counting flow_runs.totalCostMicros.
-      let seqAlreadyApplied = false;
       const existingRows: Array<{ flowRunVertexResultId: string; seqApplied: boolean }> = await mgr.query(
         `SELECT "flowRunVertexResultId",
                 ($1::bigint = ANY("appliedEventSeqs")) AS "seqApplied"
@@ -397,7 +401,7 @@ export class FlowRunVertexResultService {
         [eventSeqText, input.flowRunId, input.vertexId, input.iterationIndex],
       );
       const rowExists = existingRows.length > 0;
-      seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
+      const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
 
       // Step 2: INSERT when no row exists, UPDATE when it does.
       // The param array ($1-$28) is identical for both branches; the UPDATE
@@ -540,13 +544,14 @@ export class FlowRunVertexResultService {
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE
       // queries (this differs from raw `pg` which returns just rows).
       if (costMicros > 0n && !seqAlreadyApplied) {
-        const updateResult = await mgr.query(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`, [
+        // postgres driver returns [rows, rowCount] for UPDATE ... RETURNING.
+        const updateResult = await mgr.query<[Array<{ totalCostMicros: string }>, number]>(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`, [
           costMicros.toString(),
           input.flowRunId,
           input.organizationId,
         ]);
         const [totalRows] = updateResult;
-        newTotalMicros = totalRows?.[0]?.totalCostMicros ?? null;
+        newTotalMicros = totalRows[0]?.totalCostMicros ?? null;
         costDelta = costMicros;
       }
       return { costDelta, newTotalMicros };
@@ -730,13 +735,17 @@ export class FlowRunVertexResultService {
       .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
       .getOne();
 
-    const payloadFields = {
-      ...(dto.inputPayload != null ? { inputPayload: dto.inputPayload as any } : {}),
-      ...(dto.outputPayload != null ? { outputPayload: dto.outputPayload as any } : {}),
+    // Entity-typed partial; cast to QueryDeepPartialEntity at the repo boundary
+    // below (TypeORM maps jsonb columns recursively and rejects the bare
+    // Record<string, unknown> field type otherwise).
+    const payloadFields: Partial<Pick<FlowRunVertexResult, 'inputPayload' | 'outputPayload'>> = {
+      ...(dto.inputPayload != null ? { inputPayload: dto.inputPayload } : {}),
+      ...(dto.outputPayload != null ? { outputPayload: dto.outputPayload } : {}),
     };
+    const payloadUpdate = payloadFields as QueryDeepPartialEntity<FlowRunVertexResult>;
 
     if (existing) {
-      await this.repo.update(existing.flowRunVertexResultId, payloadFields);
+      await this.repo.update(existing.flowRunVertexResultId, payloadUpdate);
     } else {
       // Row doesn't exist yet — the event consumer hasn't processed the
       // vertex-started Redis event. Create a stub row so the payload isn't
@@ -752,8 +761,8 @@ export class FlowRunVertexResultService {
           eventSeq: '0',
           ...payloadFields,
         } as QueryDeepPartialEntity<FlowRunVertexResult>);
-      } catch (err: any) {
-        if (err?.code === '23505') {
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
           // Unique-violation: the event consumer created the row between our
           // SELECT and INSERT. Re-fetch and merge the payload.
           const retry = await this.repo
@@ -765,7 +774,7 @@ export class FlowRunVertexResultService {
             .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
             .getOne();
           if (retry) {
-            await this.repo.update(retry.flowRunVertexResultId, payloadFields);
+            await this.repo.update(retry.flowRunVertexResultId, payloadUpdate);
           }
         } else {
           throw err;
@@ -800,8 +809,8 @@ export class FlowRunVertexResultService {
         .createQueryBuilder()
         .update(FlowRunVertexResult)
         .set({
-          inputPayload: null as any,
-          outputPayload: null as any,
+          inputPayload: null,
+          outputPayload: null,
           payloadPurgedAt: () => 'NOW()',
         })
         .where('"flowRunVertexResultId" IN (SELECT "flowRunVertexResultId" FROM flow_run_vertex_results WHERE "createdAt" < :cutoff AND "inputPayload" IS NOT NULL LIMIT :limit)', { cutoff, limit: BATCH_SIZE })
