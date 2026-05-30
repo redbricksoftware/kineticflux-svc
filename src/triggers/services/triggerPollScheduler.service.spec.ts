@@ -288,8 +288,8 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      // Credentials resolved
-      expect(connectorInternal.resolveCredentialsEnvelope).toHaveBeenCalledWith(CONNECTOR_INSTANCE_ID);
+      // Credentials resolved — scoped to the trigger's org (G2)
+      expect(connectorInternal.resolveCredentialsEnvelope).toHaveBeenCalledWith(CONNECTOR_INSTANCE_ID, ORG_A);
 
       // Poll function called with config and opts (signal + cursor)
       expect(mockPollFn).toHaveBeenCalledWith(

@@ -1,5 +1,6 @@
-import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiExtraModels, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
+import { BadRequestException, Controller, Get, Headers, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiExtraModels, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
+import { isUUID } from 'class-validator';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -105,16 +106,26 @@ export class ConnectorInstanceInternalController {
       'Decrypts and returns a tagged credentials envelope `{ authType, creds }` for the given ' +
       'ConnectorInstance. Supports S3_ACCESS_KEY and SFTP auth-types; any other auth-type ' +
       'returns 400. Called by the runner at run-start; results are cached per connectorInstanceId ' +
-      'for the worker-process lifetime.',
+      'for the worker-process lifetime. ' +
+      'G2 IDOR fix: the caller MUST send the id of the run it is executing in the `X-KF-Run-Id` ' +
+      'header. svc derives the organization from that run and scopes the credential lookup to it, ' +
+      'so a connector instance belonging to another organization 404s instead of leaking creds.',
   })
   @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'ConnectorInstance id' })
+  @ApiHeader({ name: 'X-KF-Run-Id', required: true, description: 'Id of the flow run the runner is executing. svc resolves the owning org from it and scopes the lookup (G2 IDOR binding).' })
   @ApiOkResponse({
     type: ResolvedCredentialsEnvelopeResponse,
     description: 'Tagged credentials envelope. `authType` selects the `creds` shape.',
   })
-  @ApiNotFoundResponse({ description: 'ConnectorInstance or its SecretRef not found.' })
-  @ApiBadRequestResponse({ description: 'AuthType is not supported, or secret is malformed.' })
-  async resolveCredentials(@Param('id', ParseUUIDPipe) connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
-    return this.service.resolveCredentialsEnvelope(connectorInstanceId);
+  @ApiNotFoundResponse({ description: 'Run not found, or ConnectorInstance not found in the run\'s org, or its SecretRef not found.' })
+  @ApiBadRequestResponse({ description: 'X-KF-Run-Id header missing/malformed, the authType is not supported, or the secret is malformed.' })
+  async resolveCredentials(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId?: string): Promise<ResolvedConnectorCredentialsEnvelope> {
+    // Require the run-id binding. Fail closed if it is missing or malformed so
+    // an unscoped lookup can never happen (the lookup's org is derived from the
+    // run, never supplied directly).
+    if (!runId || !isUUID(runId)) {
+      throw new BadRequestException('X-KF-Run-Id header is required and must be a UUID');
+    }
+    return this.service.resolveCredentialsEnvelopeForRun(connectorInstanceId, runId);
   }
 }

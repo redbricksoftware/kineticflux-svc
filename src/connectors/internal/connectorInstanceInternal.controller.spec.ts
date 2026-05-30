@@ -5,6 +5,7 @@ import { ConnectorInstanceInternalController } from './connectorInstanceInternal
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service.js';
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const RUN_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
 
 const S3_ENVELOPE: ResolvedConnectorCredentialsEnvelope = {
   authType: 'S3_ACCESS_KEY',
@@ -28,23 +29,29 @@ const SFTP_ENVELOPE: ResolvedConnectorCredentialsEnvelope = {
 };
 
 function buildModule(resolveResult: unknown) {
-  return Test.createTestingModule({
-    controllers: [ConnectorInstanceInternalController],
-    providers: [
-      {
-        provide: ConnectorInstanceInternalService,
-        useValue: {
-          resolveCredentialsEnvelope: jest.fn().mockResolvedValue(resolveResult),
+  const forRun = jest.fn().mockResolvedValue(resolveResult);
+  return {
+    forRun,
+    mod: Test.createTestingModule({
+      controllers: [ConnectorInstanceInternalController],
+      providers: [
+        {
+          provide: ConnectorInstanceInternalService,
+          useValue: {
+            // The controller binds to the run's org via this method.
+            resolveCredentialsEnvelopeForRun: forRun,
+            resolveCredentialsEnvelope: jest.fn(),
+          },
         },
-      },
-    ],
-  }).compile();
+      ],
+    }).compile(),
+  };
 }
 
 describe('ConnectorInstanceInternalController', () => {
   it('controller is defined', async () => {
-    const module = await buildModule(S3_ENVELOPE);
-    const controller = module.get(ConnectorInstanceInternalController);
+    const { mod } = buildModule(S3_ENVELOPE);
+    const controller = (await mod).get(ConnectorInstanceInternalController);
     expect(controller).toBeDefined();
   });
 
@@ -54,37 +61,49 @@ describe('ConnectorInstanceInternalController', () => {
     expect(guards).toContain(InternalRunnerGuard);
   });
 
-  it('resolveCredentials returns the S3 envelope when the instance is S3', async () => {
-    const module = await buildModule(S3_ENVELOPE);
-    const controller = module.get(ConnectorInstanceInternalController);
-    const result = await controller.resolveCredentials(INSTANCE_ID);
+  it('binds the credential lookup to the run named in X-KF-Run-Id (G2)', async () => {
+    const { forRun, mod } = buildModule(S3_ENVELOPE);
+    const controller = (await mod).get(ConnectorInstanceInternalController);
+    const result = await controller.resolveCredentials(INSTANCE_ID, RUN_ID);
 
     expect(result.authType).toBe('S3_ACCESS_KEY');
-    expect(result.creds).toMatchObject({
-      accessKeyId: 'AKIA123',
-      secretAccessKey: 'secret456',
-      region: 'us-east-1',
-      bucket: 'my-kf-artifacts',
-    });
+    expect(forRun).toHaveBeenCalledWith(INSTANCE_ID, RUN_ID);
   });
 
-  it('resolveCredentials propagates the optional endpoint inside creds', async () => {
+  it('rejects the request when the X-KF-Run-Id header is MISSING (fail closed — no unscoped lookup)', async () => {
+    const { forRun, mod } = buildModule(S3_ENVELOPE);
+    const controller = (await mod).get(ConnectorInstanceInternalController);
+
+    await expect(controller.resolveCredentials(INSTANCE_ID, undefined)).rejects.toBeInstanceOf(BadRequestException);
+    // Crucially, the service was never consulted — no lookup happened at all.
+    expect(forRun).not.toHaveBeenCalled();
+  });
+
+  it('rejects the request when X-KF-Run-Id is not a UUID', async () => {
+    const { forRun, mod } = buildModule(S3_ENVELOPE);
+    const controller = (await mod).get(ConnectorInstanceInternalController);
+
+    await expect(controller.resolveCredentials(INSTANCE_ID, 'not-a-uuid')).rejects.toBeInstanceOf(BadRequestException);
+    expect(forRun).not.toHaveBeenCalled();
+  });
+
+  it('propagates the optional endpoint inside creds', async () => {
     const withEndpoint: ResolvedConnectorCredentialsEnvelope = {
       authType: 'S3_ACCESS_KEY',
       creds: { ...S3_ENVELOPE.creds, endpoint: 'https://minio.example.com' },
     };
-    const module = await buildModule(withEndpoint);
-    const controller = module.get(ConnectorInstanceInternalController);
-    const result = await controller.resolveCredentials(INSTANCE_ID);
+    const { mod } = buildModule(withEndpoint);
+    const controller = (await mod).get(ConnectorInstanceInternalController);
+    const result = await controller.resolveCredentials(INSTANCE_ID, RUN_ID);
 
     expect(result.authType).toBe('S3_ACCESS_KEY');
     expect((result.creds as { endpoint?: string }).endpoint).toBe('https://minio.example.com');
   });
 
-  it('resolveCredentials returns an SFTP envelope when the instance is SFTP', async () => {
-    const module = await buildModule(SFTP_ENVELOPE);
-    const controller = module.get(ConnectorInstanceInternalController);
-    const result = await controller.resolveCredentials(INSTANCE_ID);
+  it('returns an SFTP envelope when the instance is SFTP', async () => {
+    const { mod } = buildModule(SFTP_ENVELOPE);
+    const controller = (await mod).get(ConnectorInstanceInternalController);
+    const result = await controller.resolveCredentials(INSTANCE_ID, RUN_ID);
 
     expect(result.authType).toBe('SFTP');
     expect(result.creds).toMatchObject({
@@ -95,37 +114,37 @@ describe('ConnectorInstanceInternalController', () => {
     });
   });
 
-  it('propagates NotFoundException from service', async () => {
-    const module = await Test.createTestingModule({
+  it('propagates NotFoundException from service (run or instance not found)', async () => {
+    const mod = await Test.createTestingModule({
       controllers: [ConnectorInstanceInternalController],
       providers: [
         {
           provide: ConnectorInstanceInternalService,
           useValue: {
-            resolveCredentialsEnvelope: jest.fn().mockRejectedValue(new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`)),
+            resolveCredentialsEnvelopeForRun: jest.fn().mockRejectedValue(new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`)),
           },
         },
       ],
     }).compile();
 
-    const controller = module.get(ConnectorInstanceInternalController);
-    await expect(controller.resolveCredentials(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+    const controller = mod.get(ConnectorInstanceInternalController);
+    await expect(controller.resolveCredentials(INSTANCE_ID, RUN_ID)).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('propagates BadRequestException from service (unsupported authType)', async () => {
-    const module = await Test.createTestingModule({
+    const mod = await Test.createTestingModule({
       controllers: [ConnectorInstanceInternalController],
       providers: [
         {
           provide: ConnectorInstanceInternalService,
           useValue: {
-            resolveCredentialsEnvelope: jest.fn().mockRejectedValue(new BadRequestException(`Credential resolution is not supported for connector authType='API_KEY'`)),
+            resolveCredentialsEnvelopeForRun: jest.fn().mockRejectedValue(new BadRequestException(`Credential resolution is not supported for connector authType='API_KEY'`)),
           },
         },
       ],
     }).compile();
 
-    const controller = module.get(ConnectorInstanceInternalController);
-    await expect(controller.resolveCredentials(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+    const controller = mod.get(ConnectorInstanceInternalController);
+    await expect(controller.resolveCredentials(INSTANCE_ID, RUN_ID)).rejects.toBeInstanceOf(BadRequestException);
   });
 });

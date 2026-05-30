@@ -137,8 +137,16 @@ function build(
 ) {
   const { instance = buildS3Instance(), secretRef = buildSecretRef(), vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }), vaultError } = opts;
 
+  // Org-aware findOne: honor the organizationId predicate so cross-org lookups
+  // return null (mirrors the real scoped query added for the G2 IDOR fix).
   const instanceRead = {
-    findOne: jest.fn().mockResolvedValue(instance),
+    findOne: jest.fn().mockImplementation((args: { where?: { organizationId?: string } } = {}) => {
+      const whereOrg = args?.where?.organizationId;
+      if (instance && whereOrg != null && (instance as ConnectorInstance).organizationId !== whereOrg) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(instance);
+    }),
   } as any;
 
   const secretRefRead = {
@@ -159,10 +167,30 @@ function build(
 }
 
 describe('ConnectorInstanceInternalService', () => {
+  // G2 IDOR fix: the lookup is org-scoped. Resolving an instance under a
+  // DIFFERENT organizationId than it belongs to must 404 — never return the
+  // credentials. This is the cross-tenant credential-exfiltration guard.
+  describe('org-scoping (G2)', () => {
+    it('refuses to resolve a connector instance when the caller org does not own it', async () => {
+      const { svc, instanceRead } = build(); // instance belongs to ORG_ID
+      const OTHER_ORG = '99999999-0000-0000-0000-000000000000';
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, OTHER_ORG)).rejects.toBeInstanceOf(NotFoundException);
+
+      // The DB query must have carried the organizationId predicate.
+      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ connectorInstanceId: INSTANCE_ID, organizationId: OTHER_ORG }) }));
+    });
+
+    it('resolves normally when the caller org owns the instance', async () => {
+      const { svc } = build();
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).resolves.toBeDefined();
+    });
+  });
+
   describe('resolveCredentialsEnvelope (S3)', () => {
     it('returns an S3_ACCESS_KEY envelope with the full 4-field creds for a valid S3 instance', async () => {
       const { svc } = build();
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('S3_ACCESS_KEY');
       expect(result.creds).toMatchObject({
@@ -179,7 +207,7 @@ describe('ConnectorInstanceInternalService', () => {
         metadata: { region: 'auto', bucket: 'r2-bucket', endpoint: 'https://abc.r2.cloudflarestorage.com' },
       });
       const { svc } = build({ instance });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('S3_ACCESS_KEY');
       expect((result.creds as { endpoint?: string }).endpoint).toBe('https://abc.r2.cloudflarestorage.com');
@@ -187,14 +215,14 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('uses the read replica for instance lookup', async () => {
       const { svc, instanceRead } = build();
-      await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID } }));
+      expect(instanceRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { connectorInstanceId: INSTANCE_ID, organizationId: ORG_ID } }));
     });
 
     it('uses the read replica for secretRef lookup', async () => {
       const { svc, secretRefRead } = build();
-      await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true } }));
     });
@@ -204,14 +232,14 @@ describe('ConnectorInstanceInternalService', () => {
       // isActive:true filter makes findOne return null, so resolve must 404
       // rather than decrypt a retired secret.
       const { svc, secretRefRead, vault } = build({ secretRef: null });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(NotFoundException);
       expect(secretRefRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ isActive: true }) }));
       expect(vault.read).not.toHaveBeenCalled();
     });
 
     it('calls vault.read with RUNNER source and SYSTEM actor', async () => {
       const { svc, vault } = build();
-      await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(vault.read).toHaveBeenCalledWith(
         VAULT_PATH,
@@ -228,18 +256,18 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('throws NotFoundException when ConnectorInstance does not exist', async () => {
       const { svc } = build({ instance: null });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('throws BadRequestException when ConnectorInstance is disabled', async () => {
       const instance = buildS3Instance({ enabled: false });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws NotFoundException when SecretRef does not exist', async () => {
       const { svc } = build({ secretRef: null });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     // --- unsupported authType rejected ---
@@ -247,13 +275,13 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when connector authType is not in the supported set', async () => {
       const instance = buildS3Instance({ connector: { vendor: 'slack', authType: ConnectorAuthTypeENUM.OAUTH2 } as any });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when connector relation is missing (null authType)', async () => {
       const instance = buildS3Instance({ connector: null as any });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // --- missing secretRefId ---
@@ -261,29 +289,29 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when instance has no secretRefId', async () => {
       const instance = buildS3Instance({ secretRefId: null });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // --- vault errors ---
 
     it('re-throws vault errors', async () => {
       const { svc } = build({ vaultError: new Error('vault_unavailable') });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow('vault_unavailable');
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow('vault_unavailable');
     });
 
     it('throws BadRequestException when vault secret is not JSON', async () => {
       const { svc } = build({ vaultValue: 'not-json' });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when vault secret is missing accessKeyId', async () => {
       const { svc } = build({ vaultValue: JSON.stringify({ secretAccessKey: 'secret456' }) });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when vault secret is missing secretAccessKey', async () => {
       const { svc } = build({ vaultValue: JSON.stringify({ accessKeyId: 'AKIA123' }) });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // --- missing metadata fields ---
@@ -291,19 +319,19 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when metadata.region is missing', async () => {
       const instance = buildS3Instance({ metadata: { bucket: 'my-bucket' } });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata.bucket is missing', async () => {
       const instance = buildS3Instance({ metadata: { region: 'us-east-1' } });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata is null', async () => {
       const instance = buildS3Instance({ metadata: null });
       const { svc } = build({ instance });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // Schema-driven-merge regression guard: after Task 3, S3 region/bucket/
@@ -318,7 +346,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'shhh-secret' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(result.authType).toBe('S3_ACCESS_KEY');
       expect(result.creds).toEqual({
         accessKeyId: 'AKIAEXAMPLE', // vault
@@ -344,7 +372,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ password: 'hunter2' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('SFTP');
       expect(result.creds).toMatchObject({
@@ -364,7 +392,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ password: 'pw' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('SFTP');
       expect((result.creds as { hostKeyFingerprint: string | null }).hostKeyFingerprint).toBeNull();
@@ -380,7 +408,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('SFTP');
       expect(result.creds).toMatchObject({
@@ -398,7 +426,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({ password: 'pw' });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata.authMode is invalid', async () => {
@@ -407,7 +435,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when SFTP password mode is missing the vault-stored password', async () => {
@@ -416,7 +444,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when SFTP ssh_key mode is missing the vault-stored privateKey', async () => {
@@ -425,7 +453,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when SFTP ssh_key_with_passphrase is missing the vault-stored passphrase', async () => {
@@ -436,7 +464,7 @@ describe('ConnectorInstanceInternalService', () => {
         privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----',
       });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     // Schema-driven-merge regression guard: after Task 3, SFTP non-secret
@@ -452,7 +480,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ password: 'topsecret' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       // Every field must reach the runner-facing envelope regardless of which
       // source object originally held it.
       expect(result.creds).toEqual({
@@ -472,7 +500,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ botToken: 'xoxb-1234567890-test' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('BOT_TOKEN');
       expect(result.creds).toEqual({ botToken: 'xoxb-1234567890-test' });
@@ -482,21 +510,21 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildSlackInstance();
       const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when Slack vault secret botToken is empty', async () => {
       const instance = buildSlackInstance();
       const vaultValue = JSON.stringify({ botToken: '' });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when Slack vault secret botToken is not a string', async () => {
       const instance = buildSlackInstance();
       const vaultValue = JSON.stringify({ botToken: 12345 });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 
@@ -506,7 +534,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ apiKey: 'sk_test_4eC39HqLyjWDarjtT1zdp7dc' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('API_KEY');
       expect(result.creds).toEqual({ apiKey: 'sk_test_4eC39HqLyjWDarjtT1zdp7dc' });
@@ -516,21 +544,21 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildStripeInstance();
       const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when vendor API_KEY vault secret apiKey is empty', async () => {
       const instance = buildStripeInstance();
       const vaultValue = JSON.stringify({ apiKey: '' });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when vendor API_KEY vault secret apiKey is not a string', async () => {
       const instance = buildStripeInstance();
       const vaultValue = JSON.stringify({ apiKey: 12345 });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 
@@ -539,7 +567,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildAdpInstance();
       const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('MTLS_OAUTH2');
       expect(result.creds).toEqual({
@@ -555,7 +583,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildAdpInstance({ metadata: { clientId: 'adp-client-id-123' } });
       const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('MTLS_OAUTH2');
       expect((result.creds as { tokenUrl?: string }).tokenUrl).toBeUndefined();
@@ -574,7 +602,7 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc } = build({ instance, vaultValue });
       // Generic helper format: "ConnectorInstance <id>: missing or invalid `clientId` on metadata".
       // Assert on the field key + the storage location (metadata, since clientId is type='text').
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/clientId.*metadata/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/clientId.*metadata/);
     });
 
     // Schema-driven-merge regression guard: after Task 3, ADP's clientId
@@ -587,7 +615,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildAdpInstance();
       const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(result.authType).toBe('MTLS_OAUTH2');
       expect(result.creds).toEqual({
         clientId: 'adp-client-id-123', // sourced from instance.metadata
@@ -608,7 +636,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const { svc } = build({ instance, vaultValue });
       // Generic helper format: "ConnectorInstance <id>: missing or invalid `certificatePem` on vault secret".
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/certificatePem.*vault secret/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/certificatePem.*vault secret/);
     });
 
     it('throws BadRequestException identifying privateKeyPem when ADP vault secret privateKeyPem is an empty string', async () => {
@@ -621,7 +649,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const { svc } = build({ instance, vaultValue });
       // Generic helper format: "ConnectorInstance <id>: missing or invalid `privateKeyPem` on vault secret".
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/privateKeyPem.*vault secret/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/privateKeyPem.*vault secret/);
     });
   });
 
@@ -646,7 +674,7 @@ describe('ConnectorInstanceInternalService', () => {
     it('returns a generic_http NONE envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.NONE, { secretRefId: null });
       const { svc, vault } = build({ instance, secretRef: null });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         vendor: 'generic_http',
@@ -660,7 +688,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.BEARER);
       const vaultValue = JSON.stringify({ token: 'sk_test_abc' });
       const { svc } = build({ instance, vaultValue });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         vendor: 'generic_http',
@@ -673,7 +701,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.BASIC);
       const vaultValue = JSON.stringify({ username: 'svc', password: 'hunter2' });
       const { svc } = build({ instance, vaultValue });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         vendor: 'generic_http',
@@ -688,7 +716,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({ value: 'sk_live_xyz' });
       const { svc } = build({ instance, vaultValue });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         vendor: 'generic_http',
@@ -706,7 +734,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
       const { svc } = build({ instance, vaultValue });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         vendor: 'generic_http',
@@ -726,7 +754,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
       const { svc } = build({ instance, vaultValue });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         vendor: 'generic_http',
@@ -746,14 +774,14 @@ describe('ConnectorInstanceInternalService', () => {
       });
       const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/tokenUrl/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/tokenUrl/);
     });
 
     it('BEARER throws when Vault secret is missing token', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.BEARER);
       const vaultValue = JSON.stringify({});
       const { svc } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toThrow(/token/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/token/);
     });
 
     it('respects instance.authType when set (multi-auth dispatch); falls back to connector.authType when null', async () => {
@@ -761,7 +789,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.BEARER);
       const vaultValue = JSON.stringify({ token: 'abc' });
       const { svc } = build({ instance, vaultValue });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { authType: ConnectorAuthTypeENUM }).authType).toBe(ConnectorAuthTypeENUM.BEARER);
     });
   });
@@ -787,7 +815,7 @@ describe('ConnectorInstanceInternalService', () => {
     it('returns an OLLAMA_CONNECTION envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
       const instance = buildOllamaInstance();
       const { svc, vault, secretRefRead } = build({ instance, secretRef: null });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
@@ -800,18 +828,18 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when metadata.baseUrl is missing', async () => {
       const instance = buildOllamaInstance({ metadata: {} });
       const { svc } = build({ instance, secretRef: null });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata.baseUrl is not a string', async () => {
       const instance = buildOllamaInstance({ metadata: { baseUrl: 12345 } });
       const { svc } = build({ instance, secretRef: null });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('returns NotFoundException for an unknown instance id (no special-casing)', async () => {
       const { svc } = build({ instance: null });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
@@ -840,13 +868,13 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildZendeskOAuth2Instance();
       const { svc } = build({ instance, vaultValue: ZENDESK_OAUTH2_VAULT });
       // If ZENDESK_OAUTH2 were not in SUPPORTED_AUTH_TYPES the gate throws BadRequest.
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).resolves.toBeDefined();
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).resolves.toBeDefined();
     });
 
     it('returns a ZENDESK_OAUTH2 envelope with subdomain from metadata and accessToken from Vault', async () => {
       const instance = buildZendeskOAuth2Instance();
       const { svc } = build({ instance, vaultValue: ZENDESK_OAUTH2_VAULT });
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
@@ -857,19 +885,19 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when subdomain is missing from metadata', async () => {
       const instance = buildZendeskOAuth2Instance({ metadata: {} });
       const { svc } = build({ instance, vaultValue: ZENDESK_OAUTH2_VAULT });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when accessToken is missing from Vault', async () => {
       const instance = buildZendeskOAuth2Instance();
       const { svc } = build({ instance, vaultValue: JSON.stringify({}) });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when accessToken is an empty string in Vault', async () => {
       const instance = buildZendeskOAuth2Instance();
       const { svc } = build({ instance, vaultValue: JSON.stringify({ accessToken: '' }) });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 
@@ -902,7 +930,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ connectionString: 'mongodb+srv://user:pass@cluster.mongodb.net/mydb' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe(ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING);
       const creds = result.creds as { connectionString: string; database?: string };
@@ -915,7 +943,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ connectionString: 'mongodb://localhost:27017' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe(ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING);
       const creds = result.creds as { connectionString: string; database?: string };
@@ -930,7 +958,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ apiKey: 'should-not-be-here' });
       const { svc } = build({ instance, vaultValue });
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when connectionString is an empty string', async () => {
@@ -938,7 +966,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ connectionString: '' });
       const { svc } = build({ instance, vaultValue });
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('does not fall through to the generic API_KEY arm (regression guard)', async () => {
@@ -950,7 +978,7 @@ describe('ConnectorInstanceInternalService', () => {
 
       // Should resolve without throwing (proving materialiseMongoDb was called,
       // not materialiseApiKey which would throw "missing apiKey").
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(result.authType).toBe(ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING);
     });
   });
@@ -984,7 +1012,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123', consumerSecret: 'cs_xyz789' });
       const { svc } = build({ instance, vaultValue });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe(ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY);
       const creds = result.creds as { storeUrl: string; consumerKey: string; consumerSecret: string };
@@ -1000,7 +1028,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ apiKey: 'should-not-be-here' });
       const { svc } = build({ instance, vaultValue });
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when consumerSecret is missing from Vault', async () => {
@@ -1008,7 +1036,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123' });
       const { svc } = build({ instance, vaultValue });
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when consumerKey is an empty string', async () => {
@@ -1016,7 +1044,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ consumerKey: '', consumerSecret: 'cs_xyz789' });
       const { svc } = build({ instance, vaultValue });
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when metadata.storeUrl is missing', async () => {
@@ -1024,7 +1052,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ consumerKey: 'ck_abc123', consumerSecret: 'cs_xyz789' });
       const { svc } = build({ instance, vaultValue });
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('does not fall through to the generic API_KEY arm (regression guard)', async () => {
@@ -1035,7 +1063,7 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc } = build({ instance, vaultValue });
 
       // Should resolve without throwing (proving materialiseWoocommerce was called).
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID);
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(result.authType).toBe(ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY);
     });
   });

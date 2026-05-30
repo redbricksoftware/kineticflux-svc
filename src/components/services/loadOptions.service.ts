@@ -55,7 +55,7 @@ export class LoadOptionsService {
    * Currently only supports OLLAMA_CONNECTION instances (the only authType
    * whose baseUrl is needed for loadOptions). Other authTypes return null.
    */
-  private buildFetchFromConnectorInstance(): ((instanceId: string, path: string) => Promise<Response | null>) | undefined {
+  private buildFetchFromConnectorInstance(organizationId: string): ((instanceId: string, path: string) => Promise<Response | null>) | undefined {
     if (!this.connectorInstanceInternalService) return undefined;
 
     const svc = this.connectorInstanceInternalService;
@@ -63,7 +63,9 @@ export class LoadOptionsService {
 
     return async (instanceId: string, path: string): Promise<Response | null> => {
       try {
-        const envelope = await svc.resolveCredentialsEnvelope(instanceId);
+        // G2: scope resolution to the requesting org so loadOptions can't reach
+        // another tenant's connector instance.
+        const envelope = await svc.resolveCredentialsEnvelope(instanceId, organizationId);
         if (envelope.authType !== ConnectorAuthTypeENUM.OLLAMA_CONNECTION) {
           logger.warn(`LoadOptionsService.fetchFromConnectorInstance: unsupported authType '${envelope.authType}' for instance ${instanceId}`);
           return null;
@@ -128,7 +130,7 @@ export class LoadOptionsService {
     if (!klass) throw new Error(`Component class not registered: ${manifest.componentId}`);
 
     const fetchFn = (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => ssrfFetch(url, { allowedHosts: decl.allowedHosts, ...init });
-    const fetchFromConnectorInstance = this.buildFetchFromConnectorInstance();
+    const fetchFromConnectorInstance = this.buildFetchFromConnectorInstance(organizationId);
 
     try {
       const options = await klass.loadOptions(inputName, inputs, { organizationId, fetch: fetchFn, fetchFromConnectorInstance });

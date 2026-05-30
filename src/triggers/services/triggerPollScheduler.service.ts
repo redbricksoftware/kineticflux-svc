@@ -270,7 +270,9 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     let creds: unknown = null;
     if (connectorInstanceId) {
       try {
-        creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId);
+        // G2: scope the resolution to the trigger's org so a poll job can never
+        // resolve a connector instance that belongs to another tenant.
+        creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId, organizationId);
       } catch (err) {
         this.logger.error('Failed to resolve connector credentials for poll trigger', { err, triggerId, organizationId, connectorInstanceId });
         return;

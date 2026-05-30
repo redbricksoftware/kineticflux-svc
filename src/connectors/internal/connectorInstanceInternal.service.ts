@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { isTransientMintError } from './mintErrorClassifier.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
@@ -1190,11 +1190,14 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
  * Internal service used exclusively by the runner-facing endpoint
  * `GET /internal/connector-instances/:id/resolved-credentials`.
  *
- * Resolves connector credentials for a given `connectorInstanceId`
- * without requiring an `organizationId` — this is intentional because the
- * runner calls this endpoint with only an instance id (it does not carry
- * the org context at credential-fetch time). Access is guarded at the
- * transport level by `InternalRunnerGuard` (SVC_INTERNAL_TOKEN bearer).
+ * Resolves connector credentials for a given `connectorInstanceId`, scoped to
+ * the caller's `organizationId` (G2 IDOR fix). The org is the RUN's org — the
+ * runner endpoint derives it from the `X-KF-Run-Id` header (run → org via the
+ * read replica); svc-internal callers (trigger poll, loadOptions) pass their
+ * own org. It is NEVER taken from the instance itself, so a cross-org instance
+ * id 404s instead of leaking another tenant's Vault-backed credentials. Access
+ * is additionally guarded at the transport level by `InternalRunnerGuard`
+ * (SVC_INTERNAL_TOKEN bearer + HMAC).
  *
  * Currently serves the auth-types in `SUPPORTED_AUTH_TYPES`
  * (S3_ACCESS_KEY, SFTP); any other auth-type results in a 400 so we
@@ -1221,7 +1224,34 @@ export class ConnectorInstanceInternalService {
     private readonly paylocityToken: PaylocityTokenService,
     private readonly cventToken: CventTokenService,
     private readonly coupaToken: CoupaTokenService,
+    @InjectRepository(FlowRun, 'read')
+    private readonly flowRunRead: Repository<FlowRun>,
   ) {}
+
+  /**
+   * Resolve credentials for the runner, binding the lookup to the organization
+   * that owns the CURRENTLY-EXECUTING run (named by `flowRunId`, sourced from
+   * the `X-KF-Run-Id` header). This is the run-as-anchor pattern (mirrors
+   * orgVault.resolveSecretsForRun): the runner's flow graph already tells it
+   * which connector instances belong to its run, and binding to the run's org
+   * means a compromised runner (or a leaked SVC_INTERNAL_TOKEN) can no longer
+   * resolve a DIFFERENT org's credentials by passing an arbitrary instance id —
+   * the cross-org instance simply misses the org predicate and 404s.
+   *
+   * Throws 404 if the run does not exist; the org binding therefore fails
+   * closed. The instance lookup is then org-scoped via resolveCredentialsEnvelope.
+   */
+  async resolveCredentialsEnvelopeForRun(connectorInstanceId: string, flowRunId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
+    const run = await this.flowRunRead.findOne({
+      where: { flowRunId },
+      select: { flowRunId: true, organizationId: true },
+    });
+    if (!run) {
+      // Uniform 404 — never reveal whether the run or the instance was the miss.
+      throw new NotFoundException(`Run ${flowRunId} not found`);
+    }
+    return this.resolveCredentialsEnvelope(connectorInstanceId, run.organizationId);
+  }
 
   /**
    * Resolve credentials and return them in a tagged `{ authType, creds }`
@@ -1229,10 +1259,18 @@ export class ConnectorInstanceInternalService {
    * the right parser. New auth-types extend `SUPPORTED_AUTH_TYPES` and
    * the inner switch below.
    */
-  async resolveCredentialsEnvelope(connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
-    // Lookup the instance (no org-scoping — internal path, guarded by InternalRunnerGuard)
+  async resolveCredentialsEnvelope(connectorInstanceId: string, organizationId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
+    // G2 IDOR fix: scope the lookup by organizationId. Previously this resolved
+    // by connectorInstanceId alone, so a caller (a compromised runner, or anyone
+    // holding a leaked SVC_INTERNAL_TOKEN) could resolve ANY org's Vault-backed
+    // credentials by id. The org is supplied by the caller's RUN context (the
+    // runner endpoint derives it from X-KF-Run-Id; the trigger-poll + loadOptions
+    // callers pass their own org) — never from the instance itself. A
+    // cross-org id now misses the predicate and 404s instead of leaking creds.
+    // (Also closes the find-by-PK-on-a-tenant-table anti-pattern that trips
+    // MissingOrgFilterError in dev.)
     const instance = await this.instanceRead.findOne({
-      where: { connectorInstanceId },
+      where: { connectorInstanceId, organizationId },
       relations: {
         connector: true
       },

@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
-import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module.js';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
@@ -60,7 +60,9 @@ import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
 import { RingcentralOauthService } from './services/ringcentralOauth.service.js';
 
-const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowVersion, SecretRef];
+// FlowRun (read arm only is used) — the internal credential-resolution endpoint
+// derives the caller's org from the run named in X-KF-Run-Id (G2 IDOR fix).
+const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun, FlowVersion, SecretRef];
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
