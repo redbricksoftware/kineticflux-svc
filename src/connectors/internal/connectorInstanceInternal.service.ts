@@ -1287,7 +1287,7 @@ export class ConnectorInstanceInternalService {
     // Phase 4: read instance.authType first (multi-auth path), fall back to
     // connector.authType (single-auth back-compat). Both single-auth instances
     // ship with instance.authType === null so behavior is unchanged.
-    const authType: string | undefined = (instance.authType as string | null | undefined) ?? instance.connector?.authType;
+    const authType: ConnectorAuthTypeENUM | undefined = instance.authType ?? instance.connector?.authType;
     const vendor = instance.connector?.vendor;
 
     if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
@@ -1411,7 +1411,7 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`MCP connector does not support authType='${authType}'`);
     }
 
-    if (authType === 'S3_ACCESS_KEY') {
+    if (authType === ConnectorAuthTypeENUM.S3_ACCESS_KEY) {
       const creds = this.materialiseS3(connectorInstanceId, instance, parsed);
       return { authType: 'S3_ACCESS_KEY', creds };
     }
@@ -2079,7 +2079,7 @@ export class ConnectorInstanceInternalService {
     if (typeof connectionString !== 'string' || !connectionString) {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing connectionString`);
     }
-    const metadata = (instance.metadata ?? {}) as Record<string, unknown>;
+    const metadata = instance.metadata ?? {};
     const database = typeof metadata.database === 'string' && metadata.database ? metadata.database : undefined;
     return { connectionString, ...(database !== undefined ? { database } : {}) };
   }
@@ -2104,7 +2104,7 @@ export class ConnectorInstanceInternalService {
     if (typeof consumerSecret !== 'string' || !consumerSecret) {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerSecret`);
     }
-    const metadata = (instance.metadata ?? {}) as Record<string, unknown>;
+    const metadata = instance.metadata ?? {};
     const storeUrl = metadata.storeUrl;
     if (typeof storeUrl !== 'string' || !storeUrl) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.storeUrl is missing or not a string`);
@@ -2773,7 +2773,7 @@ export class ConnectorInstanceInternalService {
 
     // db is stored as string from the form; coerce to number, default 0
     const dbRaw = merged.db;
-    const db = typeof dbRaw === 'number' ? dbRaw : parseInt(String(dbRaw ?? '0'), 10);
+    const db = typeof dbRaw === 'number' ? dbRaw : parseInt(typeof dbRaw === 'string' ? dbRaw : '0', 10);
     if (isNaN(db) || db < 0 || db > 15) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: db must be a number between 0 and 15`);
     }
@@ -2918,7 +2918,7 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.environment !== 'string' || (merged.environment !== 'sandbox' && merged.environment !== 'live')) {
       throw new BadRequestException(`PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "live")`);
     }
-    const environment = merged.environment as 'sandbox' | 'live';
+    const environment = merged.environment;
 
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
       throw new BadRequestException(`PayPal OAuth2 ConnectorInstance ${connectorInstanceId} is missing \`clientId\` on metadata`);
