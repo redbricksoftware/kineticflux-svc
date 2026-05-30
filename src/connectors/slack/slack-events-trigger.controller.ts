@@ -1,16 +1,4 @@
-import {
-  Controller,
-  Headers,
-  HttpCode,
-  HttpStatus,
-  InternalServerErrorException,
-  Logger,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Req,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Controller, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -50,13 +38,7 @@ const MAX_TIMESTAMP_AGE_SECONDS = 5 * 60;
  * @param signingSecret   Per-app Signing Secret from the Slack App dashboard
  * @param nowSeconds      Current time in seconds (injectable for testing)
  */
-function verifySlackSignature(
-  rawBody: string,
-  timestamp: string,
-  signature: string,
-  signingSecret: string,
-  nowSeconds: number = Math.floor(Date.now() / 1000),
-): boolean {
+function verifySlackSignature(rawBody: string, timestamp: string, signature: string, signingSecret: string, nowSeconds: number = Math.floor(Date.now() / 1000)): boolean {
   // 1. Replay guard: reject requests older than 5 minutes (or in the future
   //    by more than 5 minutes, which would indicate clock skew / spoofing).
   const tsSeconds = parseInt(timestamp, 10);
@@ -66,9 +48,7 @@ function verifySlackSignature(
 
   // 2. Compute expected signature using Slack's canonical basestring.
   const sigBase = `v0:${timestamp}:${rawBody}`;
-  const expectedHex = createHmac('sha256', signingSecret)
-    .update(sigBase, 'utf8')
-    .digest('hex');
+  const expectedHex = createHmac('sha256', signingSecret).update(sigBase, 'utf8').digest('hex');
   const expected = `v0=${expectedHex}`;
 
   // 3. Constant-time comparison (MANDATORY per security spec).
@@ -169,7 +149,7 @@ export class SlackEventsTriggerController {
       '',
       'For `url_verification` events (Slack endpoint URL confirmation), returns 200 + `{ challenge }` after signature check.',
       '',
-      'For all other events, if the event type is in the trigger\'s eventTypes config (or config is empty = all), enqueues a flow run and returns 204.',
+      "For all other events, if the event type is in the trigger's eventTypes config (or config is empty = all), enqueues a flow run and returns 204.",
     ].join('\n'),
   })
   @ApiHeader({ name: 'X-Slack-Signature', required: true, description: 'v0=<hex-encoded-HMAC-SHA256>.' })
@@ -177,14 +157,8 @@ export class SlackEventsTriggerController {
   @ApiResponse({ status: 200, description: 'url_verification challenge echoed.' })
   @ApiResponse({ status: 204, description: 'Signature valid. Run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid, stale timestamp, or unknown trigger.' })
-
   @Post(':triggerId')
-  async ingress(
-    @Param('triggerId', ParseUUIDPipe) triggerId: string,
-    @Req() req: RawBodyRequest<Request>,
-    @Headers('x-slack-signature') signature: string,
-    @Headers('x-slack-request-timestamp') timestamp: string,
-  ): Promise<unknown> {
+  async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-slack-signature') signature: string, @Headers('x-slack-request-timestamp') timestamp: string): Promise<unknown> {
     // Fail fast on missing auth headers — before any DB I/O.
     if (!signature || !timestamp) {
       throw new UnauthorizedException({ error: 'unauthorized' });

@@ -7,11 +7,7 @@ import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENU
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
-import {
-  seedFlowWithConnectorInstanceVertex,
-  deleteConnectorInstance,
-  type DependencyGraphFixture,
-} from './dependency-graph.test-helpers.js';
+import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
 /**
  * I3 — DELETE /organizations/:orgId/connectors/:id is blocked with 409
@@ -59,22 +55,12 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
       ds,
       blockedFixture.seeded.org.organizationId,
       jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_PUBLISH,
-        PermissionENUM.CONNECTOR_MANAGE,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
-      ],
+      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN],
       RoleENUM.ADMIN,
     );
 
     // Publish the blocked-path flow so edges exist.
-    await request(app.getHttpServer())
-      .post(`/organizations/${blockedFixture.seeded.org.organizationId}/flows/${blockedFixture.seeded.flow.flowId}/publish`)
-      .set('Authorization', `Bearer ${blockedOwner.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).post(`/organizations/${blockedFixture.seeded.org.organizationId}/flows/${blockedFixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(200);
 
     // Poll until the edge row is present so the DELETE sees it.
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -98,22 +84,12 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
       ds,
       forceFixture.seeded.org.organizationId,
       jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_PUBLISH,
-        PermissionENUM.CONNECTOR_MANAGE,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
-      ],
+      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN],
       RoleENUM.ADMIN,
     );
 
     // Publish the force-path flow so edges exist.
-    await request(app.getHttpServer())
-      .post(`/organizations/${forceFixture.seeded.org.organizationId}/flows/${forceFixture.seeded.flow.flowId}/publish`)
-      .set('Authorization', `Bearer ${forceOwner.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).post(`/organizations/${forceFixture.seeded.org.organizationId}/flows/${forceFixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(200);
 
     // Poll until the force-path edge row is present.
     const forceEdgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -150,10 +126,7 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     const orgId = blockedFixture.seeded.org.organizationId;
     const connectorInstanceId = blockedFixture.connectorInstance.connectorInstanceId;
 
-    const res = await request(app.getHttpServer())
-      .delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`)
-      .set('Authorization', `Bearer ${blockedOwner.accessToken}`)
-      .expect(409);
+    const res = await request(app.getHttpServer()).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(409);
 
     // NestJS ConflictException(obj) spreads the object directly into the
     // response body: { code, dependentFlows, statusCode }.
@@ -172,10 +145,6 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     const orgId = forceFixture.seeded.org.organizationId;
     const connectorInstanceId = forceFixture.connectorInstance.connectorInstanceId;
 
-    await request(app.getHttpServer())
-      .delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`)
-      .query({ force: 'true' })
-      .set('Authorization', `Bearer ${forceOwner.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(204);
   });
 });

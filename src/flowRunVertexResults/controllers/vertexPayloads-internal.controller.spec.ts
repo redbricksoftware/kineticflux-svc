@@ -93,8 +93,6 @@ describe('VertexPayloadsInternalController', () => {
   it('propagates NotFoundException when service cannot find the flow run', async () => {
     svc.upsertPayload.mockRejectedValue(new NotFoundException('flow run not found'));
 
-    await expect(
-      controller.create('non-existent-run-id', { vertexId: 'v1', iterationIndex: 0 } as any),
-    ).rejects.toMatchObject({ status: 404, message: 'flow run not found' });
+    await expect(controller.create('non-existent-run-id', { vertexId: 'v1', iterationIndex: 0 } as any)).rejects.toMatchObject({ status: 404, message: 'flow run not found' });
   });
 });

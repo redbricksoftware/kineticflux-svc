@@ -103,9 +103,7 @@ describe('ZendeskOauthService', () => {
     ])('throws BadRequestException with ZENDESK_OAUTH_SUBDOMAIN_INVALID for bad subdomain: %s', (_label, bad) => {
       const { svc } = build();
       expect(() => svc.buildAuthorizeUrl(ORG, USER, bad)).toThrow(BadRequestException);
-      expect(() => svc.buildAuthorizeUrl(ORG, USER, bad)).toThrow(
-        expect.objectContaining({ response: expect.objectContaining({ code: 'ZENDESK_OAUTH_SUBDOMAIN_INVALID' }) }),
-      );
+      expect(() => svc.buildAuthorizeUrl(ORG, USER, bad)).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'ZENDESK_OAUTH_SUBDOMAIN_INVALID' }) }));
     });
 
     it('builds a per-tenant zendesk.com/oauth/authorizations/new URL with correct params', () => {
@@ -268,10 +266,7 @@ describe('ZendeskOauthService', () => {
       const state = url.searchParams.get('state')!;
       const result = await svc.completeCallback('auth-code', state);
 
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `https://${SUBDOMAIN}.zendesk.com/oauth/tokens`,
-        expect.objectContaining({ method: 'POST' }),
-      );
+      expect(fetchSpy).toHaveBeenCalledWith(`https://${SUBDOMAIN}.zendesk.com/oauth/tokens`, expect.objectContaining({ method: 'POST' }));
 
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG,
@@ -297,10 +292,7 @@ describe('ZendeskOauthService', () => {
         }),
       );
 
-      expect(events.emit).toHaveBeenCalledWith(
-        'connectorInstance.created',
-        expect.objectContaining({ source: 'zendesk-oauth', organizationId: ORG }),
-      );
+      expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'zendesk-oauth', organizationId: ORG }));
 
       expect(result.connectorInstanceId).toBe('new-instance-id');
       expect(result.subdomain).toBe(SUBDOMAIN);

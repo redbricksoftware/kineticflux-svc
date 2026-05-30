@@ -10,7 +10,7 @@ const FLOW_C = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
 
 // Dates relative to real runtime — tests are not time-sensitive on the scale of weeks.
 const EXPIRED_DATE = new Date(Date.now() - 200 * 86_400_000); // 200 days ago — always past 90d retention
-const WITHIN_DATE = new Date(Date.now() - 5 * 86_400_000);   // 5 days ago — always within 90d retention
+const WITHIN_DATE = new Date(Date.now() - 5 * 86_400_000); // 5 days ago — always within 90d retention
 
 function buildFlow(overrides: Partial<Flow>): Flow {
   return {
@@ -42,11 +42,7 @@ function buildSut(readRows: Flow[]) {
     emit: jest.fn().mockReturnValue(true),
   };
 
-  const svc = new FlowRetentionService(
-    flowWrite as Repository<Flow>,
-    flowRead as Repository<Flow>,
-    events as KFEventEmitterV2,
-  );
+  const svc = new FlowRetentionService(flowWrite as Repository<Flow>, flowRead as Repository<Flow>, events as KFEventEmitterV2);
 
   return { svc, flowRead, flowWrite, events };
 }
@@ -64,10 +60,7 @@ describe('FlowRetentionService', () => {
 
     expect(result.deleted).toBe(1);
     expect(flowWrite.delete).toHaveBeenCalledWith({ flowId: FLOW_A, organizationId: ORG });
-    expect(events.emit).toHaveBeenCalledWith(
-      'flow.hardDeleted',
-      expect.objectContaining({ flowId: FLOW_A, organizationId: ORG }),
-    );
+    expect(events.emit).toHaveBeenCalledWith('flow.hardDeleted', expect.objectContaining({ flowId: FLOW_A, organizationId: ORG }));
   });
 
   it('skips flows still within the retention window', async () => {
@@ -109,9 +102,7 @@ describe('FlowRetentionService', () => {
     const expiredB = buildFlow({ flowId: FLOW_B, organizationId: ORG, deletedAt: EXPIRED_DATE });
     const { svc, flowWrite, events } = buildSut([expiredA, expiredB]);
 
-    (flowWrite.delete as jest.Mock)
-      .mockRejectedValueOnce(new Error('DB error'))
-      .mockResolvedValueOnce({ affected: 1 });
+    (flowWrite.delete as jest.Mock).mockRejectedValueOnce(new Error('DB error')).mockResolvedValueOnce({ affected: 1 });
 
     const result = await svc.hardDeleteExpired();
 

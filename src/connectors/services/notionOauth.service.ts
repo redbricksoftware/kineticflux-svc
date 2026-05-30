@@ -80,12 +80,7 @@ export class NotionOauthService {
    * button. See the Zendesk pattern for the deployment-gate rationale.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('NOTION_OAUTH_CLIENT_ID') &&
-        this.envOr('NOTION_OAUTH_CLIENT_SECRET') &&
-        this.envOr('NOTION_OAUTH_STATE_SECRET') &&
-        this.envOr('NOTION_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('NOTION_OAUTH_CLIENT_ID') && this.envOr('NOTION_OAUTH_CLIENT_SECRET') && this.envOr('NOTION_OAUTH_STATE_SECRET') && this.envOr('NOTION_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -257,7 +252,7 @@ export class NotionOauthService {
     const resp = await fetch('https://api.notion.com/v1/oauth/token', {
       method: 'POST',
       headers: {
-        'Authorization': `Basic ${credentials}`,
+        Authorization: `Basic ${credentials}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),

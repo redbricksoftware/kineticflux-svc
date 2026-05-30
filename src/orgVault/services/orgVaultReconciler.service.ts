@@ -76,7 +76,7 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
         orgVaultId: true,
         organizationId: true,
         transitKeyName: true,
-        status: true
+        status: true,
       },
     });
 

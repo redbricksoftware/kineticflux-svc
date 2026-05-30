@@ -76,15 +76,7 @@ describe('FlowDeletedTriggerConsumer', () => {
     lowQueue = makeQueueMock();
     lowQueue.name = 'runs-low';
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    consumer = new FlowDeletedTriggerConsumer(
-      triggers as never,
-      triggersRead as never,
-      flowRunsRead as never,
-      defaultQueue as never,
-      highQueue as never,
-      lowQueue as never,
-      events as never,
-    );
+    consumer = new FlowDeletedTriggerConsumer(triggers as never, triggersRead as never, flowRunsRead as never, defaultQueue as never, highQueue as never, lowQueue as never, events as never);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
@@ -195,10 +187,7 @@ describe('FlowDeletedTriggerConsumer', () => {
     // The different-flow row should never reach queue.remove because the DB
     // query is org+flow scoped — it won't be returned at all. We model this by
     // having flowRunsRead return only the 2 matching rows.
-    flowRunsRead.find.mockResolvedValueOnce([
-      { flowRunId: 'run-1' } as FlowRun,
-      { flowRunId: 'run-2' } as FlowRun,
-    ]);
+    flowRunsRead.find.mockResolvedValueOnce([{ flowRunId: 'run-1' } as FlowRun, { flowRunId: 'run-2' } as FlowRun]);
     // Other flow's job (run-3) is intentionally NOT returned by the repo mock.
     void OTHER_FLOW_ID;
 
@@ -233,17 +222,13 @@ describe('FlowDeletedTriggerConsumer', () => {
   });
 
   it('continues draining when one remove() throws', async () => {
-    flowRunsRead.find.mockResolvedValueOnce([
-      { flowRunId: 'run-1' } as FlowRun,
-      { flowRunId: 'run-2' } as FlowRun,
-      { flowRunId: 'run-3' } as FlowRun,
-    ]);
+    flowRunsRead.find.mockResolvedValueOnce([{ flowRunId: 'run-1' } as FlowRun, { flowRunId: 'run-2' } as FlowRun, { flowRunId: 'run-3' } as FlowRun]);
 
     // Make defaultQueue.remove throw only for run-2 (job-2 in the spec).
     defaultQueue.remove
-      .mockResolvedValueOnce(1)          // run-1 on default — ok
+      .mockResolvedValueOnce(1) // run-1 on default — ok
       .mockRejectedValueOnce(new Error('redis blip')) // run-2 on default — throws
-      .mockResolvedValueOnce(1);         // run-3 on default — ok
+      .mockResolvedValueOnce(1); // run-3 on default — ok
 
     await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
 
@@ -257,9 +242,6 @@ describe('FlowDeletedTriggerConsumer', () => {
     }
 
     // A warn line is emitted for the failing remove.
-    expect(Logger.prototype.warn).toHaveBeenCalledWith(
-      'flow.deleted queue drain remove failed',
-      expect.objectContaining({ flow_run_id: 'run-2', error: 'redis blip' }),
-    );
+    expect(Logger.prototype.warn).toHaveBeenCalledWith('flow.deleted queue drain remove failed', expect.objectContaining({ flow_run_id: 'run-2', error: 'redis blip' }));
   });
 });

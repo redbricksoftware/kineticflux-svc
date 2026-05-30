@@ -16,13 +16,13 @@ export class DependencyGraphRESTController {
   @Get('atlas')
   @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)
   @ApiOperation({ summary: 'Paginated org dependency graph (nodes + edges)' })
-  async atlas(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('nodeType') nodeType?: string,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string,
-  ): Promise<AtlasPageDTO> {
-    const nf = nodeType ? (nodeType.split(',').map((s) => s.trim()).filter(Boolean) as NodeTypeENUM[]) : undefined;
+  async atlas(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('nodeType') nodeType?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string): Promise<AtlasPageDTO> {
+    const nf = nodeType
+      ? (nodeType
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean) as NodeTypeENUM[])
+      : undefined;
     const lim = Math.min(Math.max(parseInt(limit ?? '100', 10), 1), 500);
     return this.service.buildOrgAtlas({ organizationId: orgId, nodeTypeFilter: nf, cursor, limit: lim });
   }
@@ -30,11 +30,7 @@ export class DependencyGraphRESTController {
   @Get('inbound')
   @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)
   @ApiOperation({ summary: 'List edges pointing AT the given target' })
-  async inbound(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('targetType') targetType: NodeTypeENUM,
-    @Query('targetId', ParseUUIDPipe) targetId: string,
-  ): Promise<EdgesWithNamesDTO> {
+  async inbound(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('targetType') targetType: NodeTypeENUM, @Query('targetId', ParseUUIDPipe) targetId: string): Promise<EdgesWithNamesDTO> {
     const edges = await this.service.findInboundEdges({ organizationId: orgId, targetType, targetId });
     const refs: Array<{ type: NodeTypeENUM; id: string }> = [{ type: targetType, id: targetId }];
     for (const e of edges) {
@@ -48,11 +44,7 @@ export class DependencyGraphRESTController {
   @Get('outbound')
   @RequirePermissions(PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)
   @ApiOperation({ summary: 'List edges originating FROM the given source' })
-  async outbound(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('sourceType') sourceType: NodeTypeENUM,
-    @Query('sourceId', ParseUUIDPipe) sourceId: string,
-  ): Promise<EdgesWithNamesDTO> {
+  async outbound(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('sourceType') sourceType: NodeTypeENUM, @Query('sourceId', ParseUUIDPipe) sourceId: string): Promise<EdgesWithNamesDTO> {
     const edges = await this.service.findOutboundEdges({ organizationId: orgId, sourceType, sourceId });
     const refs: Array<{ type: NodeTypeENUM; id: string }> = [{ type: sourceType, id: sourceId }];
     for (const e of edges) {

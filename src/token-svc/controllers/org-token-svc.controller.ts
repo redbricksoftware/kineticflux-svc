@@ -96,9 +96,7 @@ export class OrgTokenSvcController {
   @ApiOperation({ summary: 'Get budget caps for the org' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgBudgetConfigDTO })
-  async getBudgetConfig(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-  ): Promise<OrgBudgetConfigDTO> {
+  async getBudgetConfig(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<OrgBudgetConfigDTO> {
     await this.assertOrgKnown(orgId);
     return this.client.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`);
   }
@@ -108,10 +106,7 @@ export class OrgTokenSvcController {
   @ApiOperation({ summary: 'Update budget caps for the org' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgBudgetConfigDTO })
-  async updateBudgetConfig(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: UpdateOrgBudgetConfigDTO,
-  ): Promise<OrgBudgetConfigDTO> {
+  async updateBudgetConfig(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: UpdateOrgBudgetConfigDTO): Promise<OrgBudgetConfigDTO> {
     await this.assertOrgKnown(orgId);
     return this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`, body);
   }
@@ -122,14 +117,8 @@ export class OrgTokenSvcController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiQuery({ name: 'from', required: true, type: String })
   @ApiQuery({ name: 'to', required: true, type: String })
-  async getRollups(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('from') from: string,
-    @Query('to') to: string,
-  ): Promise<DailyUsageRollupResponseDTO> {
-    return this.client.adminGet<DailyUsageRollupResponseDTO>(
-      `/v1/admin/usage/${orgId}/rollups?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
-    );
+  async getRollups(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string): Promise<DailyUsageRollupResponseDTO> {
+    return this.client.adminGet<DailyUsageRollupResponseDTO>(`/v1/admin/usage/${orgId}/rollups?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
   }
 
   @Get('usage/breakdown')
@@ -139,16 +128,9 @@ export class OrgTokenSvcController {
   @ApiQuery({ name: 'from', required: true, type: String })
   @ApiQuery({ name: 'to', required: true, type: String })
   @ApiQuery({ name: 'by', required: true, enum: UsageBreakdownDimensionENUM })
-  async getBreakdown(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('from') from: string,
-    @Query('to') to: string,
-    @Query('by') by: UsageBreakdownDimensionENUM,
-  ): Promise<UsageBreakdownResponseDTO> {
+  async getBreakdown(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string, @Query('by') by: UsageBreakdownDimensionENUM): Promise<UsageBreakdownResponseDTO> {
     const mappedBy = BY_ALIAS[by as string] ?? by;
-    return this.client.adminGet<UsageBreakdownResponseDTO>(
-      `/v1/admin/usage/${orgId}/breakdown?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&by=${encodeURIComponent(mappedBy)}`,
-    );
+    return this.client.adminGet<UsageBreakdownResponseDTO>(`/v1/admin/usage/${orgId}/breakdown?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&by=${encodeURIComponent(mappedBy)}`);
   }
 
   @Get('usage/top-flows')
@@ -158,16 +140,9 @@ export class OrgTokenSvcController {
   @ApiQuery({ name: 'from', required: true, type: String })
   @ApiQuery({ name: 'to', required: true, type: String })
   @ApiQuery({ name: 'limit', required: false, type: Number })
-  async getTopFlows(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query('from') from: string,
-    @Query('to') to: string,
-    @Query('limit') limit?: string,
-  ): Promise<TopFlowsResponseDTO> {
+  async getTopFlows(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string, @Query('limit') limit?: string): Promise<TopFlowsResponseDTO> {
     const topN = Math.max(1, Math.min(50, Number(limit) || 5));
-    const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(
-      `/v1/admin/usage/${orgId}/top-flow-runs?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=${OVER_FETCH}`,
-    );
+    const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(`/v1/admin/usage/${orgId}/top-flow-runs?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=${OVER_FETCH}`);
     return this.enrichment.enrich(orgId, raw, topN);
   }
 }

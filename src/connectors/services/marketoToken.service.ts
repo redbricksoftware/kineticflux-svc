@@ -49,9 +49,7 @@ export class MarketoTokenService {
    */
   async mintToken(munchkinId: string, clientId: string, clientSecret: string): Promise<string> {
     if (!MarketoTokenService.isValidMunchkinId(munchkinId)) {
-      throw new Error(
-        `Marketo munchkinId "${munchkinId}" is not valid. Expected format: 123-ABC-456 (3 digits, dash, 3 uppercase letters, dash, 3 digits).`,
-      );
+      throw new Error(`Marketo munchkinId "${munchkinId}" is not valid. Expected format: 123-ABC-456 (3 digits, dash, 3 uppercase letters, dash, 3 digits).`);
     }
 
     const tokenUrl = `https://${munchkinId}.mktorest.com/identity/oauth/token`;
@@ -81,21 +79,13 @@ export class MarketoTokenService {
     if (!resp.ok) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `Marketo token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Marketo token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `Marketo token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Marketo token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -110,11 +100,7 @@ export class MarketoTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    munchkinId: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(munchkinId: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     let accessToken: string;
     try {
       accessToken = await this.mintToken(munchkinId, clientId, clientSecret);

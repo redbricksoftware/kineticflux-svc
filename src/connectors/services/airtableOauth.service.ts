@@ -82,12 +82,7 @@ export class AirtableOauthService {
    * Airtable" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('AIRTABLE_OAUTH_CLIENT_ID') &&
-        this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET') &&
-        this.envOr('AIRTABLE_OAUTH_STATE_SECRET') &&
-        this.envOr('AIRTABLE_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('AIRTABLE_OAUTH_CLIENT_ID') && this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET') && this.envOr('AIRTABLE_OAUTH_STATE_SECRET') && this.envOr('AIRTABLE_OAUTH_REDIRECT_URI'));
   }
 
   /**

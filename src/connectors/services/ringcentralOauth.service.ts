@@ -91,24 +91,14 @@ export class RingcentralOauthService {
   ) {}
 
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('RINGCENTRAL_OAUTH_CLIENT_ID') &&
-        this.envOr('RINGCENTRAL_OAUTH_CLIENT_SECRET') &&
-        this.envOr('RINGCENTRAL_OAUTH_STATE_SECRET') &&
-        this.envOr('RINGCENTRAL_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('RINGCENTRAL_OAUTH_CLIENT_ID') && this.envOr('RINGCENTRAL_OAUTH_CLIENT_SECRET') && this.envOr('RINGCENTRAL_OAUTH_STATE_SECRET') && this.envOr('RINGCENTRAL_OAUTH_REDIRECT_URI'));
   }
 
   /**
    * Mints an HMAC-signed state token (embedding environment) and returns the
    * RingCentral authorize URL for the requested environment.
    */
-  buildAuthorizeUrl(
-    organizationId: string,
-    userId: string,
-    environment: RingcentralEnvironment,
-    connectorInstanceId?: string,
-  ): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, environment: RingcentralEnvironment, connectorInstanceId?: string): string {
     this.requireConfigured();
 
     const state = this.mintState({ organizationId, userId, environment, connectorInstanceId });
@@ -130,10 +120,7 @@ export class RingcentralOauthService {
    *
    * Returns the new instanceId for the popup postMessage.
    */
-  async handleCallback(
-    code: string,
-    state: string,
-  ): Promise<{ connectorInstanceId: string }> {
+  async handleCallback(code: string, state: string): Promise<{ connectorInstanceId: string }> {
     this.requireConfigured();
 
     const payload = await this.verifyState(state);
@@ -203,12 +190,7 @@ export class RingcentralOauthService {
 
   // ─── State token helpers ──────────────────────────────────────────────────
 
-  private mintState(input: {
-    organizationId: string;
-    userId: string;
-    environment: RingcentralEnvironment;
-    connectorInstanceId?: string;
-  }): string {
+  private mintState(input: { organizationId: string; userId: string; environment: RingcentralEnvironment; connectorInstanceId?: string }): string {
     const payload: StatePayload = {
       organizationId: input.organizationId,
       userId: input.userId,
@@ -247,15 +229,7 @@ export class RingcentralOauthService {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
 
-    if (
-      !payload?.organizationId ||
-      !payload?.userId ||
-      !payload?.environment ||
-      !['sandbox', 'production'].includes(payload.environment) ||
-      typeof payload.expiresAt !== 'number' ||
-      typeof payload.nonce !== 'string' ||
-      !payload.nonce
-    ) {
+    if (!payload?.organizationId || !payload?.userId || !payload?.environment || !['sandbox', 'production'].includes(payload.environment) || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete or invalid environment' });
     }
     if (payload.expiresAt < Date.now()) {
@@ -263,13 +237,7 @@ export class RingcentralOauthService {
     }
 
     const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
-    const claim = await this.redis.set(
-      `kf:oauth:ringcentral:state:${payload.nonce}`,
-      '1',
-      'EX',
-      ttlSeconds,
-      'NX',
-    );
+    const claim = await this.redis.set(`kf:oauth:ringcentral:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
     if (claim === null) {
       throw new BadRequestException({ code: 'OAUTH_STATE_REPLAYED', message: 'state already consumed' });
     }
@@ -284,9 +252,7 @@ export class RingcentralOauthService {
   // ─── RingCentral API helpers ──────────────────────────────────────────────
 
   private platformBaseUrl(environment: RingcentralEnvironment): string {
-    return environment === 'sandbox'
-      ? 'https://platform.devtest.ringcentral.com'
-      : 'https://platform.ringcentral.com';
+    return environment === 'sandbox' ? 'https://platform.devtest.ringcentral.com' : 'https://platform.ringcentral.com';
   }
 
   /**
@@ -295,10 +261,7 @@ export class RingcentralOauthService {
    * RingCentral requires clientId:clientSecret in Basic Authorization header.
    * Body is application/x-www-form-urlencoded.
    */
-  private async exchangeCode(
-    code: string,
-    environment: RingcentralEnvironment,
-  ): Promise<RingcentralOAuthTokenResponse> {
+  private async exchangeCode(code: string, environment: RingcentralEnvironment): Promise<RingcentralOAuthTokenResponse> {
     const clientId = this.envOr('RINGCENTRAL_OAUTH_CLIENT_ID')!;
     const clientSecret = this.envOr('RINGCENTRAL_OAUTH_CLIENT_SECRET')!;
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
@@ -336,10 +299,7 @@ export class RingcentralOauthService {
    *
    * Response: { id: extensionId, account: { id: accountId }, ... }
    */
-  private async fetchIdentity(
-    accessToken: string,
-    environment: RingcentralEnvironment,
-  ): Promise<{ accountId: string; extensionId: string }> {
+  private async fetchIdentity(accessToken: string, environment: RingcentralEnvironment): Promise<{ accountId: string; extensionId: string }> {
     const baseUrl = this.platformBaseUrl(environment);
     const resp = await fetch(`${baseUrl}/restapi/v1.0/account/~/extension/~`, {
       headers: {
@@ -366,10 +326,7 @@ export class RingcentralOauthService {
     }
 
     const extensionId = String(ext.id);
-    const accountId =
-      typeof ext.account === 'object' && ext.account !== null && ext.account.id !== undefined
-        ? String(ext.account.id)
-        : '';
+    const accountId = typeof ext.account === 'object' && ext.account !== null && ext.account.id !== undefined ? String(ext.account.id) : '';
 
     return { accountId, extensionId };
   }
@@ -385,8 +342,7 @@ export class RingcentralOauthService {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException({
         code: 'RINGCENTRAL_OAUTH_NOT_CONFIGURED',
-        message:
-          'This deployment has not configured RingCentral OAuth. Set RINGCENTRAL_OAUTH_CLIENT_ID, RINGCENTRAL_OAUTH_CLIENT_SECRET, RINGCENTRAL_OAUTH_STATE_SECRET, and RINGCENTRAL_OAUTH_REDIRECT_URI.',
+        message: 'This deployment has not configured RingCentral OAuth. Set RINGCENTRAL_OAUTH_CLIENT_ID, RINGCENTRAL_OAUTH_CLIENT_SECRET, RINGCENTRAL_OAUTH_STATE_SECRET, and RINGCENTRAL_OAUTH_REDIRECT_URI.',
       });
     }
   }

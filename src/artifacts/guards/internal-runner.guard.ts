@@ -65,13 +65,7 @@ export class InternalRunnerGuard implements CanActivate {
     // signed material by appending query parameters.
     const signedPath = this.pathnameOf(request.url ?? '/');
 
-    const result = verifyInternalHmac(
-      expectedToken as string,
-      request.method ?? 'POST',
-      signedPath,
-      ts,
-      sig,
-    );
+    const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, sig);
     if (result !== HmacVerifyResult.VALID) {
       this.logger.warn(`InternalRunnerGuard: HMAC ${result} from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException(`HMAC verification failed: ${result}`);

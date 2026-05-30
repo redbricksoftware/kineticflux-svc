@@ -18,16 +18,7 @@ import { UsageRetryProcessor } from './processors/usage-retry.processor.js';
 import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.js';
 
 @Module({
-  imports: [
-    AuthModule,
-    ArtifactsModule,
-    TypeOrmModule.forFeature([FlowRun], 'read'),
-    TypeOrmModule.forFeature([FlowRunVertexResult], 'read'),
-    FlowRunVertexResultsModule,
-    CostModule,
-    TokenSvcModule,
-    BullModule.registerQueue({ name: 'usage-retry' }),
-  ],
+  imports: [AuthModule, ArtifactsModule, TypeOrmModule.forFeature([FlowRun], 'read'), TypeOrmModule.forFeature([FlowRunVertexResult], 'read'), FlowRunVertexResultsModule, CostModule, TokenSvcModule, BullModule.registerQueue({ name: 'usage-retry' })],
   controllers: [RunEventsController],
   providers: [
     RunEventsService,

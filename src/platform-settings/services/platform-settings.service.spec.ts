@@ -28,10 +28,7 @@ describe('PlatformSettingsService', () => {
       find: jest.fn(),
     };
     // Cast to full Repository<PlatformSetting> — only the mocked methods are exercised.
-    svc = new PlatformSettingsService(
-      writeRepo as unknown as Repository<PlatformSetting>,
-      readRepo as unknown as Repository<PlatformSetting>,
-    );
+    svc = new PlatformSettingsService(writeRepo as unknown as Repository<PlatformSetting>, readRepo as unknown as Repository<PlatformSetting>);
   });
 
   describe('get()', () => {
@@ -107,9 +104,7 @@ describe('PlatformSettingsService', () => {
       expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
       expect(qb.insert).toHaveBeenCalled();
       expect(qb.into).toHaveBeenCalledWith(PlatformSetting);
-      expect(qb.values).toHaveBeenCalledWith(
-        expect.objectContaining({ key: 'vertex_payload_retention_days', value: '60', updatedBy: 'user-123' }),
-      );
+      expect(qb.values).toHaveBeenCalledWith(expect.objectContaining({ key: 'vertex_payload_retention_days', value: '60', updatedBy: 'user-123' }));
       expect(qb.orUpdate).toHaveBeenCalledWith(['value', 'updatedBy', 'updatedAt'], ['key']);
       expect(qb.execute).toHaveBeenCalled();
     });
@@ -120,9 +115,7 @@ describe('PlatformSettingsService', () => {
 
       await svc.set('some_key', 'value', null);
 
-      expect(qb.values).toHaveBeenCalledWith(
-        expect.objectContaining({ updatedBy: null }),
-      );
+      expect(qb.values).toHaveBeenCalledWith(expect.objectContaining({ updatedBy: null }));
     });
 
     it('uses the write repo, not the read repo', async () => {

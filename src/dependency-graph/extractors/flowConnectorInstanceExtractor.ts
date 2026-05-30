@@ -6,10 +6,7 @@ const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 
 // v1 known keys. All connector components use the camelCase names emitted by
 // Input.connectorInstance.
-const CONNECTOR_KEYS = [
-  'connectorInstanceId',
-  'connectionInstanceId',
-] as const;
+const CONNECTOR_KEYS = ['connectorInstanceId', 'connectionInstanceId'] as const;
 
 @Injectable()
 export class FlowConnectorInstanceExtractor implements EdgeExtractor {
@@ -23,9 +20,7 @@ export class FlowConnectorInstanceExtractor implements EdgeExtractor {
       const vertexId = typeof node?.id === 'string' && node.id.length > 0 ? node.id : null;
       if (!vertexId) continue;
       const data = (node.data ?? {}) as Record<string, unknown>;
-      const componentName = typeof data.componentName === 'string' ? data.componentName
-        : typeof data.label === 'string' ? data.label
-        : vertexId;
+      const componentName = typeof data.componentName === 'string' ? data.componentName : typeof data.label === 'string' ? data.label : vertexId;
       const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
       for (const key of CONNECTOR_KEYS) {
         const v = data[key];

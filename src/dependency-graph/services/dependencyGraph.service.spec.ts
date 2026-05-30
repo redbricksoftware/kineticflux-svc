@@ -163,14 +163,8 @@ describe('DependencyGraphService.findInboundEdgesFresh', () => {
     const stale = new Date(Date.now() - 10 * 60 * 1000);
     const fresh = new Date();
     edgeRepoRead.find
-      .mockResolvedValueOnce([
-        { sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: stale } as FlowDependencyEdge,
-        { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge,
-      ])
-      .mockResolvedValueOnce([
-        { sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: new Date() } as FlowDependencyEdge,
-        { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge,
-      ]);
+      .mockResolvedValueOnce([{ sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: stale } as FlowDependencyEdge, { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge])
+      .mockResolvedValueOnce([{ sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: new Date() } as FlowDependencyEdge, { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge]);
     const spy = jest.spyOn(service, 'extractEdgesForFlow').mockResolvedValue();
     const out = await service.findInboundEdgesFresh({
       organizationId: 'org-1',
@@ -228,10 +222,7 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
       { flowDependencyEdgeId: 'e2', sourceId: 'flow-b', sourceType: NodeTypeENUM.FLOW, targetId: 'sr-1', targetType: NodeTypeENUM.SECRET_REF, edgeKind: EdgeKindENUM.FLOW_USES_SECRET_REF } as FlowDependencyEdge,
     ]);
     // Provide name resolution responses for all 4 distinct nodes
-    flowRepoRead.find.mockResolvedValue([
-      { flowId: 'flow-a', name: 'Flow A' } as Flow,
-      { flowId: 'flow-b', name: 'Flow B' } as Flow,
-    ]);
+    flowRepoRead.find.mockResolvedValue([{ flowId: 'flow-a', name: 'Flow A' } as Flow, { flowId: 'flow-b', name: 'Flow B' } as Flow]);
     ciRepoRead.find.mockResolvedValue([{ connectorInstanceId: 'ci-1', name: 'My Connector' } as ConnectorInstance]);
     srRepoRead.find.mockResolvedValue([{ secretRefId: 'sr-1', name: 'My Secret' } as SecretRef]);
 
@@ -313,10 +304,26 @@ describe('DependencyGraphService.reconcileOrg', () => {
     // Before-extract: stored edge points at ci-stale (drift). After-extract: stored edge points at ci-real.
     edgeRepoRead.find
       .mockResolvedValueOnce([
-        { sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: '99999999-9999-9999-9999-999999999999', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 } } as FlowDependencyEdge,
+        {
+          sourceId: 'flow-1',
+          sourceType: NodeTypeENUM.FLOW,
+          targetId: '99999999-9999-9999-9999-999999999999',
+          targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+          edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE,
+          sourceVertexId: 'v1',
+          sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 },
+        } as FlowDependencyEdge,
       ])
       .mockResolvedValueOnce([
-        { sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: '11111111-1111-1111-1111-111111111111', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 } } as FlowDependencyEdge,
+        {
+          sourceId: 'flow-1',
+          sourceType: NodeTypeENUM.FLOW,
+          targetId: '11111111-1111-1111-1111-111111111111',
+          targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+          edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE,
+          sourceVertexId: 'v1',
+          sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 },
+        } as FlowDependencyEdge,
       ]);
     // The actual re-extract inside reconcileOrg goes through extractEdgesForFlow, which fetches flow via findOne:
     flowRepoRead.findOne.mockResolvedValueOnce({
@@ -337,12 +344,15 @@ describe('DependencyGraphService.reconcileOrg', () => {
     expect(out.edgesRemoved).toBeGreaterThanOrEqual(1);
 
     // drift_detected fires for the flow that changed
-    expect(events.emit).toHaveBeenCalledWith('dependency_graph.drift_detected', expect.objectContaining({
-      organizationId: 'org-1',
-      flowId: 'flow-1',
-      edgesAdded: expect.any(Number),
-      edgesRemoved: expect.any(Number),
-    }));
+    expect(events.emit).toHaveBeenCalledWith(
+      'dependency_graph.drift_detected',
+      expect.objectContaining({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        edgesAdded: expect.any(Number),
+        edgesRemoved: expect.any(Number),
+      }),
+    );
     // reconciled fires once at the end with summary totals
     expect(events.emit).toHaveBeenCalledWith('dependency_graph.reconciled', {
       organizationId: 'org-1',
@@ -446,9 +456,7 @@ describe('DependencyGraphService event emissions', () => {
   it('emits dependency_graph.recomputed with edge deltas after extractEdgesForFlow', async () => {
     // Before-state: one stored edge to instance ci-stale (will be deleted).
     // After: one extracted edge to instance ci-real (the truth).
-    em.find.mockResolvedValueOnce([
-      { targetId: '99999999-9999-9999-9999-999999999999', edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1' },
-    ]);
+    em.find.mockResolvedValueOnce([{ targetId: '99999999-9999-9999-9999-999999999999', edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1' }]);
     await service.extractEdgesForFlow('flow-1', 'org-1');
     expect(events.emit).toHaveBeenCalledWith('dependency_graph.recomputed', {
       flowId: 'flow-1',
@@ -467,9 +475,7 @@ describe('DependencyGraphService event emissions', () => {
       draftVersionId: null,
       publishedVersion: { flowVersionId: 'pv-1', data: { nodes: [] } },
     } as never);
-    em.find.mockResolvedValueOnce([
-      { targetId: '99999999-9999-9999-9999-999999999999', edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1' },
-    ]);
+    em.find.mockResolvedValueOnce([{ targetId: '99999999-9999-9999-9999-999999999999', edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1' }]);
     await service.extractEdgesForFlow('flow-1', 'org-1');
     expect(events.emit).toHaveBeenCalledWith('dependency_graph.recomputed', {
       flowId: 'flow-1',
@@ -516,10 +522,7 @@ describe('DependencyGraphService.resolveNodeNames', () => {
   });
 
   it('batches queries by type and returns a map of id → name', async () => {
-    flowRepoRead.find.mockResolvedValue([
-      { flowId: 'flow-1', name: 'My Flow' } as Flow,
-      { flowId: 'flow-2', name: 'Another Flow' } as Flow,
-    ]);
+    flowRepoRead.find.mockResolvedValue([{ flowId: 'flow-1', name: 'My Flow' } as Flow, { flowId: 'flow-2', name: 'Another Flow' } as Flow]);
     ciRepoRead.find.mockResolvedValue([{ connectorInstanceId: 'ci-1', name: 'Slack Prod' } as ConnectorInstance]);
     srRepoRead.find.mockResolvedValue([{ secretRefId: 'sr-1', name: 'API Key' } as SecretRef]);
 

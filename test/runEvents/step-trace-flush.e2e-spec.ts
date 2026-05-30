@@ -22,7 +22,7 @@ import { RunEventsConsumerService } from '../../src/runEvents/services/runEvents
 import { S3ArtifactStore } from '../../src/artifacts/services/s3-artifact-store.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 
-const S3_AVAILABLE = !!(process.env.KF_S3_BUCKET);
+const S3_AVAILABLE = !!process.env.KF_S3_BUCKET;
 
 describe('StepTraceFlushService e2e', () => {
   let app: INestApplication;
@@ -70,109 +70,103 @@ describe('StepTraceFlushService e2e', () => {
     );
   }
 
-  (S3_AVAILABLE ? it : it.skip)(
-    'flushes JSONL artifact when run-finished fires for a run with content events',
-    async () => {
-      const { org, flow } = await seedOrgAndFlow(ds);
-      const run = await seedFlowRun(org.organizationId, flow.flowId);
-      const runId = run.flowRunId;
+  (S3_AVAILABLE ? it : it.skip)('flushes JSONL artifact when run-finished fires for a run with content events', async () => {
+    const { org, flow } = await seedOrgAndFlow(ds);
+    const run = await seedFlowRun(org.organizationId, flow.flowId);
+    const runId = run.flowRunId;
 
-      try {
-        // 1. Seed 3 content events into the shared Redis stream
-        await redis.xadd(
-          RUN_EVENTS_STREAM_KEY,
-          '*',
-          'event',
-          JSON.stringify({
-            type: 'vertex-content-block',
-            category: 'content',
-            runId,
-            vertexId: 'agent-1',
-            ts: '2026-05-23T21:14:32.001Z',
-            block: { type: 'text-delta', text: 'step a' },
-          }),
-        );
-        await redis.xadd(
-          RUN_EVENTS_STREAM_KEY,
-          '*',
-          'event',
-          JSON.stringify({
-            type: 'vertex-content-block',
-            category: 'content',
-            runId,
-            vertexId: 'agent-1',
-            ts: '2026-05-23T21:14:32.050Z',
-            block: { type: 'tool-use', toolCallId: 'c1', toolName: 'weather', toolInput: { city: 'Boston' } },
-          }),
-        );
-        await redis.xadd(
-          RUN_EVENTS_STREAM_KEY,
-          '*',
-          'event',
-          JSON.stringify({
-            type: 'vertex-content-block',
-            category: 'content',
-            runId,
-            vertexId: 'agent-1',
-            ts: '2026-05-23T21:14:32.100Z',
-            block: { type: 'tool-result', toolCallId: 'c1', output: { tempF: 68 }, durationMs: 49 },
-          }),
-        );
+    try {
+      // 1. Seed 3 content events into the shared Redis stream
+      await redis.xadd(
+        RUN_EVENTS_STREAM_KEY,
+        '*',
+        'event',
+        JSON.stringify({
+          type: 'vertex-content-block',
+          category: 'content',
+          runId,
+          vertexId: 'agent-1',
+          ts: '2026-05-23T21:14:32.001Z',
+          block: { type: 'text-delta', text: 'step a' },
+        }),
+      );
+      await redis.xadd(
+        RUN_EVENTS_STREAM_KEY,
+        '*',
+        'event',
+        JSON.stringify({
+          type: 'vertex-content-block',
+          category: 'content',
+          runId,
+          vertexId: 'agent-1',
+          ts: '2026-05-23T21:14:32.050Z',
+          block: { type: 'tool-use', toolCallId: 'c1', toolName: 'weather', toolInput: { city: 'Boston' } },
+        }),
+      );
+      await redis.xadd(
+        RUN_EVENTS_STREAM_KEY,
+        '*',
+        'event',
+        JSON.stringify({
+          type: 'vertex-content-block',
+          category: 'content',
+          runId,
+          vertexId: 'agent-1',
+          ts: '2026-05-23T21:14:32.100Z',
+          block: { type: 'tool-result', toolCallId: 'c1', output: { tempF: 68 }, durationMs: 49 },
+        }),
+      );
 
-        // 2. Process a run-finished event through the consumer (simulates
-        //    what the XREADGROUP loop does when the runner emits run-finished)
-        await consumer.processEntry(
-          '9999999999999-0',
-          [
-            'event',
-            JSON.stringify({
-              type: 'run-finished',
-              category: 'terminal',
-              runId,
-              ts: '2026-05-23T21:14:32.200Z',
-              status: 'SUCCEEDED',
-            }),
-          ],
-        );
+      // 2. Process a run-finished event through the consumer (simulates
+      //    what the XREADGROUP loop does when the runner emits run-finished)
+      await consumer.processEntry('9999999999999-0', [
+        'event',
+        JSON.stringify({
+          type: 'run-finished',
+          category: 'terminal',
+          runId,
+          ts: '2026-05-23T21:14:32.200Z',
+          status: 'SUCCEEDED',
+        }),
+      ]);
 
-        // 3. Assert one run_artifacts row exists with metadataJson.kind === 'step-trace'
-        const row = await artifactRepo.findOne({
-          where: { flowRunId: runId, organizationId: org.organizationId },
-        });
-        expect(row).toBeDefined();
-        expect(row!.vertexId).toBe('run');
-        expect((row!.metadataJson as { kind: string }).kind).toBe('step-trace');
-        expect((row!.metadataJson as { schemaVersion: number }).schemaVersion).toBe(1);
-        expect(row!.mimeType).toBe('application/x-ndjson');
-        expect(row!.filename).toBe('steps.jsonl');
+      // 3. Assert one run_artifacts row exists with metadataJson.kind === 'step-trace'
+      const row = await artifactRepo.findOne({
+        where: { flowRunId: runId, organizationId: org.organizationId },
+      });
+      expect(row).toBeDefined();
+      expect(row!.vertexId).toBe('run');
+      expect((row!.metadataJson as { kind: string }).kind).toBe('step-trace');
+      expect((row!.metadataJson as { schemaVersion: number }).schemaVersion).toBe(1);
+      expect(row!.mimeType).toBe('application/x-ndjson');
+      expect(row!.filename).toBe('steps.jsonl');
 
-        // Verify JSONL body contains all 3 events (check sizeBytes > 0)
-        expect(Number(row!.sizeBytes)).toBeGreaterThan(0);
+      // Verify JSONL body contains all 3 events (check sizeBytes > 0)
+      expect(Number(row!.sizeBytes)).toBeGreaterThan(0);
 
-        // 4. Assert Redis stream's content events for this run were XDEL'd
-        const xrange = redis.xrange.bind(redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
-        const remaining = await xrange(RUN_EVENTS_STREAM_KEY, '-', '+');
-        const contentRemaining = remaining.filter(([, fs]) => {
-          const eventIdx = fs.indexOf('event');
-          if (eventIdx < 0) return false;
-          try {
-            const ev = JSON.parse(fs[eventIdx + 1]) as { category?: string; runId?: string };
-            return ev.category === 'content' && ev.runId === runId;
-          } catch {
-            return false;
-          }
-        });
-        expect(contentRemaining).toHaveLength(0);
-      } finally {
-        // Cleanup: remove run_artifacts rows for this run, then the flow run and org
-        await artifactRepo.delete({ flowRunId: runId });
-        await ds.getRepository(FlowRun).delete({ flowRunId: runId });
-        await deleteSeededOrg(ds, org.organizationId);
-        // Clean up the Redis stream entries we added (best-effort)
-        await redis.del(RUN_EVENTS_STREAM_KEY).catch(() => {});
-      }
-    },
-  );
+      // 4. Assert Redis stream's content events for this run were XDEL'd
+      const xrange = redis.xrange.bind(redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
+      const remaining = await xrange(RUN_EVENTS_STREAM_KEY, '-', '+');
+      const contentRemaining = remaining.filter(([, fs]) => {
+        const eventIdx = fs.indexOf('event');
+        if (eventIdx < 0) return false;
+        try {
+          const ev = JSON.parse(fs[eventIdx + 1]) as { category?: string; runId?: string };
+          return ev.category === 'content' && ev.runId === runId;
+        } catch {
+          return false;
+        }
+      });
+      expect(contentRemaining).toHaveLength(0);
+    } finally {
+      // Cleanup: remove run_artifacts rows for this run, then the flow run and org
+      await artifactRepo.delete({ flowRunId: runId });
+      await ds.getRepository(FlowRun).delete({ flowRunId: runId });
+      await deleteSeededOrg(ds, org.organizationId);
+      // Clean up the Redis stream entries we added (best-effort)
+      await redis.del(RUN_EVENTS_STREAM_KEY).catch(() => {});
+    }
+  });
 
   it.skip('skipped: S3 not configured (set KF_S3_BUCKET to enable)', () => {
     // This serves as documentation that S3 e2e requires KF_S3_* env vars.
@@ -185,19 +179,16 @@ describe('StepTraceFlushService e2e', () => {
 
     try {
       // No content events added — just fire run-finished
-      await consumer.processEntry(
-        '8888888888888-0',
-        [
-          'event',
-          JSON.stringify({
-            type: 'run-finished',
-            category: 'terminal',
-            runId: run.flowRunId,
-            ts: '2026-05-23T21:14:32.200Z',
-            status: 'SUCCEEDED',
-          }),
-        ],
-      );
+      await consumer.processEntry('8888888888888-0', [
+        'event',
+        JSON.stringify({
+          type: 'run-finished',
+          category: 'terminal',
+          runId: run.flowRunId,
+          ts: '2026-05-23T21:14:32.200Z',
+          status: 'SUCCEEDED',
+        }),
+      ]);
 
       // No artifact row should exist
       const row = await artifactRepo.findOne({

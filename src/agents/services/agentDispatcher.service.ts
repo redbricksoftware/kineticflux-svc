@@ -157,7 +157,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         ],
         select: {
           flowRunId: true,
-          executionTargetAgentId: true
+          executionTargetAgentId: true,
         },
       });
 
@@ -275,7 +275,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       const run = await this.flowRunsRead.findOne({
         where: { flowRunId, organizationId },
         select: {
-          executionTargetAgentId: true
+          executionTargetAgentId: true,
         },
       });
       return run?.executionTargetAgentId ?? null;

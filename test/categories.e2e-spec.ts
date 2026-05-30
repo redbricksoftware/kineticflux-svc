@@ -55,7 +55,7 @@ async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<
   const grantedRolePerms = await rolePermRepo.find({
     where: { role: { roleId: platformAdminRole.roleId } },
     relations: {
-      permission: true
+      permission: true,
     },
   });
   const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
@@ -284,7 +284,7 @@ describe('Categories (e2e)', () => {
       const beforeDelete = await ds.getRepository(Template).findOne({
         where: { templateId: template.templateId },
         relations: {
-          categories: true
+          categories: true,
         },
       });
       expect(beforeDelete?.categories.length).toBe(1);
@@ -296,7 +296,7 @@ describe('Categories (e2e)', () => {
       const afterDelete = await ds.getRepository(Template).findOne({
         where: { templateId: template.templateId },
         relations: {
-          categories: true
+          categories: true,
         },
       });
       expect(afterDelete).not.toBeNull();

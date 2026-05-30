@@ -12,12 +12,7 @@ const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const RC_ACCOUNT_ID = '12345678';
 const RC_EXTENSION_ID = '987654321';
 
-const ENV_KEYS = [
-  'RINGCENTRAL_OAUTH_CLIENT_ID',
-  'RINGCENTRAL_OAUTH_CLIENT_SECRET',
-  'RINGCENTRAL_OAUTH_STATE_SECRET',
-  'RINGCENTRAL_OAUTH_REDIRECT_URI',
-] as const;
+const ENV_KEYS = ['RINGCENTRAL_OAUTH_CLIENT_ID', 'RINGCENTRAL_OAUTH_CLIENT_SECRET', 'RINGCENTRAL_OAUTH_STATE_SECRET', 'RINGCENTRAL_OAUTH_REDIRECT_URI'] as const;
 const ENV_BACKUP: Record<string, string | undefined> = {};
 
 function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = {}) {
@@ -25,8 +20,7 @@ function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = 
   process.env.RINGCENTRAL_OAUTH_CLIENT_ID = overrides.RINGCENTRAL_OAUTH_CLIENT_ID ?? 'rc-client-id';
   process.env.RINGCENTRAL_OAUTH_CLIENT_SECRET = overrides.RINGCENTRAL_OAUTH_CLIENT_SECRET ?? 'rc-client-secret';
   process.env.RINGCENTRAL_OAUTH_STATE_SECRET = overrides.RINGCENTRAL_OAUTH_STATE_SECRET ?? 'a'.repeat(64);
-  process.env.RINGCENTRAL_OAUTH_REDIRECT_URI =
-    overrides.RINGCENTRAL_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/ringcentral/oauth/callback';
+  process.env.RINGCENTRAL_OAUTH_REDIRECT_URI = overrides.RINGCENTRAL_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/ringcentral/oauth/callback';
 }
 
 function restoreEnv() {
@@ -42,17 +36,11 @@ function build() {
   } as unknown as Repository<Connector>;
 
   const instanceWrite = {
-    create: jest
-      .fn()
-      .mockImplementation((d: Partial<ConnectorInstance>) => ({
-        ...d,
-        connectorInstanceId: 'new-rc-instance-id',
-      })),
-    save: jest
-      .fn()
-      .mockImplementation((e: ConnectorInstance) =>
-        Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-rc-instance-id' }),
-      ),
+    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
+      ...d,
+      connectorInstanceId: 'new-rc-instance-id',
+    })),
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-rc-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
   const secretRefRead = {} as Repository<SecretRef>;
@@ -70,14 +58,7 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new RingcentralOauthService(
-    connectorRead,
-    instanceWrite,
-    secretRefRead,
-    secretRefService,
-    events,
-    redis as never,
-  );
+  const svc = new RingcentralOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
 
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
@@ -178,12 +159,7 @@ describe('RingcentralOauthService — handleCallback — state verification', ()
 describe('RingcentralOauthService — handleCallback — token exchange failure', () => {
   beforeEach(() => {
     setEnv();
-    jest.spyOn(global, 'fetch').mockImplementation(async () =>
-      new Response(
-        JSON.stringify({ error: 'invalid_grant', error_description: 'Code expired or already used.' }),
-        { status: 400 },
-      ),
-    );
+    jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Code expired or already used.' }), { status: 400 }));
   });
 
   afterEach(() => {
@@ -223,12 +199,7 @@ describe('RingcentralOauthService — handleCallback — identity discovery', ()
           { status: 200 },
         ),
       )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ id: RC_EXTENSION_ID, account: { id: RC_ACCOUNT_ID } }),
-          { status: 200 },
-        ),
-      );
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: RC_EXTENSION_ID, account: { id: RC_ACCOUNT_ID } }), { status: 200 }));
 
     const { svc } = build();
     const urlStr = svc.buildAuthorizeUrl(ORG, USER, 'production');

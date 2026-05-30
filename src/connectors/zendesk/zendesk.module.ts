@@ -12,12 +12,7 @@ import { ZendeskEventsTriggerController } from './zendesk-events-trigger.control
  * connectors module — this module owns ONLY the webhook ingress controller.
  */
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Trigger]),
-    TypeOrmModule.forFeature([Trigger], 'read'),
-    SecretRefsModule,
-    RunsModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [ZendeskEventsTriggerController],
 })
 export class ZendeskModule {}

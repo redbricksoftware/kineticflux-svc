@@ -43,12 +43,7 @@ export class FlowRunVertexResultsController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=60')
   @Get('vertex-results/:vertexId/payload')
-  getPayload(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Param('vertexId') vertexId: string,
-    @Query('iterationIndex', new DefaultValuePipe(0), ParseIntPipe) iterationIndex: number,
-  ) {
+  getPayload(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string, @Query('iterationIndex', new DefaultValuePipe(0), ParseIntPipe) iterationIndex: number) {
     return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex);
   }
 }

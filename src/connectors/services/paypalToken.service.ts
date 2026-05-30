@@ -17,9 +17,7 @@ export class PaypalTokenService {
   private readonly logger = new Logger(PaypalTokenService.name);
 
   private tokenUrl(environment: 'sandbox' | 'live'): string {
-    return environment === 'live'
-      ? 'https://api-m.paypal.com/v1/oauth2/token'
-      : 'https://api-m.sandbox.paypal.com/v1/oauth2/token';
+    return environment === 'live' ? 'https://api-m.paypal.com/v1/oauth2/token' : 'https://api-m.sandbox.paypal.com/v1/oauth2/token';
   }
 
   /**
@@ -33,11 +31,7 @@ export class PaypalTokenService {
    * @param clientId     PayPal application client ID
    * @param clientSecret PayPal application client secret (never logged)
    */
-  async mintToken(
-    environment: 'sandbox' | 'live',
-    clientId: string,
-    clientSecret: string,
-  ): Promise<string> {
+  async mintToken(environment: 'sandbox' | 'live', clientId: string, clientSecret: string): Promise<string> {
     const url = this.tokenUrl(environment);
     // Authorization header is built inline — the credential string is not stored
     // in a named variable that could be captured in a stack trace or log.
@@ -58,9 +52,7 @@ export class PaypalTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(
-        `Unable to reach PayPal token endpoint (${environment}): ${msg}`,
-      );
+      throw new BadRequestException(`Unable to reach PayPal token endpoint (${environment}): ${msg}`);
     }
 
     let body: unknown;
@@ -73,28 +65,17 @@ export class PaypalTokenService {
     if (!resp.ok) {
       // Extract user-facing error message from PayPal OAuth2 error response.
       // { error: 'invalid_client', error_description: '...' }
-      const errorDesc =
-        body != null &&
-        typeof body === 'object' &&
-        'error_description' in (body as Record<string, unknown>)
-          ? String((body as Record<string, unknown>).error_description)
-          : `HTTP ${resp.status}`;
+      const errorDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
 
       if (resp.status === 401) {
-        throw new BadRequestException(
-          `PayPal credentials are invalid — verify that the client ID and client secret match the "${environment}" environment. PayPal error: ${errorDesc}`,
-        );
+        throw new BadRequestException(`PayPal credentials are invalid — verify that the client ID and client secret match the "${environment}" environment. PayPal error: ${errorDesc}`);
       }
-      throw new BadRequestException(
-        `PayPal token endpoint returned an error (${resp.status}): ${errorDesc}`,
-      );
+      throw new BadRequestException(`PayPal token endpoint returned an error (${resp.status}): ${errorDesc}`);
     }
 
     const tokenBody = body as Record<string, unknown>;
     if (typeof tokenBody?.access_token !== 'string' || !tokenBody.access_token) {
-      throw new BadRequestException(
-        'PayPal token response did not include an access_token',
-      );
+      throw new BadRequestException('PayPal token response did not include an access_token');
     }
 
     return tokenBody.access_token;

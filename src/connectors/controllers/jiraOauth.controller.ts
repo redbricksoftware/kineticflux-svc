@@ -62,10 +62,7 @@ export class JiraOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured JIRA_OAUTH_CLIENT_ID/SECRET.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return { authorizeUrl: this.jiraOauth.buildAuthorizeUrl(orgId, user.sub) };
   }
 
@@ -86,11 +83,7 @@ export class JiraOauthController {
   })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res

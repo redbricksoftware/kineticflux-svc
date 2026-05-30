@@ -12,12 +12,7 @@ import { GitHubWebhookTriggerController } from './github-webhook-trigger.control
  * this module owns ONLY the webhook ingress controller.
  */
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Trigger]),
-    TypeOrmModule.forFeature([Trigger], 'read'),
-    SecretRefsModule,
-    RunsModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [GitHubWebhookTriggerController],
 })
 export class GitHubModule {}

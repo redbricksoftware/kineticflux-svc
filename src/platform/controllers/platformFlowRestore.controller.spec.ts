@@ -69,22 +69,14 @@ describe('PlatformFlowRestoreController', () => {
 
     flowReadQb = buildQb(deletedFlow);
     const flowReadQb2 = buildQb(restoredFlow);
-    flowReadRepo.createQueryBuilder
-      .mockReturnValueOnce(flowReadQb)
-      .mockReturnValueOnce(flowReadQb2);
+    flowReadRepo.createQueryBuilder.mockReturnValueOnce(flowReadQb).mockReturnValueOnce(flowReadQb2);
 
     flowWriteRepo.update.mockResolvedValue({ affected: 1 });
 
     const result = await ctrl.restore(ORG, FLOW_ID, fakeReq);
 
-    expect(flowWriteRepo.update).toHaveBeenCalledWith(
-      { flowId: FLOW_ID, organizationId: ORG },
-      expect.objectContaining({ deletedAt: null, deletedByUserId: null }),
-    );
-    expect(events.emit).toHaveBeenCalledWith(
-      'flow.restored',
-      expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG, restoredByUserId: ACTOR }),
-    );
+    expect(flowWriteRepo.update).toHaveBeenCalledWith({ flowId: FLOW_ID, organizationId: ORG }, expect.objectContaining({ deletedAt: null, deletedByUserId: null }));
+    expect(events.emit).toHaveBeenCalledWith('flow.restored', expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG, restoredByUserId: ACTOR }));
     expect(result.deletedAt).toBeNull();
   });
 

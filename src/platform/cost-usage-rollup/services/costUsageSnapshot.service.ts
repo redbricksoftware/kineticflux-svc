@@ -3,11 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
-import type {
-  PlatformCostUsageKpiDTO,
-  PlatformCostUsageOrgRowDTO,
-  PlatformCostUsageSnapshotDTO,
-} from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
+import type { PlatformCostUsageKpiDTO, PlatformCostUsageOrgRowDTO, PlatformCostUsageSnapshotDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 import { mergeOrgRows } from '../helpers/mergeOrgRows.js';
 import { TokenSvcSpendProbe } from '../probes/tokenSvcSpend.probe.js';
@@ -25,10 +21,7 @@ export class CostUsageSnapshotService {
   ) {}
 
   async build(): Promise<PlatformCostUsageSnapshotDTO> {
-    const [spendRows, computeRows] = await Promise.all([
-      this.spend.probe(),
-      this.compute.probe(),
-    ]);
+    const [spendRows, computeRows] = await Promise.all([this.spend.probe(), this.compute.probe()]);
 
     const merged = mergeOrgRows(spendRows, computeRows);
 
@@ -38,9 +31,7 @@ export class CostUsageSnapshotService {
       r.organizationName = nameMap.get(r.organizationId) ?? null;
     }
 
-    const filtered = merged.filter(
-      (r) => r.spend7dCents !== '0' || r.computeMs7d !== '0',
-    );
+    const filtered = merged.filter((r) => r.spend7dCents !== '0' || r.computeMs7d !== '0');
 
     const kpi = this.deriveKpi(filtered);
 
@@ -54,13 +45,11 @@ export class CostUsageSnapshotService {
 
   private async loadOrgNames(orgIds: string[]): Promise<Map<string, string>> {
     if (orgIds.length === 0) return new Map();
-    const orgs = await withPlatformContext(
-      { actorUserId: '__cost_usage_rollup__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.orgRepo.find({
-          where: { organizationId: In(orgIds) },
-          select: { organizationId: true, name: true },
-        }),
+    const orgs = await withPlatformContext({ actorUserId: '__cost_usage_rollup__', actorRole: 'PLATFORM_ADMIN' }, async () =>
+      this.orgRepo.find({
+        where: { organizationId: In(orgIds) },
+        select: { organizationId: true, name: true },
+      }),
     );
     return new Map(orgs.map((o) => [o.organizationId, o.name]));
   }

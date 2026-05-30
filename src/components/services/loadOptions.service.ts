@@ -89,18 +89,14 @@ export class LoadOptionsService {
         // Extract hostname and add it to allowedHosts so the SSRF allowlist
         // check passes for user-configured remote Ollama servers.
         const parsed = new URL(fullUrl);
-        const hostname = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
-          ? parsed.hostname.slice(1, -1)
-          : parsed.hostname;
+        const hostname = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']') ? parsed.hostname.slice(1, -1) : parsed.hostname;
         if (!allowedHosts.includes(hostname)) {
           allowedHosts.push(hostname);
         }
 
         return await ssrfFetch(fullUrl, { allowedHosts, method: 'GET' });
       } catch (err) {
-        logger.warn(
-          `LoadOptionsService.fetchFromConnectorInstance: failed for instance ${instanceId} path ${path} — ${(err as Error).message}`,
-        );
+        logger.warn(`LoadOptionsService.fetchFromConnectorInstance: failed for instance ${instanceId} path ${path} — ${(err as Error).message}`);
         return null;
       }
     };

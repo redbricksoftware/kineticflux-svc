@@ -23,10 +23,7 @@ describe('PartitionMaintenanceService', () => {
     };
 
     const mod = await Test.createTestingModule({
-      providers: [
-        PartitionMaintenanceService,
-        { provide: DataSource, useValue: mockDataSource },
-      ],
+      providers: [PartitionMaintenanceService, { provide: DataSource, useValue: mockDataSource }],
     }).compile();
 
     svc = mod.get(PartitionMaintenanceService);

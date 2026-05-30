@@ -28,11 +28,7 @@ export class VaultEventsController {
       'Honors Last-Event-ID for replay from the in-memory buffer. Requires MANAGE_ORG_VAULT.',
   })
   @ApiOkResponse({ description: 'SSE stream of vault events.' })
-  stream(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Headers('last-event-id') lastEventId: string | undefined,
-    @Res() res: Response,
-  ): void {
+  stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): void {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');

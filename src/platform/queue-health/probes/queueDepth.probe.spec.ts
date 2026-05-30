@@ -16,7 +16,10 @@ describe('QueueDepthProbe', () => {
   it('maps BullMQ counts onto the QueueDepthDTO shape', async () => {
     const q = makeFakeQueue({
       counts: { wait: 42, active: 8, delayed: 0, failed: 3, completed: 999 },
-      completed: [{ id: '1', processedOn: now - 1000 }, { id: '2', processedOn: now - 1000 * 60 * 30 }],
+      completed: [
+        { id: '1', processedOn: now - 1000 },
+        { id: '2', processedOn: now - 1000 * 60 * 30 },
+      ],
     });
 
     const probe = new QueueDepthProbe(500);

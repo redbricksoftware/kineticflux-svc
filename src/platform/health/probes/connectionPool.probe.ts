@@ -33,9 +33,7 @@ export class ConnectionPoolProbe implements HealthProbe {
       return {
         status: degraded ? 'down' : 'up',
         detail: { writer, read },
-        ...(degraded
-          ? { errorSummary: `Pool utilization high: writer=${Math.round(writerUtil * 100)}% read=${Math.round(readUtil * 100)}%` }
-          : {}),
+        ...(degraded ? { errorSummary: `Pool utilization high: writer=${Math.round(writerUtil * 100)}% read=${Math.round(readUtil * 100)}%` } : {}),
       };
     } catch (err) {
       return { status: 'unknown', errorSummary: (err as Error).message.slice(0, 200) };

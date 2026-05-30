@@ -96,12 +96,7 @@ export class PinterestOauthService {
    * The web modal calls this to decide whether to show the "Connect with Pinterest" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('PINTEREST_OAUTH_CLIENT_ID') &&
-        this.envOr('PINTEREST_OAUTH_CLIENT_SECRET') &&
-        this.envOr('PINTEREST_OAUTH_STATE_SECRET') &&
-        this.envOr('PINTEREST_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('PINTEREST_OAUTH_CLIENT_ID') && this.envOr('PINTEREST_OAUTH_CLIENT_SECRET') && this.envOr('PINTEREST_OAUTH_STATE_SECRET') && this.envOr('PINTEREST_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -190,7 +185,10 @@ export class PinterestOauthService {
       enabled: true,
       metadata: {
         username,
-        grantedScopes: (tokens.scope ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+        grantedScopes: (tokens.scope ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
       },
     });
     const saved = await this.instanceWrite.save(instance);
@@ -245,13 +243,7 @@ export class PinterestOauthService {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
 
-    if (
-      !payload?.organizationId ||
-      !payload?.userId ||
-      typeof payload.expiresAt !== 'number' ||
-      typeof payload.nonce !== 'string' ||
-      !payload.nonce
-    ) {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (payload.expiresAt < Date.now()) {
@@ -260,13 +252,7 @@ export class PinterestOauthService {
 
     // Single-use state enforcement: claim the nonce in Redis (NX = only if not exists).
     const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
-    const claim = await this.redis.set(
-      `kf:oauth:pinterest:state:${payload.nonce}`,
-      '1',
-      'EX',
-      ttlSeconds,
-      'NX',
-    );
+    const claim = await this.redis.set(`kf:oauth:pinterest:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
     if (claim === null) {
       throw new BadRequestException({ code: 'OAUTH_STATE_REPLAYED', message: 'state already consumed' });
     }
@@ -369,8 +355,7 @@ export class PinterestOauthService {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException({
         code: 'PINTEREST_OAUTH_NOT_CONFIGURED',
-        message:
-          'This deployment has not configured Pinterest OAuth. Set PINTEREST_OAUTH_CLIENT_ID, PINTEREST_OAUTH_CLIENT_SECRET, PINTEREST_OAUTH_STATE_SECRET, and PINTEREST_OAUTH_REDIRECT_URI.',
+        message: 'This deployment has not configured Pinterest OAuth. Set PINTEREST_OAUTH_CLIENT_ID, PINTEREST_OAUTH_CLIENT_SECRET, PINTEREST_OAUTH_STATE_SECRET, and PINTEREST_OAUTH_REDIRECT_URI.',
       });
     }
   }

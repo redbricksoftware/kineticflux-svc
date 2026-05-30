@@ -20,7 +20,7 @@ export class PlatformAdminGuard implements CanActivate {
     const membership = await this.memberships.findOne({
       where: { userId: req.user.sub, organizationId: IsNull(), isActive: true },
       relations: {
-        role: true
+        role: true,
       },
     });
     if (!membership || !membership.role || membership.role.roleENUM === null || !PLATFORM_ROLES.has(membership.role.roleENUM)) {

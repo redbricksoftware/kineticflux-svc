@@ -117,7 +117,7 @@ export class ConnectorInstanceInternalController {
     type: ResolvedCredentialsEnvelopeResponse,
     description: 'Tagged credentials envelope. `authType` selects the `creds` shape.',
   })
-  @ApiNotFoundResponse({ description: 'Run not found, or ConnectorInstance not found in the run\'s org, or its SecretRef not found.' })
+  @ApiNotFoundResponse({ description: "Run not found, or ConnectorInstance not found in the run's org, or its SecretRef not found." })
   @ApiBadRequestResponse({ description: 'X-KF-Run-Id header missing/malformed, the authType is not supported, or the secret is malformed.' })
   async resolveCredentials(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId?: string): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Require the run-id binding. Fail closed if it is missing or malformed so

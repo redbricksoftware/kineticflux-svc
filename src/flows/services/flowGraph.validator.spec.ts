@@ -1095,9 +1095,7 @@ describe('FlowGraphValidator — template validation', () => {
   it('template inside SECRET input -> no template validation (skip)', async () => {
     const g = upstreamThenConsumer({ strInput: 'ok', secretInput: '{{up.result}}' });
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    const templateErrs = errs.filter((e) =>
-      e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH'
-    );
+    const templateErrs = errs.filter((e) => e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH');
     expect(templateErrs).toEqual([]);
   });
 
@@ -1118,9 +1116,7 @@ describe('FlowGraphValidator — template validation', () => {
   it('string value with no {{ }} is skipped (no template errors)', async () => {
     const g = upstreamThenConsumer({ strInput: 'plain text value' });
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    const templateErrs = errs.filter((e) =>
-      e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH' || e.code === 'TEMPLATE_DATA_JSON_INVALID'
-    );
+    const templateErrs = errs.filter((e) => e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH' || e.code === 'TEMPLATE_DATA_JSON_INVALID');
     expect(templateErrs).toEqual([]);
   });
 });
@@ -1163,9 +1159,7 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
-    inputs: [
-      { type: InputTypeENUM.HANDLE, name: 'bodyResult', displayName: 'Body Result', accepts: 'json' },
-    ],
+    inputs: [{ type: InputTypeENUM.HANDLE, name: 'bodyResult', displayName: 'Body Result', accepts: 'json' }],
     outputs: [],
   };
 
@@ -1180,12 +1174,8 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
-    inputs: [
-      { type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str Input' },
-    ],
-    outputs: [
-      { type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' },
-    ],
+    inputs: [{ type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str Input' }],
+    outputs: [{ type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' }],
   };
 
   const LOOP_MANIFESTS = [LOOP_MANIFEST, LOOP_END_MANIFEST, BODY_MANIFEST];
@@ -1219,9 +1209,7 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
   it('$loop.item outside loop body -> TEMPLATE_LOOP_REF_OUTSIDE_BODY', async () => {
     // A lone vertex with no Loop in the graph
     const g: FlowGraph = {
-      nodes: [
-        { id: 'loneVertex', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.item}}' } },
-      ],
+      nodes: [{ id: 'loneVertex', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.item}}' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -1322,11 +1310,7 @@ describe('FlowGraphValidator — sanitizeForTemplate', () => {
 
   it('sanitized graph passes structural validation', () => {
     const g = emptyGraph();
-    g.nodes = [
-      node('a', 'test.producer'),
-      node('b', 'nonexistent.stale'),
-      node('c', 'test.full', { sReq: 'val', sec: 'ref-1' }),
-    ];
+    g.nodes = [node('a', 'test.producer'), node('b', 'nonexistent.stale'), node('c', 'test.full', { sReq: 'val', sec: 'ref-1' })];
     g.edges = [
       { id: 'e1', source: 'a', target: 'b', sourceHandle: 'out', targetHandle: 'x' },
       { id: 'e2', source: 'a', target: 'c', sourceHandle: 'out', targetHandle: 'hand' },

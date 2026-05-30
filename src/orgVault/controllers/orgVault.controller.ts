@@ -171,18 +171,11 @@ export class OrgVaultController {
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Replace recovery shares',
-    description:
-      'Proves possession of T_org, Shamir-splits K_derived into a new m-of-n share set, ' +
-      'and atomically replaces the old share metadata. Shares are returned once and never ' +
-      'stored server-side. Requires MANAGE_ORG_VAULT.',
+    description: 'Proves possession of T_org, Shamir-splits K_derived into a new m-of-n share set, ' + 'and atomically replaces the old share metadata. Shares are returned once and never ' + 'stored server-side. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'New recovery shares. Delivered once — never persisted.' })
-  async addRecoveryShares(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() dto: AddRecoverySharesDTO,
-    @Req() req: Request,
-  ) {
+  async addRecoveryShares(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: AddRecoverySharesDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.addRecoveryShares(orgId, dto, userId);
   }

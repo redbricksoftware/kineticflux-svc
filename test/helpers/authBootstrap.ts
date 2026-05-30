@@ -57,7 +57,7 @@ export async function bootstrapTestUser(ds: DataSource, organizationId: string, 
   const grantedRolePerms = await rolePermRepo.find({
     where: { role: { roleId: operator.roleId } },
     relations: {
-      permission: true
+      permission: true,
     },
   });
   const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));

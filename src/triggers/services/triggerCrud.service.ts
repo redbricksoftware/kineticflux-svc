@@ -154,13 +154,15 @@ export class TriggerCrudService {
 
     // Schedule repeatable poll job if this is an enabled POLLING trigger.
     if (row.kind === TriggerKindENUM.POLLING && row.enabled && this.pollScheduler) {
-      await this.pollScheduler.scheduleTrigger({
-        triggerId: row.triggerId,
-        organizationId,
-        config: row.config ?? {},
-      }).catch((err: unknown) => {
-        this.logger.warn('Failed to schedule poll job after create — will reconcile on next boot', { err, triggerId: row.triggerId });
-      });
+      await this.pollScheduler
+        .scheduleTrigger({
+          triggerId: row.triggerId,
+          organizationId,
+          config: row.config ?? {},
+        })
+        .catch((err: unknown) => {
+          this.logger.warn('Failed to schedule poll job after create — will reconcile on next boot', { err, triggerId: row.triggerId });
+        });
     }
 
     return this.toResponse(row, signingPlaintext, pollingPlaintext);
@@ -291,13 +293,15 @@ export class TriggerCrudService {
     // Sync POLLING trigger schedule when enabled state changes.
     if (saved.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
       if (saved.enabled) {
-        await this.pollScheduler.scheduleTrigger({
-          triggerId: saved.triggerId,
-          organizationId,
-          config: saved.config ?? {},
-        }).catch((err: unknown) => {
-          this.logger.warn('Failed to schedule poll job after update', { err, triggerId: saved.triggerId });
-        });
+        await this.pollScheduler
+          .scheduleTrigger({
+            triggerId: saved.triggerId,
+            organizationId,
+            config: saved.config ?? {},
+          })
+          .catch((err: unknown) => {
+            this.logger.warn('Failed to schedule poll job after update', { err, triggerId: saved.triggerId });
+          });
       } else {
         await this.pollScheduler.unscheduleTrigger(saved.triggerId).catch((err: unknown) => {
           this.logger.warn('Failed to unschedule poll job after disable', { err, triggerId: saved.triggerId });

@@ -9,11 +9,7 @@ import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
-import {
-  seedFlowWithSecretRefVertex,
-  deleteSecretRefFixtureBindings,
-  type SecretRefFixture,
-} from './dependency-graph.test-helpers.js';
+import { seedFlowWithSecretRefVertex, deleteSecretRefFixtureBindings, type SecretRefFixture } from './dependency-graph.test-helpers.js';
 
 /**
  * I6 — DELETE /organizations/:orgId/secret-refs/:secretRefId is blocked with
@@ -88,24 +84,14 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
       ds,
       blockedFixture.seeded.org.organizationId,
       jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_PUBLISH,
-        PermissionENUM.SECRET_MANAGE,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
-      ],
+      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.SECRET_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN],
       RoleENUM.ADMIN,
     );
 
     // Drive the extractor directly so the FLOW_USES_SECRET_REF edge row exists
     // before the DELETE test runs.  This avoids the async @OnEvent path and the
     // publish-validation path (which rejects unknown components).
-    await graphService.extractEdgesForFlow(
-      blockedFixture.seeded.flow.flowId,
-      blockedFixture.seeded.org.organizationId,
-    );
+    await graphService.extractEdgesForFlow(blockedFixture.seeded.flow.flowId, blockedFixture.seeded.org.organizationId);
 
     // Sanity-check: the edge must now be present.
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -128,21 +114,11 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
       ds,
       forceFixture.seeded.org.organizationId,
       jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_PUBLISH,
-        PermissionENUM.SECRET_MANAGE,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
-      ],
+      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.SECRET_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN],
       RoleENUM.ADMIN,
     );
 
-    await graphService.extractEdgesForFlow(
-      forceFixture.seeded.flow.flowId,
-      forceFixture.seeded.org.organizationId,
-    );
+    await graphService.extractEdgesForFlow(forceFixture.seeded.flow.flowId, forceFixture.seeded.org.organizationId);
 
     const forceEdges = await edgeRepo.find({
       where: {
@@ -179,10 +155,7 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
     const orgId = blockedFixture.seeded.org.organizationId;
     const secretRefId = blockedFixture.secretRef.secretRefId;
 
-    const res = await request(app.getHttpServer())
-      .delete(`/organizations/${orgId}/secret-refs/${secretRefId}`)
-      .set('Authorization', `Bearer ${blockedOwner.accessToken}`)
-      .expect(409);
+    const res = await request(app.getHttpServer()).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(409);
 
     // NestJS ConflictException(obj) spreads the object directly into the
     // response body: { code, dependentFlows, statusCode }.
@@ -206,11 +179,7 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
     const orgId = forceFixture.seeded.org.organizationId;
     const secretRefId = forceFixture.secretRef.secretRefId;
 
-    const res = await request(app.getHttpServer())
-      .delete(`/organizations/${orgId}/secret-refs/${secretRefId}`)
-      .query({ force: 'true' })
-      .set('Authorization', `Bearer ${forceOwner.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(200);
 
     // Bindings still exist → soft-delete branch → hardDeleted: false.
     expect(res.body.hardDeleted).toBe(false);

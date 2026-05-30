@@ -26,7 +26,6 @@ export class ComponentDriftController {
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=0')
-
   computeDrift(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<FlowComponentDriftDTO> {
     return this.service.computeDrift(orgId, flowId);
   }

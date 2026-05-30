@@ -17,9 +17,7 @@ export function verifyZendeskWebhook(args: VerifyZendeskWebhookArgs): boolean {
   const ageSec = Math.abs(args.now.getTime() - ts) / 1000;
   if (ageSec > MAX_AGE_SEC) return false;
 
-  const expected = createHmac('sha256', args.signingSecret)
-    .update(`${args.timestamp}:${args.rawBody}`)
-    .digest();
+  const expected = createHmac('sha256', args.signingSecret).update(`${args.timestamp}:${args.rawBody}`).digest();
 
   let provided: Buffer;
   try {

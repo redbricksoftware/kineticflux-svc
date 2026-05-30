@@ -74,9 +74,7 @@ export class VendorBreakdownProbe {
   }
 }
 
-function topRejectReason(
-  counts: Map<WebhookDeliveryResultENUM, number>,
-): WebhookDeliveryResultENUM | null {
+function topRejectReason(counts: Map<WebhookDeliveryResultENUM, number>): WebhookDeliveryResultENUM | null {
   if (counts.size === 0) return null;
   let best: WebhookDeliveryResultENUM | null = null;
   let bestN = -1;

@@ -14,10 +14,7 @@ import { AgentDispatcherService } from './services/agentDispatcher.service.js';
 import { AgentStreamController } from './controllers/agentStream.controller.js';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]),
-    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'),
-  ],
+  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read')],
   providers: [AgentAuthService, AgentsService, AgentRuntimeService, AgentBearerGuard, KFEventEmitterV2, AgentDispatcherService],
   controllers: [AgentsAdminController, AgentRegisterController, AgentRuntimeController, AgentStreamController],
   exports: [AgentAuthService, AgentsService, AgentRuntimeService, AgentBearerGuard, AgentDispatcherService],

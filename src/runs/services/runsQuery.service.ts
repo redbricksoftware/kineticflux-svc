@@ -16,7 +16,7 @@ export class RunsQueryService {
     const row = await this.runsReadRepo.findOne({
       where: { flowRunId, organizationId },
       relations: {
-        flowVersion: true
+        flowVersion: true,
       },
     });
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);

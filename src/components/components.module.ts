@@ -30,11 +30,7 @@ const ClassRegistryProvider = {
 
 const LoadOptionsServiceProvider = {
   provide: LoadOptionsService,
-  useFactory: (
-    manifests: ReadonlyArray<{ name: string }>,
-    classRegistry: Map<string, unknown>,
-    connectorInstanceInternalService: ConnectorInstanceInternalService,
-  ) =>
+  useFactory: (manifests: ReadonlyArray<{ name: string }>, classRegistry: Map<string, unknown>, connectorInstanceInternalService: ConnectorInstanceInternalService) =>
     new LoadOptionsService({
       manifestsByName: new Map(manifests.map((m) => [m.name, m as never])),
       componentClassRegistry: classRegistry as never,

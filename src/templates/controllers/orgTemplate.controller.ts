@@ -26,7 +26,6 @@ export class OrgTemplateController {
   @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })
   @ApiBadRequestResponse({ description: 'Validation failure, body scope mismatch, or org id mismatch.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_ORG)
-
   @Post()
   async createOrg(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     if (body.scope !== TemplateScopeENUM.ORG) {

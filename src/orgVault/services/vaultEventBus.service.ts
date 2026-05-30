@@ -2,11 +2,11 @@ import { Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 
 export interface VaultEvent {
-  id: string;           // monotonic per-org counter ("org-vault-42")
-  type: string;         // e.g., "rotation.progress"
+  id: string; // monotonic per-org counter ("org-vault-42")
+  type: string; // e.g., "rotation.progress"
   orgId: string;
   operationId?: string; // present for rotation/migration events
-  timestamp: string;    // ISO 8601
+  timestamp: string; // ISO 8601
   data: Record<string, unknown>; // type-specific payload
 }
 

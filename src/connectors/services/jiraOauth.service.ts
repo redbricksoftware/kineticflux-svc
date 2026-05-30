@@ -86,12 +86,7 @@ export class JiraOauthService {
    * button. See the Zendesk pattern for the deployment-gate rationale.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('JIRA_OAUTH_CLIENT_ID') &&
-        this.envOr('JIRA_OAUTH_CLIENT_SECRET') &&
-        this.envOr('JIRA_OAUTH_STATE_SECRET') &&
-        this.envOr('JIRA_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('JIRA_OAUTH_CLIENT_ID') && this.envOr('JIRA_OAUTH_CLIENT_SECRET') && this.envOr('JIRA_OAUTH_STATE_SECRET') && this.envOr('JIRA_OAUTH_REDIRECT_URI'));
   }
 
   /**

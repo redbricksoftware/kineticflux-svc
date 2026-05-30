@@ -27,13 +27,7 @@ export class PlatformSettingsService {
   }
 
   async set(key: string, value: string, updatedBy: string | null): Promise<void> {
-    await this.repo
-      .createQueryBuilder()
-      .insert()
-      .into(PlatformSetting)
-      .values({ key, value, updatedBy })
-      .orUpdate(['value', 'updatedBy', 'updatedAt'], ['key'])
-      .execute();
+    await this.repo.createQueryBuilder().insert().into(PlatformSetting).values({ key, value, updatedBy }).orUpdate(['value', 'updatedBy', 'updatedAt'], ['key']).execute();
     this.logger.log(`platform_settings.${key} set to "${value}"`);
   }
 

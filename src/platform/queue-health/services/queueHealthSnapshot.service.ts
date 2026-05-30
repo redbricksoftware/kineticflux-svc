@@ -22,11 +22,7 @@ export class QueueHealthSnapshotService {
   ) {}
 
   async build(): Promise<QueueHealthSnapshotDTO> {
-    const [queues, workers, failures] = await Promise.all([
-      Promise.all(QUEUE_NAMES.map((name) => this.queueDepth.probe(name, this.queueMap[name]))),
-      this.liveWorkers.probe(),
-      this.recentFailures.probe(),
-    ]);
+    const [queues, workers, failures] = await Promise.all([Promise.all(QUEUE_NAMES.map((name) => this.queueDepth.probe(name, this.queueMap[name]))), this.liveWorkers.probe(), this.recentFailures.probe()]);
     const wedged = this.wedgedWorkers.derive(workers);
     return {
       queues,

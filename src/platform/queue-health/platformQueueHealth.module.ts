@@ -36,13 +36,7 @@ function envInt(name: string, fallback: number): number {
 }
 
 @Module({
-  imports: [
-    AuthModule,
-    ScheduleModule.forRoot(),
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
-  ],
+  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' })],
   controllers: [PlatformQueueHealthController, PlatformQueueHealthEventsController, QueueMetricsController],
   providers: [
     PlatformAdminGuard,
@@ -56,8 +50,7 @@ function envInt(name: string, fallback: number): number {
     },
     {
       provide: LiveWorkersProbe,
-      useFactory: (redis: Redis, runs: Repository<FlowRun>) =>
-        new LiveWorkersProbe(redis, runs, envInt('QUEUE_HEALTH_WEDGE_THRESHOLD_SECONDS', 120)),
+      useFactory: (redis: Redis, runs: Repository<FlowRun>) => new LiveWorkersProbe(redis, runs, envInt('QUEUE_HEALTH_WEDGE_THRESHOLD_SECONDS', 120)),
       inject: [HEALTH_REDIS_TOKEN, getRepositoryToken(FlowRun, 'read')],
     },
     WedgedWorkersProbe,

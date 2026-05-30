@@ -29,8 +29,7 @@ import { Injectable, Logger } from '@nestjs/common';
 /** Regex that validates a Coupa instance subdomain (SSRF guard). */
 const COUPA_INSTANCE_RE = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/i;
 
-const COUPA_DEFAULT_SCOPES =
-  'core.purchase_order.read core.supplier.read core.invoice.read core.user.read';
+const COUPA_DEFAULT_SCOPES = 'core.purchase_order.read core.supplier.read core.invoice.read core.user.read';
 
 @Injectable()
 export class CoupaTokenService {
@@ -54,9 +53,7 @@ export class CoupaTokenService {
    */
   async mintToken(instanceName: string, clientId: string, clientSecret: string): Promise<string> {
     if (!COUPA_INSTANCE_RE.test(instanceName)) {
-      throw new Error(
-        `Invalid Coupa instance name "${instanceName.slice(0, 32)}" — must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).`,
-      );
+      throw new Error(`Invalid Coupa instance name "${instanceName.slice(0, 32)}" — must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).`);
     }
 
     const url = this.tokenUrl(instanceName);
@@ -75,9 +72,7 @@ export class CoupaTokenService {
       });
     } catch (err) {
       this.logger.warn(`CoupaTokenService: network error calling ${url}`);
-      throw new Error(
-        `Unable to reach Coupa token endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new Error(`Unable to reach Coupa token endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -88,41 +83,24 @@ export class CoupaTokenService {
     }
 
     if (!resp.ok) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
 
       if (resp.status === 401 || resp.status === 403) {
-        throw new Error(
-          `Coupa credentials are invalid — verify the Instance Name, Client ID, and Client Secret are correct.` +
-            (error ? ` (${error})` : '') +
-            (errorDesc ? `: ${errorDesc}` : ''),
-        );
+        throw new Error(`Coupa credentials are invalid — verify the Instance Name, Client ID, and Client Secret are correct.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
       }
 
       if (resp.status >= 500) {
-        throw new Error(
-          `Cannot reach Coupa at instance "${instanceName}" — verify the instance subdomain and try again.` +
-            (error ? ` (${error})` : ''),
-        );
+        throw new Error(`Cannot reach Coupa at instance "${instanceName}" — verify the instance subdomain and try again.` + (error ? ` (${error})` : ''));
       }
 
-      throw new Error(
-        `Coupa token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Coupa token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `Coupa token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Coupa token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -136,11 +114,7 @@ export class CoupaTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    instanceName: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(instanceName: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(instanceName, clientId, clientSecret);
       return { ok: true };
@@ -152,36 +126,21 @@ export class CoupaTokenService {
       if (safeMsg.toLowerCase().includes('invalid coupa instance name')) {
         return {
           ok: false,
-          reason:
-            'Instance name must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen). ' +
-            'Example: for acme.coupahost.com, enter "acme".',
+          reason: 'Instance name must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen). ' + 'Example: for acme.coupahost.com, enter "acme".',
         };
       }
 
-      if (
-        safeMsg.toLowerCase().includes('401') ||
-        safeMsg.toLowerCase().includes('403') ||
-        safeMsg.toLowerCase().includes('unauthorized') ||
-        safeMsg.toLowerCase().includes('invalid_client') ||
-        safeMsg.toLowerCase().includes('credentials are invalid')
-      ) {
+      if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('403') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client') || safeMsg.toLowerCase().includes('credentials are invalid')) {
         return {
           ok: false,
-          reason:
-            'Authentication failed — verify the Instance Name, Client ID, and Client Secret are correct.',
+          reason: 'Authentication failed — verify the Instance Name, Client ID, and Client Secret are correct.',
         };
       }
 
-      if (
-        safeMsg.toLowerCase().includes('unable to reach') ||
-        safeMsg.toLowerCase().includes('cannot reach') ||
-        safeMsg.toLowerCase().includes('econnrefused') ||
-        safeMsg.toLowerCase().includes('enotfound')
-      ) {
+      if (safeMsg.toLowerCase().includes('unable to reach') || safeMsg.toLowerCase().includes('cannot reach') || safeMsg.toLowerCase().includes('econnrefused') || safeMsg.toLowerCase().includes('enotfound')) {
         return {
           ok: false,
-          reason:
-            'Cannot reach Coupa at the configured instance — verify the instance subdomain.',
+          reason: 'Cannot reach Coupa at the configured instance — verify the instance subdomain.',
         };
       }
 

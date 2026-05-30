@@ -44,22 +44,16 @@ class FakeLlmComponentClass {
 
 // Component that exercises fetchFromConnectorInstance
 class OllamaAwareLlmClass {
-  static loadOptions = jest.fn(
-    async (
-      inputName: string,
-      inputs: Record<string, unknown>,
-      ctx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> },
-    ) => {
-      if (inputName !== 'model') return [];
-      if (inputs.provider !== 'ollama') return [];
-      const res = await ctx.fetchFromConnectorInstance?.('conn-abc', '/api/tags');
-      if (res && res.ok) {
-        const data = (await res.json()) as { models?: Array<{ name: string }> };
-        return (data.models ?? []).map((m: { name: string }) => ({ value: m.name }));
-      }
-      return [{ value: 'fallback-model' }];
-    },
-  );
+  static loadOptions = jest.fn(async (inputName: string, inputs: Record<string, unknown>, ctx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> }) => {
+    if (inputName !== 'model') return [];
+    if (inputs.provider !== 'ollama') return [];
+    const res = await ctx.fetchFromConnectorInstance?.('conn-abc', '/api/tags');
+    if (res && res.ok) {
+      const data = (await res.json()) as { models?: Array<{ name: string }> };
+      return (data.models ?? []).map((m: { name: string }) => ({ value: m.name }));
+    }
+    return [{ value: 'fallback-model' }];
+  });
 }
 
 const componentClassRegistry = new Map<string, typeof FakeLlmComponentClass>([['kineticflux.llm', FakeLlmComponentClass]]);
@@ -140,9 +134,7 @@ describe('LoadOptionsService', () => {
         ...llmManifest,
         componentId: 'kineticflux.llm-ollama',
         name: 'llm-ollama',
-        inputs: [
-          ...llmManifest.inputs,
-        ],
+        inputs: [...llmManifest.inputs],
       };
       const localOpts: LoadOptionsServiceOptions = {
         manifestsByName: new Map([['llm-ollama', ollamaManifest]]),
@@ -159,11 +151,7 @@ describe('LoadOptionsService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValueOnce(mockResponse);
 
       const out = await svc.invoke('org-1', 'llm-ollama', 'model', { provider: 'ollama' });
-      expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith(
-        'model',
-        { provider: 'ollama' },
-        expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) }),
-      );
+      expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama' }, expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) }));
       // The component got models from the mock Ollama response
       expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
 
@@ -221,12 +209,10 @@ describe('LoadOptionsService', () => {
       } as unknown as ConnectorInstanceInternalService;
 
       class CtxCapturingClass {
-        static loadOptions = jest.fn(
-          async (_n: string, _i: Record<string, unknown>, ctx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> }) => {
-            const result = await ctx.fetchFromConnectorInstance?.('conn-missing', '/api/tags');
-            return result ? [{ value: 'ok' }] : [{ value: 'null-returned' }];
-          },
-        );
+        static loadOptions = jest.fn(async (_n: string, _i: Record<string, unknown>, ctx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> }) => {
+          const result = await ctx.fetchFromConnectorInstance?.('conn-missing', '/api/tags');
+          return result ? [{ value: 'ok' }] : [{ value: 'null-returned' }];
+        });
       }
       const localOpts: LoadOptionsServiceOptions = {
         manifestsByName: new Map([['llm', llmManifest]]),

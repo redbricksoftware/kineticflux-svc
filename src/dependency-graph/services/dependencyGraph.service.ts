@@ -24,7 +24,7 @@ export class DependencyGraphService {
     const flow = await this.flowRead.findOne({
       where: { flowId, organizationId },
       relations: {
-        publishedVersion: true
+        publishedVersion: true,
       },
     });
     if (!flow) return;
@@ -40,17 +40,13 @@ export class DependencyGraphService {
 
     const produced: ExtractedEdge[] = [];
     for (const ex of this.extractors) {
-      const out = await ex.extract(
-        { id: flowId, organizationId, currentVersion: versionAny as never },
-        { flowSecretBindingRepo: this.bindingRepo },
-      );
+      const out = await ex.extract({ id: flowId, organizationId, currentVersion: versionAny as never }, { flowSecretBindingRepo: this.bindingRepo });
       produced.push(...out);
     }
 
     let edgesAdded = 0;
     let edgesRemoved = 0;
-    const edgeKey = (e: { targetId: string; edgeKind: EdgeKindENUM; sourceVertexId: string | null | undefined }) =>
-      `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
+    const edgeKey = (e: { targetId: string; edgeKind: EdgeKindENUM; sourceVertexId: string | null | undefined }) => `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
 
     await this.dataSource.transaction(async (em: EntityManager) => {
       // Serialize concurrent re-extracts for the same flow. Two-arg form
@@ -102,10 +98,7 @@ export class DependencyGraphService {
     return this.findInboundEdges(params);
   }
 
-  async resolveNodeNames(
-    organizationId: string,
-    refs: Array<{ type: NodeTypeENUM; id: string }>,
-  ): Promise<Map<string, string | null>> {
+  async resolveNodeNames(organizationId: string, refs: Array<{ type: NodeTypeENUM; id: string }>): Promise<Map<string, string | null>> {
     if (refs.length === 0) return new Map();
     const out = new Map<string, string | null>();
     const flowIds = refs.filter((r) => r.type === NodeTypeENUM.FLOW).map((r) => r.id);
@@ -138,12 +131,7 @@ export class DependencyGraphService {
     return out;
   }
 
-  async buildOrgAtlas(params: {
-    organizationId: string;
-    nodeTypeFilter?: NodeTypeENUM[];
-    cursor?: string;
-    limit: number;
-  }): Promise<{ nodes: GraphNode[]; edges: GraphEdge[]; nextCursor: string | null }> {
+  async buildOrgAtlas(params: { organizationId: string; nodeTypeFilter?: NodeTypeENUM[]; cursor?: string; limit: number }): Promise<{ nodes: GraphNode[]; edges: GraphEdge[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(params.limit, 1), 500);
     const qb = this.edgeRead
       .createQueryBuilder('e')
@@ -187,9 +175,12 @@ export class DependencyGraphService {
   }
 
   async reconcileOrg(organizationId: string): Promise<{ flowsScanned: number; edgesAdded: number; edgesRemoved: number; driftDetected: boolean }> {
-    const flows = await this.flowRead.find({ where: { organizationId }, relations: {
-      publishedVersion: true
-    } });
+    const flows = await this.flowRead.find({
+      where: { organizationId },
+      relations: {
+        publishedVersion: true,
+      },
+    });
     let flowsScanned = 0;
     let edgesAdded = 0;
     let edgesRemoved = 0;

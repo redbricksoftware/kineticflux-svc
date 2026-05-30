@@ -11,12 +11,7 @@ const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const TENANT_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 
-const ENV_KEYS = [
-  'XERO_OAUTH_CLIENT_ID',
-  'XERO_OAUTH_CLIENT_SECRET',
-  'XERO_OAUTH_STATE_SECRET',
-  'XERO_OAUTH_REDIRECT_URI',
-] as const;
+const ENV_KEYS = ['XERO_OAUTH_CLIENT_ID', 'XERO_OAUTH_CLIENT_SECRET', 'XERO_OAUTH_STATE_SECRET', 'XERO_OAUTH_REDIRECT_URI'] as const;
 const ENV_BACKUP: Record<string, string | undefined> = {};
 
 function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = {}) {
@@ -24,8 +19,7 @@ function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = 
   process.env.XERO_OAUTH_CLIENT_ID = overrides.XERO_OAUTH_CLIENT_ID ?? 'xero-client-id';
   process.env.XERO_OAUTH_CLIENT_SECRET = overrides.XERO_OAUTH_CLIENT_SECRET ?? 'xero-client-secret';
   process.env.XERO_OAUTH_STATE_SECRET = overrides.XERO_OAUTH_STATE_SECRET ?? 'a'.repeat(64);
-  process.env.XERO_OAUTH_REDIRECT_URI =
-    overrides.XERO_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/xero/oauth/callback';
+  process.env.XERO_OAUTH_REDIRECT_URI = overrides.XERO_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/xero/oauth/callback';
 }
 
 function restoreEnv() {
@@ -41,17 +35,11 @@ function build() {
   } as unknown as Repository<Connector>;
 
   const instanceWrite = {
-    create: jest
-      .fn()
-      .mockImplementation((d: Partial<ConnectorInstance>) => ({
-        ...d,
-        connectorInstanceId: 'new-instance-id',
-      })),
-    save: jest
-      .fn()
-      .mockImplementation((e: ConnectorInstance) =>
-        Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' }),
-      ),
+    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
+      ...d,
+      connectorInstanceId: 'new-instance-id',
+    })),
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
   const secretRefRead = {} as Repository<SecretRef>;
@@ -69,14 +57,7 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new XeroOauthService(
-    connectorRead,
-    instanceWrite,
-    secretRefRead,
-    secretRefService,
-    events,
-    redis as never,
-  );
+  const svc = new XeroOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -129,9 +110,7 @@ describe('XeroOauthService', () => {
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       expect(url.searchParams.get('response_type')).toBe('code');
       expect(url.searchParams.get('client_id')).toBe('xero-client-id');
-      expect(url.searchParams.get('redirect_uri')).toBe(
-        'https://kineticflux.test/connectors/xero/oauth/callback',
-      );
+      expect(url.searchParams.get('redirect_uri')).toBe('https://kineticflux.test/connectors/xero/oauth/callback');
       expect(url.searchParams.get('scope')).toContain('offline_access');
       expect(url.searchParams.get('scope')).toContain('accounting.transactions');
       expect(url.searchParams.get('state')).toBeTruthy();

@@ -39,12 +39,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     SecretRefsModule,
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BullModule.registerQueue(
-      { name: 'runs-default' },
-      { name: 'runs-high' },
-      { name: 'runs-low' },
-      { name: TRIGGER_POLL_QUEUE },
-    ),
+    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: TRIGGER_POLL_QUEUE }),
   ],
   controllers: [TriggersAdminController, WebhooksController, WebhookRunsController],
   providers: [

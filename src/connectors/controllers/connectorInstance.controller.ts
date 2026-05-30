@@ -61,7 +61,6 @@ export class ConnectorInstanceController {
 
   @Get('instances/usage')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-
   @ApiOperation({
     summary: 'Connector instance usage — which flows reference each instance',
     description:
@@ -91,7 +90,6 @@ export class ConnectorInstanceController {
 
   @Get(':id')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-
   @ApiOperation({
     summary: 'Fetch a single connector instance',
     description: 'Returns one ConnectorInstance scoped to :orgId. 404 when the instance does not exist within the org. Requires FLOW_READ.',
@@ -107,15 +105,11 @@ export class ConnectorInstanceController {
 
   @Get(':id/dependents')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-
   @ApiOperation({ summary: 'List flows that depend on this connector instance (vertex-level)' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
   @ApiOkResponse({ type: [DependentFlowDTO], description: 'Flows that reference this connector instance, with vertex-level detail.' })
-  async dependents(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('id', ParseUUIDPipe) id: string,
-  ): Promise<DependentFlowDTO[]> {
+  async dependents(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('id', ParseUUIDPipe) id: string): Promise<DependentFlowDTO[]> {
     const edges = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId: orgId,
       targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
@@ -134,7 +128,6 @@ export class ConnectorInstanceController {
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @Throttle(PREVIEW_TEST_THROTTLE)
-
   @ApiOperation({
     summary: 'Probe a connector configuration without persisting',
     description:
@@ -215,7 +208,6 @@ export class ConnectorInstanceController {
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @Throttle({ default: { ttl: 60_000, limit: 5 } })
-
   @ApiOperation({
     summary: "Test an existing connector instance's credentials (vault-merge path)",
     description:
@@ -257,12 +249,7 @@ export class ConnectorInstanceController {
   @ApiNoContentResponse({ description: 'Connector instance deleted.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   @ApiConflictResponse({ description: 'Instance is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST) or its usage check failed (CONNECTOR_INSTANCE_IN_USE).' })
-  async delete(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
-    @Query('force') force: string | undefined,
-    @CurrentUser() user: RequestUser,
-  ) {
+  async delete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Query('force') force: string | undefined, @CurrentUser() user: RequestUser) {
     const inbound = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId,
       targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
@@ -271,11 +258,7 @@ export class ConnectorInstanceController {
     });
 
     if (inbound.length > 0) {
-      const hasAdminPermission = user.userPermissions?.some(
-        (entry) =>
-          (entry.organizationId === null || entry.organizationId === organizationId) &&
-          entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN),
-      );
+      const hasAdminPermission = user.userPermissions?.some((entry) => (entry.organizationId === null || entry.organizationId === organizationId) && entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN));
       const canForce = force === 'true' && hasAdminPermission;
       if (!canForce) {
         throw new ConflictException({

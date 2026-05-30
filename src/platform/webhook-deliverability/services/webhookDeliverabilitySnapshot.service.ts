@@ -13,11 +13,7 @@ export class WebhookDeliverabilitySnapshotService {
   ) {}
 
   async build(): Promise<WebhookDeliverabilitySnapshotDTO> {
-    const [inbound, vendors, outboundDlq] = await Promise.all([
-      this.inbound.probe(),
-      this.vendors.probe(),
-      this.dlq.probe(),
-    ]);
+    const [inbound, vendors, outboundDlq] = await Promise.all([this.inbound.probe(), this.vendors.probe(), this.dlq.probe()]);
     return {
       inboundKpi: inbound.kpi,
       inboundHourly: inbound.hourly,

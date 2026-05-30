@@ -15,10 +15,7 @@ const row = (overrides: Partial<WorkerRowDTO>): WorkerRowDTO => ({
 describe('WedgedWorkersProbe', () => {
   it('returns 0 and empty list when no rows are wedged', () => {
     const probe = new WedgedWorkersProbe();
-    const out = probe.derive([
-      row({ workerId: 'a', state: 'online', currentJob: { flowRunId: 'r1', flowName: 'F', runningForMs: 1000 } }),
-      row({ workerId: 'b', state: 'idle' }),
-    ]);
+    const out = probe.derive([row({ workerId: 'a', state: 'online', currentJob: { flowRunId: 'r1', flowName: 'F', runningForMs: 1000 } }), row({ workerId: 'b', state: 'idle' })]);
     expect(out.wedgedCount).toBe(0);
     expect(out.wedged).toEqual([]);
   });

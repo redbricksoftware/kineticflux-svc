@@ -34,10 +34,10 @@ export class TopFlowsEnrichmentService {
     const aggByFlowId = new Map<string, { totalCostCents: bigint; runCount: bigint }>();
     for (const item of response.items) {
       const flowId = flowIdByRunId.get(item.key);
-      if (!flowId) continue;                                                                          // cross-org or unknown run; skip
+      if (!flowId) continue; // cross-org or unknown run; skip
       const existing = aggByFlowId.get(flowId) ?? { totalCostCents: 0n, runCount: 0n };
       existing.totalCostCents += BigInt(item.totalCostCents);
-      existing.runCount += 1n;                                                                          // count distinct flowRunIds, NOT eventCount
+      existing.runCount += 1n; // count distinct flowRunIds, NOT eventCount
       aggByFlowId.set(flowId, existing);
     }
 

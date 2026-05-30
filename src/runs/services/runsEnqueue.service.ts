@@ -269,10 +269,7 @@ export class RunsEnqueueService {
    */
   async enqueueRun(descriptor: QueueDescriptor): Promise<void> {
     if (descriptor.executionTargetAgentId) {
-      await this.dataSource.query(
-        `SELECT pg_notify('agent_run_pending', $1)`,
-        [`${descriptor.executionTargetAgentId}:${descriptor.flowRunId}`],
-      );
+      await this.dataSource.query(`SELECT pg_notify('agent_run_pending', $1)`, [`${descriptor.executionTargetAgentId}:${descriptor.flowRunId}`]);
       return;
     }
     const queue = this.queueForTier(descriptor.tier);

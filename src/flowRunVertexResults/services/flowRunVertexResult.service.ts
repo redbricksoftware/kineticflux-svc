@@ -672,12 +672,7 @@ export class FlowRunVertexResultService {
    * worker has purged them. Returns null payloads + null `payloadPurgedAt`
    * for pre-feature rows that never had payloads written.
    */
-  async findPayload(
-    orgId: string,
-    flowRunId: string,
-    vertexId: string,
-    iterationIndex: number,
-  ): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
+  async findPayload(orgId: string, flowRunId: string, vertexId: string, iterationIndex: number): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
     // Assert run ownership — a miss collapses "wrong org" + "no such run" into 403.
     const owns = await this.readRuns.findOne({
       where: { flowRunId, organizationId: orgId },
@@ -716,18 +711,10 @@ export class FlowRunVertexResultService {
    * Returns the resolved organizationId so the controller can log it without
    * a second DB round-trip.
    */
-  async upsertPayload(
-    flowRunId: string,
-    dto: { vertexId: string; iterationIndex: number; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null },
-  ): Promise<{ organizationId: string }> {
+  async upsertPayload(flowRunId: string, dto: { vertexId: string; iterationIndex: number; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null }): Promise<{ organizationId: string }> {
     // Cross-org by design: the internal endpoint receives flowRunId only;
     // we resolve organizationId from the FlowRun row on the read replica.
-    const run = await this.readRuns
-      .createQueryBuilder('r')
-      .comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.')
-      .select(['r.flowRunId', 'r.organizationId'])
-      .where('r.flowRunId = :flowRunId', { flowRunId })
-      .getOne();
+    const run = await this.readRuns.createQueryBuilder('r').comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.').select(['r.flowRunId', 'r.organizationId']).where('r.flowRunId = :flowRunId', { flowRunId }).getOne();
     if (!run) {
       throw new NotFoundException('flow run not found');
     }
@@ -817,10 +804,7 @@ export class FlowRunVertexResultService {
           outputPayload: null as any,
           payloadPurgedAt: () => 'NOW()',
         })
-        .where(
-          '"flowRunVertexResultId" IN (SELECT "flowRunVertexResultId" FROM flow_run_vertex_results WHERE "createdAt" < :cutoff AND "inputPayload" IS NOT NULL LIMIT :limit)',
-          { cutoff, limit: BATCH_SIZE },
-        )
+        .where('"flowRunVertexResultId" IN (SELECT "flowRunVertexResultId" FROM flow_run_vertex_results WHERE "createdAt" < :cutoff AND "inputPayload" IS NOT NULL LIMIT :limit)', { cutoff, limit: BATCH_SIZE })
         .comment('@cross-org: retention purge sweeps all orgs by design.')
         .execute();
 

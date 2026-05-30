@@ -23,8 +23,7 @@ import { Injectable, Logger } from '@nestjs/common';
 export class CventTokenService {
   private readonly logger = new Logger(CventTokenService.name);
 
-  private static readonly TOKEN_URL =
-    'https://api-platform.cvent.com/ea/oauth2/token';
+  private static readonly TOKEN_URL = 'https://api-platform.cvent.com/ea/oauth2/token';
 
   /**
    * Mint a fresh Cvent client_credentials access token.
@@ -50,12 +49,8 @@ export class CventTokenService {
       });
     } catch (err) {
       // Network error — log the URL without credentials
-      this.logger.warn(
-        `CventTokenService: network error calling ${CventTokenService.TOKEN_URL}`,
-      );
-      throw new Error(
-        `Unable to reach Cvent token endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      this.logger.warn(`CventTokenService: network error calling ${CventTokenService.TOKEN_URL}`);
+      throw new Error(`Unable to reach Cvent token endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -66,34 +61,20 @@ export class CventTokenService {
     }
 
     if (!resp.ok) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
 
       if (resp.status === 401 || (resp.status === 400 && error === 'invalid_grant')) {
-        throw new Error(
-          `Cvent credentials are invalid — verify that the Client ID and Client Secret are correct.` +
-            (error ? ` (${error})` : '') +
-            (errorDesc ? `: ${errorDesc}` : ''),
-        );
+        throw new Error(`Cvent credentials are invalid — verify that the Client ID and Client Secret are correct.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
       }
 
-      throw new Error(
-        `Cvent token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Cvent token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `Cvent token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Cvent token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -107,10 +88,7 @@ export class CventTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(clientId, clientSecret);
       return { ok: true };
@@ -128,8 +106,7 @@ export class CventTokenService {
       ) {
         return {
           ok: false,
-          reason:
-            'Authentication failed — verify the Client ID and Client Secret are correct.',
+          reason: 'Authentication failed — verify the Client ID and Client Secret are correct.',
         };
       }
 

@@ -109,7 +109,7 @@ export class FlowService {
       where: { flowId, organizationId, deletedAt: IsNull() },
       relations: {
         draftVersion: true,
-        publishedVersion: true
+        publishedVersion: true,
       },
     });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
@@ -296,7 +296,7 @@ export class FlowService {
         where: { flowId, organizationId },
         relations: {
           draftVersion: true,
-          publishedVersion: true
+          publishedVersion: true,
         },
       });
       return { flow: reloaded ?? flow, triggerSecrets };

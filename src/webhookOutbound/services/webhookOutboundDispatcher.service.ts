@@ -61,7 +61,7 @@ export class WebhookOutboundDispatcherService {
       where: { flowId: payload.flowId, organizationId: payload.organizationId },
       select: {
         webhookUrl: true,
-        webhookSecretRefId: true
+        webhookSecretRefId: true,
       },
     });
 
@@ -76,7 +76,7 @@ export class WebhookOutboundDispatcherService {
         finishedAt: true,
         attempt: true,
         totalCostMicros: true,
-        triggeredBy: true
+        triggeredBy: true,
       },
     });
 

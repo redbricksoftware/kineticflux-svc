@@ -73,12 +73,7 @@ export class LinearOauthService {
    * button. See the Jira pattern for the deployment-gate rationale.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('LINEAR_OAUTH_CLIENT_ID') &&
-        this.envOr('LINEAR_OAUTH_CLIENT_SECRET') &&
-        this.envOr('LINEAR_OAUTH_STATE_SECRET') &&
-        this.envOr('LINEAR_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('LINEAR_OAUTH_CLIENT_ID') && this.envOr('LINEAR_OAUTH_CLIENT_SECRET') && this.envOr('LINEAR_OAUTH_STATE_SECRET') && this.envOr('LINEAR_OAUTH_REDIRECT_URI'));
   }
 
   /**

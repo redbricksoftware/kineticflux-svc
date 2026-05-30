@@ -645,16 +645,7 @@ export class OrgVaultService {
    * Progress is published via VaultEventBusService so SSE subscribers can
    * track the operation in real time.
    */
-  private async runRotationTask(
-    orgId: string,
-    orgVault: OrganizationVault,
-    kOld: Buffer,
-    kNew: Buffer,
-    pendingKekVersion: number,
-    userId: string,
-    operationId: string,
-    lockKey: string,
-  ): Promise<void> {
+  private async runRotationTask(orgId: string, orgVault: OrganizationVault, kOld: Buffer, kNew: Buffer, pendingKekVersion: number, userId: string, operationId: string, lockKey: string): Promise<void> {
     const startMs = Date.now();
     let rewrapped = 0;
     let total = 0;
@@ -1386,13 +1377,7 @@ export class OrgVaultService {
    * processes them in batches of 10, and publishes SSE progress events keyed by
    * operationId so subscribers can track the operation in real time.
    */
-  private async runMigrationTask(
-    orgId: string,
-    orgVault: OrganizationVault,
-    kDerived: Buffer,
-    userId: string,
-    operationId: string,
-  ): Promise<void> {
+  private async runMigrationTask(orgId: string, orgVault: OrganizationVault, kDerived: Buffer, userId: string, operationId: string): Promise<void> {
     const startedAt = Date.now();
 
     // Step 1 — Load all PHASE1 refs for this org.

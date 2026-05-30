@@ -38,7 +38,6 @@ export class FlowPartialRunController {
   @ApiNotFoundResponse({ description: 'Organization, flow, or vertex not found.' })
   @ApiConflictResponse({ description: 'Flow is disabled.' })
   @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
-
   @Post('partial')
   async createPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreatePartialRunDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; kind: string }> {
     this.log.log(`POST partial-run org=${orgId} flow=${flowId} target=${body.targetVertexId} reuse=${body.reuseStrategy ?? 'none'} user=${user?.sub ?? '-'}`);
@@ -63,7 +62,6 @@ export class FlowPartialRunController {
   @ApiNotFoundResponse({ description: 'Organization, flow, or vertex not found.' })
   @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
   @HttpCode(200)
-
   @Post('partial/preview')
   async previewPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: PartialRunPreviewRequestDTO): Promise<PartialRunPreviewResponseDTO> {
     const r = await this.enqueue.previewReuse({

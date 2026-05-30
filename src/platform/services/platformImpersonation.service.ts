@@ -51,7 +51,7 @@ export class PlatformImpersonationService {
     const platformMembership = await this.memberships.findOne({
       where: { userId: input.targetUserId, organizationId: IsNull(), isActive: true },
       relations: {
-        role: true
+        role: true,
       },
     });
     if (platformMembership && platformMembership.role && platformMembership.role.roleENUM !== null && PLATFORM_ROLES.has(platformMembership.role.roleENUM)) {

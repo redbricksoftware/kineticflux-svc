@@ -48,13 +48,7 @@ describe('StepTraceFlushService', () => {
     const flowRunRead = {
       findOne: jest.fn().mockResolvedValue({ flowId: 'flow1' }),
     };
-    service = new StepTraceFlushService(
-      redis as never,
-      artifactStore as never,
-      runArtifactService as never,
-      kfEvents as never,
-      flowRunRead as never,
-    );
+    service = new StepTraceFlushService(redis as never, artifactStore as never, runArtifactService as never, kfEvents as never, flowRunRead as never);
   });
 
   it('no-ops on zero content events for the given runId', async () => {
@@ -89,7 +83,10 @@ describe('StepTraceFlushService', () => {
     expect(uploadCall.body).toBeInstanceOf(Buffer);
 
     // Verify JSONL body contains both events
-    const lines = uploadCall.body.toString('utf8').split('\n').filter((l: string) => l.length > 0);
+    const lines = uploadCall.body
+      .toString('utf8')
+      .split('\n')
+      .filter((l: string) => l.length > 0);
     expect(lines).toHaveLength(2);
     const parsed0 = JSON.parse(lines[0]);
     expect(parsed0.vertexId).toBe('agent-1');
@@ -109,17 +106,12 @@ describe('StepTraceFlushService', () => {
     // XDEL uses per-id deletion (only content event ids, not terminal event ids)
     expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '1-0', '2-0');
 
-    expect(kfEvents.emit).toHaveBeenCalledWith(
-      'step_trace.flushed',
-      expect.objectContaining({ runId: 'run1', blockCount: 2 }),
-    );
+    expect(kfEvents.emit).toHaveBeenCalledWith('step_trace.flushed', expect.objectContaining({ runId: 'run1', blockCount: 2 }));
   });
 
   it('is idempotent — skips when a step-trace artifact already exists for the run', async () => {
     runArtifactService.existsStepTrace.mockResolvedValue(true);
-    redis.xrange.mockResolvedValue([
-      ['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]],
-    ]);
+    redis.xrange.mockResolvedValue([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]]]);
 
     await service.flushIfPresent('run1', 'org1', 'flow1');
 
@@ -131,7 +123,7 @@ describe('StepTraceFlushService', () => {
 
   it('handles malformed stream entries gracefully (skips entries without event field)', async () => {
     redis.xrange.mockResolvedValue([
-      ['1-0', ['someOtherField', 'value']],  // malformed — no 'event' key
+      ['1-0', ['someOtherField', 'value']], // malformed — no 'event' key
       ['2-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'ok' })]],
     ]);
 
@@ -139,7 +131,10 @@ describe('StepTraceFlushService', () => {
 
     // Should flush the one valid content event
     expect(artifactStore.upload).toHaveBeenCalledTimes(1);
-    const lines = artifactStore.upload.mock.calls[0][0].body.toString('utf8').split('\n').filter((l: string) => l.length > 0);
+    const lines = artifactStore.upload.mock.calls[0][0].body
+      .toString('utf8')
+      .split('\n')
+      .filter((l: string) => l.length > 0);
     expect(lines).toHaveLength(1);
     expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '2-0');
   });

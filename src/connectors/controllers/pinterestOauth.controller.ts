@@ -57,10 +57,7 @@ export class PinterestOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured PINTEREST_OAUTH_CLIENT_ID/SECRET.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return { authorizeUrl: this.pinterestOauth.buildAuthorizeUrl(orgId, user.sub) };
   }
 
@@ -77,15 +74,12 @@ export class PinterestOauthController {
   @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Pinterest OAuth redirect target — completes the handshake',
-    description: 'NOT directly called by clients. Pinterest redirects the user here after they approve. Verifies the state HMAC (timing-safe), claims the Redis nonce (single-use), exchanges the code (HTTP Basic + continuous_refresh=true), fetches username from /v5/user_account, creates the SecretRef + ConnectorInstance.',
+    description:
+      'NOT directly called by clients. Pinterest redirects the user here after they approve. Verifies the state HMAC (timing-safe), claims the Redis nonce (single-use), exchanges the code (HTTP Basic + continuous_refresh=true), fetches username from /v5/user_account, creates the SecretRef + ConnectorInstance.',
   })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res

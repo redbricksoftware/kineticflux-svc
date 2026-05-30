@@ -21,15 +21,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  Agent,
-  FlowRun,
-  PermissionENUM,
-  RoleENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { Agent, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
@@ -66,34 +58,16 @@ beforeAll(async () => {
   fixture = await seedOrgAndFlow(ds);
   orgId = fixture.org.organizationId;
 
-  admin = await bootstrapTestUser(
-    ds,
-    orgId,
-    jwt,
-    [
-      PermissionENUM.AGENT_CREATE,
-      PermissionENUM.AGENT_READ,
-      PermissionENUM.AGENT_UPDATE,
-      PermissionENUM.AGENT_DELETE,
-    ],
-    RoleENUM.ADMIN,
-  );
+  admin = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE], RoleENUM.ADMIN);
 
   // Create and register one agent to get a valid agentId + sessionToken.
   // We intentionally do NOT call GET /agent/stream, so the agent is never
   // added to AgentDispatcherService.connections — it remains "offline".
-  const createRes = await request(app.getHttpServer())
-    .post(`/organizations/${orgId}/agents`)
-    .set('Authorization', `Bearer ${admin.accessToken}`)
-    .send({ name: 'offline-retry-test-agent' })
-    .expect(201);
+  const createRes = await request(app.getHttpServer()).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'offline-retry-test-agent' }).expect(201);
 
   agentId = createRes.body.agentId;
 
-  const regRes = await request(app.getHttpServer())
-    .post('/agent/register')
-    .send({ agentId, registrationToken: createRes.body.registrationToken })
-    .expect(201);
+  const regRes = await request(app.getHttpServer()).post('/agent/register').send({ agentId, registrationToken: createRes.body.registrationToken }).expect(201);
 
   sessionToken = regRes.body.sessionToken;
 });
@@ -132,11 +106,7 @@ afterAll(async () => {
 // Helper: seed a FlowRun directly (bypasses BullMQ to avoid races).
 // ---------------------------------------------------------------------------
 
-async function seedQueuedFlowRun(opts: {
-  attempt?: number;
-  maxRetries?: number;
-  autoRetry?: boolean;
-}): Promise<string> {
+async function seedQueuedFlowRun(opts: { attempt?: number; maxRetries?: number; autoRetry?: boolean }): Promise<string> {
   const flowRunRepo = ds.getRepository(FlowRun);
   const flowRun = await flowRunRepo.save(
     flowRunRepo.create({
@@ -151,9 +121,7 @@ async function seedQueuedFlowRun(opts: {
       maxRetries: opts.maxRetries ?? 0,
       autoRetry: opts.autoRetry ?? false,
       inputs: {},
-      flowSnapshot:
-        (fixture.flow as typeof fixture.flow & { data?: unknown }).data ??
-        { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      flowSnapshot: (fixture.flow as typeof fixture.flow & { data?: unknown }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
     } as Partial<FlowRun>),
   );
   return flowRun.flowRunId;
@@ -172,10 +140,7 @@ describe('offline-agent sweep', () => {
   });
 
   it('back-dates enqueuedAt so the run is beyond the 1-second offline threshold', async () => {
-    await ds.query(
-      `UPDATE flow_runs SET "enqueuedAt" = NOW() - INTERVAL '10 seconds' WHERE "flowRunId" = $1`,
-      [offlineRunId],
-    );
+    await ds.query(`UPDATE flow_runs SET "enqueuedAt" = NOW() - INTERVAL '10 seconds' WHERE "flowRunId" = $1`, [offlineRunId]);
     // Verify the update landed
     const row = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: offlineRunId } });
     expect(row).not.toBeNull();
@@ -208,10 +173,7 @@ describe('auto-retry', () => {
   });
 
   it('POST /agent/runs/:flowRunId/start → 204 (claims run to RUNNING)', async () => {
-    await request(app.getHttpServer())
-      .post(`/agent/runs/${retryRunId}/start`)
-      .set('Authorization', `Bearer ${sessionToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post(`/agent/runs/${retryRunId}/start`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
   });
 
   it('FlowRun is RUNNING after /start', async () => {

@@ -1272,7 +1272,7 @@ export class ConnectorInstanceInternalService {
     const instance = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
       relations: {
-        connector: true
+        connector: true,
       },
     });
 
@@ -2074,20 +2074,13 @@ export class ConnectorInstanceInternalService {
    *
    * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
    */
-  private materialiseMongoDb(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedMongoDbCredentials {
+  private materialiseMongoDb(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedMongoDbCredentials {
     const connectionString = parsed.connectionString;
     if (typeof connectionString !== 'string' || !connectionString) {
-      throw new BadRequestException(
-        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing connectionString`,
-      );
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing connectionString`);
     }
     const metadata = (instance.metadata ?? {}) as Record<string, unknown>;
-    const database =
-      typeof metadata.database === 'string' && metadata.database ? metadata.database : undefined;
+    const database = typeof metadata.database === 'string' && metadata.database ? metadata.database : undefined;
     return { connectionString, ...(database !== undefined ? { database } : {}) };
   }
 
@@ -2102,29 +2095,19 @@ export class ConnectorInstanceInternalService {
    *
    * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
    */
-  private materialiseWoocommerce(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedWoocommerceCredentials {
+  private materialiseWoocommerce(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedWoocommerceCredentials {
     const consumerKey = parsed.consumerKey;
     const consumerSecret = parsed.consumerSecret;
     if (typeof consumerKey !== 'string' || !consumerKey) {
-      throw new BadRequestException(
-        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerKey`,
-      );
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerKey`);
     }
     if (typeof consumerSecret !== 'string' || !consumerSecret) {
-      throw new BadRequestException(
-        `Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerSecret`,
-      );
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing consumerSecret`);
     }
     const metadata = (instance.metadata ?? {}) as Record<string, unknown>;
     const storeUrl = metadata.storeUrl;
     if (typeof storeUrl !== 'string' || !storeUrl) {
-      throw new BadRequestException(
-        `ConnectorInstance ${connectorInstanceId} metadata.storeUrl is missing or not a string`,
-      );
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.storeUrl is missing or not a string`);
     }
     return { storeUrl, consumerKey, consumerSecret };
   }

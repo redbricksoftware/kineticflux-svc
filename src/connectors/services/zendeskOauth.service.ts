@@ -83,12 +83,7 @@ export class ZendeskOauthService {
    * Zendesk" button. See spec §3 "Feature gate".
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('ZENDESK_OAUTH_CLIENT_ID') &&
-        this.envOr('ZENDESK_OAUTH_CLIENT_SECRET') &&
-        this.envOr('ZENDESK_OAUTH_STATE_SECRET') &&
-        this.envOr('ZENDESK_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('ZENDESK_OAUTH_CLIENT_ID') && this.envOr('ZENDESK_OAUTH_CLIENT_SECRET') && this.envOr('ZENDESK_OAUTH_STATE_SECRET') && this.envOr('ZENDESK_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -139,11 +134,7 @@ export class ZendeskOauthService {
 
     // 1) SecretRef carrying the OAuth access token.
     const secretName = `Zendesk OAuth — ${payload.subdomain}`;
-    const secret = await this.secretRefService.create(
-      payload.organizationId,
-      { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify({ accessToken: tokens.access_token }) },
-      payload.userId,
-    );
+    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify({ accessToken: tokens.access_token }) }, payload.userId);
 
     // 2) ConnectorInstance bound to the SecretRef + metadata.
     const instance = this.instanceWrite.create({

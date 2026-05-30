@@ -84,7 +84,6 @@ describe('PlatformEventLogService', () => {
   });
 
   describe('record — impersonation tagging via ALS', () => {
-
     it('stamps impersonationSessionId when invoked inside an impersonation context', async () => {
       await withImpersonationContext({ sessionId: 'sess-1', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => {
         await service.record({

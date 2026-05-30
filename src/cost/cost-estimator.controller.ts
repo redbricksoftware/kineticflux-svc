@@ -30,7 +30,6 @@ export class CostEstimatorController {
   @ApiResponse({ status: 404, description: 'Flow not found in org.' })
   @ApiResponse({ status: 422, description: 'Sample data required for one or more vertices.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-
   @Post()
   async estimate(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
@@ -58,7 +57,6 @@ export class CostEstimatorController {
   @ApiResponse({ status: 200, type: CostEstimateSampleSizesDTO })
   @ApiResponse({ status: 404, description: 'Flow not found in org.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-
   @Get('sample-sizes')
   async getSampleSizes(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<CostEstimateSampleSizesDTO> {
     await this.assertFlowInOrg(orgId, flowId);

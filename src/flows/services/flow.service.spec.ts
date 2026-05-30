@@ -14,9 +14,7 @@ jest.unstable_mockModule('@kineticflux/runner', () => ({
   ALL_MANIFESTS: [
     {
       componentId: 'test-component.with-secret',
-      inputs: [
-        { name: 'apiKey', type: 'SECRET' },
-      ],
+      inputs: [{ name: 'apiKey', type: 'SECRET' }],
     },
   ],
 }));

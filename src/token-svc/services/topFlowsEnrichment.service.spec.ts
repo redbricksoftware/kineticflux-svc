@@ -13,11 +13,7 @@ describe('TopFlowsEnrichmentService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module = await Test.createTestingModule({
-      providers: [
-        TopFlowsEnrichmentService,
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRepo },
-        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
-      ],
+      providers: [TopFlowsEnrichmentService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRepo }, { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo }],
     }).compile();
     svc = module.get(TopFlowsEnrichmentService);
   });
@@ -40,27 +36,36 @@ describe('TopFlowsEnrichmentService', () => {
       { flowId: 'flowA', name: 'Lead enrichment' },
       { flowId: 'flowB', name: 'Slack digest' },
     ]);
-    const r = await svc.enrich(orgA, {
-      items: [
-        { key: 'run1', totalCostCents: '4000', eventCount: '10' },
-        { key: 'run2', totalCostCents: '1000', eventCount: '5' },
-      ],
-      from: 'F', to: 'T', limit: 20,
-    }, 5);
-    expect(r.items).toEqual([
-      expect.objectContaining({ flowId: 'flowA', flowName: 'Lead enrichment', totalCostCents: '4000', runCount: '1' }),
-      expect.objectContaining({ flowId: 'flowB', flowName: 'Slack digest', totalCostCents: '1000', runCount: '1' }),
-    ]);
+    const r = await svc.enrich(
+      orgA,
+      {
+        items: [
+          { key: 'run1', totalCostCents: '4000', eventCount: '10' },
+          { key: 'run2', totalCostCents: '1000', eventCount: '5' },
+        ],
+        from: 'F',
+        to: 'T',
+        limit: 20,
+      },
+      5,
+    );
+    expect(r.items).toEqual([expect.objectContaining({ flowId: 'flowA', flowName: 'Lead enrichment', totalCostCents: '4000', runCount: '1' }), expect.objectContaining({ flowId: 'flowB', flowName: 'Slack digest', totalCostCents: '1000', runCount: '1' })]);
   });
 
   // Case 3
   it('one parent Flow row was deleted → flowName: null, run still included', async () => {
     flowRunRepo.findBy.mockResolvedValueOnce([{ flowRunId: 'run1', flowId: 'flowA', organizationId: orgA }]);
-    flowRepo.findBy.mockResolvedValueOnce([]);                                                       // flowA deleted
-    const r = await svc.enrich(orgA, {
-      items: [{ key: 'run1', totalCostCents: '500', eventCount: '3' }],
-      from: 'F', to: 'T', limit: 20,
-    }, 5);
+    flowRepo.findBy.mockResolvedValueOnce([]); // flowA deleted
+    const r = await svc.enrich(
+      orgA,
+      {
+        items: [{ key: 'run1', totalCostCents: '500', eventCount: '3' }],
+        from: 'F',
+        to: 'T',
+        limit: 20,
+      },
+      5,
+    );
     expect(r.items).toHaveLength(1);
     expect(r.items[0]).toEqual(expect.objectContaining({ flowId: 'flowA', flowName: null }));
   });
@@ -72,25 +77,37 @@ describe('TopFlowsEnrichmentService', () => {
       { flowRunId: 'run2', flowId: 'flowA', organizationId: orgA },
     ]);
     flowRepo.findBy.mockResolvedValueOnce([{ flowId: 'flowA', name: 'Lead enrichment' }]);
-    const r = await svc.enrich(orgA, {
-      items: [
-        { key: 'run1', totalCostCents: '300', eventCount: '2' },
-        { key: 'run2', totalCostCents: '700', eventCount: '5' },
-      ],
-      from: 'F', to: 'T', limit: 20,
-    }, 5);
+    const r = await svc.enrich(
+      orgA,
+      {
+        items: [
+          { key: 'run1', totalCostCents: '300', eventCount: '2' },
+          { key: 'run2', totalCostCents: '700', eventCount: '5' },
+        ],
+        from: 'F',
+        to: 'T',
+        limit: 20,
+      },
+      5,
+    );
     expect(r.items).toHaveLength(1);
     expect(r.items[0]).toEqual(expect.objectContaining({ flowId: 'flowA', totalCostCents: '1000', runCount: '2' }));
   });
 
   // Case 5
   it('cross-org flowRunId filtered out by org-scoped findBy', async () => {
-    flowRunRepo.findBy.mockResolvedValueOnce([]);                                                    // org filter excludes it
+    flowRunRepo.findBy.mockResolvedValueOnce([]); // org filter excludes it
     flowRepo.findBy.mockResolvedValueOnce([]);
-    const r = await svc.enrich(orgA, {
-      items: [{ key: 'leakedRunFromOrgB', totalCostCents: '999', eventCount: '1' }],
-      from: 'F', to: 'T', limit: 20,
-    }, 5);
+    const r = await svc.enrich(
+      orgA,
+      {
+        items: [{ key: 'leakedRunFromOrgB', totalCostCents: '999', eventCount: '1' }],
+        from: 'F',
+        to: 'T',
+        limit: 20,
+      },
+      5,
+    );
     expect(r.items).toEqual([]);
     // Verify the findBy call carried organizationId
     expect(flowRunRepo.findBy).toHaveBeenCalledWith(expect.objectContaining({ organizationId: orgA }));
@@ -104,18 +121,26 @@ describe('TopFlowsEnrichmentService', () => {
       { flowRunId: 'r3', flowId: 'flowC', organizationId: orgA },
     ]);
     flowRepo.findBy.mockResolvedValueOnce([
-      { flowId: 'flowA', name: 'A' }, { flowId: 'flowB', name: 'B' }, { flowId: 'flowC', name: 'C' },
+      { flowId: 'flowA', name: 'A' },
+      { flowId: 'flowB', name: 'B' },
+      { flowId: 'flowC', name: 'C' },
     ]);
-    const r = await svc.enrich(orgA, {
-      items: [
-        { key: 'r1', totalCostCents: '100', eventCount: '1' },
-        { key: 'r2', totalCostCents: '500', eventCount: '2' },
-        { key: 'r3', totalCostCents: '300', eventCount: '1' },
-      ],
-      from: 'F', to: 'T', limit: 20,
-    }, 2);
+    const r = await svc.enrich(
+      orgA,
+      {
+        items: [
+          { key: 'r1', totalCostCents: '100', eventCount: '1' },
+          { key: 'r2', totalCostCents: '500', eventCount: '2' },
+          { key: 'r3', totalCostCents: '300', eventCount: '1' },
+        ],
+        from: 'F',
+        to: 'T',
+        limit: 20,
+      },
+      2,
+    );
     expect(r.items).toHaveLength(2);
-    expect(r.items[0].flowId).toBe('flowB');                                                          // highest
+    expect(r.items[0].flowId).toBe('flowB'); // highest
     expect(r.items[1].flowId).toBe('flowC');
   });
 });

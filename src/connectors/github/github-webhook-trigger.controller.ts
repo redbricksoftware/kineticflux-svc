@@ -1,16 +1,4 @@
-import {
-  Controller,
-  Headers,
-  HttpCode,
-  HttpStatus,
-  InternalServerErrorException,
-  Logger,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Req,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Controller, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -127,15 +115,9 @@ export class GitHubWebhookTriggerController {
   @ApiHeader({ name: 'X-GitHub-Event', required: true, description: 'GitHub event type (push, pull_request, issues, etc.).' })
   @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid or unknown trigger.' })
-
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async ingress(
-    @Param('triggerId', ParseUUIDPipe) triggerId: string,
-    @Req() req: RawBodyRequest<Request>,
-    @Headers('x-hub-signature-256') signature: string,
-    @Headers('x-github-event') githubEvent: string,
-  ): Promise<void> {
+  async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-hub-signature-256') signature: string, @Headers('x-github-event') githubEvent: string): Promise<void> {
     // Fail fast on missing auth header — before any DB I/O.
     if (!signature) {
       throw new UnauthorizedException({ error: 'unauthorized' });

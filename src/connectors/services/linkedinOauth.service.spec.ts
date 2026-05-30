@@ -11,12 +11,7 @@ const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const PERSON_ID = 'abc123XYZ';
 
-const ENV_KEYS = [
-  'LINKEDIN_OAUTH_CLIENT_ID',
-  'LINKEDIN_OAUTH_CLIENT_SECRET',
-  'LINKEDIN_OAUTH_STATE_SECRET',
-  'LINKEDIN_OAUTH_REDIRECT_URI',
-] as const;
+const ENV_KEYS = ['LINKEDIN_OAUTH_CLIENT_ID', 'LINKEDIN_OAUTH_CLIENT_SECRET', 'LINKEDIN_OAUTH_STATE_SECRET', 'LINKEDIN_OAUTH_REDIRECT_URI'] as const;
 const ENV_BACKUP: Record<string, string | undefined> = {};
 
 function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = {}) {
@@ -24,8 +19,7 @@ function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = 
   process.env.LINKEDIN_OAUTH_CLIENT_ID = overrides.LINKEDIN_OAUTH_CLIENT_ID ?? 'linkedin-client-id';
   process.env.LINKEDIN_OAUTH_CLIENT_SECRET = overrides.LINKEDIN_OAUTH_CLIENT_SECRET ?? 'linkedin-client-secret';
   process.env.LINKEDIN_OAUTH_STATE_SECRET = overrides.LINKEDIN_OAUTH_STATE_SECRET ?? 'a'.repeat(64);
-  process.env.LINKEDIN_OAUTH_REDIRECT_URI =
-    overrides.LINKEDIN_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/linkedin/oauth/callback';
+  process.env.LINKEDIN_OAUTH_REDIRECT_URI = overrides.LINKEDIN_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/linkedin/oauth/callback';
 }
 
 function restoreEnv() {
@@ -41,17 +35,11 @@ function build() {
   } as unknown as Repository<Connector>;
 
   const instanceWrite = {
-    create: jest
-      .fn()
-      .mockImplementation((d: Partial<ConnectorInstance>) => ({
-        ...d,
-        connectorInstanceId: 'new-instance-id',
-      })),
-    save: jest
-      .fn()
-      .mockImplementation((e: ConnectorInstance) =>
-        Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' }),
-      ),
+    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
+      ...d,
+      connectorInstanceId: 'new-instance-id',
+    })),
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
   const secretRefRead = {} as Repository<SecretRef>;
@@ -69,14 +57,7 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new LinkedinOauthService(
-    connectorRead,
-    instanceWrite,
-    secretRefRead,
-    secretRefService,
-    events,
-    redis as never,
-  );
+  const svc = new LinkedinOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -129,9 +110,7 @@ describe('LinkedinOauthService', () => {
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       expect(url.searchParams.get('response_type')).toBe('code');
       expect(url.searchParams.get('client_id')).toBe('linkedin-client-id');
-      expect(url.searchParams.get('redirect_uri')).toBe(
-        'https://kineticflux.test/connectors/linkedin/oauth/callback',
-      );
+      expect(url.searchParams.get('redirect_uri')).toBe('https://kineticflux.test/connectors/linkedin/oauth/callback');
       expect(url.searchParams.get('scope')).toContain('openid');
       expect(url.searchParams.get('scope')).toContain('w_member_social');
       expect(url.searchParams.get('state')).toBeTruthy();

@@ -8,16 +8,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig } from './microsoftOauthBase.service.js';
 
-const M365_SCOPES = [
-  'Mail.ReadWrite',
-  'Mail.Send',
-  'ChannelMessage.Send',
-  'Team.ReadBasic.All',
-  'Channel.ReadBasic.All',
-  'Files.ReadWrite.All',
-  'Sites.ReadWrite.All',
-  'offline_access',
-].join(' ');
+const M365_SCOPES = ['Mail.ReadWrite', 'Mail.Send', 'ChannelMessage.Send', 'Team.ReadBasic.All', 'Channel.ReadBasic.All', 'Files.ReadWrite.All', 'Sites.ReadWrite.All', 'offline_access'].join(' ');
 
 const M365_RESOURCE: MicrosoftOauthResourceConfig = {
   vendor: 'm365',

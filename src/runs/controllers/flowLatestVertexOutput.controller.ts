@@ -40,7 +40,6 @@ export class FlowLatestVertexOutputController {
   @ApiOkResponse({ type: LatestVertexOutputDTO })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=10')
-
   getLatestVertexOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('vertexId') vertexId: string): Promise<LatestVertexOutputDTO> {
     return this.inspector.getLatestVertexOutput(orgId, flowId, vertexId);
   }

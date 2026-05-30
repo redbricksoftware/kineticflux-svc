@@ -24,11 +24,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiResponse({ status: 201, type: AgentRegistrationResponseDto, description: 'Agent created with one-time registration token.' })
   @RequirePermissions(PermissionENUM.AGENT_CREATE)
-  create(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: CreateAgentDto,
-    @CurrentUser() user: RequestUser,
-  ): Promise<AgentRegistrationResponseDto> {
+  create(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CreateAgentDto, @CurrentUser() user: RequestUser): Promise<AgentRegistrationResponseDto> {
     return this.agents.create(orgId, body, user.sub);
   }
 
@@ -37,9 +33,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiOkResponse({ type: [AgentResponseDto], description: 'List of agents in the organization.' })
   @RequirePermissions(PermissionENUM.AGENT_READ)
-  list(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-  ): Promise<AgentResponseDto[]> {
+  list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AgentResponseDto[]> {
     return this.agents.list(orgId);
   }
 
@@ -49,10 +43,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
   @ApiOkResponse({ type: AgentResponseDto, description: 'Agent detail.' })
   @RequirePermissions(PermissionENUM.AGENT_READ)
-  findOne(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('agentId', ParseUUIDPipe) agentId: string,
-  ): Promise<AgentResponseDto> {
+  findOne(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string): Promise<AgentResponseDto> {
     return this.agents.findOne(orgId, agentId);
   }
 
@@ -62,11 +53,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
   @ApiOkResponse({ type: AgentRegistrationResponseDto, description: 'New one-time registration token.' })
   @RequirePermissions(PermissionENUM.AGENT_UPDATE)
-  regenerateRegistrationToken(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('agentId', ParseUUIDPipe) agentId: string,
-    @CurrentUser() user: RequestUser,
-  ): Promise<AgentRegistrationResponseDto> {
+  regenerateRegistrationToken(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string, @CurrentUser() user: RequestUser): Promise<AgentRegistrationResponseDto> {
     return this.agents.regenerateRegistrationToken(orgId, agentId, user.sub);
   }
 
@@ -77,11 +64,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
   @ApiNoContentResponse({ description: 'Agent revoked.' })
   @RequirePermissions(PermissionENUM.AGENT_UPDATE)
-  revoke(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('agentId', ParseUUIDPipe) agentId: string,
-    @CurrentUser() user: RequestUser,
-  ): Promise<void> {
+  revoke(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string, @CurrentUser() user: RequestUser): Promise<void> {
     return this.agents.revoke(orgId, agentId, user.sub);
   }
 
@@ -91,11 +74,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
   @ApiOkResponse({ description: 'New session token.', schema: { type: 'object', properties: { sessionToken: { type: 'string' } } } })
   @RequirePermissions(PermissionENUM.AGENT_UPDATE)
-  rotateSessionToken(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('agentId', ParseUUIDPipe) agentId: string,
-    @CurrentUser() user: RequestUser,
-  ): Promise<{ sessionToken: string }> {
+  rotateSessionToken(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string, @CurrentUser() user: RequestUser): Promise<{ sessionToken: string }> {
     return this.agents.rotateSessionToken(orgId, agentId, user.sub);
   }
 
@@ -106,11 +85,7 @@ export class AgentsAdminController {
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
   @ApiNoContentResponse({ description: 'Agent deleted.' })
   @RequirePermissions(PermissionENUM.AGENT_DELETE)
-  delete(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('agentId', ParseUUIDPipe) agentId: string,
-    @CurrentUser() user: RequestUser,
-  ): Promise<void> {
+  delete(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string, @CurrentUser() user: RequestUser): Promise<void> {
     return this.agents.delete(orgId, agentId, user.sub);
   }
 }

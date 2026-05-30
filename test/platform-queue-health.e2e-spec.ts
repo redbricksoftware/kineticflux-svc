@@ -240,10 +240,7 @@ describe('GET /platform/queue-health (e2e)', () => {
 
   describe('GET /platform/queue-health — snapshot content', () => {
     it('returns 200 with a valid platform-admin JWT', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/queue-health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(res.body).toHaveProperty('queues');
       expect(res.body).toHaveProperty('workers');
@@ -252,11 +249,8 @@ describe('GET /platform/queue-health (e2e)', () => {
       expect(res.body).toHaveProperty('generatedAt');
     });
 
-    it("runs-default queue has wait >= 3 after enqueueing 3 jobs", async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/queue-health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+    it('runs-default queue has wait >= 3 after enqueueing 3 jobs', async () => {
+      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const defaultQueue = res.body.queues.find((q: { name: string }) => q.name === 'runs-default');
       expect(defaultQueue).toBeDefined();
@@ -264,10 +258,7 @@ describe('GET /platform/queue-health (e2e)', () => {
     });
 
     it('workers array contains both seeded heartbeat IDs', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/queue-health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const workerIds: string[] = res.body.workers.map((w: { workerId: string }) => w.workerId).sort();
       expect(workerIds).toContain(WORKER_A_ID);
@@ -275,10 +266,7 @@ describe('GET /platform/queue-health (e2e)', () => {
     });
 
     it('host-A worker has state "wedged" due to stale heartbeatAt', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/queue-health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const workerA = res.body.workers.find((w: { workerId: string }) => w.workerId === WORKER_A_ID);
       expect(workerA).toBeDefined();
@@ -286,19 +274,13 @@ describe('GET /platform/queue-health (e2e)', () => {
     });
 
     it('wedgedCount equals 1 (only host-A is wedged)', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/queue-health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(res.body.wedgedCount).toBe(1);
     });
 
     it('recentFailures contains the seeded FAILED run', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/platform/queue-health')
-        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(failedRunId).toBeDefined();
       const match = res.body.recentFailures.find((f: { flowRunId: string }) => f.flowRunId === failedRunId);

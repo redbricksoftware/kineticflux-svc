@@ -37,11 +37,7 @@ describe('CoupaTokenService', () => {
         }),
       } as Response);
 
-      const result = await service.mintToken(
-        MOCK_INSTANCE_NAME,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(result).toBe(MOCK_ACCESS_TOKEN);
 
@@ -71,15 +67,11 @@ describe('CoupaTokenService', () => {
         }),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(/invalid|credentials/i);
+      await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/invalid|credentials/i);
     });
 
     it('throws when instanceName fails SSRF regex (invalid subdomain)', async () => {
-      await expect(
-        service.mintToken('-bad-start', MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(/invalid coupa instance name/i);
+      await expect(service.mintToken('-bad-start', MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/invalid coupa instance name/i);
 
       // No fetch should have been called (SSRF guard fires before HTTP)
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -92,9 +84,7 @@ describe('CoupaTokenService', () => {
         json: async () => ({}),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(/HTTP 404/);
+      await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/HTTP 404/);
     });
 
     it('throws on 5xx with instance-not-reachable message', async () => {
@@ -104,17 +94,13 @@ describe('CoupaTokenService', () => {
         json: async () => ({}),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(/cannot reach coupa/i);
+      await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/cannot reach coupa/i);
     });
 
     it('throws on network error without exposing credentials', async () => {
       fetchSpy.mockRejectedValueOnce(new Error('ECONNREFUSED'));
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('Unable to reach Coupa token endpoint');
+      await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('Unable to reach Coupa token endpoint');
     });
   });
 
@@ -129,11 +115,7 @@ describe('CoupaTokenService', () => {
         }),
       } as Response);
 
-      const result = await service.testCredentials(
-        MOCK_INSTANCE_NAME,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result).toEqual({ ok: true });
     });
 
@@ -144,11 +126,7 @@ describe('CoupaTokenService', () => {
         json: async () => ({ error: 'invalid_client' }),
       } as Response);
 
-      const result = await service.testCredentials(
-        MOCK_INSTANCE_NAME,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.reason).toMatch(/authentication failed/i);
@@ -158,11 +136,7 @@ describe('CoupaTokenService', () => {
     });
 
     it('returns ok: false with instance-name reason on SSRF-guard failure', async () => {
-      const result = await service.testCredentials(
-        '-bad-',
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials('-bad-', MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.reason).toMatch(/instance name must contain/i);
@@ -172,11 +146,7 @@ describe('CoupaTokenService', () => {
     it('returns ok: false with cannot-reach reason on network error', async () => {
       fetchSpy.mockRejectedValueOnce(new Error('ENOTFOUND some-error'));
 
-      const result = await service.testCredentials(
-        MOCK_INSTANCE_NAME,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.reason).not.toContain(MOCK_CLIENT_SECRET);
@@ -186,11 +156,7 @@ describe('CoupaTokenService', () => {
     it('returns ok: false without leaking clientSecret in any error path', async () => {
       fetchSpy.mockRejectedValueOnce(new Error(`credential: ${MOCK_CLIENT_SECRET}`));
 
-      const result = await service.testCredentials(
-        MOCK_INSTANCE_NAME,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.reason).not.toContain(MOCK_CLIENT_SECRET);

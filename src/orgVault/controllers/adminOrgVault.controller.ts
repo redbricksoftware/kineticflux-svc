@@ -21,10 +21,7 @@ export class AdminOrgVaultController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({
     summary: 'Lock an org vault (platform admin)',
-    description:
-      'Evicts K_derived from the svc cache and updates vault status to LOCKED. ' +
-      'Only the org admin can unlock via /verify-token — the platform admin cannot unlock. ' +
-      'Idempotent — returns 200 if already locked. Requires PLATFORM_ADMIN.',
+    description: 'Evicts K_derived from the svc cache and updates vault status to LOCKED. ' + 'Only the org admin can unlock via /verify-token — the platform admin cannot unlock. ' + 'Idempotent — returns 200 if already locked. Requires PLATFORM_ADMIN.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Target organization id.' })
   @ApiOkResponse({ description: '{ status: "LOCKED" }' })

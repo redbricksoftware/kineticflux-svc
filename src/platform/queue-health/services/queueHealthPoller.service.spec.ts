@@ -28,7 +28,10 @@ describe('QueueHealthPollerService', () => {
 
   it('emits workerOnline + platform.worker.transition on a new worker appearing across ticks', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = {
-      build: jest.fn().mockResolvedValueOnce(snap([w('a')])).mockResolvedValueOnce(snap([w('a'), w('b')])),
+      build: jest
+        .fn()
+        .mockResolvedValueOnce(snap([w('a')]))
+        .mockResolvedValueOnce(snap([w('a'), w('b')])),
     };
     const state = new QueueHealthStateService();
     const sse = new QueueHealthSseBroadcasterService();
@@ -51,7 +54,10 @@ describe('QueueHealthPollerService', () => {
 
   it('emits workerOffline + platform.worker.transition when a worker disappears', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = {
-      build: jest.fn().mockResolvedValueOnce(snap([w('a'), w('b')])).mockResolvedValueOnce(snap([w('a')])),
+      build: jest
+        .fn()
+        .mockResolvedValueOnce(snap([w('a'), w('b')]))
+        .mockResolvedValueOnce(snap([w('a')])),
     };
     const state = new QueueHealthStateService();
     const sse = new QueueHealthSseBroadcasterService();

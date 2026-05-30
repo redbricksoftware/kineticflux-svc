@@ -2494,9 +2494,7 @@ describe('OrgVaultService', () => {
       };
       h.repos.flowRunRead.findOne.mockResolvedValue(flowRun as any);
 
-      await expect(
-        h.service.resolveSecretsForRun('run-done', ['ref-1'], {}),
-      ).rejects.toMatchObject({
+      await expect(h.service.resolveSecretsForRun('run-done', ['ref-1'], {})).rejects.toMatchObject({
         status: 403,
         message: 'RUN_NOT_ACTIVE',
       });
@@ -2510,9 +2508,7 @@ describe('OrgVaultService', () => {
       };
       h.repos.flowRunRead.findOne.mockResolvedValue(flowRun as any);
 
-      await expect(
-        h.service.resolveSecretsForRun('run-queued', ['ref-1'], {}),
-      ).rejects.toMatchObject({
+      await expect(h.service.resolveSecretsForRun('run-queued', ['ref-1'], {})).rejects.toMatchObject({
         status: 403,
         message: 'RUN_NOT_ACTIVE',
       });
@@ -2525,9 +2521,7 @@ describe('OrgVaultService', () => {
         status: 'RUNNING',
       };
       h.repos.flowRunRead.findOne.mockResolvedValue(flowRun as any);
-      await expect(
-        h.service.resolveSecretsForRun('run-active', [], {}),
-      ).resolves.toEqual({ secrets: {} });
+      await expect(h.service.resolveSecretsForRun('run-active', [], {})).resolves.toEqual({ secrets: {} });
     });
   });
 });

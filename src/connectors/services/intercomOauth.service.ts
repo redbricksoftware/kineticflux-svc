@@ -71,12 +71,7 @@ export class IntercomOauthService {
    * — the response is deployment-wide identical for every org.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('INTERCOM_OAUTH_CLIENT_ID') &&
-        this.envOr('INTERCOM_OAUTH_CLIENT_SECRET') &&
-        this.envOr('INTERCOM_OAUTH_STATE_SECRET') &&
-        this.envOr('INTERCOM_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('INTERCOM_OAUTH_CLIENT_ID') && this.envOr('INTERCOM_OAUTH_CLIENT_SECRET') && this.envOr('INTERCOM_OAUTH_STATE_SECRET') && this.envOr('INTERCOM_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -245,9 +240,9 @@ export class IntercomOauthService {
     const resp = await fetch('https://api.intercom.io/auth/eagle/token', {
       method: 'POST',
       headers: {
-        'Authorization': `Basic ${credentials}`,
+        Authorization: `Basic ${credentials}`,
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept': 'application/json',
+        Accept: 'application/json',
         'Intercom-Version': '2.11',
       },
       body: body.toString(),

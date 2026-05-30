@@ -34,14 +34,7 @@ export class BudgetGate {
   async assertCanProceed(orgId: string): Promise<void> {
     let verdict: BudgetVerdictDTO;
     try {
-      verdict = await this.race(
-        this.tokenSvc.adminPost<BudgetVerdictDTO>(
-          `/v1/admin/organizations/${orgId}/budget/check`,
-          {},
-        ),
-        BUDGET_CHECK_TIMEOUT_MS,
-        'budget/check',
-      );
+      verdict = await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}), BUDGET_CHECK_TIMEOUT_MS, 'budget/check');
     } catch (err) {
       this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing run (fail-open)`);
       return;
@@ -52,9 +45,7 @@ export class BudgetGate {
 
     // Cap value isn't on the verdict — fetch config so the toast can render
     // "$X used of $Y cap". Fail-open on this secondary fetch.
-    const cfg = await this.tokenSvc
-      .adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`)
-      .catch(() => null);
+    const cfg = await this.tokenSvc.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`).catch(() => null);
 
     throw new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',

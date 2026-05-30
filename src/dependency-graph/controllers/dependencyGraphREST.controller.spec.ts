@@ -53,7 +53,12 @@ describe('DependencyGraphRESTController', () => {
     it('calls findInboundEdges and resolveNodeNames, returns EdgesWithNamesDTO', async () => {
       const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as never;
       service.findInboundEdges.mockResolvedValue([edge]);
-      service.resolveNodeNames.mockResolvedValue(new Map([['ci-1', 'Slack Prod'], ['flow-1', 'My Flow']]));
+      service.resolveNodeNames.mockResolvedValue(
+        new Map([
+          ['ci-1', 'Slack Prod'],
+          ['flow-1', 'My Flow'],
+        ]),
+      );
       const result = await controller.inbound('org-1', NodeTypeENUM.CONNECTOR_INSTANCE, 'ci-1');
       expect(service.findInboundEdges).toHaveBeenCalledWith({ organizationId: 'org-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: 'ci-1' });
       expect(service.resolveNodeNames).toHaveBeenCalledWith('org-1', expect.arrayContaining([{ type: NodeTypeENUM.CONNECTOR_INSTANCE, id: 'ci-1' }]));
@@ -66,7 +71,12 @@ describe('DependencyGraphRESTController', () => {
     it('calls findOutboundEdges and resolveNodeNames, returns EdgesWithNamesDTO', async () => {
       const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as never;
       service.findOutboundEdges.mockResolvedValue([edge]);
-      service.resolveNodeNames.mockResolvedValue(new Map([['flow-1', 'My Flow'], ['ci-1', 'Slack Prod']]));
+      service.resolveNodeNames.mockResolvedValue(
+        new Map([
+          ['flow-1', 'My Flow'],
+          ['ci-1', 'Slack Prod'],
+        ]),
+      );
       const result = await controller.outbound('org-1', NodeTypeENUM.FLOW, 'flow-1');
       expect(service.findOutboundEdges).toHaveBeenCalledWith({ organizationId: 'org-1', sourceType: NodeTypeENUM.FLOW, sourceId: 'flow-1' });
       expect(service.resolveNodeNames).toHaveBeenCalledWith('org-1', expect.arrayContaining([{ type: NodeTypeENUM.FLOW, id: 'flow-1' }]));

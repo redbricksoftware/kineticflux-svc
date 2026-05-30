@@ -25,24 +25,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import {
-  FlowRunVertexResult,
-  Organization,
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  User,
-  VertexResultStatusENUM,
-} from '@kineticflux/shared-dto';
+import { FlowRunVertexResult, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, User, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { TokenSvcClientService } from '../src/token-svc/services/token-svc-client.service.js';
-import {
-  bootstrapPlatformUser,
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from './helpers/authBootstrap.js';
+import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 
 describe('GET /platform/cost-usage (e2e)', () => {
@@ -79,9 +65,7 @@ describe('GET /platform/cost-usage (e2e)', () => {
 
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
-    vrRepo = module.get<Repository<FlowRunVertexResult>>(
-      getRepositoryToken(FlowRunVertexResult),
-    );
+    vrRepo = module.get<Repository<FlowRunVertexResult>>(getRepositoryToken(FlowRunVertexResult));
 
     seeded = await seedMultiOrg(ds, jwt);
 
@@ -89,9 +73,7 @@ describe('GET /platform/cost-usage (e2e)', () => {
     // organizationId IS NULL. bootstrapPlatformUser only mints a JWT — we
     // also need the membership row for the guard's findOne to succeed.
     platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
-    const platformRole = await ds
-      .getRepository(Role)
-      .findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformAdmin.user.userId,
@@ -211,9 +193,7 @@ describe('GET /platform/cost-usage (e2e)', () => {
     // Delete the platform membership (organizationId IS NULL — not caught by
     // seedMultiOrg's org-scoped cleanup).
     if (platformMembership?.roleMembershipId) {
-      await ds
-        .getRepository(RoleMembership)
-        .delete({ roleMembershipId: platformMembership.roleMembershipId });
+      await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
     }
     if (platformAdmin?.user?.userId) {
       await ds.getRepository(User).delete({ userId: platformAdmin.user.userId });
@@ -229,10 +209,7 @@ describe('GET /platform/cost-usage (e2e)', () => {
   it('returns the snapshot for a platform admin', async () => {
     const orgAId = seeded.orgs[0].organizationId;
 
-    const res = await request(app.getHttpServer())
-      .get('/platform/cost-usage')
-      .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get('/platform/cost-usage').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
     // ---- KPI ----------------------------------------------------------------
     // totalSpend24hCents = 100 (orgA) + 50 (orgB) + 0 (orgCDeleted) = 150
@@ -271,10 +248,7 @@ describe('GET /platform/cost-usage (e2e)', () => {
     const orgId = seeded.orgs[0].organizationId;
     const orgUser = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ]);
 
-    await request(app.getHttpServer())
-      .get('/platform/cost-usage')
-      .set('Authorization', `Bearer ${orgUser.accessToken}`)
-      .expect(403);
+    await request(app.getHttpServer()).get('/platform/cost-usage').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
 
     await deleteBootstrappedUser(ds, orgUser);
   });

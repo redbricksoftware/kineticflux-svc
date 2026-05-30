@@ -60,11 +60,7 @@ export class ShopifyOauthController {
   @ApiBody({ type: ShopifyOauthStartDTO })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured SHOPIFY_OAUTH_CLIENT_ID/SECRET.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: ShopifyOauthStartDTO,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: ShopifyOauthStartDTO, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return { authorizeUrl: this.shopifyOauth.buildAuthorizeUrl(orgId, user.sub, body.shop) };
   }
 
@@ -90,12 +86,7 @@ export class ShopifyOauthController {
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'hmac', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Req() req: Request,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Req() req: Request, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res

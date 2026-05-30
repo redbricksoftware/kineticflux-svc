@@ -11,9 +11,7 @@ describe('QueueHealthSnapshotService', () => {
 
   it('composes one snapshot envelope from the four probes', async () => {
     const queueDepth: jest.Mocked<Partial<QueueDepthProbe>> = {
-      probe: jest.fn().mockImplementation((name: string) =>
-        Promise.resolve({ name, wait: 1, active: 2, delayed: 0, failed: 0, completedLastHour: 5, completedLastHourCappedAt500: false }),
-      ),
+      probe: jest.fn().mockImplementation((name: string) => Promise.resolve({ name, wait: 1, active: 2, delayed: 0, failed: 0, completedLastHour: 5, completedLastHourCappedAt500: false })),
     };
     const liveWorkers: jest.Mocked<Partial<LiveWorkersProbe>> = {
       probe: jest.fn().mockResolvedValue([{ workerId: 'a', queue: 'runs-default', version: '0.42.1', startedAt: 'now', state: 'wedged', currentJob: { flowRunId: 'fr', flowName: 'F', runningForMs: 1 } }]),
@@ -25,13 +23,11 @@ describe('QueueHealthSnapshotService', () => {
       probe: jest.fn().mockResolvedValue([{ flowRunId: 'rf', orgName: 'o', flowName: 'F', errorClass: null, failedAt: 'iso' }]),
     };
 
-    const svc = new QueueHealthSnapshotService(
-      queueDepth as QueueDepthProbe,
-      liveWorkers as LiveWorkersProbe,
-      wedgedWorkers as WedgedWorkersProbe,
-      recentFailures as RecentFailuresProbe,
-      { 'runs-default': fakeQueue, 'runs-high': fakeQueue, 'runs-low': fakeQueue },
-    );
+    const svc = new QueueHealthSnapshotService(queueDepth as QueueDepthProbe, liveWorkers as LiveWorkersProbe, wedgedWorkers as WedgedWorkersProbe, recentFailures as RecentFailuresProbe, {
+      'runs-default': fakeQueue,
+      'runs-high': fakeQueue,
+      'runs-low': fakeQueue,
+    });
 
     const snap = await svc.build();
     expect(snap.queues.map((q) => q.name).sort()).toEqual(['runs-default', 'runs-high', 'runs-low']);

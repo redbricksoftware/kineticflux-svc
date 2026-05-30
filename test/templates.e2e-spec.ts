@@ -53,7 +53,7 @@ async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<
   const grantedRolePerms = await rolePermRepo.find({
     where: { role: { roleId: platformAdminRole.roleId } },
     relations: {
-      permission: true
+      permission: true,
     },
   });
   const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));

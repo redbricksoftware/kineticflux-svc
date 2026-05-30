@@ -13,9 +13,7 @@ const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
  * These triggers are always signature-required — they do not have a
  * `requireSignature` toggle.
  */
-const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set([
-  'slack_events_trigger',
-]);
+const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(['slack_events_trigger']);
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas
@@ -120,11 +118,7 @@ export class TriggerSyncService {
     }
 
     // Soft-delete rows whose vertex is gone from the graph.
-    const presentVertexIds = new Set([
-      ...webhookVertices.map((v) => v.vertexId),
-      ...manualVertexIds,
-      ...connectorWebhookVertices.map((v) => v.vertexId),
-    ]);
+    const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId)]);
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {

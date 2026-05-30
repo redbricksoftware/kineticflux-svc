@@ -12,18 +12,8 @@ import { OutboundDlqProbe } from './probes/outboundDlq.probe.js';
 const ENTITIES = [WebhookDelivery, Flow, Organization, RoleMembership];
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [PlatformWebhookDeliverabilityController],
-  providers: [
-    PlatformAdminGuard,
-    InboundRollupProbe,
-    VendorBreakdownProbe,
-    OutboundDlqProbe,
-    WebhookDeliverabilitySnapshotService,
-  ],
+  providers: [PlatformAdminGuard, InboundRollupProbe, VendorBreakdownProbe, OutboundDlqProbe, WebhookDeliverabilitySnapshotService],
 })
 export class PlatformWebhookDeliverabilityModule {}

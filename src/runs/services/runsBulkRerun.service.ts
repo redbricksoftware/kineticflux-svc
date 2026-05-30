@@ -16,18 +16,14 @@ export class RunsBulkRerunService {
     private readonly enqueue: RunsEnqueueService,
   ) {}
 
-  async rerunBulk(
-    organizationId: string,
-    flowRunIds: string[],
-    actorUserId?: string,
-  ): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+  async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
     const runs = await this.runsReadRepo.find({
       where: { flowRunId: In(flowRunIds), organizationId },
       select: {
         flowRunId: true,
         flowId: true,
         inputs: true,
-        status: true
+        status: true,
       },
     });
 
@@ -65,13 +61,7 @@ export class RunsBulkRerunService {
     return { accepted, rejected };
   }
 
-  async rerunFailed(
-    organizationId: string,
-    flowId: string,
-    since: Date,
-    until: Date,
-    actorUserId?: string,
-  ): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+  async rerunFailed(organizationId: string, flowId: string, since: Date, until: Date, actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
     const runs = await this.runsReadRepo
       .createQueryBuilder('r')
       .where('r.organizationId = :organizationId', { organizationId })

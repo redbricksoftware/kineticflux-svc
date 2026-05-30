@@ -29,9 +29,7 @@ export function verifyGitHubWebhook({ rawBody, signature, secret }: VerifyGitHub
 
   const providedHex = signature.slice('sha256='.length);
 
-  const expected = createHmac('sha256', secret)
-    .update(rawBody, 'utf8')
-    .digest();
+  const expected = createHmac('sha256', secret).update(rawBody, 'utf8').digest();
 
   let provided: Buffer;
   try {

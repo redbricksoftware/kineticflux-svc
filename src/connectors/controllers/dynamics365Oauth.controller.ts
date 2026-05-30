@@ -55,11 +55,7 @@ export class Dynamics365OauthController {
   @ApiBody({ type: Dynamics365StartDTO })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured MICROSOFT_OAUTH_CLIENT_ID/SECRET.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @CurrentUser() user: RequestUser,
-    @Body() body: Dynamics365StartDTO,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: Dynamics365StartDTO): { authorizeUrl: string } {
     return { authorizeUrl: this.dynamics365Oauth.buildAuthorizeUrl(orgId, user.sub, body.dataverseUrl) };
   }
 
@@ -68,11 +64,7 @@ export class Dynamics365OauthController {
   @ApiOperation({ summary: 'Dynamics 365 OAuth redirect target — completes the handshake' })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res

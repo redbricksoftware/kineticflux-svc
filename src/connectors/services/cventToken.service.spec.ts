@@ -66,9 +66,7 @@ describe('CventTokenService', () => {
         }),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(/invalid|credentials/i);
+      await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/invalid|credentials/i);
     });
 
     it('throws a user-friendly error on 400 invalid_grant', async () => {
@@ -81,9 +79,7 @@ describe('CventTokenService', () => {
         }),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(/invalid|credentials/i);
+      await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/invalid|credentials/i);
     });
 
     it('throws when access_token is missing from response', async () => {
@@ -93,9 +89,7 @@ describe('CventTokenService', () => {
         json: async () => ({ token_type: 'Bearer' }), // missing access_token
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('missing access_token');
+      await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('missing access_token');
     });
 
     it('throws on non-401 HTTP error', async () => {
@@ -105,17 +99,13 @@ describe('CventTokenService', () => {
         json: async () => ({}),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('HTTP 500');
+      await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('HTTP 500');
     });
 
     it('throws on network error without exposing credentials', async () => {
       fetchSpy.mockRejectedValueOnce(new Error('ECONNREFUSED'));
 
-      await expect(
-        service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('Unable to reach Cvent token endpoint');
+      await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('Unable to reach Cvent token endpoint');
     });
   });
 

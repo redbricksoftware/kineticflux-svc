@@ -133,20 +133,15 @@ describe('Budget cap enforcement (e2e)', () => {
         remaining: { day: null, week: null, month: '-1', year: '99999899' },
       });
     // Gate then fetches budget-config to populate cap on the error body.
-    tokenSvcAdminNock()
-      .get(`/v1/admin/organizations/${orgId}/budget-config`)
-      .reply(200, {
-        organizationId: orgId,
-        yearlyCutoffCents: '100000000',
-        yearlyWarningCents: '90000000',
-        monthlyCutoffCents: '100',
-        currency: 'USD',
-      });
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}/budget-config`).reply(200, {
+      organizationId: orgId,
+      yearlyCutoffCents: '100000000',
+      yearlyWarningCents: '90000000',
+      monthlyCutoffCents: '100',
+      currency: 'USD',
+    });
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/runs`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .send({});
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
 
     expect(res.status).toBe(422);
     expect(res.body.code).toBe('BUDGET_EXCEEDED');
@@ -200,10 +195,7 @@ describe('Budget cap enforcement (e2e)', () => {
         remaining: { day: null, week: null, month: '99899', year: '99999899' },
       });
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/runs`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .send({});
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
 
     expect(res.status).toBe(201);
     expect(res.body.flowRunId).toEqual(expect.any(String));

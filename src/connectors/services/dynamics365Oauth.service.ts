@@ -6,11 +6,7 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
-import {
-  MicrosoftOauthBaseService,
-  type MicrosoftOauthResourceConfig,
-  type MicrosoftOauthStatePayload,
-} from './microsoftOauthBase.service.js';
+import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig, type MicrosoftOauthStatePayload } from './microsoftOauthBase.service.js';
 
 /**
  * Extended state payload carries the per-org dataverseUrl through the OAuth

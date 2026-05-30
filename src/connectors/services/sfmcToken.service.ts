@@ -52,15 +52,9 @@ export class SfmcTokenService {
    * @returns `{ accessToken, restInstanceUrl }` — both needed for API calls
    * @throws Error on auth failure, network error, or unexpected response shape
    */
-  async mintToken(
-    subdomain: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ accessToken: string; restInstanceUrl: string }> {
+  async mintToken(subdomain: string, clientId: string, clientSecret: string): Promise<{ accessToken: string; restInstanceUrl: string }> {
     if (!SfmcTokenService.isValidSubdomain(subdomain)) {
-      throw new Error(
-        `SFMC subdomain "${subdomain}" is not valid. Must start with "mc" followed by alphanumeric characters only (e.g. mc0123456789).`,
-      );
+      throw new Error(`SFMC subdomain "${subdomain}" is not valid. Must start with "mc" followed by alphanumeric characters only (e.g. mc0123456789).`);
     }
 
     const tokenUrl = `https://${subdomain}.auth.marketingcloudapis.com/v2/token`;
@@ -79,9 +73,7 @@ export class SfmcTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`SfmcTokenService: network error calling ${tokenUrl}`);
-      throw new Error(
-        `Unable to reach SFMC auth endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new Error(`Unable to reach SFMC auth endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -95,28 +87,17 @@ export class SfmcTokenService {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
       const message = typeof body.message === 'string' ? body.message : undefined;
-      throw new Error(
-        `SFMC token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : '') +
-          (message ? `: ${message}` : ''),
-      );
+      throw new Error(`SFMC token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : '') + (message ? `: ${message}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `SFMC token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`SFMC token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.rest_instance_url !== 'string' || !body.rest_instance_url) {
-      throw new Error(
-        'SFMC token response missing rest_instance_url — cannot determine tenant REST API base URL',
-      );
+      throw new Error('SFMC token response missing rest_instance_url — cannot determine tenant REST API base URL');
     }
 
     return {
@@ -135,11 +116,7 @@ export class SfmcTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    subdomain: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(subdomain: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(subdomain, clientId, clientSecret);
       return { ok: true };
@@ -148,17 +125,10 @@ export class SfmcTokenService {
       // Redact any accidentally-included secret from the message
       const safeMsg = msg.replace(clientSecret, '[REDACTED]');
 
-      if (
-        safeMsg.toLowerCase().includes('401') ||
-        safeMsg.toLowerCase().includes('403') ||
-        safeMsg.toLowerCase().includes('unauthorized') ||
-        safeMsg.toLowerCase().includes('invalid_client')
-      ) {
+      if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('403') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client')) {
         return {
           ok: false,
-          reason:
-            'Authentication failed — verify the Subdomain, Client ID, and Client Secret are correct. ' +
-            'Ensure the installed package has API Integration enabled in SFMC Setup.',
+          reason: 'Authentication failed — verify the Subdomain, Client ID, and Client Secret are correct. ' + 'Ensure the installed package has API Integration enabled in SFMC Setup.',
         };
       }
 

@@ -39,7 +39,6 @@ export class ComponentController {
   @Get()
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=300')
-
   list(@Param('orgId', ParseUUIDPipe) organizationId: string): ReadonlyArray<ComponentManifestDTO> {
     return this.componentService.list(organizationId);
   }
@@ -85,7 +84,6 @@ export class ComponentController {
   @ApiBadRequestResponse({ description: 'Unknown component / input, or activeWhen mismatch.' })
   @Post(':componentName/inputs/:inputName/options')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-
   async invokeLoadOptions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('componentName') componentName: string, @Param('inputName') inputName: string, @Body() body: InvokeLoadOptionsBody): Promise<{ options: LoadedOption[] }> {
     return this.loadOptionsService.invoke(organizationId, componentName, inputName, body.inputs ?? {});
   }

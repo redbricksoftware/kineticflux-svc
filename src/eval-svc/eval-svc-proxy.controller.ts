@@ -137,9 +137,7 @@ export class EvalSvcProxyController {
 
     const cookie = req.headers['cookie'];
     const upstream = await this.proxy.forwardStream({ method, path, params, cookie });
-    this.logger.debug(
-      `[SSE] proxy upstream connected path=${path} status=${upstream.status}`,
-    );
+    this.logger.debug(`[SSE] proxy upstream connected path=${path} status=${upstream.status}`);
 
     // If eval-svc returned a non-2xx for the SSE connect, surface it as an error frame.
     if (upstream.status >= 400) {

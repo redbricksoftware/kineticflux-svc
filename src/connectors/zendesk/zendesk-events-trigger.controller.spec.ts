@@ -125,9 +125,7 @@ describe('ZendeskEventsTriggerController', () => {
 
       const req = makeRawBodyRequest(body) as never;
       // Controller returns void; 204 is set by @HttpCode.
-      await expect(
-        controller.ingress(TRIGGER_ID, req, signature, timestamp),
-      ).resolves.toBeUndefined();
+      await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).resolves.toBeUndefined();
 
       jest.useRealTimers();
 
@@ -155,17 +153,13 @@ describe('ZendeskEventsTriggerController', () => {
   describe('missing auth headers', () => {
     it('throws UnauthorizedException when signature header is absent', async () => {
       const req = makeRawBodyRequest('{}') as never;
-      await expect(
-        controller.ingress(TRIGGER_ID, req, '', NOW_ISO),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(controller.ingress(TRIGGER_ID, req, '', NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
     it('throws UnauthorizedException when timestamp header is absent', async () => {
       const req = makeRawBodyRequest('{}') as never;
-      await expect(
-        controller.ingress(TRIGGER_ID, req, 'somesig', ''),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(controller.ingress(TRIGGER_ID, req, 'somesig', '')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
   });
@@ -184,9 +178,7 @@ describe('ZendeskEventsTriggerController', () => {
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body) as never;
 
-      await expect(
-        controller.ingress(TRIGGER_ID, req, signature, NOW_ISO),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
@@ -198,9 +190,7 @@ describe('ZendeskEventsTriggerController', () => {
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body) as never;
 
-      await expect(
-        controller.ingress(TRIGGER_ID, req, signature, NOW_ISO),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
   });
@@ -224,9 +214,7 @@ describe('ZendeskEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
       const req = makeRawBodyRequest(tamperedBody) as never;
-      await expect(
-        controller.ingress(TRIGGER_ID, req, signature, timestamp),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
 
       jest.useRealTimers();
@@ -249,9 +237,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.setSystemTime(new Date(NOW_ISO));
 
       const req = makeRawBodyRequest(body) as never;
-      await expect(
-        controller.ingress(TRIGGER_ID, req, signature, oldTimestamp),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(controller.ingress(TRIGGER_ID, req, signature, oldTimestamp)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
 
       jest.useRealTimers();
@@ -280,9 +266,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.setSystemTime(new Date(NOW_ISO));
 
       const req = makeRawBodyRequest(body) as never;
-      await expect(
-        controller.ingress(TRIGGER_ID, req, signature, timestamp),
-      ).resolves.toBeUndefined();
+      await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).resolves.toBeUndefined();
 
       // No run must be enqueued.
       expect(runs.enqueue).not.toHaveBeenCalled();

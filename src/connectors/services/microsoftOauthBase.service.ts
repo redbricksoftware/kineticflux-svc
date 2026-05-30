@@ -94,12 +94,7 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
    * Shared across all subclasses since all read the same env vars.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('MICROSOFT_OAUTH_CLIENT_ID') &&
-        this.envOr('MICROSOFT_OAUTH_CLIENT_SECRET') &&
-        this.envOr('MICROSOFT_OAUTH_STATE_SECRET') &&
-        this.redirectUri(),
-    );
+    return Boolean(this.envOr('MICROSOFT_OAUTH_CLIENT_ID') && this.envOr('MICROSOFT_OAUTH_CLIENT_SECRET') && this.envOr('MICROSOFT_OAUTH_STATE_SECRET') && this.redirectUri());
   }
 
   // ─── Subclass-supplied hooks ─────────────────────────────────────────────
@@ -193,11 +188,7 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     };
 
     const secretName = `${this.resource.displayName} OAuth — ${payload.organizationId}`;
-    const secret = await this.secretRefService.create(
-      payload.organizationId,
-      { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultPayload) },
-      payload.userId,
-    );
+    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultPayload) }, payload.userId);
 
     const metadata: Record<string, unknown> = {
       tenantId,

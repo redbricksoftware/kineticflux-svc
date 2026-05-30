@@ -16,8 +16,7 @@ zxcvbnOptions.setOptions({
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MIN_ZXCVBN_SCORE = 3;
 
-const ERROR_MESSAGE =
-  'Password must be at least 12 characters and not easily guessable (zxcvbn score >= 3). Try a longer passphrase of unrelated words.';
+const ERROR_MESSAGE = 'Password must be at least 12 characters and not easily guessable (zxcvbn score >= 3). Try a longer passphrase of unrelated words.';
 
 /**
  * Asserts that `password` meets the account password policy (audit svc-findings

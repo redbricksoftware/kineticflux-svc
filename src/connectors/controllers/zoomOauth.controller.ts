@@ -61,10 +61,7 @@ export class ZoomOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured ZOOM_OAUTH_CLIENT_ID/SECRET.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return { authorizeUrl: this.zoomOauth.buildAuthorizeUrl(orgId, user.sub) };
   }
 
@@ -81,15 +78,12 @@ export class ZoomOauthController {
   @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'Zoom OAuth redirect target — completes the handshake',
-    description: 'NOT directly called by clients. Zoom redirects the user here after they approve. Verifies the state HMAC, exchanges the code (HTTP Basic client auth), fetches userId + accountId from /v2/users/me, creates the SecretRef + ConnectorInstance.',
+    description:
+      'NOT directly called by clients. Zoom redirects the user here after they approve. Verifies the state HMAC, exchanges the code (HTTP Basic client auth), fetches userId + accountId from /v2/users/me, creates the SecretRef + ConnectorInstance.',
   })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res

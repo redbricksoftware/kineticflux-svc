@@ -146,18 +146,14 @@ describe('ConnectorInstanceController', () => {
 
     it('throws ConflictException with DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
-        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
-      ]);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
 
     it('bypasses the guard with ?force=true if user has ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
       const { ctrl, instanceService, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
-        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
-      ]);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
       const adminUser = {
         sub: USER_ID,
         userPermissions: [{ organizationId: null, permissions: [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
@@ -169,18 +165,14 @@ describe('ConnectorInstanceController', () => {
 
     it('does NOT bypass the guard with ?force=true if user lacks ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
-        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
-      ]);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
 
     it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
       const { ctrl, instanceService, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([
-        { sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never,
-      ]);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
       const user = {
         sub: 'u1',
         userPermissions: [

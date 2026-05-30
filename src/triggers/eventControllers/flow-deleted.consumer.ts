@@ -151,7 +151,7 @@ export class FlowDeletedTriggerConsumer {
     const queuedRuns = await this.flowRunsRead.find({
       where: { flowId, organizationId, status: RunStatusENUM.QUEUED },
       select: {
-        flowRunId: true
+        flowRunId: true,
       },
     });
 

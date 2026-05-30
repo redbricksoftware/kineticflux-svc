@@ -385,10 +385,7 @@ describe('OrganizationService', () => {
       await sut.update(platformAdminActor, 'org-A', { externalOrgId: 'ACME-001' });
 
       expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledTimes(1);
-      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'organization.updated' }),
-        expect.anything(),
-      );
+      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'organization.updated' }), expect.anything());
     });
 
     it('clearing to null: update happens and audit records from→null', async () => {
@@ -399,10 +396,7 @@ describe('OrganizationService', () => {
 
       expect(mgr.update).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' }, expect.objectContaining({ externalOrgId: null }));
       expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledTimes(2);
-      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'organization.updated' }),
-        mgr,
-      );
+      expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'organization.updated' }), mgr);
       expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'platform.externalOrgId.updated',

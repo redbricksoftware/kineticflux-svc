@@ -53,9 +53,7 @@ describe('PayloadOffloadService', () => {
 
   describe('upload', () => {
     it('throws when bucket is not configured', async () => {
-      await expect(service.upload('org1', 'run1', 'inputs', { key: 'val' })).rejects.toThrow(
-        'Payload offload not configured: PAYLOAD_OFFLOAD_BUCKET is unset',
-      );
+      await expect(service.upload('org1', 'run1', 'inputs', { key: 'val' })).rejects.toThrow('Payload offload not configured: PAYLOAD_OFFLOAD_BUCKET is unset');
     });
   });
 
@@ -107,9 +105,7 @@ describe('PayloadOffloadService', () => {
 
   describe('resolve', () => {
     it('throws when bucket is not configured', async () => {
-      await expect(service.resolve('org1', { [OFFLOAD_REF_KEY]: 's3://bucket/payloads/org1/run1/inputs.json.gz', sizeBytes: 100 })).rejects.toThrow(
-        'Payload offload not configured',
-      );
+      await expect(service.resolve('org1', { [OFFLOAD_REF_KEY]: 's3://bucket/payloads/org1/run1/inputs.json.gz', sizeBytes: 100 })).rejects.toThrow('Payload offload not configured');
     });
 
     it('refuses a $ref whose org segment does not match the caller org (IDOR)', async () => {
@@ -160,12 +156,10 @@ describe('PayloadOffloadService', () => {
 
   describe('presignedUrl', () => {
     it('throws when bucket is not configured', async () => {
-      await expect(service.presignedUrl('org1', { [OFFLOAD_REF_KEY]: 's3://bucket/payloads/org1/run1/inputs.json.gz' })).rejects.toThrow(
-        'Payload offload not configured',
-      );
+      await expect(service.presignedUrl('org1', { [OFFLOAD_REF_KEY]: 's3://bucket/payloads/org1/run1/inputs.json.gz' })).rejects.toThrow('Payload offload not configured');
     });
 
-    it('refuses to mint a presigned URL for another org\'s payload (IDOR)', async () => {
+    it("refuses to mint a presigned URL for another org's payload (IDOR)", async () => {
       // @ts-expect-error — overriding private fields for the test
       service.client = { send: jest.fn() };
       // @ts-expect-error — overriding private fields for the test

@@ -57,7 +57,7 @@ describe('QueueMetricsService', () => {
   it('calls getJobCounts with wait, active, delayed, failed on each queue', async () => {
     await service.getMetrics();
     for (const q of [defaultQ, highQ, lowQ, usageRetryQ]) {
-      expect((q.getJobCounts as jest.Mock)).toHaveBeenCalledWith('wait', 'active', 'delayed', 'failed');
+      expect(q.getJobCounts as jest.Mock).toHaveBeenCalledWith('wait', 'active', 'delayed', 'failed');
     }
   });
 

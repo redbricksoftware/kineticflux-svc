@@ -12,7 +12,7 @@ function makeDs(totalCount: number, idleCount: number, waitingCount: number): Da
 describe('ConnectionPoolProbe', () => {
   it('returns up with pool stats when utilization is normal', async () => {
     const writerDs = makeDs(10, 8, 0); // 20% utilized
-    const readDs = makeDs(10, 9, 0);   // 10% utilized
+    const readDs = makeDs(10, 9, 0); // 10% utilized
     const probe = new ConnectionPoolProbe(writerDs, readDs);
     const result = await probe.probe();
     expect(result.status).toBe('up');
@@ -25,7 +25,7 @@ describe('ConnectionPoolProbe', () => {
 
   it('returns down with errorSummary when writer pool utilization > 80%', async () => {
     const writerDs = makeDs(10, 1, 0); // 90% utilized
-    const readDs = makeDs(10, 9, 0);   // 10% utilized
+    const readDs = makeDs(10, 9, 0); // 10% utilized
     const probe = new ConnectionPoolProbe(writerDs, readDs);
     const result = await probe.probe();
     expect(result.status).toBe('down');
@@ -35,7 +35,7 @@ describe('ConnectionPoolProbe', () => {
 
   it('returns down with errorSummary when read pool utilization > 80%', async () => {
     const writerDs = makeDs(10, 9, 0); // 10% utilized
-    const readDs = makeDs(10, 0, 2);   // 100% utilized
+    const readDs = makeDs(10, 0, 2); // 100% utilized
     const probe = new ConnectionPoolProbe(writerDs, readDs);
     const result = await probe.probe();
     expect(result.status).toBe('down');
@@ -69,7 +69,7 @@ describe('ConnectionPoolProbe', () => {
 
   it('reports stats for both writer and read pools independently', async () => {
     const writerDs = makeDs(20, 15, 1); // 25% utilized
-    const readDs = makeDs(5, 2, 0);    // 60% utilized
+    const readDs = makeDs(5, 2, 0); // 60% utilized
     const probe = new ConnectionPoolProbe(writerDs, readDs);
     const result = await probe.probe();
     expect(result.status).toBe('up');

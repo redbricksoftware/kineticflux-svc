@@ -90,12 +90,7 @@ export class ZoomOauthService {
    * The web modal calls this to decide whether to show the "Connect with Zoom" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('ZOOM_OAUTH_CLIENT_ID') &&
-        this.envOr('ZOOM_OAUTH_CLIENT_SECRET') &&
-        this.envOr('ZOOM_OAUTH_STATE_SECRET') &&
-        this.envOr('ZOOM_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('ZOOM_OAUTH_CLIENT_ID') && this.envOr('ZOOM_OAUTH_CLIENT_SECRET') && this.envOr('ZOOM_OAUTH_STATE_SECRET') && this.envOr('ZOOM_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -233,13 +228,7 @@ export class ZoomOauthService {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
 
-    if (
-      !payload?.organizationId ||
-      !payload?.userId ||
-      typeof payload.expiresAt !== 'number' ||
-      typeof payload.nonce !== 'string' ||
-      !payload.nonce
-    ) {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (payload.expiresAt < Date.now()) {
@@ -350,8 +339,7 @@ export class ZoomOauthService {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException({
         code: 'ZOOM_OAUTH_NOT_CONFIGURED',
-        message:
-          'This deployment has not configured Zoom OAuth. Set ZOOM_OAUTH_CLIENT_ID, ZOOM_OAUTH_CLIENT_SECRET, ZOOM_OAUTH_STATE_SECRET, and ZOOM_OAUTH_REDIRECT_URI.',
+        message: 'This deployment has not configured Zoom OAuth. Set ZOOM_OAUTH_CLIENT_ID, ZOOM_OAUTH_CLIENT_SECRET, ZOOM_OAUTH_STATE_SECRET, and ZOOM_OAUTH_REDIRECT_URI.',
       });
     }
   }

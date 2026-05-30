@@ -24,9 +24,7 @@ describe('RunnerComputeProbe', () => {
 
   it('returns null compute values as "0"', async () => {
     const repo = {
-      query: jest.fn().mockResolvedValue([
-        { organizationId: 'a', compute_24h: null, compute_7d: '500' },
-      ]),
+      query: jest.fn().mockResolvedValue([{ organizationId: 'a', compute_24h: null, compute_7d: '500' }]),
     } as any;
     const out = await new RunnerComputeProbe(repo).probe();
     expect(out[0].computeMs24h).toBe('0');

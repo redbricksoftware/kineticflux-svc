@@ -43,11 +43,7 @@ describe('UsageRetryReconciler', () => {
 
     await reconciler.onApplicationBootstrap();
 
-    expect(queue.add).toHaveBeenCalledWith(
-      'usage-retry',
-      expect.objectContaining({ type: 'llm', flowRunId: 'run-1', vertexId: 'v1' }),
-      expect.objectContaining({ delay: 5_000, attempts: 3 }),
-    );
+    expect(queue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ type: 'llm', flowRunId: 'run-1', vertexId: 'v1' }), expect.objectContaining({ delay: 5_000, attempts: 3 }));
   });
 
   it('does nothing when no orphans exist', async () => {

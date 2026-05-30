@@ -8,10 +8,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig } from './microsoftOauthBase.service.js';
 
-const POWER_BI_SCOPES = [
-  'https://analysis.windows.net/powerbi/api/.default',
-  'offline_access',
-].join(' ');
+const POWER_BI_SCOPES = ['https://analysis.windows.net/powerbi/api/.default', 'offline_access'].join(' ');
 
 const POWER_BI_RESOURCE: MicrosoftOauthResourceConfig = {
   vendor: 'power-bi',

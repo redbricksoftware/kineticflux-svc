@@ -1,8 +1,5 @@
 // svc/src/platform/cost-usage-rollup/helpers/mergeOrgRows.ts
-import type {
-  CrossOrgCostRowDTO,
-  PlatformCostUsageOrgRowDTO,
-} from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
+import type { CrossOrgCostRowDTO, PlatformCostUsageOrgRowDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 
 export interface RunnerComputeRow {
   organizationId: string;
@@ -21,10 +18,7 @@ export interface RunnerComputeRow {
  * (single IN-query against svc Organization) and for dropping all-zero
  * rows.
  */
-export function mergeOrgRows(
-  spend: CrossOrgCostRowDTO[],
-  compute: RunnerComputeRow[],
-): PlatformCostUsageOrgRowDTO[] {
+export function mergeOrgRows(spend: CrossOrgCostRowDTO[], compute: RunnerComputeRow[]): PlatformCostUsageOrgRowDTO[] {
   const byId = new Map<string, PlatformCostUsageOrgRowDTO>();
 
   for (const s of spend) {

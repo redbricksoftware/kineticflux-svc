@@ -51,11 +51,7 @@ describe('VendorBreakdownProbe', () => {
   });
 
   it('returns null topErrorCode when vendor has zero errors', async () => {
-    const probe = new VendorBreakdownProbe(
-      makeRepo([
-        { vendor: 'slack', status: 'BUILT', error_code: null, error_type: null, n: '3' },
-      ]),
-    );
+    const probe = new VendorBreakdownProbe(makeRepo([{ vendor: 'slack', status: 'BUILT', error_code: null, error_type: null, n: '3' }]));
     const result = await probe.probe();
     expect(result[0].topErrorCode).toBeNull();
     expect(result[0].errorRate).toBe(0);

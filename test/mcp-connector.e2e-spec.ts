@@ -22,22 +22,9 @@ import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import {
-  Connector,
-  ConnectorAuthTypeENUM,
-  ConnectorEnvironmentENUM,
-  ConnectorInstance,
-  PermissionENUM,
-  RoleENUM,
-  SecretAccessLog,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, ConnectorInstance, PermissionENUM, RoleENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from './helpers/authBootstrap.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -78,13 +65,7 @@ describe('MCP Connector (e2e)', () => {
 
     fixture = await seedOrgAndFlow(ds);
 
-    admin = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_READ],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
 
     // Resolve the MCP catalog connector — seeded by migration.
     const row = await connectorRepo.findOne({ where: { vendor: 'mcp' } });
@@ -119,9 +100,7 @@ describe('MCP Connector (e2e)', () => {
       expect(mcpConnector.vendor).toBe('mcp');
       expect(mcpConnector.displayName).toBeTruthy();
       // MCP supports both BEARER and NONE auth types.
-      expect(mcpConnector.allowedAuthTypes).toEqual(
-        expect.arrayContaining([ConnectorAuthTypeENUM.BEARER, ConnectorAuthTypeENUM.NONE]),
-      );
+      expect(mcpConnector.allowedAuthTypes).toEqual(expect.arrayContaining([ConnectorAuthTypeENUM.BEARER, ConnectorAuthTypeENUM.NONE]));
     });
   });
 
@@ -129,9 +108,7 @@ describe('MCP Connector (e2e)', () => {
 
   describe('GET /connectors/mcp/credential-schema', () => {
     it('returns correct credential schema for vendor=mcp', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/connectors/mcp/credential-schema')
-        .expect(200);
+      const res = await request(app.getHttpServer()).get('/connectors/mcp/credential-schema').expect(200);
 
       expect(res.body.vendor).toBe('mcp');
       expect(res.body.testable).toBe(true);
@@ -218,10 +195,7 @@ describe('MCP Connector (e2e)', () => {
       });
       expect(instance).not.toBeNull();
 
-      const res = await request(app.getHttpServer())
-        .get(`/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`)
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get(`/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).expect(200);
 
       expect(res.body.vendor).toBe('mcp');
       expect(res.body.authType).toBe(ConnectorAuthTypeENUM.BEARER);
@@ -241,10 +215,7 @@ describe('MCP Connector (e2e)', () => {
       });
       expect(instance).not.toBeNull();
 
-      const res = await request(app.getHttpServer())
-        .get(`/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`)
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        .expect(200);
+      const res = await request(app.getHttpServer()).get(`/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).expect(200);
 
       expect(res.body.vendor).toBe('mcp');
       expect(res.body.authType).toBe(ConnectorAuthTypeENUM.NONE);
@@ -259,23 +230,15 @@ describe('MCP Connector (e2e)', () => {
 
   describe('GET /internal/connector-instances/:id/resolved-credentials — auth', () => {
     it('returns 401 without Authorization header', async () => {
-      await request(app.getHttpServer())
-        .get('/internal/connector-instances/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/resolved-credentials')
-        .expect(401);
+      await request(app.getHttpServer()).get('/internal/connector-instances/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/resolved-credentials').expect(401);
     });
 
     it('returns 401 with wrong bearer token', async () => {
-      await request(app.getHttpServer())
-        .get('/internal/connector-instances/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/resolved-credentials')
-        .set('Authorization', 'Bearer wrong-token-value')
-        .expect(401);
+      await request(app.getHttpServer()).get('/internal/connector-instances/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/resolved-credentials').set('Authorization', 'Bearer wrong-token-value').expect(401);
     });
 
     it('returns 404 for non-existent instance with valid token', async () => {
-      await request(app.getHttpServer())
-        .get('/internal/connector-instances/ffffffff-ffff-4fff-8fff-ffffffffffff/resolved-credentials')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        .expect(404);
+      await request(app.getHttpServer()).get('/internal/connector-instances/ffffffff-ffff-4fff-8fff-ffffffffffff/resolved-credentials').set('Authorization', `Bearer ${INTERNAL_TOKEN}`).expect(404);
     });
   });
 });

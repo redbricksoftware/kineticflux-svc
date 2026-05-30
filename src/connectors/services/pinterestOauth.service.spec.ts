@@ -26,11 +26,15 @@ describe('PinterestOauthService', () => {
   };
 
   beforeAll(() => {
-    Object.entries(envVars).forEach(([k, v]) => { process.env[k] = v; });
+    Object.entries(envVars).forEach(([k, v]) => {
+      process.env[k] = v;
+    });
   });
 
   afterAll(() => {
-    Object.keys(envVars).forEach((k) => { delete process.env[k]; });
+    Object.keys(envVars).forEach((k) => {
+      delete process.env[k];
+    });
   });
 
   beforeEach(async () => {
@@ -96,9 +100,7 @@ describe('PinterestOauthService', () => {
 
   describe('completeCallback() — state verification', () => {
     it('rejects missing state', async () => {
-      await expect(service.completeCallback('code', undefined as unknown as string)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(service.completeCallback('code', undefined as unknown as string)).rejects.toThrow(BadRequestException);
     });
 
     it('rejects tampered state (HMAC mismatch)', async () => {
@@ -182,7 +184,8 @@ describe('PinterestOauthService', () => {
       const parsed = new URL(url);
       const state = parsed.searchParams.get('state')!;
 
-      global.fetch = jest.fn()
+      global.fetch = jest
+        .fn()
         // First call: token exchange
         .mockResolvedValueOnce({
           ok: true,
@@ -222,7 +225,8 @@ describe('PinterestOauthService', () => {
       const parsed = new URL(url);
       const state = parsed.searchParams.get('state')!;
 
-      global.fetch = jest.fn()
+      global.fetch = jest
+        .fn()
         .mockResolvedValueOnce({
           ok: true,
           status: 200,

@@ -27,7 +27,6 @@ export class TemplateTestRunController {
   @ApiBadRequestResponse({ description: 'Validation failure.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequireAllPermissions([PermissionENUM.TEMPLATE_EDIT, PermissionENUM.FLOW_EXECUTE])
-
   @HttpCode(201)
   @Post('test-run')
   async kickoff(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: TestRunRequestDTO, @Req() req: AuthedRequest): Promise<TestRunResponseDTO> {
@@ -45,7 +44,6 @@ export class TemplateTestRunController {
   @ApiNoContentResponse({ description: 'Ephemeral flow deleted.' })
   @ApiNotFoundResponse({ description: 'Flow not found or is not ephemeral.' })
   @RequireAllPermissions([PermissionENUM.TEMPLATE_EDIT, PermissionENUM.FLOW_EXECUTE])
-
   @HttpCode(204)
   @Delete(':flowId/ephemeral')
   async deleteEphemeral(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<void> {

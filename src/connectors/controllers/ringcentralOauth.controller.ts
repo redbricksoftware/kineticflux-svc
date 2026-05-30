@@ -1,28 +1,8 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { IsEnum, IsOptional, IsString } from 'class-validator';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import {
-  ApiBearerAuth,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiQuery,
-  ApiServiceUnavailableResponse,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -61,27 +41,16 @@ export class RingcentralOauthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Start the RingCentral OAuth handshake',
-    description:
-      'Returns { authorizeUrl } for the selected environment (sandbox|production). ' +
-      'The environment is embedded in the HMAC-signed state token and carried through to /callback.',
+    description: 'Returns { authorizeUrl } for the selected environment (sandbox|production). ' + 'The environment is embedded in the HMAC-signed state token and carried through to /callback.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({
     schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] },
   })
   @ApiServiceUnavailableResponse({ description: 'RINGCENTRAL_OAUTH_* env vars not configured.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) _orgId: string,
-    @Body() dto: RingcentralStartDto,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) _orgId: string, @Body() dto: RingcentralStartDto, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return {
-      authorizeUrl: this.ringcentralOauth.buildAuthorizeUrl(
-        _orgId,
-        user.sub,
-        dto.environment,
-        dto.connectorInstanceId,
-      ),
+      authorizeUrl: this.ringcentralOauth.buildAuthorizeUrl(_orgId, user.sub, dto.environment, dto.connectorInstanceId),
     };
   }
 
@@ -105,11 +74,7 @@ export class RingcentralOauthController {
   })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res
@@ -133,9 +98,7 @@ export class RingcentralOauthController {
   }
 }
 
-function buildCloseHtml(
-  result: { ok: true; instanceId: string } | { ok: false; message: string },
-): string {
+function buildCloseHtml(result: { ok: true; instanceId: string } | { ok: false; message: string }): string {
   const targetOrigin = resolveOauthTargetOrigin();
   const payload = JSON.stringify({ type: 'ringcentral-oauth', ...result }).replace(/<\//g, '<\\/');
   return `<!DOCTYPE html>

@@ -1,11 +1,13 @@
 import { VertexPayloadPurgeSchedule } from './vertexPayloadPurge.schedule.js';
 
 describe('VertexPayloadPurgeSchedule', () => {
-  function makeSchedule(opts: {
-    purgePayloadsOlderThanDays?: jest.Mock;
-    getInt?: jest.Mock;
-    setReturns?: 'OK' | null;
-  } = {}) {
+  function makeSchedule(
+    opts: {
+      purgePayloadsOlderThanDays?: jest.Mock;
+      getInt?: jest.Mock;
+      setReturns?: 'OK' | null;
+    } = {},
+  ) {
     const svc = {
       purgePayloadsOlderThanDays: opts.purgePayloadsOlderThanDays ?? jest.fn().mockResolvedValue(42),
     };

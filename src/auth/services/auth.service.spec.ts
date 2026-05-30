@@ -409,9 +409,7 @@ describe('AuthService.changePassword', () => {
     );
     // Correct old password, but the new password is trivially guessable: the
     // gate must reject it AFTER the old-password check and BEFORE any write.
-    await expect(
-      sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'password1234' }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'password1234' })).rejects.toBeInstanceOf(BadRequestException);
     expect(userRepo.update).not.toHaveBeenCalled();
   });
 

@@ -9,17 +9,11 @@ describe('WebhookDeliverabilitySnapshotService', () => {
       }),
     };
     const vendorBreakdown = {
-      probe: jest.fn().mockResolvedValue([
-        { vendor: 'Stripe', total: 1, accepted: 1, rejected: 0, topRejectReason: null },
-      ]),
+      probe: jest.fn().mockResolvedValue([{ vendor: 'Stripe', total: 1, accepted: 1, rejected: 0, topRejectReason: null }]),
     };
     const outboundDlq = { probe: jest.fn().mockResolvedValue([]) };
 
-    const svc = new WebhookDeliverabilitySnapshotService(
-      inboundRollup as any,
-      vendorBreakdown as any,
-      outboundDlq as any,
-    );
+    const svc = new WebhookDeliverabilitySnapshotService(inboundRollup as any, vendorBreakdown as any, outboundDlq as any);
 
     const before = Date.now();
     const result = await svc.build();
@@ -52,11 +46,7 @@ describe('WebhookDeliverabilitySnapshotService', () => {
           ),
       ),
     });
-    const svc = new WebhookDeliverabilitySnapshotService(
-      slow('inbound', { kpi: { total: 0, accepted: 0, rejected: 0 }, hourly: [] }, 20) as any,
-      slow('vendors', [], 10) as any,
-      slow('dlq', [], 30) as any,
-    );
+    const svc = new WebhookDeliverabilitySnapshotService(slow('inbound', { kpi: { total: 0, accepted: 0, rejected: 0 }, hourly: [] }, 20) as any, slow('vendors', [], 10) as any, slow('dlq', [], 30) as any);
 
     const t0 = Date.now();
     await svc.build();

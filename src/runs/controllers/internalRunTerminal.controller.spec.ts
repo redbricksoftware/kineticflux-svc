@@ -138,14 +138,12 @@ describe('InternalRunTerminalController', () => {
     // controller MUST resolve flowId and flowName from the DB row.
     const realFlowId = '22222222-2222-2222-2222-222222222222';
     const realFlowName = 'Real Customer Flow';
-    runsRepo.findOne.mockResolvedValueOnce(
-      row({ flowId: realFlowId, flow: { flowId: realFlowId, name: realFlowName } as FlowRun['flow'] }),
-    );
+    runsRepo.findOne.mockResolvedValueOnce(row({ flowId: realFlowId, flow: { flowId: realFlowId, name: realFlowName } as FlowRun['flow'] }));
 
     await controller.postTerminal(flowRunId, {
       organizationId,
       flowId: '99999999-9999-9999-9999-999999999999', // attacker-supplied
-      flowName: '<script>alert(1)</script>',          // attacker-supplied
+      flowName: '<script>alert(1)</script>', // attacker-supplied
       status: 'FAILED',
       finishedAt: '2026-05-10T12:34:56.000Z',
     });

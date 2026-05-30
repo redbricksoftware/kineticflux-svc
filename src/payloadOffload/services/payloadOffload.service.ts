@@ -63,12 +63,14 @@ export class PayloadOffloadService {
     const compressed = gzipSync(raw);
     const key = `payloads/${orgId}/${flowRunId}/${field}.json.gz`;
 
-    await this.client.send(new PutObjectCommand({
-      Bucket: this.bucket,
-      Key: key,
-      Body: compressed,
-      ContentType: 'application/gzip',
-    }));
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: compressed,
+        ContentType: 'application/gzip',
+      }),
+    );
 
     this.log.log(`Offloaded ${field} for run=${flowRunId} size=${raw.length}B compressed=${compressed.length}B`);
 

@@ -36,12 +36,7 @@ export class FlowRetentionService {
     const cutoffMs = Date.now() - retentionDays * 86_400_000;
     const cutoff = new Date(cutoffMs);
 
-    const expiredFlows = await this.flowRead
-      .createQueryBuilder('f')
-      .select(['f.flowId', 'f.organizationId', 'f.deletedAt'])
-      .where('f.deletedAt IS NOT NULL')
-      .andWhere('f.deletedAt < :cutoff', { cutoff })
-      .getMany();
+    const expiredFlows = await this.flowRead.createQueryBuilder('f').select(['f.flowId', 'f.organizationId', 'f.deletedAt']).where('f.deletedAt IS NOT NULL').andWhere('f.deletedAt < :cutoff', { cutoff }).getMany();
 
     const eligible = expiredFlows.filter((f) => f.deletedAt !== null && f.deletedAt < cutoff);
 
@@ -65,10 +60,7 @@ export class FlowRetentionService {
         });
         deleted++;
       } catch (err) {
-        this.logger.error(
-          `flow retention: failed to hard-delete flow ${flow.flowId}: ${(err as Error).message}`,
-          (err as Error).stack,
-        );
+        this.logger.error(`flow retention: failed to hard-delete flow ${flow.flowId}: ${(err as Error).message}`, (err as Error).stack);
       }
     }
 

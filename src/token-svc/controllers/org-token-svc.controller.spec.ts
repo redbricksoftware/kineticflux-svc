@@ -72,9 +72,7 @@ describe('OrgTokenSvcController', () => {
       const result = await controller.getBudgetConfig(ORG);
 
       expect(result).toBe(config);
-      expect(clientMock.adminGet).toHaveBeenCalledWith(
-        `/v1/admin/organizations/${ORG}/budget-config`,
-      );
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/budget-config`);
     });
 
     it('propagates upstream errors (e.g. 404) to the caller', async () => {
@@ -86,10 +84,7 @@ describe('OrgTokenSvcController', () => {
 
     it('is decorated with FLOW_READ permission', () => {
       const reflector = new Reflector();
-      const perms = reflector.get<PermissionENUM[]>(
-        PERMISSIONS_KEY,
-        OrgTokenSvcController.prototype.getBudgetConfig,
-      );
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, OrgTokenSvcController.prototype.getBudgetConfig);
       expect(perms).toEqual([PermissionENUM.FLOW_READ]);
     });
   });
@@ -110,18 +105,12 @@ describe('OrgTokenSvcController', () => {
       const result = await controller.updateBudgetConfig(ORG, body);
 
       expect(result).toBe(updated);
-      expect(clientMock.adminPut).toHaveBeenCalledWith(
-        `/v1/admin/organizations/${ORG}/budget-config`,
-        body,
-      );
+      expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/budget-config`, body);
     });
 
     it('is decorated with ORG_BUDGET_MANAGE permission (required for 403 enforcement)', () => {
       const reflector = new Reflector();
-      const perms = reflector.get<PermissionENUM[]>(
-        PERMISSIONS_KEY,
-        OrgTokenSvcController.prototype.updateBudgetConfig,
-      );
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, OrgTokenSvcController.prototype.updateBudgetConfig);
       expect(perms).toEqual([PermissionENUM.ORG_BUDGET_MANAGE]);
     });
   });
@@ -143,9 +132,7 @@ describe('OrgTokenSvcController', () => {
     it('forwards from/to to the correct upstream path', async () => {
       clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01' } as any);
       await controller.getRollups(ORG, '2026-05-01', '2026-06-01');
-      expect(clientMock.adminGet).toHaveBeenCalledWith(
-        expect.stringContaining(`/v1/admin/usage/${ORG}/rollups?from=2026-05-01&to=2026-06-01`),
-      );
+      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining(`/v1/admin/usage/${ORG}/rollups?from=2026-05-01&to=2026-06-01`));
     });
   });
 

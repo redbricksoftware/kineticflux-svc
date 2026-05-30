@@ -61,11 +61,7 @@ export class ZendeskOauthController {
   @ApiBody({ type: ZendeskOauthStartDTO })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured ZENDESK_OAUTH_CLIENT_ID/SECRET.' })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: ZendeskOauthStartDTO,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: ZendeskOauthStartDTO, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return { authorizeUrl: this.zendeskOauth.buildAuthorizeUrl(orgId, user.sub, body.subdomain) };
   }
 
@@ -86,11 +82,7 @@ export class ZendeskOauthController {
   })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res

@@ -13,11 +13,7 @@ describe('DependencyGraphReconcilerSchedule', () => {
     graph = { reconcileOrg: jest.fn().mockResolvedValue({ flowsScanned: 0, edgesAdded: 0, edgesRemoved: 0, driftDetected: false }) };
     orgRepo = { find: jest.fn().mockResolvedValue([{ organizationId: 'org-1' }, { organizationId: 'org-2' }]) };
     const m = await Test.createTestingModule({
-      providers: [
-        DependencyGraphReconcilerSchedule,
-        { provide: DependencyGraphService, useValue: graph },
-        { provide: getRepositoryToken(Organization, 'read'), useValue: orgRepo },
-      ],
+      providers: [DependencyGraphReconcilerSchedule, { provide: DependencyGraphService, useValue: graph }, { provide: getRepositoryToken(Organization, 'read'), useValue: orgRepo }],
     }).compile();
     schedule = m.get(DependencyGraphReconcilerSchedule);
   });
@@ -31,9 +27,7 @@ describe('DependencyGraphReconcilerSchedule', () => {
 
   it('continues to next org when one fails', async () => {
     graph.reconcileOrg.mockReset();
-    graph.reconcileOrg
-      .mockRejectedValueOnce(new Error('boom for org-1'))
-      .mockResolvedValueOnce({ flowsScanned: 0, edgesAdded: 0, edgesRemoved: 0, driftDetected: false });
+    graph.reconcileOrg.mockRejectedValueOnce(new Error('boom for org-1')).mockResolvedValueOnce({ flowsScanned: 0, edgesAdded: 0, edgesRemoved: 0, driftDetected: false });
     await schedule.nightlyReconcile();
     expect(graph.reconcileOrg).toHaveBeenCalledTimes(2);
   });

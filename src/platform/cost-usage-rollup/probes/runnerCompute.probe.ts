@@ -20,18 +20,16 @@ export class RunnerComputeProbe {
   ) {}
 
   async probe(): Promise<RunnerComputeRow[]> {
-    const rows = (await withPlatformContext(
-      { actorUserId: '__cost_usage_rollup__', actorRole: 'PLATFORM_ADMIN' },
-      async () =>
-        this.repo.query(
-          `SELECT "organizationId",
+    const rows = (await withPlatformContext({ actorUserId: '__cost_usage_rollup__', actorRole: 'PLATFORM_ADMIN' }, async () =>
+      this.repo.query(
+        `SELECT "organizationId",
                   SUM("durationMs") FILTER (WHERE "createdAt" >= now() - interval '24 hours') AS compute_24h,
                   SUM("durationMs") FILTER (WHERE "createdAt" >= now() - interval '7 days')   AS compute_7d
            FROM flow_run_vertex_results
            WHERE "createdAt" >= now() - interval '7 days'
              AND "durationMs" IS NOT NULL
            GROUP BY "organizationId"`,
-        ),
+      ),
     )) as RawRow[];
 
     return rows.map((r) => ({

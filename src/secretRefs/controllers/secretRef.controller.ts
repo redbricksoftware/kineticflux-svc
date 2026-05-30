@@ -128,13 +128,7 @@ export class SecretRefController {
   })
   @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
   @ApiConflictResponse({ description: 'Secret ref is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST).' })
-  async remove(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
-    @Query('force') force: string | undefined,
-    @CurrentUser() user: RequestUser,
-    @Req() req: Request,
-  ) {
+  async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Query('force') force: string | undefined, @CurrentUser() user: RequestUser, @Req() req: Request) {
     const inbound = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId,
       targetType: NodeTypeENUM.SECRET_REF,
@@ -143,11 +137,7 @@ export class SecretRefController {
     });
 
     if (inbound.length > 0) {
-      const hasAdminPermission = user.userPermissions?.some(
-        (entry) =>
-          (entry.organizationId === null || entry.organizationId === organizationId) &&
-          entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN),
-      );
+      const hasAdminPermission = user.userPermissions?.some((entry) => (entry.organizationId === null || entry.organizationId === organizationId) && entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN));
       const canForce = force === 'true' && hasAdminPermission;
       if (!canForce) {
         throw new ConflictException({
@@ -172,10 +162,7 @@ export class SecretRefController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id.' })
   @ApiOkResponse({ type: [DependentFlowDTO], description: 'Flows that reference this secret ref, with vertex-level detail.' })
-  async dependents(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
-  ): Promise<DependentFlowDTO[]> {
+  async dependents(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string): Promise<DependentFlowDTO[]> {
     const edges = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId: orgId,
       targetType: NodeTypeENUM.SECRET_REF,

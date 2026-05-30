@@ -11,16 +11,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  Agent,
-  AgentStatusENUM,
-  FlowRun,
-  PermissionENUM,
-  RoleENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
@@ -55,18 +46,7 @@ describe('Agent Runtime (e2e)', () => {
     fixture = await seedOrgAndFlow(ds);
     orgId = fixture.org.organizationId;
 
-    admin = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [
-        PermissionENUM.AGENT_CREATE,
-        PermissionENUM.AGENT_READ,
-        PermissionENUM.AGENT_UPDATE,
-        PermissionENUM.AGENT_DELETE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {
@@ -94,11 +74,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /organizations/:orgId/agents → 201 with agentId + registrationToken', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/agents`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ name: 'e2e-agent' })
-      .expect(201);
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'e2e-agent' }).expect(201);
 
     expect(res.body).toMatchObject({
       agentId: expect.any(String),
@@ -115,10 +91,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/register → 201 with sessionToken', async () => {
-    const res = await request(app.getHttpServer())
-      .post('/agent/register')
-      .send({ agentId, registrationToken })
-      .expect(201);
+    const res = await request(app.getHttpServer()).post('/agent/register').send({ agentId, registrationToken }).expect(201);
 
     expect(res.body).toMatchObject({
       agentId,
@@ -184,10 +157,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('GET /organizations/:orgId/agents → list includes agent with status ACTIVE', async () => {
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgId}/agents`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     expect(Array.isArray(res.body)).toBe(true);
     const match = res.body.find((a: { agentId: string }) => a.agentId === agentId);
@@ -200,10 +170,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('GET /organizations/:orgId/agents/:agentId → detail view', async () => {
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgId}/agents/${agentId}`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/agents/${agentId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     expect(res.body).toMatchObject({
       agentId,
@@ -246,10 +213,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/start → 204', async () => {
-    await request(app.getHttpServer())
-      .post(`/agent/runs/${flowRunId}/start`)
-      .set('Authorization', `Bearer ${sessionToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/start`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
   });
 
   // ---------------------------------------------------------------------------
@@ -257,10 +221,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('GET /agent/runs/:flowRunId/snapshot → returns flowRun + flow + resolvedSecrets', async () => {
-    const res = await request(app.getHttpServer())
-      .get(`/agent/runs/${flowRunId}/snapshot`)
-      .set('Authorization', `Bearer ${sessionToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get(`/agent/runs/${flowRunId}/snapshot`).set('Authorization', `Bearer ${sessionToken}`).expect(200);
 
     expect(res.body).toMatchObject({
       flowRun: expect.objectContaining({
@@ -284,10 +245,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/heartbeat → 204', async () => {
-    await request(app.getHttpServer())
-      .post(`/agent/runs/${flowRunId}/heartbeat`)
-      .set('Authorization', `Bearer ${sessionToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
   });
 
   it('heartbeatAt updated in DB after heartbeat', async () => {
@@ -337,10 +295,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/heartbeat on SUCCEEDED run → 410 Gone', async () => {
-    await request(app.getHttpServer())
-      .post(`/agent/runs/${flowRunId}/heartbeat`)
-      .set('Authorization', `Bearer ${sessionToken}`)
-      .expect(410);
+    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(410);
   });
 
   // ---------------------------------------------------------------------------
@@ -348,10 +303,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /organizations/:orgId/agents/:agentId/revoke → 204', async () => {
-    await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/agents/${agentId}/revoke`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).post(`/organizations/${orgId}/agents/${agentId}/revoke`).set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 
   it('agent status = REVOKED in DB after revoke', async () => {
@@ -365,10 +317,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('revoked agent sessionToken → 401 on runtime endpoints', async () => {
-    await request(app.getHttpServer())
-      .post(`/agent/runs/${flowRunId}/heartbeat`)
-      .set('Authorization', `Bearer ${sessionToken}`)
-      .expect(401);
+    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(401);
   });
 
   // ---------------------------------------------------------------------------
@@ -376,10 +325,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('DELETE /organizations/:orgId/agents/:agentId → 204', async () => {
-    await request(app.getHttpServer())
-      .delete(`/organizations/${orgId}/agents/${agentId}`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .expect(204);
+    await request(app.getHttpServer()).delete(`/organizations/${orgId}/agents/${agentId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 
   it('agent is gone from DB after delete', async () => {

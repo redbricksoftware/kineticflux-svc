@@ -24,8 +24,7 @@ import { Injectable, Logger } from '@nestjs/common';
 export class PaylocityTokenService {
   private readonly logger = new Logger(PaylocityTokenService.name);
 
-  private static readonly TOKEN_URL =
-    'https://api.paylocity.com/IdentityServer/connect/token';
+  private static readonly TOKEN_URL = 'https://api.paylocity.com/IdentityServer/connect/token';
 
   /**
    * Mint a fresh Paylocity client_credentials access token.
@@ -51,12 +50,8 @@ export class PaylocityTokenService {
       });
     } catch (err) {
       // Network error — log the URL without credentials
-      this.logger.warn(
-        `PaylocityTokenService: network error calling ${PaylocityTokenService.TOKEN_URL}`,
-      );
-      throw new Error(
-        `Unable to reach Paylocity token endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      this.logger.warn(`PaylocityTokenService: network error calling ${PaylocityTokenService.TOKEN_URL}`);
+      throw new Error(`Unable to reach Paylocity token endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -67,34 +62,20 @@ export class PaylocityTokenService {
     }
 
     if (!resp.ok) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
 
       if (resp.status === 401) {
-        throw new Error(
-          `Paylocity credentials are invalid — verify that the Client ID and Client Secret are correct and that the WebLinkAPI scope is enabled.` +
-            (error ? ` (${error})` : '') +
-            (errorDesc ? `: ${errorDesc}` : ''),
-        );
+        throw new Error(`Paylocity credentials are invalid — verify that the Client ID and Client Secret are correct and that the WebLinkAPI scope is enabled.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
       }
 
-      throw new Error(
-        `Paylocity token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Paylocity token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `Paylocity token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`Paylocity token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -108,10 +89,7 @@ export class PaylocityTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(clientId, clientSecret);
       return { ok: true };
@@ -120,16 +98,10 @@ export class PaylocityTokenService {
       // Redact any accidentally-included secret from the message
       const safeMsg = msg.replace(clientSecret, '[REDACTED]');
 
-      if (
-        safeMsg.toLowerCase().includes('401') ||
-        safeMsg.toLowerCase().includes('unauthorized') ||
-        safeMsg.toLowerCase().includes('invalid_client') ||
-        safeMsg.toLowerCase().includes('credentials are invalid')
-      ) {
+      if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client') || safeMsg.toLowerCase().includes('credentials are invalid')) {
         return {
           ok: false,
-          reason:
-            'Authentication failed — verify the Client ID and Client Secret are correct and that the WebLinkAPI scope is enabled for your Paylocity application.',
+          reason: 'Authentication failed — verify the Client ID and Client Secret are correct and that the WebLinkAPI scope is enabled for your Paylocity application.',
         };
       }
 

@@ -11,10 +11,7 @@ export class ConnectorVendorHealthSnapshotService {
   ) {}
 
   async build(): Promise<ConnectorVendorHealthSnapshotDTO> {
-    const [vendors, recentFailures] = await Promise.all([
-      this.vendors.probe(),
-      this.failures.probe(),
-    ]);
+    const [vendors, recentFailures] = await Promise.all([this.vendors.probe(), this.failures.probe()]);
     const kpi = this.deriveKpi(vendors);
     return {
       kpi,

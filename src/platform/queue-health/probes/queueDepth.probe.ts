@@ -12,8 +12,7 @@ export class QueueDepthProbe {
 
     const cutoff = Date.now() - 60 * 60 * 1000;
     const completedLastHour = completed.filter((j) => (j.processedOn ?? 0) >= cutoff).length;
-    const completedLastHourCappedAt500 =
-      completed.length >= this.completedScanCeiling && completedLastHour === completed.length;
+    const completedLastHourCappedAt500 = completed.length >= this.completedScanCeiling && completedLastHour === completed.length;
 
     return {
       name,

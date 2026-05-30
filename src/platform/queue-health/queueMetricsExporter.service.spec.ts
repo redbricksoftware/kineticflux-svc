@@ -18,10 +18,7 @@ describe('QueueMetricsExporterService', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        QueueMetricsExporterService,
-        { provide: QueueMetricsService, useValue: mockQueueMetricsService },
-      ],
+      providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }],
     }).compile();
 
     service = module.get<QueueMetricsExporterService>(QueueMetricsExporterService);

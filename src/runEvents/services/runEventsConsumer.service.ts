@@ -324,21 +324,19 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     };
   }
 
-  private async enqueueRetry(
-    type: 'llm' | 'connector',
-    body: Record<string, unknown>,
-    flowRunId: string,
-    vertexId: string,
-    eventSeq?: number,
-  ): Promise<void> {
+  private async enqueueRetry(type: 'llm' | 'connector', body: Record<string, unknown>, flowRunId: string, vertexId: string, eventSeq?: number): Promise<void> {
     try {
-      await this.usageRetryQueue.add('usage-retry', { type, body, orgId: body['orgId'], flowRunId, vertexId, eventSeq }, {
-        delay: 60_000,
-        attempts: 5,
-        backoff: { type: 'exponential', delay: 60_000 },
-        removeOnComplete: 1000,
-        removeOnFail: 1000,
-      });
+      await this.usageRetryQueue.add(
+        'usage-retry',
+        { type, body, orgId: body['orgId'], flowRunId, vertexId, eventSeq },
+        {
+          delay: 60_000,
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 60_000 },
+          removeOnComplete: 1000,
+          removeOnFail: 1000,
+        },
+      );
     } catch (err) {
       this.logger.warn(`Failed to enqueue usage retry: ${(err as Error).message}`);
     }
@@ -362,17 +360,22 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       } catch (err) {
         this.meteringEventsCounter.add(1, { status: 'failed', type: 'connector', org_id: orgId });
         this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'connector', org_id: orgId });
-        await this.enqueueRetry('connector', {
-          orgId,
-          connectorSlug: call.connectorSlug,
-          method: call.method,
-          endpoint: call.endpoint,
-          statusCode: call.statusCode,
-          occurredAt: call.occurredAt,
+        await this.enqueueRetry(
+          'connector',
+          {
+            orgId,
+            connectorSlug: call.connectorSlug,
+            method: call.method,
+            endpoint: call.endpoint,
+            statusCode: call.statusCode,
+            occurredAt: call.occurredAt,
+            flowRunId,
+            vertexId: call.vertexId,
+            idempotencyKey: `${flowRunId}:${call.vertexId}:${call.callSeq}`,
+          },
           flowRunId,
-          vertexId: call.vertexId,
-          idempotencyKey: `${flowRunId}:${call.vertexId}:${call.callSeq}`,
-        }, flowRunId, call.vertexId);
+          call.vertexId,
+        );
       }
     }
   }

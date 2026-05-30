@@ -46,9 +46,7 @@ describe('VendorBreakdownProbe', () => {
   });
 
   it('returns null topRejectReason when no rejects', async () => {
-    const probe = new VendorBreakdownProbe(
-      makeRepo([{ userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '3' }]),
-    );
+    const probe = new VendorBreakdownProbe(makeRepo([{ userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '3' }]));
     const result = await probe.probe();
     expect(result[0].topRejectReason).toBeNull();
   });

@@ -57,10 +57,7 @@ export class AgentStreamController {
     res.write(`event: connected\ndata: ${JSON.stringify({ agentId: agentCtx.agentId })}\n\n`);
 
     // Update agent connection metadata
-    await this.agents.update(
-      { agentId: agentCtx.agentId },
-      { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp },
-    );
+    await this.agents.update({ agentId: agentCtx.agentId }, { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp });
 
     // Register with dispatcher
     this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.runsMaxConcurrent, res);
@@ -79,10 +76,7 @@ export class AgentStreamController {
       clearInterval(pingTimer);
       this.dispatcher.unregisterConnection(agentCtx.agentId);
       try {
-        await this.agents.update(
-          { agentId: agentCtx.agentId },
-          { lastDisconnectedAt: new Date() },
-        );
+        await this.agents.update({ agentId: agentCtx.agentId }, { lastDisconnectedAt: new Date() });
       } catch {
         // best-effort
       }

@@ -13,18 +13,8 @@ import { RunnerComputeProbe } from './probes/runnerCompute.probe.js';
 const ENTITIES = [FlowRunVertexResult, Organization, RoleMembership];
 
 @Module({
-  imports: [
-    AuthModule,
-    TokenSvcModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, TokenSvcModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [PlatformCostUsageRollupController],
-  providers: [
-    PlatformAdminGuard,
-    TokenSvcSpendProbe,
-    RunnerComputeProbe,
-    CostUsageSnapshotService,
-  ],
+  providers: [PlatformAdminGuard, TokenSvcSpendProbe, RunnerComputeProbe, CostUsageSnapshotService],
 })
 export class PlatformCostUsageRollupModule {}

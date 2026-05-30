@@ -1,8 +1,4 @@
-import {
-  VaultUnlockAttemptTrackerService,
-  VAULT_VERIFY_MAX_FAILURES,
-  VAULT_VERIFY_LOCKOUT_WINDOW_MS,
-} from './vaultUnlockAttemptTracker.service.js';
+import { VaultUnlockAttemptTrackerService, VAULT_VERIFY_MAX_FAILURES, VAULT_VERIFY_LOCKOUT_WINDOW_MS } from './vaultUnlockAttemptTracker.service.js';
 
 describe('VaultUnlockAttemptTrackerService', () => {
   const ORG = 'org-1';

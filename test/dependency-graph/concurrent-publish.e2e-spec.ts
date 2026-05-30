@@ -3,22 +3,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  ConnectorInstance,
-  EdgeKindENUM,
-  FlowDependencyEdge,
-  NodeTypeENUM,
-  PermissionENUM,
-  RoleENUM,
-} from '@kineticflux/shared-dto';
+import { ConnectorInstance, EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
-import {
-  seedFlowWithConnectorInstanceVertex,
-  deleteConnectorInstance,
-  type DependencyGraphFixture,
-} from './dependency-graph.test-helpers.js';
+import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service.js';
 
 /**
@@ -69,25 +58,11 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
     const orgId = fixture.seeded.org.organizationId;
 
     // Bootstrap an ADMIN user with FLOW_PUBLISH + graph permissions.
-    owner = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_PUBLISH,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
-      ],
-      RoleENUM.ADMIN,
-    );
+    owner = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ], RoleENUM.ADMIN);
 
     // Publish the flow once so the edge row is created and the service has done
     // at least one extract cycle before the concurrency test.
-    await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${fixture.seeded.flow.flowId}/publish`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${fixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
     // Poll until the edge row from the first publish is present.
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -127,23 +102,14 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
 
     // Race 3 extracts for the same flow. The advisory lock serializes them.
     // If any call throws, Promise.all rejects and the test fails.
-    await expect(
-      Promise.all([
-        service.extractEdgesForFlow(flowId, organizationId),
-        service.extractEdgesForFlow(flowId, organizationId),
-        service.extractEdgesForFlow(flowId, organizationId),
-      ]),
-    ).resolves.not.toThrow();
+    await expect(Promise.all([service.extractEdgesForFlow(flowId, organizationId), service.extractEdgesForFlow(flowId, organizationId), service.extractEdgesForFlow(flowId, organizationId)])).resolves.not.toThrow();
   });
 
   it('final row count is exactly 1 — no duplicates and no missing rows', async () => {
     const { flowId } = fixture.seeded.flow;
     const { organizationId } = fixture.seeded.org;
 
-    const rows = await ds.query(
-      'SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2',
-      [flowId, organizationId],
-    );
+    const rows = await ds.query('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2', [flowId, organizationId]);
 
     // The flow graph has exactly 1 vertex referencing 1 connector instance.
     // A race without the advisory lock could produce 0 (DELETE won against both
@@ -156,10 +122,7 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
     const { organizationId } = fixture.seeded.org;
     const { connectorInstanceId } = fixture.connectorInstance;
 
-    const rows = await ds.query(
-      'SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2',
-      [flowId, organizationId],
-    );
+    const rows = await ds.query('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2', [flowId, organizationId]);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].targetId).toBe(connectorInstanceId);

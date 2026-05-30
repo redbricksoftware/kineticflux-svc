@@ -28,10 +28,7 @@ export class VertexPayloadsInternalController {
 
   @Post()
   @HttpCode(204)
-  async create(
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Body() dto: CreateVertexPayloadDTO,
-  ): Promise<void> {
+  async create(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() dto: CreateVertexPayloadDTO): Promise<void> {
     await this.svc.upsertPayload(flowRunId, dto);
   }
 }

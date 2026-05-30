@@ -39,11 +39,7 @@ describe('LastRunOutputService', () => {
     const readResultsRepoObj = makeReadResultsRepo(result);
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        LastRunOutputService,
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRunsRepo },
-        { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: readResultsRepoObj },
-      ],
+      providers: [LastRunOutputService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRunsRepo }, { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: readResultsRepoObj }],
     }).compile();
 
     return {

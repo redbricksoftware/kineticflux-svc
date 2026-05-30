@@ -7,11 +7,7 @@ import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENU
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
-import {
-  seedFlowWithConnectorInstanceVertex,
-  deleteConnectorInstance,
-  type DependencyGraphFixture,
-} from './dependency-graph.test-helpers.js';
+import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
 /**
  * I2 — Updating a flow's draft to remove the connector-instance vertex and
@@ -53,13 +49,7 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
 
     // Bootstrap an ADMIN user so we have FLOW_EDIT + FLOW_PUBLISH +
     // ORG_DEPENDENCY_GRAPH_READ (needed for the inbound query assertion).
-    owner = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ],
-      RoleENUM.ADMIN,
-    );
+    owner = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {
@@ -80,10 +70,7 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
 
     // ── Publish #1 ──────────────────────────────────────────────────────────
-    const publish1Res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/publish`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    const publish1Res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
     expect(publish1Res.body.flowId).toBe(flowId);
     expect(publish1Res.body.publishedVersionId).toBeDefined();
@@ -118,11 +105,7 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
       viewport: { x: 0, y: 0, zoom: 1 },
     };
 
-    await request(app.getHttpServer())
-      .patch(`/organizations/${orgId}/flows/${flowId}`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .send({ data: emptyGraph })
-      .expect(200);
+    await request(app.getHttpServer()).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${owner.accessToken}`).send({ data: emptyGraph }).expect(200);
 
     // Edge should still be present at this point (draft update does not sync).
     const edgesAfterPatch = await edgeRepo.find({
@@ -135,10 +118,7 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
     expect(edgesAfterPatch).toHaveLength(1);
 
     // ── Publish #2 ──────────────────────────────────────────────────────────
-    const publish2Res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/publish`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    const publish2Res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
     expect(publish2Res.body.publishedVersionId).toBeDefined();
 

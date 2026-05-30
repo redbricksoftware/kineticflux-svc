@@ -93,12 +93,7 @@ export class LinkedinOauthService {
    * The web modal calls this to decide whether to show the "Connect with LinkedIn" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('LINKEDIN_OAUTH_CLIENT_ID') &&
-        this.envOr('LINKEDIN_OAUTH_CLIENT_SECRET') &&
-        this.envOr('LINKEDIN_OAUTH_STATE_SECRET') &&
-        this.envOr('LINKEDIN_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('LINKEDIN_OAUTH_CLIENT_ID') && this.envOr('LINKEDIN_OAUTH_CLIENT_SECRET') && this.envOr('LINKEDIN_OAUTH_STATE_SECRET') && this.envOr('LINKEDIN_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -236,13 +231,7 @@ export class LinkedinOauthService {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
 
-    if (
-      !payload?.organizationId ||
-      !payload?.userId ||
-      typeof payload.expiresAt !== 'number' ||
-      typeof payload.nonce !== 'string' ||
-      !payload.nonce
-    ) {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (payload.expiresAt < Date.now()) {
@@ -366,8 +355,7 @@ export class LinkedinOauthService {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException({
         code: 'LINKEDIN_OAUTH_NOT_CONFIGURED',
-        message:
-          'This deployment has not configured LinkedIn OAuth. Set LINKEDIN_OAUTH_CLIENT_ID, LINKEDIN_OAUTH_CLIENT_SECRET, LINKEDIN_OAUTH_STATE_SECRET, and LINKEDIN_OAUTH_REDIRECT_URI.',
+        message: 'This deployment has not configured LinkedIn OAuth. Set LINKEDIN_OAUTH_CLIENT_ID, LINKEDIN_OAUTH_CLIENT_SECRET, LINKEDIN_OAUTH_STATE_SECRET, and LINKEDIN_OAUTH_REDIRECT_URI.',
       });
     }
   }

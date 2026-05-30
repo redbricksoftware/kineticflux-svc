@@ -19,11 +19,7 @@ describe('RunsBulkRerunService', () => {
   beforeEach(async () => {
     jest.resetAllMocks();
     const module = await Test.createTestingModule({
-      providers: [
-        RunsBulkRerunService,
-        { provide: RunsEnqueueService, useValue: mockEnqueue },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo },
-      ],
+      providers: [RunsBulkRerunService, { provide: RunsEnqueueService, useValue: mockEnqueue }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo }],
     }).compile();
     service = module.get(RunsBulkRerunService);
   });

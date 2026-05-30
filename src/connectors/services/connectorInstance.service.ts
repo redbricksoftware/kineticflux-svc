@@ -135,7 +135,7 @@ export class ConnectorInstanceService {
     return this.instanceRead.find({
       where: { organizationId },
       relations: {
-        connector: true
+        connector: true,
       },
       order: { name: 'ASC' },
     });
@@ -145,7 +145,7 @@ export class ConnectorInstanceService {
     const row = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
       relations: {
-        connector: true
+        connector: true,
       },
     });
     if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
@@ -209,9 +209,7 @@ export class ConnectorInstanceService {
     let resolvedSecretRefId: string | null = dto.secretRefId ?? null;
     let resolvedMetadata: Record<string, unknown> | null = dto.metadata ?? null;
 
-    const isNoneVaultlessMode =
-      (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) ||
-      effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
+    const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
     if (dto.credsJson !== undefined && !isNoneVaultlessMode) {
       const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
@@ -329,9 +327,7 @@ export class ConnectorInstanceService {
 
       const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
 
-      const isNoneVaultlessMode =
-        (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) ||
-        effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
+      const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
       // Schema-driven fast-path eligibility. Vendors without a registered
       // schema (Slack, Stripe, Salesforce, Google, generic_http auth modes
@@ -441,9 +437,7 @@ export class ConnectorInstanceService {
       // narrowing TypeScript inferred at the if-statement.
       const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : dto.credsJson;
 
-      const isNoneVaultlessMode =
-        (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) ||
-        effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
+      const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
       if (isNoneVaultlessMode) {
         // Switching to NONE mode (or persisting a NONE update): no Vault write.
@@ -719,10 +713,7 @@ export class ConnectorInstanceService {
    * always completes. A revocation 4xx/5xx must not leave the user with an
    * undeletable connector instance.
    */
-  private async revokeOAuthTokenIfApplicable(
-    instance: ConnectorInstance,
-    organizationId: string,
-  ): Promise<void> {
+  private async revokeOAuthTokenIfApplicable(instance: ConnectorInstance, organizationId: string): Promise<void> {
     // Resolve effective authType: instance.authType (multi-auth override) or
     // connector.authType (single-auth singleton). For revocation we need the
     // connector row to resolve the vendor when authType is null.
@@ -735,10 +726,7 @@ export class ConnectorInstanceService {
     const effectiveAuthType = instance.authType ?? connector.authType;
 
     // Determine whether this authType warrants revocation.
-    const isOAuthRevocable =
-      effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ||
-      effectiveAuthType === ConnectorAuthTypeENUM.BOT_TOKEN ||
-      effectiveAuthType === ConnectorAuthTypeENUM.AIRTABLE_OAUTH2;
+    const isOAuthRevocable = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 || effectiveAuthType === ConnectorAuthTypeENUM.BOT_TOKEN || effectiveAuthType === ConnectorAuthTypeENUM.AIRTABLE_OAUTH2;
 
     if (!isOAuthRevocable) return;
 
@@ -765,10 +753,7 @@ export class ConnectorInstanceService {
             this.logger.warn(`OAuth revocation skipped for Google ConnectorInstance ${instance.connectorInstanceId}: no token in vault`);
             return;
           }
-          const googleResp = await fetch(
-            `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`,
-            { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
-          );
+          const googleResp = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
           if (!googleResp.ok) {
             this.logger.warn(`Google token revocation returned ${googleResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
           } else {
@@ -796,7 +781,7 @@ export class ConnectorInstanceService {
           if (!slackResp.ok) {
             this.logger.warn(`Slack auth.revoke returned ${slackResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
           } else {
-            const body = await slackResp.json() as Record<string, unknown>;
+            const body = (await slackResp.json()) as Record<string, unknown>;
             if (body['ok']) {
               this.logger.log(`Revoked Slack bot token for ConnectorInstance ${instance.connectorInstanceId}`);
             } else {
@@ -1462,11 +1447,7 @@ export class ConnectorInstanceService {
         }
         // Verify the credentials by minting a test token + probing leads/describe.
         // This confirms both the munchkinId resolves and the client credentials are valid.
-        const testResult = await this.marketoToken.testCredentials(
-          credsJson.munchkinId as string,
-          credsJson.clientId as string,
-          credsJson.clientSecret as string,
-        );
+        const testResult = await this.marketoToken.testCredentials(credsJson.munchkinId as string, credsJson.clientId as string, credsJson.clientSecret as string);
         if (!testResult.ok) {
           throw new BadRequestException({
             message: `Marketo credentials test failed: ${testResult.reason}`,
@@ -1586,11 +1567,7 @@ export class ConnectorInstanceService {
           });
         }
         // Verify credentials by minting a test token — proves subdomain + client credentials are valid.
-        const testResult = await this.sfmcToken.testCredentials(
-          credsJson.subdomain as string,
-          credsJson.clientId as string,
-          credsJson.clientSecret as string,
-        );
+        const testResult = await this.sfmcToken.testCredentials(credsJson.subdomain as string, credsJson.clientId as string, credsJson.clientSecret as string);
         if (!testResult.ok) {
           throw new BadRequestException({
             message: `SFMC credentials test failed: ${testResult.reason}`,
@@ -1612,10 +1589,7 @@ export class ConnectorInstanceService {
         }
         // Verify credentials by minting a test token — proves clientId + clientSecret are valid
         // for the WebLinkAPI scope.
-        const testResult = await this.paylocityToken.testCredentials(
-          credsJson.clientId as string,
-          credsJson.clientSecret as string,
-        );
+        const testResult = await this.paylocityToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
         if (!testResult.ok) {
           throw new BadRequestException({
             message: `Paylocity credentials test failed: ${testResult.reason}`,
@@ -1636,10 +1610,7 @@ export class ConnectorInstanceService {
           });
         }
         // Verify credentials by minting a test token — proves clientId + clientSecret are valid.
-        const cventTestResult = await this.cventToken.testCredentials(
-          credsJson.clientId as string,
-          credsJson.clientSecret as string,
-        );
+        const cventTestResult = await this.cventToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
         if (!cventTestResult.ok) {
           throw new BadRequestException({
             message: `Cvent credentials test failed: ${cventTestResult.reason}`,
@@ -1674,11 +1645,7 @@ export class ConnectorInstanceService {
         }
         // Verify credentials by minting a test token — proves instanceName subdomain is reachable
         // and the clientId + clientSecret are valid.
-        const coupaTestResult = await this.coupaToken.testCredentials(
-          credsJson.instanceName as string,
-          credsJson.clientId as string,
-          credsJson.clientSecret as string,
-        );
+        const coupaTestResult = await this.coupaToken.testCredentials(credsJson.instanceName as string, credsJson.clientId as string, credsJson.clientSecret as string);
         if (!coupaTestResult.ok) {
           throw new BadRequestException({
             message: `Coupa credentials test failed: ${coupaTestResult.reason}`,

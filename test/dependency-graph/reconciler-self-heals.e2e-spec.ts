@@ -7,11 +7,7 @@ import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENU
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
-import {
-  seedFlowWithConnectorInstanceVertex,
-  deleteConnectorInstance,
-  type DependencyGraphFixture,
-} from './dependency-graph.test-helpers.js';
+import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
 /**
  * I4 — POST /organizations/:orgId/dependency-graph/reconcile self-heals a
@@ -50,25 +46,10 @@ describe('Dependency Graph E2E — reconciler self-heals drifted row (I4)', () =
 
     // Bootstrap an ADMIN user with FLOW_* + both dependency-graph permissions.
     // ORG_DEPENDENCY_GRAPH_ADMIN is required by the /reconcile endpoint (G4).
-    owner = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.FLOW_PUBLISH,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
-        PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
-      ],
-      RoleENUM.ADMIN,
-    );
+    owner = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN], RoleENUM.ADMIN);
 
     // Publish the flow so the sync listener creates the edge row.
-    await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${fixture.seeded.flow.flowId}/publish`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${fixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
     // Poll until the edge row appears (handler fires asynchronously).
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -103,27 +84,17 @@ describe('Dependency Graph E2E — reconciler self-heals drifted row (I4)', () =
     const connectorInstanceId = fixture.connectorInstance.connectorInstanceId;
 
     // Out-of-band DELETE simulates a drifted cache row.
-    await ds.query(
-      'DELETE FROM flow_dependency_edges WHERE "sourceId" = $1 AND "targetId" = $2',
-      [flowId, connectorInstanceId],
-    );
+    await ds.query('DELETE FROM flow_dependency_edges WHERE "sourceId" = $1 AND "targetId" = $2', [flowId, connectorInstanceId]);
 
     // Verify the row is gone.
-    const rows = await ds.query(
-      'SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "targetId" = $2',
-      [flowId, connectorInstanceId],
-    );
+    const rows = await ds.query('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "targetId" = $2', [flowId, connectorInstanceId]);
     expect(rows).toHaveLength(0);
   });
 
   it('POST /reconcile returns driftDetected:true with edgesAdded:1', async () => {
     const orgId = fixture.seeded.org.organizationId;
 
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/dependency-graph/reconcile`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .send({})
-      .expect(201);
+    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/dependency-graph/reconcile`).set('Authorization', `Bearer ${owner.accessToken}`).send({}).expect(201);
 
     // The reconciler scanned exactly 1 flow in this isolated org.
     expect(res.body).toMatchObject({
@@ -138,10 +109,7 @@ describe('Dependency Graph E2E — reconciler self-heals drifted row (I4)', () =
     const flowId = fixture.seeded.flow.flowId;
     const connectorInstanceId = fixture.connectorInstance.connectorInstanceId;
 
-    const rows = await ds.query(
-      'SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "targetId" = $2',
-      [flowId, connectorInstanceId],
-    );
+    const rows = await ds.query('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "targetId" = $2', [flowId, connectorInstanceId]);
     expect(rows).toHaveLength(1);
     expect(rows[0].sourceId).toBe(flowId);
     expect(rows[0].targetId).toBe(connectorInstanceId);

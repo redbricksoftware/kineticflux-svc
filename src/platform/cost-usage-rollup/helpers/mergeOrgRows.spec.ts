@@ -3,9 +3,7 @@ import { mergeOrgRows } from './mergeOrgRows.js';
 
 describe('mergeOrgRows', () => {
   it('merges left-only org row with zero compute', () => {
-    const tokenRows = [
-      { orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: '2026-05-24T11:00:00.000Z' },
-    ];
+    const tokenRows = [{ orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: '2026-05-24T11:00:00.000Z' }];
     const computeRows = [];
     const out = mergeOrgRows(tokenRows, computeRows as any);
     expect(out).toEqual([
@@ -22,9 +20,7 @@ describe('mergeOrgRows', () => {
   });
 
   it('merges right-only org row with zero spend and null lastEventAt', () => {
-    const out = mergeOrgRows([], [
-      { organizationId: 'b', computeMs24h: '1000', computeMs7d: '5000' },
-    ]);
+    const out = mergeOrgRows([], [{ organizationId: 'b', computeMs24h: '1000', computeMs7d: '5000' }]);
     expect(out).toEqual([
       expect.objectContaining({
         organizationId: 'b',
@@ -39,10 +35,7 @@ describe('mergeOrgRows', () => {
   });
 
   it('merges intersecting rows from both sides', () => {
-    const out = mergeOrgRows(
-      [{ orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: 'X' }],
-      [{ organizationId: 'a', computeMs24h: '1000', computeMs7d: '5000' }],
-    );
+    const out = mergeOrgRows([{ orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: 'X' }], [{ organizationId: 'a', computeMs24h: '1000', computeMs7d: '5000' }]);
     expect(out).toHaveLength(1);
     expect(out[0].computeMs24h).toBe('1000');
     expect(out[0].spend24hCents).toBe('100');

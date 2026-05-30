@@ -304,18 +304,13 @@ describe('TriggerSyncService', () => {
     existingRows.push(makeRow({ vertexId: 'v1' }));
     em.save.mockClear();
 
-    const graph = graphWith([
-      { id: 'v2', componentId: 'generic.manual_trigger' },
-    ]);
+    const graph = graphWith([{ id: 'v2', componentId: 'generic.manual_trigger' }]);
     const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     expect(res).toEqual([]);
     expect(crud.createForVertex).not.toHaveBeenCalled();
 
-    expect(em.save).toHaveBeenCalledWith(
-      Trigger,
-      expect.objectContaining({ vertexId: 'v1', enabled: false }),
-    );
+    expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'v1', enabled: false }));
   });
 
   it('handles mixed webhook + manual vertices in one graph', async () => {

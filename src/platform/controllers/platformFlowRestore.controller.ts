@@ -30,17 +30,9 @@ export class PlatformFlowRestoreController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Restore a soft-deleted flow.' })
   @ApiOkResponse({ description: 'Flow restored successfully.' })
-  async restore(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Req() req: PlatformRequest,
-  ): Promise<Flow> {
+  async restore(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Req() req: PlatformRequest): Promise<Flow> {
     // Query without IsNull() filter so we can find soft-deleted flows too.
-    const flow = await this.flowRead
-      .createQueryBuilder('f')
-      .where('f.flowId = :flowId', { flowId })
-      .andWhere('f.organizationId = :orgId', { orgId })
-      .getOne();
+    const flow = await this.flowRead.createQueryBuilder('f').where('f.flowId = :flowId', { flowId }).andWhere('f.organizationId = :orgId', { orgId }).getOne();
 
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found in organization ${orgId}`);
@@ -50,16 +42,9 @@ export class PlatformFlowRestoreController {
       throw new ConflictException(`Flow ${flowId} is not soft-deleted`);
     }
 
-    await this.flowWrite.update(
-      { flowId, organizationId: orgId },
-      { deletedAt: null as unknown as Date, deletedByUserId: null as unknown as string },
-    );
+    await this.flowWrite.update({ flowId, organizationId: orgId }, { deletedAt: null as unknown as Date, deletedByUserId: null as unknown as string });
 
-    const restored = await this.flowRead
-      .createQueryBuilder('f')
-      .where('f.flowId = :flowId', { flowId })
-      .andWhere('f.organizationId = :orgId', { orgId })
-      .getOne();
+    const restored = await this.flowRead.createQueryBuilder('f').where('f.flowId = :flowId', { flowId }).andWhere('f.organizationId = :orgId', { orgId }).getOne();
 
     this.events.emit('flow.restored', {
       flowId,

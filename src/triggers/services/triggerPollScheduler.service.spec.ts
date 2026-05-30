@@ -23,14 +23,8 @@ import type { PollFunction } from './triggerPollScheduler.service.js';
 // from the setup-file context, not from the spec file.  We construct the
 // absolute path at spec-evaluation time via import.meta.url so the URL is
 // always correct regardless of where jest resolves from.
-jest.unstable_mockModule(
-  new URL('../../runs/services/runsEnqueue.service.ts', import.meta.url).href,
-  () => ({ RunsEnqueueService: jest.fn() }),
-);
-jest.unstable_mockModule(
-  new URL('../../connectors/internal/connectorInstanceInternal.service.ts', import.meta.url).href,
-  () => ({ ConnectorInstanceInternalService: jest.fn() }),
-);
+jest.unstable_mockModule(new URL('../../runs/services/runsEnqueue.service.ts', import.meta.url).href, () => ({ RunsEnqueueService: jest.fn() }));
+jest.unstable_mockModule(new URL('../../connectors/internal/connectorInstanceInternal.service.ts', import.meta.url).href, () => ({ ConnectorInstanceInternalService: jest.fn() }));
 
 const { TriggerPollScheduler, TRIGGER_POLL_QUEUE } = await import('./triggerPollScheduler.service.js');
 const { RunsEnqueueService: RunsEnqueueServiceCls } = await import('../../runs/services/runsEnqueue.service.js');
@@ -333,11 +327,7 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(mockPollFn).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        expect.objectContaining({ cursor: undefined, signal: expect.any(AbortSignal) }),
-      );
+      expect(mockPollFn).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ cursor: undefined, signal: expect.any(AbortSignal) }));
     });
 
     it('does not re-throw when poll function throws — logs and returns', async () => {

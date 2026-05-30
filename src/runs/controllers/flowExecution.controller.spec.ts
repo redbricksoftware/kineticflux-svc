@@ -68,9 +68,7 @@ describe('FlowExecutionController', () => {
     });
     enqueue.enqueue.mockRejectedValueOnce(exception);
 
-    await expect(
-      controller.runFlow('org-1', 'flow-1', {}, { sub: 'user-1' } as never),
-    ).rejects.toThrow(BudgetExceededException);
+    await expect(controller.runFlow('org-1', 'flow-1', {}, { sub: 'user-1' } as never)).rejects.toThrow(BudgetExceededException);
 
     const caughtException = exception.getResponse() as Record<string, unknown>;
     expect(caughtException.statusCode).toBe(422);

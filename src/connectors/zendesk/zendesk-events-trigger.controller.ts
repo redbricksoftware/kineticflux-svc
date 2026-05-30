@@ -1,16 +1,4 @@
-import {
-  Controller,
-  Headers,
-  HttpCode,
-  HttpStatus,
-  InternalServerErrorException,
-  Logger,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Req,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Controller, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -55,10 +43,7 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
   const ticketId = typeof ticket?.['id'] === 'number' ? (ticket['id'] as number) : null;
   const subject = ticketId !== null ? `ticket:${ticketId}` : '';
 
-  const occurredAt =
-    (typeof ticket?.['created_at'] === 'string' ? ticket['created_at'] : undefined) ??
-    (typeof ticket?.['updated_at'] === 'string' ? ticket['updated_at'] : undefined) ??
-    new Date().toISOString();
+  const occurredAt = (typeof ticket?.['created_at'] === 'string' ? ticket['created_at'] : undefined) ?? (typeof ticket?.['updated_at'] === 'string' ? ticket['updated_at'] : undefined) ?? new Date().toISOString();
 
   const eventId = String(r?.['event_id'] ?? '');
 
@@ -118,15 +103,9 @@ export class ZendeskEventsTriggerController {
   @ApiHeader({ name: 'x-zendesk-webhook-signature-timestamp', required: true, description: 'ISO 8601 timestamp of the delivery.' })
   @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid or timestamp outside replay window.' })
-
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async ingress(
-    @Param('triggerId', ParseUUIDPipe) triggerId: string,
-    @Req() req: RawBodyRequest<Request>,
-    @Headers('x-zendesk-webhook-signature') signature: string,
-    @Headers('x-zendesk-webhook-signature-timestamp') timestamp: string,
-  ): Promise<void> {
+  async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-zendesk-webhook-signature') signature: string, @Headers('x-zendesk-webhook-signature-timestamp') timestamp: string): Promise<void> {
     // Fail fast on missing auth headers — before any DB I/O.
     if (!signature || !timestamp) {
       throw new UnauthorizedException({ error: 'unauthorized' });

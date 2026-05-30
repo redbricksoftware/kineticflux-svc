@@ -31,10 +31,7 @@ describe('BudgetGate', () => {
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [
-        BudgetGate,
-        { provide: TokenSvcClientService, useValue: tokenSvc },
-      ],
+      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
     }).compile();
 
     gate = moduleRef.get(BudgetGate);
@@ -105,9 +102,7 @@ describe('BudgetGate', () => {
 
   it('case 5: token-svc adminPost takes >2s → fail-open with timeout', async () => {
     jest.useFakeTimers();
-    tokenSvc.adminPost.mockImplementationOnce(
-      () => new Promise((resolve) => setTimeout(() => resolve(makeVerdict()), 5_000)),
-    );
+    tokenSvc.adminPost.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(makeVerdict()), 5_000)));
 
     const promise = gate.assertCanProceed('org-1');
     jest.advanceTimersByTime(2_100);

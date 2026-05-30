@@ -7,11 +7,7 @@ import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENU
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
-import {
-  seedFlowWithConnectorInstanceVertex,
-  deleteConnectorInstance,
-  type DependencyGraphFixture,
-} from './dependency-graph.test-helpers.js';
+import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
 /**
  * I1 — Publishing a flow triggers the dependency-graph sync listener and
@@ -51,13 +47,7 @@ describe('Dependency Graph E2E — publish flow creates edge (I1)', () => {
     // Bootstrap a user with ADMIN role — grants FLOW_PUBLISH + FLOW_EDIT +
     // FLOW_READ + ORG_DEPENDENCY_GRAPH_READ (per the AddDependencyGraphPermissionEnums
     // migration which links both permissions to OWNER and ADMIN roles).
-    owner = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ],
-      RoleENUM.ADMIN,
-    );
+    owner = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {
@@ -76,10 +66,7 @@ describe('Dependency Graph E2E — publish flow creates edge (I1)', () => {
     const flowId = fixture.seeded.flow.flowId;
     const connectorInstanceId = fixture.connectorInstance.connectorInstanceId;
 
-    const publishRes = await request(app.getHttpServer())
-      .post(`/organizations/${orgId}/flows/${flowId}/publish`)
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
     expect(publishRes.body.flowId).toBe(flowId);
     expect(publishRes.body.publishedVersionId).toBeDefined();

@@ -57,7 +57,7 @@ export class AgentRuntimeService {
         where: { flowVersionId: versionId },
         select: {
           flowVersionId: true,
-          data: true
+          data: true,
         },
         comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped',
       });
@@ -136,7 +136,7 @@ export class AgentRuntimeService {
       },
       select: {
         flowRunId: true,
-        status: true
+        status: true,
       },
     });
 

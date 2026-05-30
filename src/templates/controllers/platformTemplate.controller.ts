@@ -39,7 +39,6 @@ export class PlatformTemplateController {
   @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })
   @ApiBadRequestResponse({ description: 'Validation failure, scope mismatch, or organizationId provided for a PLATFORM template.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_PLATFORM)
-
   @Post()
   async createPlatform(@Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     if (body.scope !== TemplateScopeENUM.PLATFORM) {
@@ -62,7 +61,6 @@ export class PlatformTemplateController {
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
-
   @Put(':templateId')
   async update(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: UpdateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
@@ -79,7 +77,6 @@ export class PlatformTemplateController {
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
-
   @Patch(':templateId')
   async patch(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: PatchTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
@@ -94,7 +91,6 @@ export class PlatformTemplateController {
   @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template archived.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
-
   @Post(':templateId/archive')
   async archive(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
@@ -109,7 +105,6 @@ export class PlatformTemplateController {
   @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template unarchived.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
-
   @Post(':templateId/unarchive')
   async unarchive(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
@@ -125,7 +120,6 @@ export class PlatformTemplateController {
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @ApiConflictResponse({ type: HardDeleteConflictDTO, description: 'Template referenced by one or more flows.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_DELETE)
-
   @HttpCode(204)
   @Delete(':templateId')
   async delete(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<void> {

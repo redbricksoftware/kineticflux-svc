@@ -24,11 +24,7 @@ describe('StreamToPubSubBridge', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        StreamToPubSubBridge,
-        { provide: STREAM_REDIS_CLIENT, useValue: streamRedis },
-        { provide: PUBLISH_REDIS_CLIENT, useValue: publishRedis },
-      ],
+      providers: [StreamToPubSubBridge, { provide: STREAM_REDIS_CLIENT, useValue: streamRedis }, { provide: PUBLISH_REDIS_CLIENT, useValue: publishRedis }],
     }).compile();
 
     bridge = module.get<StreamToPubSubBridge>(StreamToPubSubBridge);
@@ -38,9 +34,7 @@ describe('StreamToPubSubBridge', () => {
     it('publishes to the correct per-run channel for each event', async () => {
       const payload = JSON.stringify({ runId: 'run-abc', type: 'vertex-built' });
       const fields = ['event', payload];
-      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
-        ['kf:run-events', [['1-0', fields]]],
-      ];
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [['kf:run-events', [['1-0', fields]]]];
       streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
 
       await bridge.poll();
@@ -102,9 +96,7 @@ describe('StreamToPubSubBridge', () => {
 
       await bridge.poll();
 
-      expect(streamRedis.xgroup).toHaveBeenCalledWith(
-        'CREATE', 'kf:run-events', 'sse-bridge', '$', 'MKSTREAM',
-      );
+      expect(streamRedis.xgroup).toHaveBeenCalledWith('CREATE', 'kf:run-events', 'sse-bridge', '$', 'MKSTREAM');
       expect(publishRedis.publish).not.toHaveBeenCalled();
     });
 
@@ -138,9 +130,7 @@ describe('StreamToPubSubBridge', () => {
     });
 
     it('ACKs entries missing the "event" field', async () => {
-      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
-        ['kf:run-events', [['1-0', ['other_field', 'some_value']]]],
-      ];
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [['kf:run-events', [['1-0', ['other_field', 'some_value']]]]];
       streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
 
       await bridge.poll();
@@ -150,9 +140,7 @@ describe('StreamToPubSubBridge', () => {
     });
 
     it('does not call xack when there are no entries', async () => {
-      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
-        ['kf:run-events', []],
-      ];
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [['kf:run-events', []]];
       streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
 
       await bridge.poll();
@@ -162,9 +150,7 @@ describe('StreamToPubSubBridge', () => {
 
     it('uses the stream client for reading and a separate client for publishing', async () => {
       const payload = JSON.stringify({ runId: 'run-separate', type: 'vertex-built' });
-      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
-        ['kf:run-events', [['1-0', ['event', payload]]]],
-      ];
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [['kf:run-events', [['1-0', ['event', payload]]]]];
       streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
 
       await bridge.poll();

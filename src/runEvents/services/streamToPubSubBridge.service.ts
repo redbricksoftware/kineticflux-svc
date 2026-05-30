@@ -66,19 +66,11 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
   async poll(): Promise<void> {
     let result: Array<[string, Array<[string, string[]]>]> | null;
     try {
-      const xreadgroup = this.streamRedis.xreadgroup.bind(this.streamRedis) as (
-        ...args: (string | number)[]
-      ) => Promise<Array<[string, Array<[string, string[]]>]> | null>;
-      result = await xreadgroup(
-        'GROUP', this.groupName, this.consumerName,
-        'BLOCK', '5000', 'COUNT', '100',
-        'STREAMS', this.streamKey, '>',
-      );
+      const xreadgroup = this.streamRedis.xreadgroup.bind(this.streamRedis) as (...args: (string | number)[]) => Promise<Array<[string, Array<[string, string[]]>]> | null>;
+      result = await xreadgroup('GROUP', this.groupName, this.consumerName, 'BLOCK', '5000', 'COUNT', '100', 'STREAMS', this.streamKey, '>');
     } catch (err) {
       if ((err as Error).message?.includes('NOGROUP')) {
-        await this.streamRedis.xgroup(
-          'CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM',
-        );
+        await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
         return;
       }
       throw err;
@@ -107,8 +99,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
     }
 
     if (ackIds.length > 0) {
-      await (this.streamRedis as unknown as { xack: (...args: (string | number | string)[]) => Promise<number> })
-        .xack(this.streamKey, this.groupName, ...ackIds);
+      await (this.streamRedis as unknown as { xack: (...args: (string | number | string)[]) => Promise<number> }).xack(this.streamKey, this.groupName, ...ackIds);
     }
   }
 }

@@ -35,7 +35,6 @@ export class RunEventsController {
   @ApiOkResponse({ description: 'SSE stream of `RunEvent` items.' })
   @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-
   @Get('events')
   async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): Promise<void> {
     if (process.env.SSE_GATEWAY_DEPLOYED === 'true') {

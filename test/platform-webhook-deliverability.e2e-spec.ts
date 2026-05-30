@@ -19,15 +19,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import {
-  PermissionENUM,
-  Role,
-  RoleENUM,
-  RoleMembership,
-  User,
-  WebhookDelivery,
-  WebhookDeliveryResultENUM,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
@@ -59,9 +51,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
     seeded = await seedMultiOrg(ds, jwt);
     platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
 
-    const platformRole = await ds
-      .getRepository(Role)
-      .findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformAdmin.user.userId,
@@ -171,10 +161,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
   });
 
   it('returns the snapshot for a platform admin', async () => {
-    const res = await request(app.getHttpServer())
-      .get('/platform/webhook-deliverability')
-      .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-      .expect(200);
+    const res = await request(app.getHttpServer()).get('/platform/webhook-deliverability').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
     expect(res.body.inboundKpi.total).toBeGreaterThanOrEqual(9);
     expect(res.body.inboundKpi.accepted).toBeGreaterThanOrEqual(6);
@@ -208,10 +195,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
     const orgId = seeded.orgs[0].organizationId;
     const orgUser = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ]);
 
-    await request(app.getHttpServer())
-      .get('/platform/webhook-deliverability')
-      .set('Authorization', `Bearer ${orgUser.accessToken}`)
-      .expect(403);
+    await request(app.getHttpServer()).get('/platform/webhook-deliverability').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
 
     await deleteBootstrappedUser(ds, orgUser);
   });

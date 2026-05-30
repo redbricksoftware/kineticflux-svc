@@ -27,12 +27,7 @@ export class LastRunOutputController {
   @ApiParam({ name: 'vertexId', type: String, description: 'Vertex id within the flow graph' })
   @ApiOkResponse({ type: LastRunVertexOutputDTO, description: 'Last-run output for the vertex.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async getLastRunOutput(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Param('vertexId') vertexId: string,
-    @CurrentUser() _user: RequestUser,
-  ): Promise<LastRunVertexOutputDTO> {
+  async getLastRunOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('vertexId') vertexId: string, @CurrentUser() _user: RequestUser): Promise<LastRunVertexOutputDTO> {
     return this.lastRunOutputService.getLastRunOutput(orgId, flowId, vertexId);
   }
 }

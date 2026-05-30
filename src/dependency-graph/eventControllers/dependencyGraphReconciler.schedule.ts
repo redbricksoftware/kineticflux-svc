@@ -20,13 +20,9 @@ export class DependencyGraphReconcilerSchedule {
     for (const o of allOrgs) {
       try {
         const out = await this.graph.reconcileOrg(o.organizationId);
-        this.log.log(
-          `depgraph.reconcile.org_done org=${o.organizationId} flowsScanned=${out.flowsScanned} edgesAdded=${out.edgesAdded} edgesRemoved=${out.edgesRemoved} driftDetected=${out.driftDetected}`,
-        );
+        this.log.log(`depgraph.reconcile.org_done org=${o.organizationId} flowsScanned=${out.flowsScanned} edgesAdded=${out.edgesAdded} edgesRemoved=${out.edgesRemoved} driftDetected=${out.driftDetected}`);
       } catch (err) {
-        this.log.error(
-          `depgraph.reconcile.org_failed org=${o.organizationId} error=${err instanceof Error ? err.message : String(err)}`,
-        );
+        this.log.error(`depgraph.reconcile.org_failed org=${o.organizationId} error=${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }

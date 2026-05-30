@@ -16,12 +16,7 @@ import { SlackEventsTriggerController } from './slack-events-trigger.controller.
  * signature verification using the stored signingSecretRef IS the auth.
  */
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Trigger]),
-    TypeOrmModule.forFeature([Trigger], 'read'),
-    SecretRefsModule,
-    RunsModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [SlackEventsTriggerController],
 })
 export class SlackWebhookModule {}

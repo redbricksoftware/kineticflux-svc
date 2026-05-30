@@ -10,10 +10,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
     };
     const recentFailures = { probe: jest.fn().mockResolvedValue([]) };
 
-    const svc = new ConnectorVendorHealthSnapshotService(
-      vendorBreakdown as any,
-      recentFailures as any,
-    );
+    const svc = new ConnectorVendorHealthSnapshotService(vendorBreakdown as any, recentFailures as any);
 
     const before = Date.now();
     const result = await svc.build();
@@ -47,10 +44,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
           ),
       ),
     });
-    const svc = new ConnectorVendorHealthSnapshotService(
-      slow('vendors', [], 20) as any,
-      slow('failures', [], 10) as any,
-    );
+    const svc = new ConnectorVendorHealthSnapshotService(slow('vendors', [], 20) as any, slow('failures', [], 10) as any);
 
     const t0 = Date.now();
     await svc.build();
@@ -61,10 +55,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
   });
 
   it('zero-vendors → KPI all zero and errorRate 0', async () => {
-    const svc = new ConnectorVendorHealthSnapshotService(
-      { probe: jest.fn().mockResolvedValue([]) } as any,
-      { probe: jest.fn().mockResolvedValue([]) } as any,
-    );
+    const svc = new ConnectorVendorHealthSnapshotService({ probe: jest.fn().mockResolvedValue([]) } as any, { probe: jest.fn().mockResolvedValue([]) } as any);
     const result = await svc.build();
     expect(result.kpi).toEqual({ totalCalls: 0, totalErrors: 0, errorRate: 0 });
   });

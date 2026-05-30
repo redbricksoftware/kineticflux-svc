@@ -131,7 +131,7 @@ export class RolesAndPermissionService {
     const reloaded = await this.roleReadRepo.findOne({
       where: { roleId },
       relations: {
-        rolePermissions: true
+        rolePermissions: true,
       },
     });
     if (!reloaded) {

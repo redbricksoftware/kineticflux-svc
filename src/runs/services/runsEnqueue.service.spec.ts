@@ -640,9 +640,7 @@ describe('RunsEnqueueService', () => {
       });
       budgetGateMock.assertCanProceed.mockRejectedValueOnce(exception);
 
-      await expect(
-        service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API }),
-      ).rejects.toThrow(BudgetExceededException);
+      await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(BudgetExceededException);
 
       // No FlowRun row should be created
       expect(mockDataSource.transaction).not.toHaveBeenCalled();

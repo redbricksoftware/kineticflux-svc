@@ -90,7 +90,7 @@ export class PlatformFlowsService {
     const flow = await this.flows.findOne({
       where: { flowId, organizationId: orgId },
       relations: {
-        organization: true
+        organization: true,
       },
     });
     if (!flow) {

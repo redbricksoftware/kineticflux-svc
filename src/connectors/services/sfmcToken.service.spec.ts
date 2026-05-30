@@ -84,9 +84,7 @@ describe('SfmcTokenService', () => {
         }),
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('401');
+      await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('401');
     });
 
     it('throws when access_token is missing from response', async () => {
@@ -96,9 +94,7 @@ describe('SfmcTokenService', () => {
         json: async () => ({ token_type: 'Bearer' }), // missing access_token
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('missing access_token');
+      await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('missing access_token');
     });
 
     it('throws when rest_instance_url is missing from response', async () => {
@@ -108,15 +104,11 @@ describe('SfmcTokenService', () => {
         json: async () => ({ access_token: MOCK_ACCESS_TOKEN }), // missing rest_instance_url
       } as Response);
 
-      await expect(
-        service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('missing rest_instance_url');
+      await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('missing rest_instance_url');
     });
 
     it('throws on invalid subdomain without making HTTP call', async () => {
-      await expect(
-        service.mintToken('invalid-subdomain', MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow('not valid');
+      await expect(service.mintToken('invalid-subdomain', MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('not valid');
 
       expect(fetchSpy).not.toHaveBeenCalled();
     });
@@ -133,11 +125,7 @@ describe('SfmcTokenService', () => {
         }),
       } as Response);
 
-      const result = await service.testCredentials(
-        MOCK_SUBDOMAIN,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result).toEqual({ ok: true });
     });
 
@@ -148,11 +136,7 @@ describe('SfmcTokenService', () => {
         json: async () => ({ error: 'invalid_client' }),
       } as Response);
 
-      const result = await service.testCredentials(
-        MOCK_SUBDOMAIN,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.reason).toContain('Authentication failed');

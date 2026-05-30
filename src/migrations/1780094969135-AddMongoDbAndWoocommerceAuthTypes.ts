@@ -42,10 +42,6 @@ export class AddMongoDbAndWoocommerceAuthTypes1780094969135 implements Migration
     //   ALTER TABLE connectors ALTER COLUMN "authType" TYPE public.connectors_authtype_enum USING ...;
     // This is impractical in practice; rollback should be handled at the application
     // layer by reverting the seed + deploy instead of running the down migration.
-    throw new Error(
-      'Down migration for AddMongoDbAndWoocommerceAuthTypes is not supported. ' +
-        'Postgres does not allow removing individual enum values via ALTER TYPE. ' +
-        'To roll back, revert the application deploy instead.',
-    );
+    throw new Error('Down migration for AddMongoDbAndWoocommerceAuthTypes is not supported. ' + 'Postgres does not allow removing individual enum values via ALTER TYPE. ' + 'To roll back, revert the application deploy instead.');
   }
 }

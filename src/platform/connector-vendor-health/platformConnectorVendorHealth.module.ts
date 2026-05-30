@@ -11,17 +11,8 @@ import { RecentVendorFailuresProbe } from './probes/recentVendorFailures.probe.j
 const ENTITIES = [FlowRunVertexResult, FlowRun, Flow, Organization, RoleMembership];
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [PlatformConnectorVendorHealthController],
-  providers: [
-    PlatformAdminGuard,
-    VendorBreakdownProbe,
-    RecentVendorFailuresProbe,
-    ConnectorVendorHealthSnapshotService,
-  ],
+  providers: [PlatformAdminGuard, VendorBreakdownProbe, RecentVendorFailuresProbe, ConnectorVendorHealthSnapshotService],
 })
 export class PlatformConnectorVendorHealthModule {}

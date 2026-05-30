@@ -285,17 +285,17 @@ describe('RunEventsConsumerService.resolveConnectorUsage', () => {
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
     const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: jest.fn() } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
 
-    const calls = [
-      { connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-05-24T00:00:00Z', vertexId: 'v1', callSeq: 0 },
-    ];
+    const calls = [{ connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-05-24T00:00:00Z', vertexId: 'v1', callSeq: 0 }];
     await (svc as never as { resolveConnectorUsage: (calls: unknown[], orgId: string, flowRunId: string) => Promise<void> }).resolveConnectorUsage(calls, 'org-1', 'run-1');
 
-    expect(tokenSvc.recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({
-      orgId: 'org-1',
-      connectorSlug: 'github',
-      flowRunId: 'run-1',
-      idempotencyKey: 'run-1:v1:0',
-    }));
+    expect(tokenSvc.recordConnectorUsageAdmin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        connectorSlug: 'github',
+        flowRunId: 'run-1',
+        idempotencyKey: 'run-1:v1:0',
+      }),
+    );
   });
 
   it('enqueues retry when recordConnectorUsageAdmin fails', async () => {
@@ -309,9 +309,7 @@ describe('RunEventsConsumerService.resolveConnectorUsage', () => {
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
     const svc = new RunEventsConsumerService(redis as never, { upsertFromEvent: jest.fn() } as never, pricingCache as never, tokenSvc as never, stepTraceFlush as never, usageRetryQueue as never);
 
-    const calls = [
-      { connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-05-24T00:00:00Z', vertexId: 'v1', callSeq: 0 },
-    ];
+    const calls = [{ connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-05-24T00:00:00Z', vertexId: 'v1', callSeq: 0 }];
     await (svc as never as { resolveConnectorUsage: (calls: unknown[], orgId: string, flowRunId: string) => Promise<void> }).resolveConnectorUsage(calls, 'org-1', 'run-1');
 
     expect(usageRetryQueue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ type: 'connector', flowRunId: 'run-1' }), expect.any(Object));

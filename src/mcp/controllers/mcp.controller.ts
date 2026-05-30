@@ -18,7 +18,6 @@ export class McpController {
   @ApiOperation({ summary: 'MCP JSON-RPC over HTTP — tool calls and list' })
   @ApiResponse({ status: 200, description: 'MCP JSON-RPC response.' })
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
-
   @Post()
   async post(@Req() req: Request, @Res() res: Response): Promise<void> {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -30,7 +29,6 @@ export class McpController {
   @ApiOperation({ summary: 'MCP SSE stream — long-poll or capability negotiation' })
   @ApiResponse({ status: 200, description: 'MCP SSE stream established.' })
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
-
   @Get()
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });

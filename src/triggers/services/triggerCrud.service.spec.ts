@@ -99,10 +99,13 @@ describe('TriggerCrudService', () => {
 
       await service.createForVertex(em as any, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
-      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.objectContaining({
-        actorUserId: ACTOR_ID,
-        organizationId: ORG_ID,
-      }));
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'trigger.created',
+        expect.objectContaining({
+          actorUserId: ACTOR_ID,
+          organizationId: ORG_ID,
+        }),
+      );
     });
   });
 
@@ -192,11 +195,14 @@ describe('TriggerCrudService', () => {
     it('emits trigger.updated with actorUserId in payload', async () => {
       await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
 
-      expect(events.sendMessage).toHaveBeenCalledWith('trigger.updated', expect.objectContaining({
-        actorUserId: ACTOR_ID,
-        organizationId: ORG_ID,
-        triggerId: TRIGGER_ID,
-      }));
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'trigger.updated',
+        expect.objectContaining({
+          actorUserId: ACTOR_ID,
+          organizationId: ORG_ID,
+          triggerId: TRIGGER_ID,
+        }),
+      );
     });
   });
 
@@ -204,11 +210,14 @@ describe('TriggerCrudService', () => {
     it('emits trigger.deleted with actorUserId in payload', async () => {
       await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
 
-      expect(events.sendMessage).toHaveBeenCalledWith('trigger.deleted', expect.objectContaining({
-        actorUserId: ACTOR_ID,
-        organizationId: ORG_ID,
-        triggerId: TRIGGER_ID,
-      }));
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'trigger.deleted',
+        expect.objectContaining({
+          actorUserId: ACTOR_ID,
+          organizationId: ORG_ID,
+          triggerId: TRIGGER_ID,
+        }),
+      );
     });
 
     it('throws NotFoundException when trigger is not found', async () => {

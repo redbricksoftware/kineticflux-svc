@@ -69,11 +69,7 @@ export class RunsController {
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Bulk rerun results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
-  rerunBulk(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Body() body: BulkRerunRequestDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<BulkRerunResponseDTO> {
+  rerunBulk(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: BulkRerunRequestDTO, @CurrentUser() user: RequestUser): Promise<BulkRerunResponseDTO> {
     return this.bulkRerun.rerunBulk(orgId, body.flowRunIds, user?.sub);
   }
 
@@ -88,12 +84,7 @@ export class RunsController {
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Rerun-failed results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
-  rerunFailed(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowId', ParseUUIDPipe) flowId: string,
-    @Body() body: RerunFailedRequestDTO,
-    @CurrentUser() user: RequestUser,
-  ): Promise<BulkRerunResponseDTO> {
+  rerunFailed(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: RerunFailedRequestDTO, @CurrentUser() user: RequestUser): Promise<BulkRerunResponseDTO> {
     const since = body.since ? new Date(body.since) : new Date(Date.now() - 24 * 60 * 60 * 1000);
     const until = body.until ? new Date(body.until) : new Date();
     return this.bulkRerun.rerunFailed(orgId, flowId, since, until, user?.sub);

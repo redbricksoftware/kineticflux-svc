@@ -82,12 +82,7 @@ export class QuickbooksOauthService {
    * The web modal calls this to decide whether to show the "Connect with QuickBooks" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('QUICKBOOKS_OAUTH_CLIENT_ID') &&
-        this.envOr('QUICKBOOKS_OAUTH_CLIENT_SECRET') &&
-        this.envOr('QUICKBOOKS_OAUTH_STATE_SECRET') &&
-        this.envOr('QUICKBOOKS_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('QUICKBOOKS_OAUTH_CLIENT_ID') && this.envOr('QUICKBOOKS_OAUTH_CLIENT_SECRET') && this.envOr('QUICKBOOKS_OAUTH_STATE_SECRET') && this.envOr('QUICKBOOKS_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -122,11 +117,7 @@ export class QuickbooksOauthService {
    * Returns the new instance id so the callback HTML can postMessage it back
    * to the opener window then closes itself.
    */
-  async completeCallback(
-    code: string,
-    state: string,
-    realmId: string,
-  ): Promise<{ connectorInstanceId: string }> {
+  async completeCallback(code: string, state: string, realmId: string): Promise<{ connectorInstanceId: string }> {
     this.requireConfigured();
 
     // Validate realmId format before any DB or Vault operations.
@@ -290,9 +281,9 @@ export class QuickbooksOauthService {
     const resp = await fetch('https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer', {
       method: 'POST',
       headers: {
-        'Authorization': `Basic ${basicCredential}`,
+        Authorization: `Basic ${basicCredential}`,
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept': 'application/json',
+        Accept: 'application/json',
       },
       body: body.toString(),
     });
@@ -319,9 +310,7 @@ export class QuickbooksOauthService {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException({
         code: 'QUICKBOOKS_OAUTH_NOT_CONFIGURED',
-        message:
-          'This deployment has not configured QuickBooks OAuth. Set QUICKBOOKS_OAUTH_CLIENT_ID, ' +
-          'QUICKBOOKS_OAUTH_CLIENT_SECRET, QUICKBOOKS_OAUTH_STATE_SECRET, and QUICKBOOKS_OAUTH_REDIRECT_URI.',
+        message: 'This deployment has not configured QuickBooks OAuth. Set QUICKBOOKS_OAUTH_CLIENT_ID, ' + 'QUICKBOOKS_OAUTH_CLIENT_SECRET, QUICKBOOKS_OAUTH_STATE_SECRET, and QUICKBOOKS_OAUTH_REDIRECT_URI.',
       });
     }
   }

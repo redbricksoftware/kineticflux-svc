@@ -45,10 +45,7 @@ export class PlatformDeletedFlowsController {
   @Get('deleted')
   @ApiOperation({ summary: 'List soft-deleted flows for an organization.' })
   @ApiOkResponse({ description: 'Paginated list of soft-deleted flows.' })
-  async listDeleted(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Query() q: DeletedFlowsQueryDTO,
-  ): Promise<DeletedFlowsListDTO> {
+  async listDeleted(@Param('orgId', ParseUUIDPipe) orgId: string, @Query() q: DeletedFlowsQueryDTO): Promise<DeletedFlowsListDTO> {
     const limit = q.limit ?? 25;
     const offset = q.offset ?? 0;
 

@@ -73,12 +73,7 @@ export class ShopifyOauthService {
    * Shopify" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('SHOPIFY_OAUTH_CLIENT_ID') &&
-        this.envOr('SHOPIFY_OAUTH_CLIENT_SECRET') &&
-        this.envOr('SHOPIFY_OAUTH_STATE_SECRET') &&
-        this.envOr('SHOPIFY_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('SHOPIFY_OAUTH_CLIENT_ID') && this.envOr('SHOPIFY_OAUTH_CLIENT_SECRET') && this.envOr('SHOPIFY_OAUTH_STATE_SECRET') && this.envOr('SHOPIFY_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -120,11 +115,7 @@ export class ShopifyOauthService {
    * @param state  Our HMAC-signed state token
    * @param query  Full callback query params (for Shopify HMAC validation)
    */
-  async completeCallback(
-    code: string,
-    state: string,
-    query: Record<string, string | undefined>,
-  ): Promise<{ connectorInstanceId: string; shop: string }> {
+  async completeCallback(code: string, state: string, query: Record<string, string | undefined>): Promise<{ connectorInstanceId: string; shop: string }> {
     this.requireConfigured();
 
     // Step 1: verify our state HMAC and consume nonce (single-use).
@@ -180,7 +171,10 @@ export class ShopifyOauthService {
       enabled: true,
       metadata: {
         shop,
-        grantedScopes: (tokens.scope ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+        grantedScopes: (tokens.scope ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
       },
     });
     const saved = await this.instanceWrite.save(instance);
@@ -267,13 +261,7 @@ export class ShopifyOauthService {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
 
-    if (
-      !payload?.organizationId ||
-      !payload?.userId ||
-      typeof payload.expiresAt !== 'number' ||
-      typeof payload.nonce !== 'string' ||
-      !payload.nonce
-    ) {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (typeof payload.shop !== 'string' || !payload.shop) {
@@ -307,7 +295,7 @@ export class ShopifyOauthService {
 
     const resp = await fetch(`https://${shop}/admin/oauth/access_token`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
     });
 

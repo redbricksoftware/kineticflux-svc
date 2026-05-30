@@ -26,11 +26,7 @@ export class PlatformSettingsController {
   @Put(':key')
   @ApiOperation({ summary: 'Update a platform setting' })
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
-  update(
-    @Param('key') key: string,
-    @Body('value') value: string,
-    @CurrentUser() user: RequestUser,
-  ) {
+  update(@Param('key') key: string, @Body('value') value: string, @CurrentUser() user: RequestUser) {
     return this.svc.set(key, value, user.sub);
   }
 }
