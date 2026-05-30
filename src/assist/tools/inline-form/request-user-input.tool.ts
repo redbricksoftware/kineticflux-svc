@@ -69,7 +69,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
-  handler: async (args, ctx) => {
+  handler: (args, ctx) => {
     const callId = uuidv7();
     ctx.emit({
       type: 'form-prompt',
@@ -82,6 +82,6 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
         fields: args.fields,
       },
     });
-    return { __deferred: true, callId, reason: 'awaiting-form-submission' };
+    return Promise.resolve({ __deferred: true, callId, reason: 'awaiting-form-submission' });
   },
 };

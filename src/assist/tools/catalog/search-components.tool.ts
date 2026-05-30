@@ -28,7 +28,7 @@ export const searchComponentsTool: AssistToolDefinition<z.infer<typeof Input>, z
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
-  handler: async (args, ctx) => {
+  handler: (args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName: string; category?: string; aiSummary?: string }> }).listManifests();
     const q = args.query.toLowerCase();
     const out = manifests
@@ -36,6 +36,6 @@ export const searchComponentsTool: AssistToolDefinition<z.infer<typeof Input>, z
       .filter((m) => m.displayName.toLowerCase().includes(q) || m.componentId.toLowerCase().includes(q))
       .slice(0, 25)
       .map((m) => ({ componentId: m.componentId, displayName: m.displayName, category: m.category, aiSummary: m.aiSummary }));
-    return { results: out };
+    return Promise.resolve({ results: out });
   },
 };

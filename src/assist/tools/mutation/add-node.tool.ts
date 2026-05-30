@@ -19,21 +19,24 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
-  handler: async (args, ctx) => {
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
-    if (!manifests.find((m) => m.componentId === args.componentId)) {
-      throw new Error(unknownComponentError(args.componentId, manifests));
-    }
-    const id = uuidv7();
-    const node: FlowNode = {
-      id,
-      type: COMPONENT_NODE_TYPE,
-      position: args.position,
-      data: { componentId: args.componentId, ...(args.initialConfig ?? {}) },
-    };
-    ctx.workingFlowData.nodes.push(node);
-    return { vertexId: id };
-  },
+  // Synchronous body wrapped so the unknown-componentId throw surfaces as a
+  // rejected Promise (handler contract) without a no-op async (require-await).
+  handler: (args, ctx) =>
+    Promise.resolve().then(() => {
+      const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
+      if (!manifests.find((m) => m.componentId === args.componentId)) {
+        throw new Error(unknownComponentError(args.componentId, manifests));
+      }
+      const id = uuidv7();
+      const node: FlowNode = {
+        id,
+        type: COMPONENT_NODE_TYPE,
+        position: args.position,
+        data: { componentId: args.componentId, ...(args.initialConfig ?? {}) },
+      };
+      ctx.workingFlowData.nodes.push(node);
+      return { vertexId: id };
+    }),
 };
 
 // Build a model-actionable error for unknown componentId. Includes up to 5

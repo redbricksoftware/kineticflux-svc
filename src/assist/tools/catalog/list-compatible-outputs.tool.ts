@@ -27,20 +27,23 @@ export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Inpu
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
-  handler: async (args, ctx) => {
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; inputs: Array<{ name: string; type: string }>; outputs: Array<{ name: string; type: string }> }> }).listManifests();
-    const target = manifests.find((m) => m.componentId === args.componentId);
-    if (!target) throw new Error(`unknown componentId: ${args.componentId}`);
-    const targetInput = target.inputs.find((i) => i.name === args.inputName);
-    if (!targetInput) throw new Error(`unknown inputName: ${args.inputName}`);
-    const compatible: Array<{ componentId: string; outputName: string; type: string }> = [];
-    for (const m of manifests) {
-      for (const o of m.outputs ?? []) {
-        if (o.type === targetInput.type || targetInput.type === 'any') {
-          compatible.push({ componentId: m.componentId, outputName: o.name, type: o.type });
+  // Synchronous body wrapped so throws surface as rejected Promises (handler
+  // contract) without a no-op async (require-await).
+  handler: (args, ctx) =>
+    Promise.resolve().then(() => {
+      const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; inputs: Array<{ name: string; type: string }>; outputs: Array<{ name: string; type: string }> }> }).listManifests();
+      const target = manifests.find((m) => m.componentId === args.componentId);
+      if (!target) throw new Error(`unknown componentId: ${args.componentId}`);
+      const targetInput = target.inputs.find((i) => i.name === args.inputName);
+      if (!targetInput) throw new Error(`unknown inputName: ${args.inputName}`);
+      const compatible: Array<{ componentId: string; outputName: string; type: string }> = [];
+      for (const m of manifests) {
+        for (const o of m.outputs ?? []) {
+          if (o.type === targetInput.type || targetInput.type === 'any') {
+            compatible.push({ componentId: m.componentId, outputName: o.name, type: o.type });
+          }
         }
       }
-    }
-    return { compatibleOutputs: compatible };
-  },
+      return { compatibleOutputs: compatible };
+    }),
 };

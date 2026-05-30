@@ -160,37 +160,40 @@ export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.in
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
-  handler: async (args, ctx) => {
-    if (typeof args.value === 'string' && looksLikeSecret(args.value)) {
-      throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
-    }
-    const node = ctx.workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);
-    if (!node) throw new Error(`vertex not found: ${args.vertexId}`);
+  // Synchronous validation/mutation wrapped so its many throws surface as
+  // rejected Promises (handler contract) without a no-op async (require-await).
+  handler: (args, ctx) =>
+    Promise.resolve().then(() => {
+      if (typeof args.value === 'string' && looksLikeSecret(args.value)) {
+        throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
+      }
+      const node = ctx.workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);
+      if (!node) throw new Error(`vertex not found: ${args.vertexId}`);
 
-    const data = node.data as Record<string, unknown>;
-    const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+      const data = node.data as Record<string, unknown>;
+      const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
 
-    // Validate the field name against the component manifest so a misbehaving
-    // model cannot invent keys that the runner silently ignores.
-    const manifests = (ctx.services.components as { listManifests: () => ManifestEntry[] }).listManifests();
-    const manifest = manifests.find((m) => m.componentId === componentId);
-    if (!manifest) {
-      throw new Error(`no manifest found for componentId: ${componentId ?? '(unknown)'}`);
-    }
-    const inputDef = manifest.inputs.find((i) => i.name === args.fieldName);
-    if (!inputDef) {
-      const knownInputs = manifest.inputs.map((i) => {
-        const dn = (i as { displayName?: string }).displayName;
-        return dn ? `${i.name} ("${dn}")` : i.name;
-      });
-      throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
-    }
+      // Validate the field name against the component manifest so a misbehaving
+      // model cannot invent keys that the runner silently ignores.
+      const manifests = (ctx.services.components as { listManifests: () => ManifestEntry[] }).listManifests();
+      const manifest = manifests.find((m) => m.componentId === componentId);
+      if (!manifest) {
+        throw new Error(`no manifest found for componentId: ${componentId ?? '(unknown)'}`);
+      }
+      const inputDef = manifest.inputs.find((i) => i.name === args.fieldName);
+      if (!inputDef) {
+        const knownInputs = manifest.inputs.map((i) => {
+          const dn = (i as { displayName?: string }).displayName;
+          return dn ? `${i.name} ("${dn}")` : i.name;
+        });
+        throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
+      }
 
-    // Reconcile against the manifest's declared input type — coerce primitive
-    // mismatches, reject incompatible shapes with a clear tool_error.
-    const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value);
+      // Reconcile against the manifest's declared input type — coerce primitive
+      // mismatches, reject incompatible shapes with a clear tool_error.
+      const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value);
 
-    data[args.fieldName] = reconciled;
-    return { applied: true };
-  },
+      data[args.fieldName] = reconciled;
+      return { applied: true };
+    }),
 };

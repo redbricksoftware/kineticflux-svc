@@ -23,7 +23,7 @@ export const suggestProServiceQuoteTool: AssistToolDefinition<z.infer<typeof Inp
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
-  handler: async (args) => {
-    return { shown: true, reason: args.reason };
+  handler: (args) => {
+    return Promise.resolve({ shown: true, reason: args.reason });
   },
 };

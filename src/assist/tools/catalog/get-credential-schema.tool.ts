@@ -60,31 +60,34 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
-  handler: async (args, ctx) => {
-    const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
-    try {
-      const schema = registry.getSchema(args.vendor);
-      return {
-        vendor: schema.vendor,
-        testable: schema.testable,
-        fields: schema.fields.map((f) => ({
-          key: f.key,
-          displayName: f.displayName,
-          info: f.info,
-          type: f.type,
-          required: f.required,
-          accept: f.accept,
-        })),
-      };
-    } catch (err) {
-      if (err instanceof NotFoundException) {
+  // Synchronous body wrapped so the rethrow surfaces as a rejected Promise
+  // (handler contract) without a no-op async (require-await).
+  handler: (args, ctx) =>
+    Promise.resolve().then(() => {
+      const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
+      try {
+        const schema = registry.getSchema(args.vendor);
         return {
-          error: true as const,
-          code: 'UNKNOWN_VENDOR',
-          message: `Vendor "${args.vendor}" has no credential schema registered.`,
+          vendor: schema.vendor,
+          testable: schema.testable,
+          fields: schema.fields.map((f) => ({
+            key: f.key,
+            displayName: f.displayName,
+            info: f.info,
+            type: f.type,
+            required: f.required,
+            accept: f.accept,
+          })),
         };
+      } catch (err) {
+        if (err instanceof NotFoundException) {
+          return {
+            error: true as const,
+            code: 'UNKNOWN_VENDOR',
+            message: `Vendor "${args.vendor}" has no credential schema registered.`,
+          };
+        }
+        throw err;
       }
-      throw err;
-    }
-  },
+    }),
 };

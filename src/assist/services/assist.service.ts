@@ -373,7 +373,8 @@ export class AssistService {
       // Dispatch each tool call.
       const toolResults: Array<{ tool_use_id: string; content: unknown }> = [];
       for (const tu of toolUsesThisLoop) {
-        const tool = ASSIST_TOOLS.find((t) => t.name === tu.name);
+        // tu.name is an LLM-provided string; compare against the enum's string value.
+        const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
         if (!tool) {
           const err = `unknown tool: ${tu.name}`;
           blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
@@ -512,7 +513,12 @@ export class AssistService {
     this.logger.log(
       `sendUserMessage: persisting workingFlowData nodes=${workingFlowData.nodes.length} edges=${workingFlowData.edges.length}` +
         ` nodeIds=[${workingFlowData.nodes.map((n) => n.id).join(',')}]` +
-        ` componentIds=[${workingFlowData.nodes.map((n) => (n.data as { componentId?: unknown })?.componentId ?? '<missing>').join(',')}]`,
+        ` componentIds=[${workingFlowData.nodes
+          .map((n) => {
+            const cid = (n.data as { componentId?: unknown }).componentId;
+            return typeof cid === 'string' ? cid : '<missing>';
+          })
+          .join(',')}]`,
     );
     try {
       await this.flowsService.updateData(orgId, flowId, workingFlowData as unknown as FlowGraph, actorUserId);

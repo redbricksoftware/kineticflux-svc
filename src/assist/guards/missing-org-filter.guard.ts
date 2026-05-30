@@ -1,4 +1,4 @@
-import { DataSource } from 'typeorm';
+import { DataSource, type QueryRunner, type ReplicationMode } from 'typeorm';
 import { isInPlatformContext } from '../../platform/helpers/withPlatformContext.js';
 
 export class MissingOrgFilterError extends Error {
@@ -75,16 +75,20 @@ function calledByTypeOrmInternalLoader(): boolean {
  */
 export function installMissingOrgFilterGuard(ds: DataSource): void {
   if (process.env.NODE_ENV === 'production') return;
-  const original = ds.createQueryRunner.bind(ds);
-  ds.createQueryRunner = (mode?: 'master' | 'slave') => {
+  const original = ds.createQueryRunner.bind(ds) as (mode?: ReplicationMode) => QueryRunner;
+  ds.createQueryRunner = (mode?: ReplicationMode): QueryRunner => {
     const qr = original(mode);
-    const wrap = qr.query.bind(qr);
+    const wrap: (...a: unknown[]) => Promise<unknown> = qr.query.bind(qr) as (...a: unknown[]) => Promise<unknown>;
     // Note: QueryRunner.query has overloads — the structured-result form is
     // `query(sql, parameters, useStructuredResult)` and TypeORM's
     // SelectQueryBuilder calls it with all three args. Forward `...rest` so
     // the third arg is preserved; otherwise typeorm sees `undefined` instead
     // of the QueryResult and crashes on `rawResults.length`.
-    qr.query = async (sql: string, ...rest: unknown[]) => {
+    // Replace the (overloaded) query method with a guarding wrapper. Kept async
+    // so the org-filter violation surfaces as a rejected Promise (matching the
+    // original method's contract — callers await it). The cast bridges our
+    // `(...unknown[])` wrapper to QueryRunner's overload signature.
+    qr.query = (async (sql: string, ...rest: unknown[]): Promise<unknown> => {
       const lower = sql.toLowerCase();
       const stripped = lower.replace(LEADING_COMMENTS_RX, '');
       const isMutativeOrSelect = stripped.startsWith('select') || stripped.startsWith('update') || stripped.startsWith('delete');
@@ -98,8 +102,8 @@ export function installMissingOrgFilterGuard(ds: DataSource): void {
           }
         }
       }
-      return (wrap as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
-    };
+      return await wrap(sql, ...rest);
+    }) as QueryRunner['query'];
     return qr;
   };
 }

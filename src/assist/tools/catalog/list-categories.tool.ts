@@ -14,10 +14,10 @@ export const listCategoriesTool: AssistToolDefinition<z.infer<typeof Input>, z.i
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
-  handler: async (_args, ctx) => {
+  handler: (_args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ category?: string }> }).listManifests();
     const set = new Set<string>();
     for (const m of manifests) if (m.category) set.add(m.category);
-    return { categories: Array.from(set).sort() };
+    return Promise.resolve({ categories: Array.from(set).sort() });
   },
 };
