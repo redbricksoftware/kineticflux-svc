@@ -140,7 +140,7 @@ export class ProServiceQuoteService {
   }
 
   async list(args: { organizationId: string; status?: QuoteStatusENUM; limit: number; cursor?: string }) {
-    const where: any = { organizationId: args.organizationId };
+    const where: FindOptionsWhere<ProServiceQuote> = { organizationId: args.organizationId };
     if (args.status) where.status = args.status;
     if (args.cursor) where.id = LessThan(args.cursor);
     const limit = Math.min(Math.max(args.limit, 1), 200);
@@ -222,7 +222,7 @@ export class ProServiceQuoteService {
   // ---------------------------------------------------------------------------
 
   async listAll(args: { status?: QuoteStatusENUM; orgId?: string; limit: number; cursor?: string }) {
-    const where: any = {};
+    const where: FindOptionsWhere<ProServiceQuote> = {};
     if (args.status) where.status = args.status;
     if (args.orgId) where.organizationId = args.orgId;
     if (args.cursor) where.id = LessThan(args.cursor);
@@ -361,7 +361,7 @@ export class ProServiceQuoteService {
       where: { flowVersionId: versionId },
     });
     if (!version) return [];
-    const data = version.data as any;
-    return Array.isArray(data?.nodes) ? data.nodes : [];
+    const data = version.data;
+    return Array.isArray(data.nodes) ? data.nodes : [];
   }
 }

@@ -15,9 +15,9 @@ export class EstimateService {
     const perType = new Map<string, { low: number; high: number }>();
     for (const node of nodes ?? []) {
       if (!node || typeof node !== 'object') continue;
-      const data = (node as any).data;
+      const data = (node as Record<string, unknown>).data;
       if (!data || typeof data !== 'object') continue;
-      const type = data.type;
+      const type = (data as Record<string, unknown>).type;
       if (typeof type !== 'string' || !type) continue;
       const m = overrides.get(type) ?? { low: DEFAULT_MINUTES_LOW, high: DEFAULT_MINUTES_HIGH };
       const acc = perType.get(type) ?? { low: 0, high: 0 };

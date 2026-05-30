@@ -74,7 +74,7 @@ export class ProServiceQuoteAdminController {
         headlineSummary: 'Test webhook from kineticflux',
         narrative: 'This is a test payload.',
         conversationSummary: null,
-      } as any,
+      },
       orgName: 'Test Org',
       requesterEmail: null,
       baseUrl: process.env.WEB_BASE_URL ?? '',

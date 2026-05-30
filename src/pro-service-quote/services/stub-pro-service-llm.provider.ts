@@ -3,11 +3,11 @@ import { ProServiceLLMProvider, QuoteTextInput, QuoteText } from './pro-service-
 
 @Injectable()
 export class StubProServiceLLMProvider implements ProServiceLLMProvider {
-  async generateQuoteText(_input: QuoteTextInput): Promise<QuoteText> {
-    return {
+  generateQuoteText(_input: QuoteTextInput): Promise<QuoteText> {
+    return Promise.resolve({
       headlineSummary: 'Pro-service estimate (preview).',
       narrative: '<placeholder — Assist provider not configured>',
       conversationSummary: null,
-    };
+    });
   }
 }

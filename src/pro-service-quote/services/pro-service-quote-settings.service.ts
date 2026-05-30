@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { ComponentIntegrationMinutes, OrgProServiceConfig, ProServiceQuoteSettings, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
 import { encryptSecret } from '../utils/encrypt-secret.js';
 
-const SINGLETON_ID: 'singleton' = 'singleton';
+const SINGLETON_ID = 'singleton' as const;
 
 @Injectable()
 export class ProServiceQuoteSettingsService {

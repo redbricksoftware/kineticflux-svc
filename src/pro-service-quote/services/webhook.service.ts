@@ -4,8 +4,11 @@ import { randomUUID } from 'crypto';
 import { ProServiceQuote } from '@kineticflux/shared-dto';
 import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
 
+/** The subset of ProServiceQuote fields the webhook payload actually reads. */
+type WebhookQuote = Pick<ProServiceQuote, 'id' | 'organizationId' | 'flowId' | 'requesterUserId' | 'estimatedMinutesLow' | 'estimatedMinutesHigh' | 'rateLowPerHour' | 'rateHighPerHour' | 'headlineSummary' | 'narrative' | 'conversationSummary'>;
+
 interface BuildArgs {
-  quote: ProServiceQuote;
+  quote: WebhookQuote;
   orgName: string;
   requesterEmail: string | null;
   baseUrl: string;
@@ -61,9 +64,11 @@ export class WebhookService {
       await assertPublicUrlAsync(args.webhookUrl, 'webhookUrl');
       const res = await axios.post(args.webhookUrl, body, { headers, timeout: 10000 });
       return { ok: true, statusCode: res.status };
-    } catch (err: any) {
-      this.logger.warn(`pro_service_quote_webhook_delivery_failed quoteId=${args.quote.id} err=${err?.message ?? err}`);
-      return { ok: false, statusCode: err?.response?.status, detail: String(err?.message ?? err) };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const statusCode = axios.isAxiosError(err) ? err.response?.status : undefined;
+      this.logger.warn(`pro_service_quote_webhook_delivery_failed quoteId=${args.quote.id} err=${message}`);
+      return { ok: false, statusCode, detail: message };
     }
   }
 }
