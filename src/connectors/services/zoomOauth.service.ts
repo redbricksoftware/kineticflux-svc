@@ -179,7 +179,7 @@ export class ZoomOauthService {
     });
     const saved = await this.instanceWrite.save(instance);
 
-    await this.events.emit('connectorInstance.created', {
+    this.events.emit('connectorInstance.created', {
       organizationId: payload.organizationId,
       connectorInstanceId: saved.connectorInstanceId,
       actorUserId: payload.userId,
