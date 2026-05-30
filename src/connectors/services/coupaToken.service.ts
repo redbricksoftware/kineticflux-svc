@@ -72,7 +72,7 @@ export class CoupaTokenService {
       });
     } catch (err) {
       this.logger.warn(`CoupaTokenService: network error calling ${url}`);
-      throw new Error(`Unable to reach Coupa token endpoint: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Unable to reach Coupa token endpoint: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 
     let body: Record<string, unknown> = {};

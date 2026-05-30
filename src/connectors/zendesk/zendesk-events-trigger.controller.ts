@@ -18,7 +18,8 @@ interface ZendeskTriggerConfig {
 function inferEventType(p: unknown): string {
   // Zendesk webhook v2 payload type is like 'zen:event-type:ticket.created'
   // Strip the prefix to get 'ticket.created'.
-  const t = String((p as Record<string, unknown>)?.['type'] ?? '');
+  const rawType = (p as Record<string, unknown> | undefined | null)?.['type'];
+  const t = typeof rawType === 'string' ? rawType : '';
   return t.startsWith('zen:event-type:') ? t.slice('zen:event-type:'.length) : t;
 }
 
@@ -40,12 +41,13 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
   const ticketEvent = r?.['ticket_event'] as Record<string, unknown> | undefined;
   const ticket = ticketEvent?.['ticket'] as Record<string, unknown> | undefined;
 
-  const ticketId = typeof ticket?.['id'] === 'number' ? (ticket['id'] as number) : null;
+  const ticketId = typeof ticket?.['id'] === 'number' ? ticket['id'] : null;
   const subject = ticketId !== null ? `ticket:${ticketId}` : '';
 
   const occurredAt = (typeof ticket?.['created_at'] === 'string' ? ticket['created_at'] : undefined) ?? (typeof ticket?.['updated_at'] === 'string' ? ticket['updated_at'] : undefined) ?? new Date().toISOString();
 
-  const eventId = String(r?.['event_id'] ?? '');
+  const rawEventId = r?.['event_id'];
+  const eventId = typeof rawEventId === 'string' ? rawEventId : '';
 
   return {
     eventType: args.eventType,
@@ -161,7 +163,7 @@ export class ZendeskEventsTriggerController {
       return;
     }
 
-    const cfgEventType = cfg.eventType as string;
+    const cfgEventType = cfg.eventType;
     const payloadEventType = inferEventType(payload);
 
     if (cfgEventType !== payloadEventType) {

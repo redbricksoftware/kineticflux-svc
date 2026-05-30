@@ -23,12 +23,12 @@ export const MAX_VENDOR_TRACKER_LEN = 64;
  * The `cred-test:` prefix namespaces the tracker so it can't collide with other
  * per-user throttlers (e.g. `user:` from LoginUsernameThrottleGuard).
  *
- * getTracker signature: (req: Record<string, any>) => Promise<string>
+ * getTracker signature: (req: Record<string, unknown>) => Promise<string>
  * — single argument, no context param (as of @nestjs/throttler v6).
  */
 @Injectable()
 export class PerUserVendorThrottlerGuard extends ThrottlerGuard {
-  protected async getTracker(req: Record<string, any>): Promise<string> {
+  protected getTracker(req: Record<string, unknown>): Promise<string> {
     const user = req.user as { sub?: string; id?: string } | undefined;
     // Namespace authed identity with `sub:` (or `uid:`) so a literal `ip:1.2.3.4`
     // sub claim can't collide with the IP-fallback branch's `ip:1.2.3.4` value.
@@ -42,6 +42,6 @@ export class PerUserVendorThrottlerGuard extends ThrottlerGuard {
     const rawVendor = params?.vendor ?? body?.vendor;
     const vendorPart = typeof rawVendor === 'string' && rawVendor.length > 0 ? rawVendor.slice(0, MAX_VENDOR_TRACKER_LEN) : 'unknown';
 
-    return `cred-test:${userPart}:${vendorPart}`;
+    return Promise.resolve(`cred-test:${userPart}:${vendorPart}`);
   }
 }

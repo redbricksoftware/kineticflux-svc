@@ -34,11 +34,11 @@ function normalizeGitHubPayload(args: { eventType: string; raw: unknown }): {
 } {
   const r = args.raw as Record<string, unknown> | null | undefined;
 
-  const action = typeof r?.['action'] === 'string' ? (r['action'] as string) : null;
+  const action = typeof r?.['action'] === 'string' ? r['action'] : null;
   const repo = r?.['repository'] as Record<string, unknown> | undefined;
-  const repository = typeof repo?.['full_name'] === 'string' ? (repo['full_name'] as string) : null;
+  const repository = typeof repo?.['full_name'] === 'string' ? repo['full_name'] : null;
   const senderObj = r?.['sender'] as Record<string, unknown> | undefined;
-  const sender = typeof senderObj?.['login'] === 'string' ? (senderObj['login'] as string) : null;
+  const sender = typeof senderObj?.['login'] === 'string' ? senderObj['login'] : null;
 
   return {
     eventType: args.eventType,
@@ -177,7 +177,7 @@ export class GitHubWebhookTriggerController {
 
     // Build combined event type from header + action field.
     const payloadEventType = buildEventType(githubEvent, payload);
-    const cfgEventType = cfg.eventType as string;
+    const cfgEventType = cfg.eventType;
 
     if (cfgEventType !== payloadEventType) {
       // Valid delivery but this trigger is not subscribed to this event type.

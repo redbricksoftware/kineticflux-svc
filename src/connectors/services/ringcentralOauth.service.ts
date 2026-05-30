@@ -31,8 +31,10 @@ interface RingcentralOAuthTokenResponse {
 }
 
 interface RingcentralExtensionResponse {
-  id?: unknown;
-  account?: { id?: unknown };
+  // RingCentral returns numeric ids as JSON numbers; allow string too for
+  // forward-compat. Constrained (not `unknown`) so String() is base-to-string safe.
+  id?: string | number;
+  account?: { id?: string | number };
   extensionNumber?: string;
   [key: string]: unknown;
 }

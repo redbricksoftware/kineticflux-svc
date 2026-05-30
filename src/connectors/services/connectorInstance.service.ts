@@ -637,7 +637,7 @@ export class ConnectorInstanceService {
         AND u."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
     `;
 
-    const rawRows = await this.usageRead.manager.query(sql, [organizationId, instanceIdSet]);
+    const rawRows = await this.usageRead.manager.query<Array<{ connectorInstanceId: string; flowId: string; flowName: string; vertexName: string }>>(sql, [organizationId, instanceIdSet]);
 
     // Group rows by (connectorInstanceId, flowId) in JS — deduplicates publish+draft matches
     const usageMap = new Map<string, Map<string, { flowName: string; vertexNames: Set<string> }>>();
@@ -863,7 +863,9 @@ export class ConnectorInstanceService {
     const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
     if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
 
-    const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
+    // Validate the instance's authType combination (throws on a disallowed
+    // pairing); the resolved value itself isn't needed on the test path.
+    this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
     const vendor = connector.vendor;
 
     // Build merged credsJson: stored metadata + vault (when present) + caller patch.

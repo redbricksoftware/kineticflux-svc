@@ -50,7 +50,7 @@ export class CventTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`CventTokenService: network error calling ${CventTokenService.TOKEN_URL}`);
-      throw new Error(`Unable to reach Cvent token endpoint: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Unable to reach Cvent token endpoint: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 
     let body: Record<string, unknown> = {};

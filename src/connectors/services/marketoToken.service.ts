@@ -66,7 +66,7 @@ export class MarketoTokenService {
     } catch (err) {
       // Network error — log URL without the secret query params
       this.logger.warn(`MarketoTokenService: network error calling ${tokenUrl} (secret redacted)`);
-      throw new Error(`Unable to reach Marketo identity endpoint: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Unable to reach Marketo identity endpoint: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 
     let body: Record<string, unknown> = {};
@@ -135,7 +135,7 @@ export class MarketoTokenService {
       };
     }
 
-    let body: Record<string, unknown> = {};
+    let body: Record<string, unknown>;
     try {
       body = (await probeResp.json()) as Record<string, unknown>;
     } catch {

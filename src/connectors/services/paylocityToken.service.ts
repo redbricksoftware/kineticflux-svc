@@ -51,7 +51,7 @@ export class PaylocityTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`PaylocityTokenService: network error calling ${PaylocityTokenService.TOKEN_URL}`);
-      throw new Error(`Unable to reach Paylocity token endpoint: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Unable to reach Paylocity token endpoint: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 
     let body: Record<string, unknown> = {};

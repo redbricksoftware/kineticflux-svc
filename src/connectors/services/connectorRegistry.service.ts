@@ -243,7 +243,7 @@ export class ConnectorRegistryService {
     ['zendesk', { schema: zendeskCredentialSchema, testAdapter: zendeskTestCredentials as unknown as TestAdapter }],
     ['gcs', { schema: gcsCredentialSchema, testAdapter: gcsTestCredentials as unknown as TestAdapter }],
     ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: bigqueryTestCredentials as unknown as TestAdapter }],
-    ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials as unknown as TestAdapter }],
+    ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials }],
     ['m365', { schema: m365CredentialSchema, testAdapter: m365TestCredentials as unknown as TestAdapter }],
     ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: snowflakeTestCredentials as unknown as TestAdapter }],
     ['databricks', { schema: databricksCredentialSchema, testAdapter: databricksTestWithSsrfGate }],
@@ -252,7 +252,7 @@ export class ConnectorRegistryService {
     ['pubsub', { schema: pubsubCredentialSchema, testAdapter: pubsubTestCredentials as unknown as TestAdapter }],
     ['airtable', { schema: airtableCredentialSchema, testAdapter: airtableTestCredentials as unknown as TestAdapter }],
     ['notion', { schema: notionCredentialSchema, testAdapter: notionTestCredentials as unknown as TestAdapter }],
-    ['mcp', { schema: mcpCredentialSchema, testAdapter: mcpTestCredentials as unknown as TestAdapter }],
+    ['mcp', { schema: mcpCredentialSchema, testAdapter: mcpTestCredentials }],
     ['intercom', { schema: intercomCredentialSchema, testAdapter: intercomTestCredentials as unknown as TestAdapter }],
     ['shopify', { schema: shopifyCredentialSchema, testAdapter: shopifyTestCredentials as unknown as TestAdapter }],
     ['jira', { schema: jiraCredentialSchema, testAdapter: jiraTestCredentials as unknown as TestAdapter }],
@@ -636,7 +636,7 @@ async function redisStreamsTestWithSsrfGate(fields: Record<string, unknown>): Pr
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return redisStreamsTestCredentials(fields as any);
+  return redisStreamsTestCredentials(fields as unknown as Parameters<typeof redisStreamsTestCredentials>[0]);
 }
 
 /**
@@ -649,7 +649,7 @@ async function rabbitmqTestWithSsrfGate(fields: Record<string, unknown>): Promis
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return rabbitmqTestCredentials(fields as any);
+  return rabbitmqTestCredentials(fields as unknown as Parameters<typeof rabbitmqTestCredentials>[0]);
 }
 
 // ─── G7: SSRF gates for self-hosted / URL-bearing connectors ─────────────────
@@ -663,7 +663,7 @@ async function sftpTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ 
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return sftpTestCredentials(fields as any);
+  return sftpTestCredentials(fields as unknown as Parameters<typeof sftpTestCredentials>[0]);
 }
 
 async function databricksTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -672,7 +672,7 @@ async function databricksTestWithSsrfGate(fields: Record<string, unknown>): Prom
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return databricksTestCredentials(fields as any);
+  return databricksTestCredentials(fields as unknown as Parameters<typeof databricksTestCredentials>[0]);
 }
 
 async function oktaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -681,7 +681,7 @@ async function oktaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ 
     const block = await assertHostField(domain, 'domain');
     if (block) return block;
   }
-  return oktaTestCredentials(fields as any);
+  return oktaTestCredentials(fields as unknown as Parameters<typeof oktaTestCredentials>[0]);
 }
 
 async function zuoraTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -690,7 +690,7 @@ async function zuoraTestWithSsrfGate(fields: Record<string, unknown>): Promise<{
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return zuoraTestCredentials(fields as any);
+  return zuoraTestCredentials(fields as unknown as Parameters<typeof zuoraTestCredentials>[0]);
 }
 
 async function gitlabTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -700,7 +700,7 @@ async function gitlabTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return gitlabTestCredentials(fields as any);
+  return gitlabTestCredentials(fields as unknown as Parameters<typeof gitlabTestCredentials>[0]);
 }
 
 async function woocommerceTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -709,7 +709,7 @@ async function woocommerceTestWithSsrfGate(fields: Record<string, unknown>): Pro
     const block = await assertUrlField(storeUrl, 'storeUrl');
     if (block) return block;
   }
-  return woocommerceTestCredentials(fields as any);
+  return woocommerceTestCredentials(fields as unknown as Parameters<typeof woocommerceTestCredentials>[0]);
 }
 
 async function canvasTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -718,7 +718,7 @@ async function canvasTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertHostField(domain, 'domain');
     if (block) return block;
   }
-  return canvasTestCredentials(fields as any);
+  return canvasTestCredentials(fields as unknown as Parameters<typeof canvasTestCredentials>[0]);
 }
 
 async function magentoTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -727,7 +727,7 @@ async function magentoTestWithSsrfGate(fields: Record<string, unknown>): Promise
     const block = await assertHostField(domain, 'domain');
     if (block) return block;
   }
-  return magentoTestCredentials(fields as any);
+  return magentoTestCredentials(fields as unknown as Parameters<typeof magentoTestCredentials>[0]);
 }
 
 async function connectwiseTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -736,7 +736,7 @@ async function connectwiseTestWithSsrfGate(fields: Record<string, unknown>): Pro
     const block = await assertUrlField(siteUrl, 'siteUrl');
     if (block) return block;
   }
-  return connectwiseTestCredentials(fields as any);
+  return connectwiseTestCredentials(fields as unknown as Parameters<typeof connectwiseTestCredentials>[0]);
 }
 
 async function elasticsearchTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -745,7 +745,7 @@ async function elasticsearchTestWithSsrfGate(fields: Record<string, unknown>): P
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return elasticsearchTestCredentials(fields as any);
+  return elasticsearchTestCredentials(fields as unknown as Parameters<typeof elasticsearchTestCredentials>[0]);
 }
 
 async function splunkTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -754,7 +754,7 @@ async function splunkTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return splunkTestCredentials(fields as any);
+  return splunkTestCredentials(fields as unknown as Parameters<typeof splunkTestCredentials>[0]);
 }
 
 async function shopwareTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -763,5 +763,5 @@ async function shopwareTestWithSsrfGate(fields: Record<string, unknown>): Promis
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return shopwareTestCredentials(fields as any);
+  return shopwareTestCredentials(fields as unknown as Parameters<typeof shopwareTestCredentials>[0]);
 }

@@ -73,7 +73,7 @@ export class SfmcTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`SfmcTokenService: network error calling ${tokenUrl}`);
-      throw new Error(`Unable to reach SFMC auth endpoint: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Unable to reach SFMC auth endpoint: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 
     let body: Record<string, unknown> = {};
@@ -102,7 +102,7 @@ export class SfmcTokenService {
 
     return {
       accessToken: body.access_token,
-      restInstanceUrl: (body.rest_instance_url as string).replace(/\/$/, ''),
+      restInstanceUrl: body.rest_instance_url.replace(/\/$/, ''),
     };
   }
 
