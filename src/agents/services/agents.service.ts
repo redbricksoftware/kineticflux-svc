@@ -1,7 +1,7 @@
 // svc/src/agents/services/agents.service.ts
 import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Not, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import * as argon2 from 'argon2';
 import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentResponseDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';

@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { Agent } from '@kineticflux/shared-dto';
 import type { Request, Response } from 'express';
 import { AgentAuthService } from '../services/agentAuth.service.js';
+import type { AgentContext } from '../services/agentAuth.service.js';
 import { AgentDispatcherService } from '../services/agentDispatcher.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
@@ -36,7 +37,7 @@ export class AgentStreamController {
     const token = m[1].trim();
     const sourceIp = req.ip ?? req.socket?.remoteAddress ?? '';
 
-    let agentCtx;
+    let agentCtx: AgentContext;
     try {
       agentCtx = await this.auth.verifyBearer(token, sourceIp);
     } catch {
@@ -71,15 +72,14 @@ export class AgentStreamController {
       }
     }, 30_000);
 
-    // Cleanup on disconnect
-    req.on('close', async () => {
+    // Cleanup on disconnect. The 'close' handler must return void, so the
+    // best-effort DB write is fired-and-forgotten with its own catch.
+    req.on('close', () => {
       clearInterval(pingTimer);
       this.dispatcher.unregisterConnection(agentCtx.agentId);
-      try {
-        await this.agents.update({ agentId: agentCtx.agentId }, { lastDisconnectedAt: new Date() });
-      } catch {
+      this.agents.update({ agentId: agentCtx.agentId }, { lastDisconnectedAt: new Date() }).catch(() => {
         // best-effort
-      }
+      });
       this.logger.log(`Agent ${agentCtx.agentId} disconnected`);
     });
 

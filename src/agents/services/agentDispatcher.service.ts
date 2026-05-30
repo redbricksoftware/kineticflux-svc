@@ -7,6 +7,7 @@ import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import type { Response } from 'express';
+import type { Pool, PoolClient, Notification } from 'pg';
 
 const SWEEP_INTERVAL_S = parseInt(process.env.WORKER_AGENT_SWEEP_INTERVAL_S ?? '30', 10);
 const OFFLINE_TIMEOUT_S = parseInt(process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S ?? '300', 10);
@@ -22,7 +23,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   private readonly slots = new Map<string, { max: number; inFlight: number }>();
 
   private sweepTimer?: ReturnType<typeof setInterval>;
-  private pgClient?: any; // raw pg client from the DataSource driver pool
+  private pgClient?: PoolClient; // raw pg client from the DataSource driver pool
 
   constructor(
     @InjectRepository(FlowRun) private readonly flowRuns: Repository<FlowRun>,
@@ -111,11 +112,16 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
   private async startListener(): Promise<void> {
     try {
-      const driver = this.ds.driver as any;
-      const pool = driver.master;
+      // TypeORM's PostgresDriver holds the live pg.Pool on `.master`, but the
+      // base Driver interface doesn't declare it — narrow structurally.
+      const pool = (this.ds.driver as { master?: Pool }).master;
+      if (!pool) {
+        this.logger.warn('Driver has no pg pool; LISTEN agent_run_pending not started');
+        return;
+      }
       this.pgClient = await pool.connect();
       await this.pgClient.query('LISTEN agent_run_pending');
-      this.pgClient.on('notification', (msg: any) => {
+      this.pgClient.on('notification', (msg: Notification) => {
         const [agentId, flowRunId] = (msg.payload ?? '').split(':');
         if (agentId && flowRunId) {
           this.dispatchToAgent(agentId, flowRunId);

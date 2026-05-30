@@ -2,6 +2,7 @@
 import { Body, Controller, Post, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiCreatedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import type { Request } from 'express';
 import { AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
 import { AgentsService } from '../services/agents.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -21,7 +22,7 @@ export class AgentRegisterController {
   @Post('register')
   @ApiOperation({ summary: 'Register an on-prem agent using a one-time token' })
   @ApiCreatedResponse({ type: AgentRegisterResponseDto })
-  register(@Body() dto: AgentRegisterRequestDto, @Req() req: any): Promise<AgentRegisterResponseDto> {
+  register(@Body() dto: AgentRegisterRequestDto, @Req() req: Request): Promise<AgentRegisterResponseDto> {
     return this.agents.register(dto, req.ip ?? req.socket?.remoteAddress ?? '');
   }
 }
