@@ -8,6 +8,29 @@ import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { jsonBody, httpServer } from './helpers/http.js';
+
+// ─── Response body shapes returned by the flow endpoints ─────────────────────
+interface FlowBody {
+  flowId: string;
+  name: string;
+  description: string | null;
+  isActive: boolean;
+  icon: string | null;
+  gradient: string | null;
+  flowFailureContact: string | null;
+  data?: unknown;
+}
+interface RunBody {
+  flowRunId: string;
+  status: string;
+}
+interface ErrorBody {
+  code: string;
+}
+interface VersionsBody {
+  items: unknown[];
+}
 
 /**
  * Full Flows CRUD e2e suite (Spec D §11).
@@ -94,88 +117,95 @@ describe('Flows CRUD (e2e)', () => {
     let flowId: string;
 
     it('creates a flow and returns 201 with isActive=true', async () => {
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Smoke Test Flow', description: 'first flow' }).expect(201);
+      const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Smoke Test Flow', description: 'first flow' }).expect(201);
+      const body = jsonBody<FlowBody>(res);
 
-      expect(res.body.flowId).toEqual(expect.any(String));
-      expect(res.body.name).toBe('Smoke Test Flow');
-      expect(res.body.description).toBe('first flow');
-      expect(res.body.isActive).toBe(true);
+      expect(body.flowId).toEqual(expect.any(String));
+      expect(body.name).toBe('Smoke Test Flow');
+      expect(body.description).toBe('first flow');
+      expect(body.isActive).toBe(true);
 
-      flowId = res.body.flowId;
+      flowId = body.flowId;
     });
 
     it('lists flows and returns FlowRowDTO[] without data field', async () => {
-      const res = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const rows = jsonBody<FlowBody[]>(res);
 
-      expect(Array.isArray(res.body)).toBe(true);
-      expect(res.body.length).toBeGreaterThanOrEqual(1);
+      expect(Array.isArray(rows)).toBe(true);
+      expect(rows.length).toBeGreaterThanOrEqual(1);
       // FlowRowDTO must NOT expose the full graph blob
-      const row = res.body.find((f: { flowId: string }) => f.flowId === flowId);
+      const row = rows.find((f) => f.flowId === flowId);
       expect(row).toBeDefined();
       expect(row).not.toHaveProperty('data');
       expect(row).toHaveProperty('isActive', true);
     });
 
     it('GET :flowId returns full Flow entity including data field', async () => {
-      const res = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const body = jsonBody<FlowBody>(res);
 
-      expect(res.body.flowId).toBe(flowId);
-      expect(res.body.data).toBeDefined();
+      expect(body.flowId).toBe(flowId);
+      expect(body.data).toBeDefined();
     });
 
     it('PATCH :flowId sets description', async () => {
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ description: 'updated description' }).expect(200);
+      const res = await request(httpServer(app)).patch(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ description: 'updated description' }).expect(200);
 
-      expect(res.body.description).toBe('updated description');
+      expect(jsonBody<FlowBody>(res).description).toBe('updated description');
     });
 
     it('PATCH :flowId clears description with null', async () => {
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ description: null }).expect(200);
+      const res = await request(httpServer(app)).patch(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ description: null }).expect(200);
 
-      expect(res.body.description).toBeNull();
+      expect(jsonBody<FlowBody>(res).description).toBeNull();
     });
 
     it('POST :flowId/disable returns 200 with isActive=false', async () => {
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
-      expect(res.body.isActive).toBe(false);
+      expect(jsonBody<FlowBody>(res).isActive).toBe(false);
     });
 
     it('list after disable shows isActive=false for the flow', async () => {
-      const res = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
-      const row = res.body.find((f: { flowId: string }) => f.flowId === flowId);
+      const row = jsonBody<FlowBody[]>(res).find((f) => f.flowId === flowId);
       expect(row).toBeDefined();
-      expect(row.isActive).toBe(false);
+      expect(row?.isActive).toBe(false);
     });
 
     it('POST :flowId/enable returns 200 with isActive=true', async () => {
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/enable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/enable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
-      expect(res.body.isActive).toBe(true);
+      expect(jsonBody<FlowBody>(res).isActive).toBe(true);
     });
 
     it('POST /flows persists icon and gradient and round-trips through GET', async () => {
-      const created = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Iconic', icon: 'Workflow', gradient: '4' }).expect(201);
+      const created = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Iconic', icon: 'Workflow', gradient: '4' }).expect(201);
+      const createdBody = jsonBody<FlowBody>(created);
 
-      expect(created.body.icon).toBe('Workflow');
-      expect(created.body.gradient).toBe('4');
+      expect(createdBody.icon).toBe('Workflow');
+      expect(createdBody.gradient).toBe('4');
 
-      const fetched = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const fetched = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${createdBody.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const fetchedBody = jsonBody<FlowBody>(fetched);
 
-      expect(fetched.body.icon).toBe('Workflow');
-      expect(fetched.body.gradient).toBe('4');
+      expect(fetchedBody.icon).toBe('Workflow');
+      expect(fetchedBody.gradient).toBe('4');
     });
 
     it('PATCH /flows updates icon and gradient', async () => {
-      const created = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Patchable', icon: 'Mail', gradient: '0' }).expect(201);
+      const created = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Patchable', icon: 'Mail', gradient: '0' }).expect(201);
+      const createdFlowId = jsonBody<FlowBody>(created).flowId;
 
-      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ icon: 'Bot', gradient: '7' }).expect(200);
+      await request(httpServer(app)).patch(`/organizations/${orgAId}/flows/${createdFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ icon: 'Bot', gradient: '7' }).expect(200);
 
-      const fetched = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const fetched = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${createdFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const fetchedBody = jsonBody<FlowBody>(fetched);
 
-      expect(fetched.body.icon).toBe('Bot');
-      expect(fetched.body.gradient).toBe('7');
+      expect(fetchedBody.icon).toBe('Bot');
+      expect(fetchedBody.gradient).toBe('7');
     });
   });
 
@@ -185,28 +215,36 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('cross-org isolation', () => {
     it('org B list does not contain org A flows', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'A-only flow' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'A-only flow' }).expect(201);
 
-      const listRes = await request(app.getHttpServer()).get(`/organizations/${orgBId}/flows`).set('Authorization', `Bearer ${editorB.accessToken}`).expect(200);
+      const listRes = await request(httpServer(app)).get(`/organizations/${orgBId}/flows`).set('Authorization', `Bearer ${editorB.accessToken}`).expect(200);
+      const listBody = jsonBody<FlowBody[]>(listRes);
 
-      const names = listRes.body.map((f: { name: string }) => f.name);
+      const names = listBody.map((f) => f.name);
       expect(names).not.toContain('A-only flow');
 
       // also: the ID is not present
-      const ids = listRes.body.map((f: { flowId: string }) => f.flowId);
-      expect(ids).not.toContain(createRes.body.flowId);
+      const ids = listBody.map((f) => f.flowId);
+      expect(ids).not.toContain(jsonBody<FlowBody>(createRes).flowId);
     });
 
     it('GET org-A flow via org-B URL returns 404 (org-scoped, not 403)', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'private-to-A' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'private-to-A' }).expect(201);
 
-      await request(app.getHttpServer()).get(`/organizations/${orgBId}/flows/${createRes.body.flowId}`).set('Authorization', `Bearer ${editorB.accessToken}`).expect(404);
+      await request(httpServer(app))
+        .get(`/organizations/${orgBId}/flows/${jsonBody<FlowBody>(createRes).flowId}`)
+        .set('Authorization', `Bearer ${editorB.accessToken}`)
+        .expect(404);
     });
 
     it('PATCH org-A flow via org-B URL returns 404', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'patch-target-A' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'patch-target-A' }).expect(201);
 
-      await request(app.getHttpServer()).patch(`/organizations/${orgBId}/flows/${createRes.body.flowId}`).set('Authorization', `Bearer ${editorB.accessToken}`).send({ name: 'should not save' }).expect(404);
+      await request(httpServer(app))
+        .patch(`/organizations/${orgBId}/flows/${jsonBody<FlowBody>(createRes).flowId}`)
+        .set('Authorization', `Bearer ${editorB.accessToken}`)
+        .send({ name: 'should not save' })
+        .expect(404);
     });
   });
 
@@ -216,17 +254,20 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('VIEWER permission gating', () => {
     it('VIEWER can list flows (FLOW_READ)', async () => {
-      await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${viewerA.accessToken}`).expect(200);
+      await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${viewerA.accessToken}`).expect(200);
     });
 
     it('VIEWER cannot create flows (no FLOW_EDIT) — 403', async () => {
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${viewerA.accessToken}`).send({ name: 'viewer-created' }).expect(403);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${viewerA.accessToken}`).send({ name: 'viewer-created' }).expect(403);
     });
 
     it('VIEWER cannot disable a flow (no FLOW_EDIT) — 403', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'viewer-disable-target' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'viewer-disable-target' }).expect(201);
 
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${createRes.body.flowId}/disable`).set('Authorization', `Bearer ${viewerA.accessToken}`).expect(403);
+      await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows/${jsonBody<FlowBody>(createRes).flowId}/disable`)
+        .set('Authorization', `Bearer ${viewerA.accessToken}`)
+        .expect(403);
     });
   });
 
@@ -236,16 +277,16 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('disabled flow rejects POST /runs with 409 FLOW_DISABLED', () => {
     it('returns 409 with code=FLOW_DISABLED after disabling the flow', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'will-be-disabled' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'will-be-disabled' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
-      const runRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} });
+      const runRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} });
 
       expect(runRes.status).toBe(409);
-      expect(runRes.body.code).toBe('FLOW_DISABLED');
+      expect(jsonBody<ErrorBody>(runRes).code).toBe('FLOW_DISABLED');
     });
   });
 
@@ -255,21 +296,22 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('plural /runs URL', () => {
     it('enqueues a run and creates a FlowRun row with status QUEUED', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'kickoff-target' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'kickoff-target' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      const runRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} });
+      const runRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} });
 
       expect([200, 201]).toContain(runRes.status);
-      expect(runRes.body.flowRunId).toEqual(expect.any(String));
+      const runBody = jsonBody<RunBody>(runRes);
+      expect(runBody.flowRunId).toEqual(expect.any(String));
 
-      const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/runs/${runRes.body.flowRunId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      const getRes = await request(httpServer(app)).get(`/organizations/${orgAId}/runs/${runBody.flowRunId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
       // The run is enqueued. A worker spawned by a parallel test suite may
       // pick it up and transition it to RUNNING/SUCCEEDED before this assertion
       // runs, so accept any non-terminal-failed status.
-      expect(['QUEUED', 'RUNNING', 'SUCCEEDED']).toContain(getRes.body.status);
+      expect(['QUEUED', 'RUNNING', 'SUCCEEDED']).toContain(jsonBody<RunBody>(getRes).status);
     });
   });
 
@@ -279,7 +321,7 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('plural /vertices/:vid/runs URL', () => {
     it('route is registered and does not return 404', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post(`/organizations/${orgAId}/flows`)
         .set('Authorization', `Bearer ${editorA.accessToken}`)
         .send({
@@ -299,7 +341,10 @@ describe('Flows CRUD (e2e)', () => {
         })
         .expect(201);
 
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${createRes.body.flowId}/vertices/v1/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} });
+      const res = await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows/${jsonBody<FlowBody>(createRes).flowId}/vertices/v1/runs`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ inputs: {} });
 
       // Route must be registered. Actual response may be 200/201 on success
       // or 422/500 if the vertex fails — what it must NOT be is 404.
@@ -321,12 +366,12 @@ describe('Flows CRUD (e2e)', () => {
       const spy = jest.spyOn(emitter, 'emit');
       spy.mockClear();
 
-      const res = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'event-flow-created' }).expect(201);
+      const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'event-flow-created' }).expect(201);
 
       expect(spy).toHaveBeenCalledWith(
         'flow.created',
         expect.objectContaining({
-          flowId: res.body.flowId,
+          flowId: jsonBody<FlowBody>(res).flowId,
           organizationId: orgAId,
         }),
       );
@@ -335,21 +380,21 @@ describe('Flows CRUD (e2e)', () => {
     });
 
     it('emits flow.disabled only on first disable, not on idempotent re-call', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'event-flow-disable-idempotent' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'event-flow-disable-idempotent' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
       const emitter = app.get(EventEmitter2);
       const spy = jest.spyOn(emitter, 'emit');
 
       // --- first disable: should emit ---
       spy.mockClear();
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
       expect(spy).toHaveBeenCalledWith('flow.disabled', expect.objectContaining({ flowId, organizationId: orgAId }));
 
       // --- second disable (idempotent): must NOT emit flow.disabled again ---
       spy.mockClear();
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/disable`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
       expect(spy).not.toHaveBeenCalledWith('flow.disabled', expect.anything());
 
@@ -364,26 +409,28 @@ describe('Flows CRUD (e2e)', () => {
   describe('flowFailureContact (per-flow notification recipient)', () => {
     it('round-trips on create + PATCH + null-clear', async () => {
       // 1. Create flow with the field set
-      const created = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'NotifyFlow', flowFailureContact: 'owner@acme.com' }).expect(201);
-      expect(created.body.flowFailureContact).toBe('owner@acme.com');
+      const created = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'NotifyFlow', flowFailureContact: 'owner@acme.com' }).expect(201);
+      const createdBody = jsonBody<FlowBody>(created);
+      expect(createdBody.flowFailureContact).toBe('owner@acme.com');
+      const notifyFlowId = createdBody.flowId;
 
       // 2. GET returns it
-      const fetched = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
-      expect(fetched.body.flowFailureContact).toBe('owner@acme.com');
+      const fetched = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${notifyFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      expect(jsonBody<FlowBody>(fetched).flowFailureContact).toBe('owner@acme.com');
 
       // 3. PATCH to new value
-      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ flowFailureContact: 'new@acme.com' }).expect(200);
-      const afterPatch = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
-      expect(afterPatch.body.flowFailureContact).toBe('new@acme.com');
+      await request(httpServer(app)).patch(`/organizations/${orgAId}/flows/${notifyFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ flowFailureContact: 'new@acme.com' }).expect(200);
+      const afterPatch = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${notifyFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      expect(jsonBody<FlowBody>(afterPatch).flowFailureContact).toBe('new@acme.com');
 
       // 4. PATCH null clears
-      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ flowFailureContact: null }).expect(200);
-      const afterClear = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${created.body.flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
-      expect(afterClear.body.flowFailureContact).toBeNull();
+      await request(httpServer(app)).patch(`/organizations/${orgAId}/flows/${notifyFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ flowFailureContact: null }).expect(200);
+      const afterClear = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${notifyFlowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      expect(jsonBody<FlowBody>(afterClear).flowFailureContact).toBeNull();
     });
 
     it('rejects invalid email on create', async () => {
-      await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Bad', flowFailureContact: 'not-an-email' }).expect(400);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'Bad', flowFailureContact: 'not-an-email' }).expect(400);
     });
   });
 
@@ -393,46 +440,46 @@ describe('Flows CRUD (e2e)', () => {
 
   describe('DELETE /organizations/:orgId/flows/:flowId', () => {
     it('204 on success, then 404 on second call', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-idempotent' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-idempotent' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      const r1 = await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
+      const r1 = await request(httpServer(app)).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
       expect(r1.status).toBe(204);
 
-      const r2 = await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
+      const r2 = await request(httpServer(app)).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
       expect(r2.status).toBe(404);
     });
 
     it('403 when caller lacks FLOW_DELETE', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'delete-target-403' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'delete-target-403' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      const r = await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${viewerA.accessToken}`);
+      const r = await request(httpServer(app)).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${viewerA.accessToken}`);
       expect(r.status).toBe(403);
     });
 
     it('after delete, GET /flows omits it', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-list-check' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-list-check' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
 
-      const listRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
+      const listRes = await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
 
-      expect(listRes.body.map((f: { flowId: string }) => f.flowId)).not.toContain(flowId);
+      expect(jsonBody<FlowBody[]>(listRes).map((f) => f.flowId)).not.toContain(flowId);
     });
 
     it('after delete, GET /flows/:id returns 404', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-get-check' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-get-check' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
 
-      const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
+      const getRes = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`);
       expect(getRes.status).toBe(404);
     });
 
@@ -441,15 +488,16 @@ describe('Flows CRUD (e2e)', () => {
     // a future regression that JOINs flow_versions → flows with an implicit
     // `deletedAt IS NULL` filter.
     it('after delete, GET /flows/:id/versions still returns the version row', async () => {
-      const createRes = await request(app.getHttpServer()).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-versions-check' }).expect(201);
+      const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).send({ name: 'delete-target-versions-check' }).expect(201);
 
-      const flowId: string = createRes.body.flowId;
+      const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
-      await request(app.getHttpServer()).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(204);
 
-      const versionsRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/flows/${flowId}/versions`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
-      expect(Array.isArray(versionsRes.body.items)).toBe(true);
-      expect(versionsRes.body.items.length).toBeGreaterThan(0);
+      const versionsRes = await request(httpServer(app)).get(`/organizations/${orgAId}/flows/${flowId}/versions`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
+      const versionsBody = jsonBody<VersionsBody>(versionsRes);
+      expect(Array.isArray(versionsBody.items)).toBe(true);
+      expect(versionsBody.items.length).toBeGreaterThan(0);
     });
   });
 });
