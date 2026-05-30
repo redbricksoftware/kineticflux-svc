@@ -3,6 +3,30 @@ export interface CursorPayload {
   id: string;
 }
 
+/**
+ * Thrown by validateListInput for malformed query params. Carries a fixed
+ * HTTP 400 status so the controller can map it to a BadRequestException via
+ * an instanceof narrow (no untyped `err.status` probing).
+ */
+export class ListInputValidationError extends Error {
+  readonly status = 400 as const;
+
+  constructor(code: string) {
+    super(code);
+    this.name = 'ListInputValidationError';
+  }
+}
+
+/** Decoded JSON shape of an opaque pagination cursor. */
+interface RawCursor {
+  o: string;
+  i: string;
+}
+
+function isRawCursor(v: unknown): v is RawCursor {
+  return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).o === 'string' && typeof (v as Record<string, unknown>).i === 'string';
+}
+
 export function encodeCursor(occurredAt: Date, id: string): string {
   return Buffer.from(JSON.stringify({ o: occurredAt.toISOString(), i: id })).toString('base64url');
 }
@@ -11,8 +35,8 @@ export function decodeCursor(cursor: string | null | undefined): CursorPayload |
   if (!cursor) return null;
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf8');
-    const obj = JSON.parse(raw);
-    if (typeof obj?.o !== 'string' || typeof obj?.i !== 'string') return null;
+    const obj: unknown = JSON.parse(raw);
+    if (!isRawCursor(obj)) return null;
     return { occurredAt: new Date(obj.o), id: obj.i };
   } catch {
     return null;
@@ -36,9 +60,7 @@ export function validateListInput(input: ListInput, now: Date): void {
     if (input.eventName.includes('*')) {
       // Allowed only if '*' is the trailing character.
       if (!input.eventName.endsWith('*') || input.eventName.slice(0, -1).includes('*')) {
-        const err = new Error('EVENT_NAME_WILDCARD_INVALID');
-        (err as any).status = 400;
-        throw err;
+        throw new ListInputValidationError('EVENT_NAME_WILDCARD_INVALID');
       }
     }
   }
@@ -49,8 +71,6 @@ export function validateListInput(input: ListInput, now: Date): void {
   const windowMs = until.getTime() - since.getTime();
   const TWENTY_FOUR_H = 24 * 3600_000;
   if (windowMs > TWENTY_FOUR_H && !input.eventName && !input.organizationId && !input.actorUserId) {
-    const err = new Error('REFINE_QUERY_TOO_BROAD');
-    (err as any).status = 400;
-    throw err;
+    throw new ListInputValidationError('REFINE_QUERY_TOO_BROAD');
   }
 }

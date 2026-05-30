@@ -10,7 +10,8 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformEventLogService } from '../services/platformEventLog.service.js';
-import { PlatformEventLogStream } from '../services/platformEventLogStream.js';
+import { PlatformEventLogStream, PlatformEventLogSseLimitError } from '../services/platformEventLogStream.js';
+import { ListInputValidationError } from '../services/platformEventLogQuery.js';
 import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 class PlatformEventLogQueryDTO {
@@ -55,17 +56,17 @@ export class PlatformEventLogController {
         },
         new Date(),
       );
-    } catch (err: any) {
-      // validateListInput throws plain Errors with .status = 400 for bad queries.
-      if (err?.status === 400) throw new BadRequestException({ code: err.message });
+    } catch (err) {
+      // validateListInput throws ListInputValidationError (status 400) for bad queries.
+      if (err instanceof ListInputValidationError) throw new BadRequestException({ code: err.message });
       throw err;
     }
   }
 
   @Get('stream')
   @ApiOperation({ summary: 'SSE tail of platform event log' })
-  async streamEvents(@Query() q: PlatformEventLogQueryDTO, @Req() req: PlatformRequest, @Res() res: Response): Promise<void> {
-    const userId = req.user?.sub ?? 'unknown';
+  streamEvents(@Query() q: PlatformEventLogQueryDTO, @Req() req: PlatformRequest, @Res() res: Response): void {
+    const userId = req.user.sub;
     const connId = `${userId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -77,8 +78,8 @@ export class PlatformEventLogController {
     let conn: ReturnType<PlatformEventLogStream['subscribe']>;
     try {
       conn = this.eventLogStream.subscribe(connId, predicate, undefined, userId);
-    } catch (err: any) {
-      if (err?.message === 'PLATFORM_EVENT_LOG_SSE_MAX_PER_USER') {
+    } catch (err) {
+      if (err instanceof PlatformEventLogSseLimitError) {
         res.status(429).end();
         return;
       }

@@ -26,6 +26,20 @@ interface ConnectionState {
 
 const MAX_PER_USER = Number(process.env['PLATFORM_EVENT_LOG_SSE_MAX_PER_USER'] ?? 3);
 
+/**
+ * Thrown by subscribe() when a single user exceeds their concurrent-SSE cap.
+ * Carries a fixed HTTP 429 status so the controller can map it via an
+ * instanceof narrow instead of probing an untyped `err.status`/`err.message`.
+ */
+export class PlatformEventLogSseLimitError extends Error {
+  readonly status = 429 as const;
+
+  constructor() {
+    super('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER');
+    this.name = 'PlatformEventLogSseLimitError';
+  }
+}
+
 @Injectable()
 export class PlatformEventLogStream {
   private readonly connections = new Map<string, ConnectionState>();
@@ -34,9 +48,7 @@ export class PlatformEventLogStream {
     if (userId) {
       const userConns = [...this.connections.values()].filter((c) => c.userId === userId);
       if (userConns.length >= MAX_PER_USER) {
-        const err = new Error('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER');
-        (err as any).status = 429;
-        throw err;
+        throw new PlatformEventLogSseLimitError();
       }
     }
 

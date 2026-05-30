@@ -110,12 +110,12 @@ export class PlatformEventLogService {
     const actorIds = [...new Set(page.map((r) => r.actorUserId).filter(Boolean) as string[])];
 
     const [orgs, actors] = await Promise.all([
-      orgIds.length ? this.reader.manager.find(Organization, { where: { organizationId: In(orgIds) } as any }) : Promise.resolve([] as Organization[]),
-      actorIds.length ? this.reader.manager.find(User, { where: { userId: In(actorIds) } as any }) : Promise.resolve([] as User[]),
+      orgIds.length ? this.reader.manager.find(Organization, { where: { organizationId: In(orgIds) } }) : Promise.resolve([] as Organization[]),
+      actorIds.length ? this.reader.manager.find(User, { where: { userId: In(actorIds) } }) : Promise.resolve([] as User[]),
     ]);
 
-    const orgMap = new Map(orgs.map((o: any) => [o.organizationId, { name: o.name, externalOrgId: o.externalOrgId ?? null }]));
-    const actorMap = new Map(actors.map((u: any) => [u.userId, { email: u.emailOrUserName, fullName: u.name }]));
+    const orgMap = new Map(orgs.map((o) => [o.organizationId, { name: o.name, externalOrgId: o.externalOrgId ?? null }]));
+    const actorMap = new Map(actors.map((u) => [u.userId, { email: u.emailOrUserName, fullName: u.name }]));
 
     const items = page.map((r) => ({
       ...this.toDTO(r),

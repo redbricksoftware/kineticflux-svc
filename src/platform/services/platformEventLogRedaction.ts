@@ -32,16 +32,27 @@ export function applySizeCap(payload: unknown): Record<string, unknown> {
   };
 }
 
+/** Narrow an unknown payload to an indexable record for field reads. */
+function asRecord(p: unknown): Record<string, unknown> {
+  return typeof p === 'object' && p !== null ? (p as Record<string, unknown>) : {};
+}
+
 export const EVENT_REDACTORS: Record<string, EventRedactor> = {
-  'assist.message_sent': (p: any) => ({
-    payload: { length: typeof p?.body === 'string' ? p.body.length : 0, role: p?.role ?? null },
-    status: 'redacted',
-  }),
-  'secret.created': (p: any) => ({
-    payload: { refName: p?.refName ?? null, organizationId: p?.organizationId ?? null },
-    status: 'redacted',
-  }),
-  'run.completed': (p) => ({ payload: p as Record<string, unknown>, status: 'unredacted_safe' }),
+  'assist.message_sent': (p) => {
+    const rec = asRecord(p);
+    return {
+      payload: { length: typeof rec.body === 'string' ? rec.body.length : 0, role: rec.role ?? null },
+      status: 'redacted',
+    };
+  },
+  'secret.created': (p) => {
+    const rec = asRecord(p);
+    return {
+      payload: { refName: rec.refName ?? null, organizationId: rec.organizationId ?? null },
+      status: 'redacted',
+    };
+  },
+  'run.completed': (p) => ({ payload: asRecord(p), status: 'unredacted_safe' }),
 };
 
 export function redactEvent(eventName: string, payload: unknown): RedactResult {
