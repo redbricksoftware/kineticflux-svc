@@ -24,6 +24,19 @@ import { TemplateTestRunService } from '../src/templates/services/templateTestRu
 import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { jsonBody, httpServer } from './helpers/http.js';
+
+// ─── Response body shapes returned by the template-edit endpoints ────────────
+interface TemplateEditBody {
+  templateId: string;
+  name: string;
+  lockVersion: number;
+  nodes: { id: string }[];
+}
+interface TestRunBody {
+  runId: string;
+  ephemeralFlowId: string;
+}
 
 // ─── Platform-admin bootstrapper (TEMPLATE_EDIT + FLOW_EXECUTE) ────────────────
 
@@ -180,7 +193,7 @@ describe('Template Edit (e2e)', () => {
   describe('PUT /templates/:id — inline-graph round-trip', () => {
     it('200 + lockVersion bumps + reload returns updated nodes', async () => {
       // Create a PLATFORM template first
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -190,18 +203,19 @@ describe('Template Edit (e2e)', () => {
         })
         .expect(201);
 
-      const templateId: string = createRes.body.templateId;
-      const lockVersion0: number = createRes.body.lockVersion;
+      const createBody = jsonBody<TemplateEditBody>(createRes);
+      const templateId: string = createBody.templateId;
+      const lockVersion0: number = createBody.lockVersion;
       createdTemplateIds.push(templateId);
 
       const updatedNodes = [{ id: 'n-inline-1', type: 'echo', position: { x: 10, y: 10 }, data: { foo: 'bar' } }];
 
       // PUT with graph payload (inline edit)
-      const putRes = await request(app.getHttpServer())
+      const putRes = await request(httpServer(app))
         .put(`/templates/${templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          name: createRes.body.name,
+          name: createBody.name,
           lockVersion: lockVersion0,
           graph: {
             nodes: updatedNodes,
@@ -210,13 +224,13 @@ describe('Template Edit (e2e)', () => {
         })
         .expect(200);
 
-      const lockVersion1: number = putRes.body.lockVersion;
+      const lockVersion1: number = jsonBody<TemplateEditBody>(putRes).lockVersion;
       expect(lockVersion1).toBeGreaterThan(lockVersion0);
 
       // Reload and confirm nodes were persisted
-      const getRes = await request(app.getHttpServer()).get(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const getRes = await request(httpServer(app)).get(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(getRes.body.nodes).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'n-inline-1' })]));
+      expect(jsonBody<TemplateEditBody>(getRes).nodes).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'n-inline-1' })]));
     });
   });
 
@@ -224,7 +238,7 @@ describe('Template Edit (e2e)', () => {
 
   describe('PUT /templates/:id — stale lockVersion', () => {
     it('returns 409 with code TEMPLATE_STALE', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -234,33 +248,34 @@ describe('Template Edit (e2e)', () => {
         })
         .expect(201);
 
-      const templateId: string = createRes.body.templateId;
-      const lockVersion0: number = createRes.body.lockVersion;
+      const createBody = jsonBody<TemplateEditBody>(createRes);
+      const templateId: string = createBody.templateId;
+      const lockVersion0: number = createBody.lockVersion;
       createdTemplateIds.push(templateId);
 
       // First PUT — succeeds and bumps lockVersion
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .put(`/templates/${templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          name: createRes.body.name,
+          name: createBody.name,
           lockVersion: lockVersion0,
           graph: { nodes: [], edges: [] },
         })
         .expect(200);
 
       // Second PUT with the stale lockVersion
-      const staleRes = await request(app.getHttpServer())
+      const staleRes = await request(httpServer(app))
         .put(`/templates/${templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          name: createRes.body.name,
+          name: createBody.name,
           lockVersion: lockVersion0, // stale — was already bumped
           graph: { nodes: [], edges: [] },
         })
         .expect(409);
 
-      expect(staleRes.body).toMatchObject({ code: 'TEMPLATE_STALE' });
+      expect(jsonBody(staleRes)).toMatchObject({ code: 'TEMPLATE_STALE' });
     });
   });
 
@@ -268,7 +283,7 @@ describe('Template Edit (e2e)', () => {
 
   describe('PUT /templates/:id — both graph and sourceFlowId', () => {
     it('returns 400 with code BOTH_GRAPH_AND_SOURCE', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -278,22 +293,23 @@ describe('Template Edit (e2e)', () => {
         })
         .expect(201);
 
-      const templateId: string = createRes.body.templateId;
-      const lockVersion: number = createRes.body.lockVersion;
+      const createBody = jsonBody<TemplateEditBody>(createRes);
+      const templateId: string = createBody.templateId;
+      const lockVersion: number = createBody.lockVersion;
       createdTemplateIds.push(templateId);
 
-      const badRes = await request(app.getHttpServer())
+      const badRes = await request(httpServer(app))
         .put(`/templates/${templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          name: createRes.body.name,
+          name: createBody.name,
           lockVersion,
           graph: { nodes: [], edges: [] },
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(400);
 
-      expect(badRes.body).toMatchObject({ code: 'BOTH_GRAPH_AND_SOURCE' });
+      expect(jsonBody(badRes)).toMatchObject({ code: 'BOTH_GRAPH_AND_SOURCE' });
     });
   });
 
@@ -301,7 +317,7 @@ describe('Template Edit (e2e)', () => {
 
   describe('PUT /templates/:id — neither graph nor sourceFlowId', () => {
     it('returns 400 with code NEITHER_GRAPH_NOR_SOURCE', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -311,21 +327,22 @@ describe('Template Edit (e2e)', () => {
         })
         .expect(201);
 
-      const templateId: string = createRes.body.templateId;
-      const lockVersion: number = createRes.body.lockVersion;
+      const createBody = jsonBody<TemplateEditBody>(createRes);
+      const templateId: string = createBody.templateId;
+      const lockVersion: number = createBody.lockVersion;
       createdTemplateIds.push(templateId);
 
-      const badRes = await request(app.getHttpServer())
+      const badRes = await request(httpServer(app))
         .put(`/templates/${templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          name: createRes.body.name,
+          name: createBody.name,
           lockVersion,
           // neither graph nor sourceFlowId
         })
         .expect(400);
 
-      expect(badRes.body).toMatchObject({ code: 'NEITHER_GRAPH_NOR_SOURCE' });
+      expect(jsonBody(badRes)).toMatchObject({ code: 'NEITHER_GRAPH_NOR_SOURCE' });
     });
   });
 
@@ -334,7 +351,7 @@ describe('Template Edit (e2e)', () => {
   describe('POST /organizations/:orgId/flows/test-run', () => {
     it('returns 201 with runId + ephemeralFlowId; ephemeral flow has isEphemeralTestRun = true', async () => {
       // First create a PLATFORM template to reference
-      const tmplRes = await request(app.getHttpServer())
+      const tmplRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -343,23 +360,23 @@ describe('Template Edit (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(tmplRes.body.templateId);
+      const tmplId = jsonBody<TemplateEditBody>(tmplRes).templateId;
+      createdTemplateIds.push(tmplId);
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/flows/test-run`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          templateId: tmplRes.body.templateId,
+          templateId: tmplId,
           graph: { nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }], edges: [] },
         })
         .expect(201);
 
-      expect(res.body).toMatchObject({
-        runId: expect.stringMatching(/^[0-9a-f-]{36}$/),
-        ephemeralFlowId: expect.stringMatching(/^[0-9a-f-]{36}$/),
-      });
+      const testRunBody = jsonBody<TestRunBody>(res);
+      expect(testRunBody.runId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(testRunBody.ephemeralFlowId).toMatch(/^[0-9a-f-]{36}$/);
 
-      const ephFlowId: string = res.body.ephemeralFlowId;
+      const ephFlowId: string = testRunBody.ephemeralFlowId;
 
       // Verify the ephemeral flow row exists with correct flag
       const flow = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } });
@@ -380,7 +397,7 @@ describe('Template Edit (e2e)', () => {
     });
 
     it('returns 403 when caller lacks TEMPLATE_EDIT or FLOW_EXECUTE', async () => {
-      const tmplRes = await request(app.getHttpServer())
+      const tmplRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -389,13 +406,14 @@ describe('Template Edit (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(tmplRes.body.templateId);
+      const tmplId = jsonBody<TemplateEditBody>(tmplRes).templateId;
+      createdTemplateIds.push(tmplId);
 
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/flows/test-run`)
         .set('Authorization', `Bearer ${memberA.accessToken}`)
         .send({
-          templateId: tmplRes.body.templateId,
+          templateId: tmplId,
           graph: { nodes: [], edges: [] },
         })
         .expect(403);
@@ -409,11 +427,11 @@ describe('Template Edit (e2e)', () => {
       // orgA.flow is a real (non-ephemeral) flow seeded in beforeAll
       const realFlowId = orgA.flow.flowId;
 
-      await request(app.getHttpServer()).delete(`/organizations/${orgA.org.organizationId}/flows/${realFlowId}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+      await request(httpServer(app)).delete(`/organizations/${orgA.org.organizationId}/flows/${realFlowId}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
     });
 
     it('returns 204 and removes the ephemeral flow when isEphemeralTestRun = true', async () => {
-      const tmplRes = await request(app.getHttpServer())
+      const tmplRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -422,22 +440,23 @@ describe('Template Edit (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(tmplRes.body.templateId);
+      const tmplId = jsonBody<TemplateEditBody>(tmplRes).templateId;
+      createdTemplateIds.push(tmplId);
 
       // Create an ephemeral flow via POST test-run
-      const kickoffRes = await request(app.getHttpServer())
+      const kickoffRes = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/flows/test-run`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          templateId: tmplRes.body.templateId,
+          templateId: tmplId,
           graph: { nodes: [], edges: [] },
         })
         .expect(201);
 
-      const ephFlowId: string = kickoffRes.body.ephemeralFlowId;
+      const ephFlowId: string = jsonBody<TestRunBody>(kickoffRes).ephemeralFlowId;
 
       // Delete it via the ephemeral DELETE route
-      await request(app.getHttpServer()).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowId}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowId}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       // Confirm gone from DB
       const flow = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } });
@@ -455,7 +474,7 @@ describe('Template Edit (e2e)', () => {
       const adminBothOrgs = await bootstrapPlatformAdminWithFlowExecute(ds, jwt, orgB.org.organizationId);
 
       // Create an ephemeral flow in orgB
-      const tmplRes = await request(app.getHttpServer())
+      const tmplRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${adminBothOrgs.accessToken}`)
         .send({
@@ -464,21 +483,22 @@ describe('Template Edit (e2e)', () => {
           sourceFlowId: orgB.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(tmplRes.body.templateId);
+      const tmplId = jsonBody<TemplateEditBody>(tmplRes).templateId;
+      createdTemplateIds.push(tmplId);
 
-      const kickoffRes = await request(app.getHttpServer())
+      const kickoffRes = await request(httpServer(app))
         .post(`/organizations/${orgB.org.organizationId}/flows/test-run`)
         .set('Authorization', `Bearer ${adminBothOrgs.accessToken}`)
         .send({
-          templateId: tmplRes.body.templateId,
+          templateId: tmplId,
           graph: { nodes: [], edges: [] },
         })
         .expect(201);
 
-      const ephFlowOrgB: string = kickoffRes.body.ephemeralFlowId;
+      const ephFlowOrgB: string = jsonBody<TestRunBody>(kickoffRes).ephemeralFlowId;
 
       // Caller attacks orgA path with orgB's flowId — platformAdmin has TEMPLATE_EDIT + FLOW_EXECUTE in orgA
-      await request(app.getHttpServer()).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowOrgB}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+      await request(httpServer(app)).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowOrgB}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
 
       // Verify orgB's ephemeral flow was NOT deleted
       const stillThere = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowOrgB } });
@@ -500,7 +520,7 @@ describe('Template Edit (e2e)', () => {
   describe('TemplateTestRunService.kickoff() — rollback against real DataSource', () => {
     it('rolls back the entire transaction when kickoffWithinTransaction throws', async () => {
       // Seed a template to anchor the rollback assertion via basedOnTemplateId
-      const tmplRes = await request(app.getHttpServer())
+      const tmplRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -509,7 +529,7 @@ describe('Template Edit (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      const templateId: string = tmplRes.body.templateId;
+      const templateId: string = jsonBody<TemplateEditBody>(tmplRes).templateId;
       createdTemplateIds.push(templateId);
 
       const beforeFlows = await ds.getRepository(Flow).count({ where: { basedOnTemplateId: templateId } });
