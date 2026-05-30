@@ -58,9 +58,9 @@ export class AuthRouteAuditService implements OnApplicationBootstrap {
     const controllers: InstanceWrapper[] = this.discovery.getControllers();
 
     for (const wrapper of controllers) {
-      const { instance } = wrapper;
+      const instance = wrapper.instance as Record<string, unknown> | null | undefined;
       if (!instance) continue;
-      const prototype = Object.getPrototypeOf(instance);
+      const prototype = Object.getPrototypeOf(instance) as Record<string, unknown> | null;
       if (!prototype) continue;
 
       const methodNames = this.metadataScanner.getAllMethodNames(prototype);
@@ -70,11 +70,11 @@ export class AuthRouteAuditService implements OnApplicationBootstrap {
 
         // Only consider methods that are actual HTTP route handlers — they
         // carry @Get/@Post/... which set both PATH_METADATA and METHOD_METADATA.
-        const httpMethod = Reflect.getMetadata(METHOD_METADATA, handler);
+        const httpMethod: unknown = Reflect.getMetadata(METHOD_METADATA, handler);
         const hasPath = Reflect.hasMetadata(PATH_METADATA, handler);
         if (!hasPath || httpMethod === undefined) continue;
 
-        const targets = [handler, instance.constructor as object];
+        const targets = [handler, instance.constructor];
         const requireAny = this.reflector.getAllAndOverride<unknown[] | undefined>(PERMISSIONS_KEY, targets);
         const requireAll = this.reflector.getAllAndOverride<unknown[] | undefined>(PERMISSIONS_ALL_KEY, targets);
         const noCheck = this.reflector.getAllAndOverride<boolean | undefined>(NO_PERMISSION_CHECK_KEY, targets);

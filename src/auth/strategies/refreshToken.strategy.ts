@@ -44,8 +44,8 @@ export class RefreshTokenStrategy extends PassportStrategy(Strategy, 'jwt-refres
     super(buildRefreshTokenStrategyOptions(secret));
   }
 
-  async validate(req: Request, payload: RefreshTokenPayload): Promise<{ payload: RefreshTokenPayload; rawToken: string }> {
+  validate(req: Request, payload: RefreshTokenPayload): Promise<{ payload: RefreshTokenPayload; rawToken: string }> {
     const rawToken = extractFromCookie(req) ?? '';
-    return { payload, rawToken };
+    return Promise.resolve({ payload, rawToken });
   }
 }

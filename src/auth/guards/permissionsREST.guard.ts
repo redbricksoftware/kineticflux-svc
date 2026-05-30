@@ -17,7 +17,7 @@ export class PermissionsRESTGuard implements CanActivate {
 
   constructor(private readonly reflector: Reflector) {}
 
-  async canActivate(context: ExecutionContext): Promise<boolean> {
+  canActivate(context: ExecutionContext): boolean {
     const controllerName = context.getClass().name;
     const handlerName = context.getHandler().name;
 

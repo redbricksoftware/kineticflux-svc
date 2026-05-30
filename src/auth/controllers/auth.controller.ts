@@ -90,7 +90,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponseDTO> {
     // RefreshTokenStrategy.validate returns { payload, rawToken } — pull the payload out either way.
-    const payload = (user as any).payload ?? user;
+    const payload = 'payload' in user ? user.payload : user;
     const session = await this.auth.refresh({ sub: payload.sub, jti: payload.jti });
     setRefreshCookie(res, session);
     return session.response;
@@ -107,8 +107,12 @@ export class AuthController {
   })
   @ApiNoContentResponse({ description: 'Session revoked and cookie cleared.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid refresh token.' })
-  async logout(@CurrentUser() user: any, @Res({ passthrough: true }) res: Response): Promise<void> {
-    const payload = user.payload ?? user;
+  async logout(
+    @CurrentUser()
+    user: { sub: string; jti: string } | { payload: { sub: string; jti: string } },
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    const payload = 'payload' in user ? user.payload : user;
     await this.auth.logout({ sub: payload.sub, jti: payload.jti });
     clearRefreshCookie(res);
   }

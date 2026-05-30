@@ -57,16 +57,16 @@ describe('PermissionsRESTGuard', () => {
 
   beforeEach(() => jest.resetAllMocks());
 
-  it('denies when no required permissions are declared', async () => {
+  it('denies when no required permissions are declared', () => {
     stub(undefined);
     const ctx = buildContext({
       required: undefined,
       user: { sub: 'u1', userPermissions: [] },
     });
-    await expect(guard.canActivate(ctx)).resolves.toBe(false);
+    expect(guard.canActivate(ctx)).toBe(false);
   });
 
-  it('allows super-admin via SUPER_ADMIN_SUPER_ADMIN even with no matching org', async () => {
+  it('allows super-admin via SUPER_ADMIN_SUPER_ADMIN even with no matching org', () => {
     stub([PermissionENUM.FLOW_READ]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_READ],
@@ -81,10 +81,10 @@ describe('PermissionsRESTGuard', () => {
       },
       params: { orgId: 'org-X' },
     });
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect(guard.canActivate(ctx)).toBe(true);
   });
 
-  it('allows platform-admin (no orgId in path) via platform-level entry', async () => {
+  it('allows platform-admin (no orgId in path) via platform-level entry', () => {
     stub([PermissionENUM.PLATFORM_ADMIN]);
     const ctx = buildContext({
       required: [PermissionENUM.PLATFORM_ADMIN],
@@ -98,10 +98,10 @@ describe('PermissionsRESTGuard', () => {
         ],
       },
     });
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect(guard.canActivate(ctx)).toBe(true);
   });
 
-  it('allows org member who has the required permission for the targeted org', async () => {
+  it('allows org member who has the required permission for the targeted org', () => {
     stub([PermissionENUM.FLOW_EDIT]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_EDIT],
@@ -111,10 +111,10 @@ describe('PermissionsRESTGuard', () => {
       },
       params: { orgId: 'org-A' },
     });
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect(guard.canActivate(ctx)).toBe(true);
   });
 
-  it('denies org member who lacks the required permission', async () => {
+  it('denies org member who lacks the required permission', () => {
     stub([PermissionENUM.FLOW_EDIT]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_EDIT],
@@ -124,10 +124,10 @@ describe('PermissionsRESTGuard', () => {
       },
       params: { orgId: 'org-A' },
     });
-    await expect(guard.canActivate(ctx)).resolves.toBe(false);
+    expect(guard.canActivate(ctx)).toBe(false);
   });
 
-  it('denies user who has the permission, but only for a different org', async () => {
+  it('denies user who has the permission, but only for a different org', () => {
     stub([PermissionENUM.FLOW_EDIT]);
     const ctx = buildContext({
       required: [PermissionENUM.FLOW_EDIT],
@@ -137,11 +137,11 @@ describe('PermissionsRESTGuard', () => {
       },
       params: { orgId: 'org-A' },
     });
-    await expect(guard.canActivate(ctx)).resolves.toBe(false);
+    expect(guard.canActivate(ctx)).toBe(false);
   });
 
   describe('impersonation propagation', () => {
-    it('evaluates against req.impersonation.effectiveUserPermissions when impersonation is active', async () => {
+    it('evaluates against req.impersonation.effectiveUserPermissions when impersonation is active', () => {
       stub([PermissionENUM.FLOW_READ]);
       const ctx = buildContext({
         required: [PermissionENUM.FLOW_READ],
@@ -156,10 +156,10 @@ describe('PermissionsRESTGuard', () => {
           expiresAt: new Date(),
         },
       });
-      await expect(guard.canActivate(ctx)).resolves.toBe(true);
+      expect(guard.canActivate(ctx)).toBe(true);
     });
 
-    it('403s a platform-only check when the impersonated user lacks PLATFORM_ADMIN', async () => {
+    it('403s a platform-only check when the impersonated user lacks PLATFORM_ADMIN', () => {
       stub([PermissionENUM.PLATFORM_ADMIN]);
       const ctx = buildContext({
         required: [PermissionENUM.PLATFORM_ADMIN],
@@ -174,30 +174,30 @@ describe('PermissionsRESTGuard', () => {
           expiresAt: new Date(),
         },
       });
-      await expect(guard.canActivate(ctx)).resolves.toBe(false);
+      expect(guard.canActivate(ctx)).toBe(false);
     });
   });
 
   describe('deny-by-default + opt-out precedence (global APP_GUARD)', () => {
-    it('denies a route with no @RequirePermissions and no opt-out', async () => {
+    it('denies a route with no @RequirePermissions and no opt-out', () => {
       const { ctx, reflector } = buildKeyedScenario({ user: { sub: 'u1', userPermissions: [] } });
       const g = new PermissionsRESTGuard(reflector);
-      await expect(g.canActivate(ctx)).resolves.toBe(false);
+      expect(g.canActivate(ctx)).toBe(false);
     });
 
-    it('allows a route with @NoPermissionCheck() and no @RequirePermissions', async () => {
+    it('allows a route with @NoPermissionCheck() and no @RequirePermissions', () => {
       const { ctx, reflector } = buildKeyedScenario({ noCheck: true, user: { sub: 'u1', userPermissions: [] } });
       const g = new PermissionsRESTGuard(reflector);
-      await expect(g.canActivate(ctx)).resolves.toBe(true);
+      expect(g.canActivate(ctx)).toBe(true);
     });
 
-    it('allows a @Public() route even with no authenticated user', async () => {
+    it('allows a @Public() route even with no authenticated user', () => {
       const { ctx, reflector } = buildKeyedScenario({ isPublic: true, user: undefined });
       const g = new PermissionsRESTGuard(reflector);
-      await expect(g.canActivate(ctx)).resolves.toBe(true);
+      expect(g.canActivate(ctx)).toBe(true);
     });
 
-    it('@RequirePermissions wins over a class-level @NoPermissionCheck() (still enforced)', async () => {
+    it('@RequirePermissions wins over a class-level @NoPermissionCheck() (still enforced)', () => {
       // Simulates a mostly-auth-only controller (class @NoPermissionCheck) with
       // one handler that re-declares @RequirePermissions — the permission MUST
       // still be enforced, so a user lacking it is denied.
@@ -208,10 +208,10 @@ describe('PermissionsRESTGuard', () => {
         params: { orgId: 'org-A' },
       });
       const g = new PermissionsRESTGuard(reflector);
-      await expect(g.canActivate(ctx)).resolves.toBe(false);
+      expect(g.canActivate(ctx)).toBe(false);
     });
 
-    it('@RequirePermissions present + satisfied still allows even with class-level opt-out', async () => {
+    it('@RequirePermissions present + satisfied still allows even with class-level opt-out', () => {
       const { ctx, reflector } = buildKeyedScenario({
         requireAny: [PermissionENUM.FLOW_EDIT],
         noCheck: true,
@@ -219,7 +219,7 @@ describe('PermissionsRESTGuard', () => {
         params: { orgId: 'org-A' },
       });
       const g = new PermissionsRESTGuard(reflector);
-      await expect(g.canActivate(ctx)).resolves.toBe(true);
+      expect(g.canActivate(ctx)).toBe(true);
     });
   });
 });
