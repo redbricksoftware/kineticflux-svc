@@ -4,7 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
 import { Repository } from 'typeorm';
-import { Job } from 'bullmq';
+import { Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
@@ -15,8 +15,15 @@ const RESPONSE_BODY_CAP = 1024;
  * BullMQ processor for the `webhooks-delivery` queue.
  *
  * Performs the actual outbound HTTP POST, records the delivery in the
- * `webhook_deliveries` table (direction='outbound'), and throws on failure
- * so BullMQ retries with exponential backoff.
+ * `webhook_deliveries` table (direction='outbound'), and throws on failure.
+ *
+ * Retry classification:
+ *  - TRANSIENT failures (network error, non-2xx response) throw a plain `Error`
+ *    so BullMQ retries with exponential backoff.
+ *  - PERMANENT failures (SSRF-blocked URL, unresolvable/empty signing secret)
+ *    throw `UnrecoverableError` so the job moves straight to failed — retrying
+ *    can't succeed (the URL/secret won't change) and would only spam the
+ *    delivery log with duplicate ERROR rows and delay the final FAILED state.
  *
  * Security:
  *  - SSRF: every outbound URL is validated with `assertPublicUrlAsync`, which
@@ -64,26 +71,32 @@ export class WebhookDeliveryProcessor extends WorkerHost {
       try {
         secret = await this.secretRefService.resolve(organizationId, webhookSecretRefId);
       } catch (err) {
+        // A configured-but-unresolvable signing secret is a permanent config
+        // error (the ref won't start resolving on retry). Fail closed AND
+        // non-retryable so we don't burn 5 attempts on a misconfiguration.
         await this.recordError(organizationId, flowId, flowRunId, `signing secret unresolvable: ${(err as Error).message}`);
-        throw new Error(`Webhook signing secret ${webhookSecretRefId} unresolvable: ${(err as Error).message}`, { cause: err });
+        throw new UnrecoverableError(`Webhook signing secret ${webhookSecretRefId} unresolvable: ${(err as Error).message}`);
       }
       if (!secret) {
         await this.recordError(organizationId, flowId, flowRunId, 'signing secret resolved empty');
-        throw new Error(`Webhook signing secret ${webhookSecretRefId} resolved empty`);
+        throw new UnrecoverableError(`Webhook signing secret ${webhookSecretRefId} resolved empty`);
       }
       headers['X-KF-Signature'] = signWebhookBody(rawBody, secret);
     }
 
     // SSRF: resolve DNS and reject private / loopback / link-local / metadata
     // targets in every environment (closes the DNS-rebinding hole of the old
-    // prod-only string blocklist). Throwing here lets BullMQ retry, but a
-    // genuinely-private target will keep failing — which is the desired posture.
+    // prod-only string blocklist). An SSRF block is a PERMANENT failure — the
+    // URL won't change between retries — so throw UnrecoverableError to move the
+    // job straight to failed instead of burning 5 backoff attempts (each of
+    // which would log another identical ERROR delivery row). Transient network
+    // / non-2xx failures below still throw a plain Error and keep retrying.
     try {
       await assertPublicUrlAsync(webhookUrl, 'webhookUrl');
     } catch (err) {
       this.log.warn(`webhook SSRF blocked: ${(err as Error).message}`);
       await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${(err as Error).message}`);
-      throw err;
+      throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${(err as Error).message}`);
     }
 
     const controller = new AbortController();

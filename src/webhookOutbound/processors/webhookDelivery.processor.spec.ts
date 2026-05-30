@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
-import { Job } from 'bullmq';
+import { Job, UnrecoverableError } from 'bullmq';
 import type { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
@@ -79,6 +79,13 @@ describe('WebhookDeliveryProcessor', () => {
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 0 }));
   });
 
+  it('throws UnrecoverableError on an SSRF block so BullMQ does NOT retry (permanent failure)', async () => {
+    network.assertPublicUrlAsync.mockRejectedValueOnce(new Error('private IP'));
+    // A blocked private URL is permanent — the URL will not change between
+    // retries, so the job must move straight to failed (no 5x backoff storm).
+    await expect(processor.process(makeJob())).rejects.toBeInstanceOf(UnrecoverableError);
+  });
+
   it('does not sign when no secret ref is configured', async () => {
     await processor.process(makeJob({ webhookSecretRefId: null }));
     expect(mockSecretRefService.resolve).not.toHaveBeenCalled();
@@ -97,16 +104,18 @@ describe('WebhookDeliveryProcessor', () => {
     expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBe('sha256=deadbeef');
   });
 
-  it('fails closed (records ERROR, throws, no fetch) when signing secret is unresolvable', async () => {
+  it('fails closed (records ERROR, throws UnrecoverableError, no fetch) when signing secret is unresolvable', async () => {
     mockSecretRefService.resolve.mockRejectedValueOnce(new Error('not found'));
-    await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toThrow(/unresolvable/);
+    // A misconfigured/missing signing secret is permanent — never deliver
+    // unsigned, and don't burn 5 retries on a config error.
+    await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toBeInstanceOf(UnrecoverableError);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR }));
   });
 
-  it('fails closed when signing secret resolves empty', async () => {
+  it('fails closed with UnrecoverableError when signing secret resolves empty', async () => {
     mockSecretRefService.resolve.mockResolvedValueOnce('');
-    await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toThrow(/resolved empty/);
+    await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toBeInstanceOf(UnrecoverableError);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -126,5 +135,17 @@ describe('WebhookDeliveryProcessor', () => {
     fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'boom' });
     await expect(processor.process(makeJob())).rejects.toThrow('Webhook returned 500');
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
+  });
+
+  it('a non-2xx response is RETRYABLE — it must NOT be an UnrecoverableError (transient failures keep retrying)', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: async () => 'unavailable' });
+    await expect(processor.process(makeJob())).rejects.not.toBeInstanceOf(UnrecoverableError);
+  });
+
+  it('a transient network error is RETRYABLE — not an UnrecoverableError', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNRESET'));
+    const err = await processor.process(makeJob()).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(UnrecoverableError);
   });
 });
