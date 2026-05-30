@@ -4,11 +4,35 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import { Category, Flow, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
+import { Category, Flow, type FlowGraph, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { jsonBody, httpServer } from './helpers/http.js';
+
+// ─── Response body shapes returned by the template endpoints ─────────────────
+// The controller serialises Template entities; GET also expands the snapshot
+// graph (`nodes`), and DELETE conflicts surface `referencingFlowIds`.
+interface TemplateGraphNode {
+  id: string;
+  data: { node: { template: Record<string, { value: string }> } };
+}
+interface TemplateBody {
+  templateId: string;
+  scope: TemplateScopeENUM;
+  organizationId: string | null;
+  name: string;
+  description: string | null;
+  icon: string | null;
+  updatedAt: string;
+  updatedBy: string;
+  lockVersion: number;
+  archivedAt: string | null;
+  categories: { categoryId: string }[];
+  nodes: TemplateGraphNode[];
+  referencingFlowIds: string[];
+}
 
 // ─── Platform-admin bootstrapper ─────────────────────────────────────────────
 
@@ -228,7 +252,7 @@ describe('Templates (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(TEMPLATE_CREATED, (p) => emitted.push(p));
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -237,15 +261,16 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
+      const body = jsonBody<TemplateBody>(res);
 
-      expect(res.body.templateId).toMatch(/^[0-9a-f-]{36}$/);
-      expect(res.body.scope).toBe(TemplateScopeENUM.PLATFORM);
-      expect(res.body.organizationId).toBeNull();
-      createdTemplateIds.push(res.body.templateId);
+      expect(body.templateId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(body.scope).toBe(TemplateScopeENUM.PLATFORM);
+      expect(body.organizationId).toBeNull();
+      createdTemplateIds.push(body.templateId);
 
       expect(emitted).toHaveLength(1);
       expect(emitted[0]).toMatchObject({
-        templateId: res.body.templateId,
+        templateId: body.templateId,
         scope: TemplateScopeENUM.PLATFORM,
         actorUserId: platformAdmin.user.userId,
       });
@@ -256,7 +281,7 @@ describe('Templates (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(TEMPLATE_CREATED, (p) => emitted.push(p));
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -266,15 +291,16 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
+      const body = jsonBody<TemplateBody>(res);
 
-      expect(res.body.templateId).toMatch(/^[0-9a-f-]{36}$/);
-      expect(res.body.scope).toBe(TemplateScopeENUM.ORG);
-      expect(res.body.organizationId).toBe(orgA.org.organizationId);
-      createdTemplateIds.push(res.body.templateId);
+      expect(body.templateId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(body.scope).toBe(TemplateScopeENUM.ORG);
+      expect(body.organizationId).toBe(orgA.org.organizationId);
+      createdTemplateIds.push(body.templateId);
 
       expect(emitted).toHaveLength(1);
       expect(emitted[0]).toMatchObject({
-        templateId: res.body.templateId,
+        templateId: body.templateId,
         organizationId: orgA.org.organizationId,
         actorUserId: platformAdmin.user.userId,
       });
@@ -286,7 +312,7 @@ describe('Templates (e2e)', () => {
   describe('Cross-org isolation', () => {
     it('member of org B cannot GET an ORG-scoped template belonging to org A (404 not 403)', async () => {
       // Platform admin creates an ORG template for orgA (v1: only PLATFORM_ADMIN can create)
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -296,15 +322,16 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
       // orgB member tries to GET it — should get 404 (existence leak avoidance)
-      await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${adminB.accessToken}`).expect(404);
+      await request(httpServer(app)).get(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${adminB.accessToken}`).expect(404);
     });
 
     it('member of org B does not see org A templates in GET /templates listing', async () => {
       const name = `cross-org-list-${Date.now()}`;
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -314,12 +341,13 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
-      const listRes = await request(app.getHttpServer()).get('/templates').set('Authorization', `Bearer ${adminB.accessToken}`).expect(200);
+      const listRes = await request(httpServer(app)).get('/templates').set('Authorization', `Bearer ${adminB.accessToken}`).expect(200);
 
-      const ids: string[] = listRes.body.map((t: { templateId: string }) => t.templateId);
-      expect(ids).not.toContain(createRes.body.templateId);
+      const ids: string[] = jsonBody<TemplateBody[]>(listRes).map((t) => t.templateId);
+      expect(ids).not.toContain(createBody.templateId);
     });
   });
 
@@ -329,7 +357,7 @@ describe('Templates (e2e)', () => {
     it('second POST with same name → 409; PUT with conflicting templateId → 200', async () => {
       const name = `overwrite-test-${Date.now()}`;
 
-      const first = await request(app.getHttpServer())
+      const first = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -338,11 +366,12 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(first.body.templateId);
-      const firstUpdatedAt: string = first.body.updatedAt;
+      const firstBody = jsonBody<TemplateBody>(first);
+      createdTemplateIds.push(firstBody.templateId);
+      const firstUpdatedAt: string = firstBody.updatedAt;
 
       // Second POST with same name → 409
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -356,21 +385,22 @@ describe('Templates (e2e)', () => {
       // Wait 1ms to ensure updatedAt differs
       await new Promise((r) => setTimeout(r, 10));
 
-      const putRes = await request(app.getHttpServer())
-        .put(`/templates/${first.body.templateId}`)
+      const putRes = await request(httpServer(app))
+        .put(`/templates/${firstBody.templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           name,
           description: 'new description',
           sourceFlowId: orgA.flow.flowId,
-          lockVersion: first.body.lockVersion,
+          lockVersion: firstBody.lockVersion,
         })
         .expect(200);
+      const putBody = jsonBody<TemplateBody>(putRes);
 
-      expect(putRes.body.description).toBe('new description');
-      expect(putRes.body.updatedBy).toBe(platformAdmin.user.userId);
+      expect(putBody.description).toBe('new description');
+      expect(putBody.updatedBy).toBe(platformAdmin.user.userId);
       // updatedAt should have changed (or equal — DB may not advance sub-ms)
-      expect(new Date(putRes.body.updatedAt).getTime()).toBeGreaterThanOrEqual(new Date(firstUpdatedAt).getTime());
+      expect(new Date(putBody.updatedAt).getTime()).toBeGreaterThanOrEqual(new Date(firstUpdatedAt).getTime());
     });
   });
 
@@ -378,7 +408,7 @@ describe('Templates (e2e)', () => {
 
   describe('Archive cycle', () => {
     it('archived template is excluded from default list; unarchive restores it', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -387,16 +417,17 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
-      const templateId: string = createRes.body.templateId;
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
+      const templateId: string = createBody.templateId;
 
       // Archive it
       const archiveEmitted: unknown[] = [];
       emitter.on(TEMPLATE_ARCHIVED, (p) => archiveEmitted.push(p));
 
-      const archiveRes = await request(app.getHttpServer()).post(`/templates/${templateId}/archive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
+      const archiveRes = await request(httpServer(app)).post(`/templates/${templateId}/archive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
 
-      expect(archiveRes.body.archivedAt).not.toBeNull();
+      expect(jsonBody<TemplateBody>(archiveRes).archivedAt).not.toBeNull();
       expect(archiveEmitted).toHaveLength(1);
       expect(archiveEmitted[0]).toMatchObject({
         templateId,
@@ -404,24 +435,24 @@ describe('Templates (e2e)', () => {
       });
 
       // Default GET /templates listing should exclude archived template
-      const listRes = await request(app.getHttpServer()).get('/templates').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const listRes = await request(httpServer(app)).get('/templates').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      const listedIds = listRes.body.map((t: { templateId: string }) => t.templateId);
+      const listedIds = jsonBody<TemplateBody[]>(listRes).map((t) => t.templateId);
       expect(listedIds).not.toContain(templateId);
 
       // Unarchive it
       const unarchiveEmitted: unknown[] = [];
       emitter.on(TEMPLATE_UNARCHIVED, (p) => unarchiveEmitted.push(p));
 
-      const unarchiveRes = await request(app.getHttpServer()).post(`/templates/${templateId}/unarchive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
+      const unarchiveRes = await request(httpServer(app)).post(`/templates/${templateId}/unarchive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
 
-      expect(unarchiveRes.body.archivedAt).toBeNull();
+      expect(jsonBody<TemplateBody>(unarchiveRes).archivedAt).toBeNull();
       expect(unarchiveEmitted).toHaveLength(1);
 
       // Should appear in listing again
-      const listRes2 = await request(app.getHttpServer()).get('/templates').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const listRes2 = await request(httpServer(app)).get('/templates').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      const listedIds2 = listRes2.body.map((t: { templateId: string }) => t.templateId);
+      const listedIds2 = jsonBody<TemplateBody[]>(listRes2).map((t) => t.templateId);
       expect(listedIds2).toContain(templateId);
     });
   });
@@ -434,7 +465,7 @@ describe('Templates (e2e)', () => {
       emitter.on(TEMPLATE_DELETED, (p) => deleteEmitted.push(p));
 
       // Create the template
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -443,24 +474,25 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      const templateId: string = createRes.body.templateId;
+      const templateId: string = jsonBody<TemplateBody>(createRes).templateId;
       createdTemplateIds.push(templateId);
 
       // Insert a flow directly via DataSource pointing at this template
-      const refFlow = await ds.getRepository(Flow).save(
+      const emptyGraph: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+      const refFlow: Flow = await ds.getRepository(Flow).save(
         ds.getRepository(Flow).create({
           organizationId: orgA.org.organizationId,
           name: `ref-flow-fk-${Date.now()}`,
-          data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+          data: emptyGraph,
           isActive: true,
           basedOnTemplateId: templateId,
         }),
       );
 
       try {
-        const deleteRes = await request(app.getHttpServer()).delete(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(409);
+        const deleteRes = await request(httpServer(app)).delete(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(409);
 
-        expect(deleteRes.body.referencingFlowIds).toEqual(expect.arrayContaining([refFlow.flowId]));
+        expect(jsonBody<TemplateBody>(deleteRes).referencingFlowIds).toEqual(expect.arrayContaining([refFlow.flowId]));
         // Delete event should NOT be emitted since the delete was rejected
         expect(deleteEmitted).toHaveLength(0);
       } finally {
@@ -473,7 +505,7 @@ describe('Templates (e2e)', () => {
       const deleteEmitted: unknown[] = [];
       emitter.on(TEMPLATE_DELETED, (p) => deleteEmitted.push(p));
 
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -482,10 +514,10 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      const templateId: string = createRes.body.templateId;
+      const templateId: string = jsonBody<TemplateBody>(createRes).templateId;
       // Do NOT push to createdTemplateIds — we're deleting it here
 
-      await request(app.getHttpServer()).delete(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/templates/${templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       expect(deleteEmitted).toHaveLength(1);
       expect(deleteEmitted[0]).toMatchObject({ templateId, actorUserId: platformAdmin.user.userId });
@@ -500,7 +532,7 @@ describe('Templates (e2e)', () => {
       const flow = await seedFlowWithNodes(ds, orgA.org.organizationId, [node]);
 
       try {
-        const createRes = await request(app.getHttpServer())
+        const createRes = await request(httpServer(app))
           .post('/templates')
           .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
           .send({
@@ -510,17 +542,18 @@ describe('Templates (e2e)', () => {
             blankedFields: [],
           })
           .expect(201);
-        createdTemplateIds.push(createRes.body.templateId);
+        const createBody = jsonBody<TemplateBody>(createRes);
+        createdTemplateIds.push(createBody.templateId);
 
         // Re-fetch template
-        const getRes = await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+        const getRes = await request(httpServer(app)).get(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-        const tmplNode = getRes.body.nodes.find((n: { id: string }) => n.id === 'n1');
+        const tmplNode = jsonBody<TemplateBody>(getRes).nodes.find((n) => n.id === 'n1');
         expect(tmplNode).toBeDefined();
         // api_key (password=true) must be blanked
-        expect(tmplNode.data.node.template.api_key.value).toBe('');
+        expect(tmplNode?.data.node.template.api_key.value).toBe('');
         // webhook_url (password=false, not in blankedFields) must remain
-        expect(tmplNode.data.node.template.webhook_url.value).toBe('https://hooks.example.com/webhook');
+        expect(tmplNode?.data.node.template.webhook_url.value).toBe('https://hooks.example.com/webhook');
       } finally {
         await ds.getRepository(Flow).delete({ flowId: flow.flowId });
       }
@@ -535,7 +568,7 @@ describe('Templates (e2e)', () => {
       const flow = await seedFlowWithNodes(ds, orgA.org.organizationId, [node]);
 
       try {
-        const createRes = await request(app.getHttpServer())
+        const createRes = await request(httpServer(app))
           .post('/templates')
           .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
           .send({
@@ -545,16 +578,17 @@ describe('Templates (e2e)', () => {
             blankedFields: [{ nodeId: 'n2', fieldName: 'webhook_url' }],
           })
           .expect(201);
-        createdTemplateIds.push(createRes.body.templateId);
+        const createBody = jsonBody<TemplateBody>(createRes);
+        createdTemplateIds.push(createBody.templateId);
 
-        const getRes = await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+        const getRes = await request(httpServer(app)).get(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-        const tmplNode = getRes.body.nodes.find((n: { id: string }) => n.id === 'n2');
+        const tmplNode = jsonBody<TemplateBody>(getRes).nodes.find((n) => n.id === 'n2');
         expect(tmplNode).toBeDefined();
         // webhook_url was opted-in for blanking
-        expect(tmplNode.data.node.template.webhook_url.value).toBe('');
+        expect(tmplNode?.data.node.template.webhook_url.value).toBe('');
         // api_key is always blanked due to password=true
-        expect(tmplNode.data.node.template.api_key.value).toBe('');
+        expect(tmplNode?.data.node.template.api_key.value).toBe('');
       } finally {
         await ds.getRepository(Flow).delete({ flowId: flow.flowId });
       }
@@ -568,7 +602,7 @@ describe('Templates (e2e)', () => {
       // v1: platform admin creates both (only PLATFORM_ADMIN has TEMPLATE_CREATE_ORG)
       const name = `same-name-diff-orgs-${Date.now()}`;
 
-      const resA = await request(app.getHttpServer())
+      const resA = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -578,14 +612,15 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(resA.body.templateId);
+      const resABody = jsonBody<TemplateBody>(resA);
+      createdTemplateIds.push(resABody.templateId);
 
       // Create a flow in orgB to use as source. Flow.data isn't a column post-versioning;
       // template snapshot needs publishedVersion, so we wire a FlowVersion explicitly.
       const flowB = await seedFlowWithNodes(ds, orgB.org.organizationId, []);
 
       try {
-        const resB = await request(app.getHttpServer())
+        const resB = await request(httpServer(app))
           .post(`/organizations/${orgB.org.organizationId}/templates`)
           .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
           .send({
@@ -595,9 +630,10 @@ describe('Templates (e2e)', () => {
             sourceFlowId: flowB.flowId,
           })
           .expect(201);
-        createdTemplateIds.push(resB.body.templateId);
+        const resBBody = jsonBody<TemplateBody>(resB);
+        createdTemplateIds.push(resBBody.templateId);
 
-        expect(resA.body.templateId).not.toBe(resB.body.templateId);
+        expect(resABody.templateId).not.toBe(resBBody.templateId);
       } finally {
         // Drop FK pointers so flow_versions can be deleted, then clean up.
         await ds.getRepository(Flow).update({ flowId: flowB.flowId }, { publishedVersionId: null, draftVersionId: null });
@@ -610,7 +646,7 @@ describe('Templates (e2e)', () => {
       // v1: platform admin creates both (only PLATFORM_ADMIN has TEMPLATE_CREATE_ORG)
       const name = `same-name-same-org-${Date.now()}`;
 
-      const first = await request(app.getHttpServer())
+      const first = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -620,9 +656,9 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(first.body.templateId);
+      createdTemplateIds.push(jsonBody<TemplateBody>(first).templateId);
 
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -658,7 +694,7 @@ describe('Templates (e2e)', () => {
 
     it('POST with categoryIds=[A,B] and GET returns both; PUT with categoryIds=[B,C] replaces set', async () => {
       // Create with A and B
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -668,30 +704,31 @@ describe('Templates (e2e)', () => {
           categoryIds: [catA.categoryId, catB.categoryId],
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
-      const categoryIds1: string[] = createRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
+      const categoryIds1: string[] = createBody.categories.map((c) => c.categoryId);
       expect(categoryIds1).toEqual(expect.arrayContaining([catA.categoryId, catB.categoryId]));
       expect(categoryIds1).toHaveLength(2);
 
       // GET confirms
-      const getRes = await request(app.getHttpServer()).get(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
-      const getIds: string[] = getRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
+      const getRes = await request(httpServer(app)).get(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const getIds: string[] = jsonBody<TemplateBody>(getRes).categories.map((c) => c.categoryId);
       expect(getIds).toEqual(expect.arrayContaining([catA.categoryId, catB.categoryId]));
 
       // PUT replaces with B and C
-      const putRes = await request(app.getHttpServer())
-        .put(`/templates/${createRes.body.templateId}`)
+      const putRes = await request(httpServer(app))
+        .put(`/templates/${createBody.templateId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
-          name: createRes.body.name,
+          name: createBody.name,
           sourceFlowId: orgA.flow.flowId,
           categoryIds: [catB.categoryId, catC.categoryId],
-          lockVersion: createRes.body.lockVersion,
+          lockVersion: createBody.lockVersion,
         })
         .expect(200);
 
-      const categoryIds2: string[] = putRes.body.categories.map((c: { categoryId: string }) => c.categoryId);
+      const categoryIds2: string[] = jsonBody<TemplateBody>(putRes).categories.map((c) => c.categoryId);
       expect(categoryIds2).toEqual(expect.arrayContaining([catB.categoryId, catC.categoryId]));
       expect(categoryIds2).not.toContain(catA.categoryId);
     });
@@ -701,7 +738,7 @@ describe('Templates (e2e)', () => {
 
   describe('Permission gates', () => {
     it('VIEWER cannot create a template (403)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${viewerA.accessToken}`)
         .send({
@@ -716,7 +753,7 @@ describe('Templates (e2e)', () => {
     // v1: MEMBER no longer holds TEMPLATE_CREATE_ORG — expect 403.
     // When v2 opens template authorship to org members, re-enable the 201 assertion.
     it('MEMBER cannot create an org template in v1 (403)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${memberA.accessToken}`)
         .send({
@@ -730,7 +767,7 @@ describe('Templates (e2e)', () => {
 
     // v1: ADMIN no longer holds TEMPLATE_EDIT/TEMPLATE_DELETE — expect 403.
     it('ADMIN cannot PATCH templates in v1 (403)', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -739,17 +776,18 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
-      await request(app.getHttpServer())
-        .patch(`/templates/${createRes.body.templateId}`)
+      await request(httpServer(app))
+        .patch(`/templates/${createBody.templateId}`)
         .set('Authorization', `Bearer ${adminA.accessToken}`)
         .send({ name: `hacked-${Date.now()}` })
         .expect(403);
     });
 
     it('org-scoped user (MEMBER) cannot PATCH templates in v1 (403)', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -758,11 +796,12 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
       // memberA has no template permissions at all in v1 → 403 at the guard boundary.
-      await request(app.getHttpServer())
-        .patch(`/templates/${createRes.body.templateId}`)
+      await request(httpServer(app))
+        .patch(`/templates/${createBody.templateId}`)
         .set('Authorization', `Bearer ${memberA.accessToken}`)
         .send({ name: `hacked-${Date.now()}` })
         .expect(403);
@@ -770,7 +809,7 @@ describe('Templates (e2e)', () => {
 
     it('platform admin can edit an ORG-scoped template (canEditTemplate: platform admin check)', async () => {
       // v1: platform admin creates the ORG template (only PLATFORM_ADMIN can author templates).
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post(`/organizations/${orgA.org.organizationId}/templates`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -780,12 +819,13 @@ describe('Templates (e2e)', () => {
           sourceFlowId: orgA.flow.flowId,
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
       // platformAdmin can also edit it
-      const patchRes = await request(app.getHttpServer()).patch(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ description: 'edited by platform admin' }).expect(200);
+      const patchRes = await request(httpServer(app)).patch(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ description: 'edited by platform admin' }).expect(200);
 
-      expect(patchRes.body.description).toBe('edited by platform admin');
+      expect(jsonBody<TemplateBody>(patchRes).description).toBe('edited by platform admin');
     });
   });
 
@@ -793,7 +833,7 @@ describe('Templates (e2e)', () => {
 
   describe('PATCH null-clear semantics', () => {
     it('PATCH with { description: null } clears description', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -803,23 +843,24 @@ describe('Templates (e2e)', () => {
           description: 'original description',
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
       const emitted: unknown[] = [];
       emitter.on(TEMPLATE_UPDATED, (p) => emitted.push(p));
 
-      const patchRes = await request(app.getHttpServer()).patch(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ description: null }).expect(200);
+      const patchRes = await request(httpServer(app)).patch(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ description: null }).expect(200);
 
-      expect(patchRes.body.description).toBeNull();
+      expect(jsonBody<TemplateBody>(patchRes).description).toBeNull();
       expect(emitted).toHaveLength(1);
       expect(emitted[0]).toMatchObject({
-        templateId: createRes.body.templateId,
+        templateId: createBody.templateId,
         actorUserId: platformAdmin.user.userId,
       });
     });
 
     it('PATCH with {} leaves all fields untouched', async () => {
-      const createRes = await request(app.getHttpServer())
+      const createRes = await request(httpServer(app))
         .post('/templates')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -830,13 +871,15 @@ describe('Templates (e2e)', () => {
           icon: 'star',
         })
         .expect(201);
-      createdTemplateIds.push(createRes.body.templateId);
+      const createBody = jsonBody<TemplateBody>(createRes);
+      createdTemplateIds.push(createBody.templateId);
 
-      const patchRes = await request(app.getHttpServer()).patch(`/templates/${createRes.body.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({}).expect(200);
+      const patchRes = await request(httpServer(app)).patch(`/templates/${createBody.templateId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({}).expect(200);
+      const patchBody = jsonBody<TemplateBody>(patchRes);
 
-      expect(patchRes.body.description).toBe('should remain');
-      expect(patchRes.body.icon).toBe('star');
-      expect(patchRes.body.name).toBe(createRes.body.name);
+      expect(patchBody.description).toBe('should remain');
+      expect(patchBody.icon).toBe('star');
+      expect(patchBody.name).toBe(createBody.name);
     });
   });
 
@@ -844,15 +887,15 @@ describe('Templates (e2e)', () => {
 
   describe('Auth guard', () => {
     it('GET /templates returns 401 without auth', async () => {
-      await request(app.getHttpServer()).get('/templates').expect(401);
+      await request(httpServer(app)).get('/templates').expect(401);
     });
 
     it('GET /templates/:id returns 401 without auth', async () => {
-      await request(app.getHttpServer()).get('/templates/00000000-0000-0000-0000-000000000000').expect(401);
+      await request(httpServer(app)).get('/templates/00000000-0000-0000-0000-000000000000').expect(401);
     });
 
     it('POST /templates returns 401 without auth', async () => {
-      await request(app.getHttpServer()).post('/templates').send({ scope: TemplateScopeENUM.PLATFORM, name: 'no-auth', sourceFlowId: '00000000-0000-0000-0000-000000000000' }).expect(401);
+      await request(httpServer(app)).post('/templates').send({ scope: TemplateScopeENUM.PLATFORM, name: 'no-auth', sourceFlowId: '00000000-0000-0000-0000-000000000000' }).expect(401);
     });
   });
 });
