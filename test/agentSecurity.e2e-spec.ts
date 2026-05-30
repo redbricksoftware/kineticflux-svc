@@ -10,32 +10,49 @@
 // local BullMQ worker races UPDATE to flow_runs in dev; direct INSERT is the
 // authoritative test pattern).
 
+import type { Server } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Agent, AgentStatusENUM, Flow, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Agent, Flow, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { httpServer } from './helpers/http.js';
+
+// ─── Response body shapes ────────────────────────────────────────────────────
+interface AgentCreateBody {
+  agentId: string;
+  registrationToken: string;
+}
+interface AgentRegisterBody {
+  sessionToken: string;
+}
+interface RotateTokenBody {
+  sessionToken: string;
+}
+interface RegenTokenBody {
+  registrationToken: string;
+}
 
 // ---------------------------------------------------------------------------
 // Helper: create + register an agent, returning the live sessionToken
 // ---------------------------------------------------------------------------
 
-async function createAndRegisterAgent(server: ReturnType<INestApplication['getHttpServer']>, ds: DataSource, orgId: string, adminToken: string, opts?: { name?: string; egressIpAllowlist?: string[] }): Promise<{ agentId: string; sessionToken: string }> {
+async function createAndRegisterAgent(server: Server, ds: DataSource, orgId: string, adminToken: string, opts?: { name?: string; egressIpAllowlist?: string[] }): Promise<{ agentId: string; sessionToken: string }> {
   const createRes = await request(server)
     .post(`/organizations/${orgId}/agents`)
     .set('Authorization', `Bearer ${adminToken}`)
     .send({ name: opts?.name ?? 'security-test-agent', egressIpAllowlist: opts?.egressIpAllowlist })
     .expect(201);
 
-  const { agentId, registrationToken } = createRes.body as { agentId: string; registrationToken: string };
+  const { agentId, registrationToken } = createRes.body as AgentCreateBody;
 
   const regRes = await request(server).post('/agent/register').send({ agentId, registrationToken }).expect(201);
 
-  return { agentId, sessionToken: (regRes.body as { sessionToken: string }).sessionToken };
+  return { agentId, sessionToken: (regRes.body as AgentRegisterBody).sessionToken };
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +173,7 @@ describe('Agent Security (e2e)', () => {
     // FlowRun.organizationId = orgB).
 
     it('getSnapshot for FlowRun in wrong org → 404', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create + register agent in org A
       const { agentId: agentAId, sessionToken: sessionA } = await createAndRegisterAgent(server, ds, orgAId, adminA.accessToken, { name: 'cross-org-agent-a' });
@@ -179,7 +196,7 @@ describe('Agent Security (e2e)', () => {
     // Agent A (in org A) must not be able to claim / start R.
 
     it('claimStart for FlowRun targeted at a different agent → 409', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create + register agent A (org A) and agent B (org B)
       const { agentId: agentAId, sessionToken: sessionA } = await createAndRegisterAgent(server, ds, orgAId, adminA.accessToken, { name: 'cross-agent-claim-a' });
@@ -209,7 +226,7 @@ describe('Agent Security (e2e)', () => {
     // back-date registrationTokenExpiresAt in Postgres before calling /register.
 
     it('expired registrationToken → POST /agent/register → 401', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create an agent — captures the plain-text OTT
       const createRes = await request(server).post(`/organizations/${orgAId}/agents`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ name: 'expired-ott-agent' }).expect(201);
@@ -234,7 +251,7 @@ describe('Agent Security (e2e)', () => {
     // /register call with the same agentId.
 
     it('already-registered (ACTIVE) agent → POST /agent/register again → 401', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create + register agent successfully
       const createRes = await request(server).post(`/organizations/${orgAId}/agents`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ name: 'reused-ott-agent' }).expect(201);
@@ -265,7 +282,7 @@ describe('Agent Security (e2e)', () => {
     // invalidated.  The old session token must not authenticate runtime calls.
 
     it('revoked agent sessionToken → POST /agent/runs/:flowRunId/heartbeat → 401', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create + register agent
       const { agentId, sessionToken } = await createAndRegisterAgent(server, ds, orgAId, adminA.accessToken, { name: 'revoke-test-agent' });
@@ -297,7 +314,7 @@ describe('Agent Security (e2e)', () => {
 
   describe('one-per-org constraint', () => {
     it('POST /organizations/:orgId/agents → 409 when org already has an agent', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create first agent (stays PENDING or register it to ACTIVE)
       const { agentId } = await createAndRegisterAgent(server, ds, orgAId, adminA.accessToken, { name: 'one-per-org-first' });
@@ -316,7 +333,7 @@ describe('Agent Security (e2e)', () => {
 
   describe('session token rotation', () => {
     it('old sessionToken → 401 after rotation; new token works', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       const { agentId, sessionToken: oldToken } = await createAndRegisterAgent(server, ds, orgAId, adminA.accessToken, { name: 'rotation-test-agent' });
 
@@ -330,7 +347,7 @@ describe('Agent Security (e2e)', () => {
       // Rotate session token
       const rotateRes = await request(server).post(`/organizations/${orgAId}/agents/${agentId}/rotate-session-token`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(200);
 
-      const newToken = rotateRes.body.sessionToken;
+      const newToken = (rotateRes.body as RotateTokenBody).sessionToken;
       expect(newToken).toBeDefined();
       expect(newToken).not.toBe(oldToken);
 
@@ -356,7 +373,7 @@ describe('Agent Security (e2e)', () => {
     // neither matches 192.168.1.0/24, so the call must be rejected with 401.
 
     it('source IP not in egressIpAllowlist → runtime endpoint → 401', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create agent in org B (org A may still have agents from prior tests)
       const { agentId, sessionToken } = await createAndRegisterAgent(server, ds, orgBId, adminB.accessToken, { name: 'ip-allowlist-agent', egressIpAllowlist: ['192.168.1.0/24'] });
@@ -378,7 +395,7 @@ describe('Agent Security (e2e)', () => {
 
   describe('delete blocked by flow reference', () => {
     it('DELETE /agents/:agentId → 409 when a flow references the agent', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       const { agentId } = await createAndRegisterAgent(server, ds, orgAId, adminA.accessToken, { name: 'delete-blocked-agent' });
 
@@ -401,7 +418,7 @@ describe('Agent Security (e2e)', () => {
 
   describe('regenerate registration token', () => {
     it('regenerate OTT → old OTT invalid, new OTT works', async () => {
-      const server = app.getHttpServer();
+      const server = httpServer(app);
 
       // Create agent (PENDING_REGISTRATION), capture the original OTT
       const createRes = await request(server).post(`/organizations/${orgAId}/agents`).set('Authorization', `Bearer ${adminA.accessToken}`).send({ name: 'regen-ott-agent' }).expect(201);
@@ -414,7 +431,7 @@ describe('Agent Security (e2e)', () => {
       // Regenerate the OTT
       const regenRes = await request(server).post(`/organizations/${orgAId}/agents/${agentId}/regenerate-registration-token`).set('Authorization', `Bearer ${adminA.accessToken}`).expect(200);
 
-      const newOtt = regenRes.body.registrationToken;
+      const newOtt = (regenRes.body as RegenTokenBody).registrationToken;
       expect(newOtt).toBeDefined();
       expect(newOtt).not.toBe(oldOtt);
 
@@ -424,7 +441,7 @@ describe('Agent Security (e2e)', () => {
       // New OTT succeeds
       const regRes = await request(server).post('/agent/register').send({ agentId, registrationToken: newOtt }).expect(201);
 
-      expect(regRes.body.sessionToken).toBeDefined();
+      expect((regRes.body as AgentRegisterBody).sessionToken).toBeDefined();
 
       // Cleanup
       await ds.getRepository(Agent).delete({ agentId, organizationId: orgAId });
