@@ -39,12 +39,14 @@ export class UsageRetryProcessor extends WorkerHost {
   }
 
   async process(job: Job<UsageRetryJobData>): Promise<void> {
-    const { type, body, flowRunId, vertexId, eventSeq } = job.data;
+    const { type, body, orgId, flowRunId, vertexId, eventSeq } = job.data;
 
     if (type === 'llm') {
       const resp = await this.tokenSvc.recordUsageAdmin(body as never);
       if (resp.id && eventSeq !== undefined) {
-        await this.vertexResultSvc.setUsageEventId(flowRunId, vertexId, eventSeq, resp.id);
+        // Pass orgId so the backfill UPDATE is org-scoped at the DB layer (the
+        // raw QueryBuilder bypasses the dev-only org-filter guard).
+        await this.vertexResultSvc.setUsageEventId(orgId, flowRunId, vertexId, eventSeq, resp.id);
       }
       this.logger.log(`usage-retry LLM success`, { flowRunId, vertexId, usageEventId: resp.id });
     } else if (type === 'connector') {

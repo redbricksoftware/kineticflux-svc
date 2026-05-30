@@ -291,7 +291,7 @@ describe('FlowRunVertexResultService', () => {
 
   describe('setUsageEventId (M7)', () => {
     it('scopes the update to the single iteration row whose appliedEventSeqs contains the eventSeq', async () => {
-      await svc.setUsageEventId('r1', 'v1', 42, 'usage-evt-1');
+      await svc.setUsageEventId('org-1', 'r1', 'v1', 42, 'usage-evt-1');
 
       expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
       const qb = writeRepo.createQueryBuilder.mock.results[0].value;
@@ -304,6 +304,17 @@ describe('FlowRunVertexResultService', () => {
       expect(clauses.some((c: any) => c.clause.includes('vertexId') && c.params.vertexId === 'v1')).toBe(true);
       expect(clauses.some((c: any) => c.clause.includes('appliedEventSeqs') && c.params.eventSeq === 42)).toBe(true);
       expect(qb.execute).toHaveBeenCalled();
+    });
+
+    it('scopes the UPDATE by organizationId so it cannot write across orgs (raw QueryBuilder bypasses the org-filter guard)', async () => {
+      await svc.setUsageEventId('org-1', 'r1', 'v1', 42, 'usage-evt-1');
+
+      const qb = writeRepo.createQueryBuilder.mock.results[0].value;
+      const clauses = qb.calls.whereClauses;
+      // The organizationId predicate is the DB-layer defense: a corrupted/replayed
+      // retry-queue job carrying a cross-org flowRunId must NOT write onto another
+      // org's vertex-result row.
+      expect(clauses.some((c: any) => c.clause.includes('organizationId') && c.params.orgId === 'org-1')).toBe(true);
     });
   });
 

@@ -36,6 +36,7 @@ describe('UsageRetryProcessor', () => {
 
     const job = makeJob({
       type: 'llm',
+      orgId: 'org-1',
       body: {
         orgId: 'org-1',
         name: 'flow-run:v1',
@@ -56,7 +57,8 @@ describe('UsageRetryProcessor', () => {
     await processor.process(job);
 
     expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ orgId: 'org-1' }));
-    expect(vertexResultSvc.setUsageEventId).toHaveBeenCalledWith('run-1', 'v1', 123, 'llm-event-id');
+    // orgId is threaded through so the backfill UPDATE is org-scoped (G-finding).
+    expect(vertexResultSvc.setUsageEventId).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 123, 'llm-event-id');
   });
 
   it('re-POSTs connector usage without updating usageEventId', async () => {

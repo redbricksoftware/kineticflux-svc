@@ -621,9 +621,25 @@ export class FlowRunVertexResultService {
    * pair would mis-attribute the retried usage event to every iteration. The
    * exact iteration that absorbed this event recorded its `eventSeq` in the
    * `appliedEventSeqs` array, so we target that single row via `= ANY(...)`.
+   *
+   * Org-scoped by `organizationId` (G-finding): this is a raw QueryBuilder
+   * UPDATE, so it bypasses the dev-only `installMissingOrgFilterGuard` (which
+   * only watches repository `find`/`findOne`). Without the predicate, a
+   * corrupted or replayed usage-retry job carrying a cross-org `flowRunId`
+   * could write a `usageEventId` onto another tenant's vertex-result row. The
+   * caller (UsageRetryProcessor) has `orgId` on the job, so we thread it through
+   * and make it the DB-layer guard.
    */
-  async setUsageEventId(flowRunId: string, vertexId: string, eventSeq: number, usageEventId: string): Promise<void> {
-    await this.repo.createQueryBuilder().update().set({ usageEventId }).where('"flowRunId" = :flowRunId', { flowRunId }).andWhere('"vertexId" = :vertexId', { vertexId }).andWhere(':eventSeq = ANY("appliedEventSeqs")', { eventSeq }).execute();
+  async setUsageEventId(orgId: string, flowRunId: string, vertexId: string, eventSeq: number, usageEventId: string): Promise<void> {
+    await this.repo
+      .createQueryBuilder()
+      .update()
+      .set({ usageEventId })
+      .where('"flowRunId" = :flowRunId', { flowRunId })
+      .andWhere('"vertexId" = :vertexId', { vertexId })
+      .andWhere('"organizationId" = :orgId', { orgId })
+      .andWhere(':eventSeq = ANY("appliedEventSeqs")', { eventSeq })
+      .execute();
   }
 
   /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
