@@ -10,5 +10,5 @@ import bs58Encoder from 'bs58';
  */
 export function generatePlatformOrgToken(): string {
   const randomBytes = crypto.randomBytes(32);
-  return bs58Encoder.encode(randomBytes) as string;
+  return bs58Encoder.encode(randomBytes);
 }

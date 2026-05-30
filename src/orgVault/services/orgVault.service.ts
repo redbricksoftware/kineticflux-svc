@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
-import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, RunStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -321,7 +321,7 @@ export class OrgVaultService {
   async rotate(orgId: string, dto: RotateOrgVaultDTO, userId: string): Promise<RotateOrgVaultResult> {
     // Step 1 — Acquire per-org advisory lock.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -441,7 +441,7 @@ export class OrgVaultService {
    */
   async rotatePreview(orgId: string, dto: RotatePreviewDTO, userId: string): Promise<RotatePreviewResult> {
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -577,7 +577,7 @@ export class OrgVaultService {
    */
   async rotateCommit(orgId: string, dto: RotateCommitDTO, userId: string): Promise<RotateCommitAcceptedResult> {
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -803,7 +803,7 @@ export class OrgVaultService {
 
     // Step 2 — Acquire per-org advisory lock.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0].acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -1110,7 +1110,7 @@ export class OrgVaultService {
     const kDerived = deriveKDerived(dto.orgToken, orgId);
 
     // Step 9 — Verify canary.
-    if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kDerived)) {
+    if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerived)) {
       throw new ForbiddenException('TOKEN_INVALID');
     }
 
@@ -1170,7 +1170,7 @@ export class OrgVaultService {
 
     // Step 2 — Acquire rotation lock so the recover→rotate flow is atomic.
     const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
+    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
     if (!lockResult[0]?.acquired) {
       throw new ConflictException('ROTATION_IN_PROGRESS');
     }
@@ -1494,6 +1494,7 @@ export class OrgVaultService {
       this.vaultEventBus.publish(orgId, 'migration.completed', {
         operationId,
         migrated: migratedCount,
+        failed: failedCount,
         total,
         durationMs: Date.now() - startedAt,
       });
@@ -1525,7 +1526,7 @@ export class OrgVaultService {
       comment: '@cross-org: bootstrap lookup of org from runId (resolveSecretsForRun)',
     });
     if (!flowRun) throw new NotFoundException('flow run not found');
-    if (flowRun.status !== 'RUNNING') {
+    if (flowRun.status !== RunStatusENUM.RUNNING) {
       throw new ForbiddenException('RUN_NOT_ACTIVE');
     }
     const orgId = flowRun.organizationId;

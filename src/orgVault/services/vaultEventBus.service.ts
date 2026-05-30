@@ -180,7 +180,7 @@ export class VaultEventBusService {
   }
 
   private stripShares(event: VaultEvent): VaultEvent {
-    const { shares: _shares, ...rest } = event.data as Record<string, unknown>;
+    const { shares: _shares, ...rest } = event.data;
     void _shares; // intentionally discarded
     return {
       ...event,
