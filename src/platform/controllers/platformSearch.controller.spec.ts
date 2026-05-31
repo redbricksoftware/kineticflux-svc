@@ -32,12 +32,12 @@ describe('PlatformSearchController', () => {
   });
 
   it('writes an audit row on every search', async () => {
-    await ctrl.search('acme', undefined, { user: { sub: 'u1' } } as any);
+    await ctrl.search('acme', undefined, { user: { sub: 'u1' } } as unknown as Parameters<PlatformSearchController['search']>[2]);
     expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'platform.search.executed' }));
   });
 
   it('degrades quietly if audit-write fails', async () => {
     audit.auditPlatformAction.mockRejectedValueOnce(new Error('audit down'));
-    await expect(ctrl.search('acme', undefined, { user: { sub: 'u1' } } as any)).resolves.toBeDefined();
+    await expect(ctrl.search('acme', undefined, { user: { sub: 'u1' } } as unknown as Parameters<PlatformSearchController['search']>[2])).resolves.toBeDefined();
   });
 });

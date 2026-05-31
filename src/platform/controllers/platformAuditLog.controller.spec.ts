@@ -8,7 +8,7 @@ import { PlatformAuditLogController } from './platformAuditLog.controller.js';
 describe('PlatformAuditLogController', () => {
   let ctrl: PlatformAuditLogController;
   const svc = { listAuditLog: jest.fn() };
-  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as any;
+  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as Parameters<PlatformAuditLogController['list']>[1];
 
   beforeEach(async () => {
     svc.listAuditLog.mockReset();
