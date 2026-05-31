@@ -9,13 +9,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# HUSKY=0 disables husky during installs — a private @kineticflux/* dep (logger) runs
+# `husky install` in its `prepare` script, which fails in CI (no dev git-hooks context).
+env:
+  HUSKY: '0'
+
 # Scope note (2026-05-31): this gate runs typecheck + build — both green today, and
-# typecheck is what enforces the recent test-type-debt (525→0) and as-never (539→0) wins
-# (any reintroduced `any`/`as never`/type error fails CI). `lint` and a Postgres `test`
-# job are intentionally deferred until two pre-existing issues are fixed (svc-src changes,
-# tracked separately): (1) 2 trivial lint errors (a prettier miss in src/migrations/index.ts
-# + one no-useless-assignment); (2) `migration:run` fails on a fresh Postgres 16 — the
-# squashed baseline uses constructs (e.g. uuidv7()) the fresh DB lacks. See the CI follow-up.
+# typecheck is what enforces the recent test-type-debt (525→0) and as-never (539→0) wins.
+# `lint` and a Postgres `test` job are deferred until two pre-existing svc-src issues are
+# fixed (tracked): (1) 2 trivial lint errors (prettier in src/migrations/index.ts +
+# one no-useless-assignment); (2) `migration:run` fails on a fresh Postgres 16 — the
+# squashed baseline's uuidv7() defaults need Postgres 18+ (or a uuidv7 function/extension).
 jobs:
   check:
     name: typecheck · build
@@ -29,7 +33,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24' # match @kineticflux/runner engine (>=24 <25)
-          cache: npm
       - name: Authenticate git for private @kineticflux deps
         run: |
           for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
