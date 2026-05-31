@@ -30,9 +30,11 @@ function makeResultsServiceMock() {
     getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
     getOrganizationId: jest.fn().mockResolvedValue('org-123'),
   };
+  const upsertFromEvent = jest.fn() as jest.Mock<Promise<boolean>, [{ type: string; runId?: string }, string, { costMicros?: bigint } | undefined]>;
+  upsertFromEvent.mockResolvedValue(true);
   return {
     getSnapshotCache: jest.fn().mockReturnValue(snapshotCache),
-    upsertFromEvent: jest.fn().mockResolvedValue(true),
+    upsertFromEvent,
     _snapshotCache: snapshotCache,
   };
 }
@@ -132,7 +134,11 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     await consumer.processEntry(id, fields);
 
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built' }), expect.any(String), expect.objectContaining({ costMicros: expect.any(BigInt) }));
+    {
+      const [event, , usage] = results.upsertFromEvent.mock.calls[0];
+      expect(event).toMatchObject({ type: 'vertex-built' });
+      expect(typeof usage?.costMicros).toBe('bigint');
+    }
   });
 
   it('accepts "1" as truthy — resolveUsage fires', async () => {
@@ -142,7 +148,11 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     await consumer.processEntry(id, fields);
 
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built' }), expect.any(String), expect.objectContaining({ costMicros: expect.any(BigInt) }));
+    {
+      const [event, , usage] = results.upsertFromEvent.mock.calls[0];
+      expect(event).toMatchObject({ type: 'vertex-built' });
+      expect(typeof usage?.costMicros).toBe('bigint');
+    }
   });
 
   it('accepts "true" (explicit) — resolveUsage fires', async () => {

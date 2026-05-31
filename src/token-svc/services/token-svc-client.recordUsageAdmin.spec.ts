@@ -30,7 +30,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
 
   it('POSTs to /v1/admin/usage with X-Admin-Key header and body containing orgId', async () => {
     const scope = nock(baseUrl)
-      .post('/v1/admin/usage', (body) => body.orgId === 'org-1' && body.inputTokens === '100')
+      .post('/v1/admin/usage', (body: Record<string, unknown>) => body.orgId === 'org-1' && body.inputTokens === '100')
       .matchHeader('x-admin-key', adminKey)
       .reply(201, { id: 'evt-1', replayed: false, costCents: '250', costUsd: '$2.50' });
 
@@ -52,7 +52,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
 
   it('forwards optional cacheWriteTokens and cacheReadTokens in the body', async () => {
     const scope = nock(baseUrl)
-      .post('/v1/admin/usage', (body) => body.cacheWriteTokens === '50' && body.cacheReadTokens === '75')
+      .post('/v1/admin/usage', (body: Record<string, unknown>) => body.cacheWriteTokens === '50' && body.cacheReadTokens === '75')
       .matchHeader('x-admin-key', adminKey)
       .reply(201, { id: 'evt-2', replayed: false, costCents: '300', costUsd: '$3.00' });
 
@@ -88,7 +88,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
 
   it('includes idempotencyKey and metadata when provided', async () => {
     const scope = nock(baseUrl)
-      .post('/v1/admin/usage', (body) => body.idempotencyKey === 'idem-123' && body.metadata?.flowRunId === 'run-abc')
+      .post('/v1/admin/usage', (body: { idempotencyKey?: string; metadata?: { flowRunId?: string } }) => body.idempotencyKey === 'idem-123' && body.metadata?.flowRunId === 'run-abc')
       .matchHeader('x-admin-key', adminKey)
       .reply(201, { id: 'evt-3', replayed: true, costCents: '100', costUsd: '$1.00' });
 
