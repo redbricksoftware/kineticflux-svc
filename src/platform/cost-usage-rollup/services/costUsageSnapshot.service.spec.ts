@@ -1,34 +1,57 @@
 // svc/src/platform/cost-usage-rollup/services/costUsageSnapshot.service.spec.ts
+import { Repository } from 'typeorm';
+import { Organization } from '@kineticflux/shared-dto';
 import { CostUsageSnapshotService } from './costUsageSnapshot.service.js';
+import { RunnerComputeProbe } from '../probes/runnerCompute.probe.js';
+import { TokenSvcSpendProbe } from '../probes/tokenSvcSpend.probe.js';
 
-function mkOrgRepo(rows: Array<{ organizationId: string; name: string }>) {
+// Collaborator/repo mocks are plain jest.Mock bags; cast to the real type only
+// at the constructor boundary.
+interface MockProbe {
+  probe: jest.Mock;
+}
+interface MockOrgRepo {
+  find: jest.Mock;
+}
+
+function asSpendProbe(m: MockProbe): TokenSvcSpendProbe {
+  return m as unknown as TokenSvcSpendProbe;
+}
+function asComputeProbe(m: MockProbe): RunnerComputeProbe {
+  return m as unknown as RunnerComputeProbe;
+}
+function asOrgRepo(m: MockOrgRepo): Repository<Organization> {
+  return m as unknown as Repository<Organization>;
+}
+
+function mkOrgRepo(rows: Array<{ organizationId: string; name: string }>): MockOrgRepo {
   return {
     find: jest.fn().mockResolvedValue(rows),
-  } as any;
+  };
 }
 
 describe('CostUsageSnapshotService', () => {
   it('runs both probes in parallel + derives KPIs + drops all-zero rows + slices top 10', async () => {
-    const spend = {
+    const spend: MockProbe = {
       probe: jest.fn().mockResolvedValue([
         { orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: 'X' },
         { orgId: 'b', spend24hCents: '50', spend7dCents: '50', eventCount24h: '1', eventCount7d: '1', lastEventAt: 'Y' },
       ]),
-    } as any;
-    const compute = {
+    };
+    const compute: MockProbe = {
       probe: jest.fn().mockResolvedValue([
         { organizationId: 'a', computeMs24h: '8000', computeMs7d: '15000' },
         { organizationId: 'b', computeMs24h: '12000', computeMs7d: '12000' },
         // Compute-only org that has zero spend and zero compute over 7d → dropped
         { organizationId: 'z', computeMs24h: '0', computeMs7d: '0' },
       ]),
-    } as any;
+    };
     const orgRepo = mkOrgRepo([
       { organizationId: 'a', name: 'Org A' },
       { organizationId: 'b', name: 'Org B' },
     ]);
 
-    const svc = new CostUsageSnapshotService(spend, compute, orgRepo);
+    const svc = new CostUsageSnapshotService(asSpendProbe(spend), asComputeProbe(compute), asOrgRepo(orgRepo));
     const snap = await svc.build();
 
     expect(spend.probe).toHaveBeenCalledTimes(1);
@@ -46,10 +69,10 @@ describe('CostUsageSnapshotService', () => {
   });
 
   it('surfaces missing org names as null', async () => {
-    const spend = { probe: jest.fn().mockResolvedValue([{ orgId: 'gone', spend24hCents: '0', spend7dCents: '25', eventCount24h: '0', eventCount7d: '1', lastEventAt: 'X' }]) } as any;
-    const compute = { probe: jest.fn().mockResolvedValue([]) } as any;
+    const spend: MockProbe = { probe: jest.fn().mockResolvedValue([{ orgId: 'gone', spend24hCents: '0', spend7dCents: '25', eventCount24h: '0', eventCount7d: '1', lastEventAt: 'X' }]) };
+    const compute: MockProbe = { probe: jest.fn().mockResolvedValue([]) };
     const orgRepo = mkOrgRepo([]); // not seeded
-    const snap = await new CostUsageSnapshotService(spend, compute, orgRepo).build();
+    const snap = await new CostUsageSnapshotService(asSpendProbe(spend), asComputeProbe(compute), asOrgRepo(orgRepo)).build();
     expect(snap.orgs[0].organizationName).toBeNull();
   });
 
@@ -62,29 +85,29 @@ describe('CostUsageSnapshotService', () => {
       eventCount7d: '1',
       lastEventAt: 'X',
     }));
-    const spend = { probe: jest.fn().mockResolvedValue(rows) } as any;
-    const compute = { probe: jest.fn().mockResolvedValue([]) } as any;
+    const spend: MockProbe = { probe: jest.fn().mockResolvedValue(rows) };
+    const compute: MockProbe = { probe: jest.fn().mockResolvedValue([]) };
     const orgRepo = mkOrgRepo([]);
-    const snap = await new CostUsageSnapshotService(spend, compute, orgRepo).build();
+    const snap = await new CostUsageSnapshotService(asSpendProbe(spend), asComputeProbe(compute), asOrgRepo(orgRepo)).build();
     expect(snap.topSpenders).toHaveLength(10);
     expect(snap.topSpenders[0].organizationId).toBe('o00'); // highest spend7d
   });
 
   it('issues one bulk org-name query, not N+1', async () => {
-    const spend = {
+    const spend: MockProbe = {
       probe: jest.fn().mockResolvedValue([
         { orgId: 'a', spend24hCents: '0', spend7dCents: '10', eventCount24h: '0', eventCount7d: '1', lastEventAt: 'X' },
         { orgId: 'b', spend24hCents: '0', spend7dCents: '5', eventCount24h: '0', eventCount7d: '1', lastEventAt: 'Y' },
       ]),
-    } as any;
-    const compute = { probe: jest.fn().mockResolvedValue([]) } as any;
-    const orgRepo = {
+    };
+    const compute: MockProbe = { probe: jest.fn().mockResolvedValue([]) };
+    const orgRepo: MockOrgRepo = {
       find: jest.fn().mockResolvedValue([
         { organizationId: 'a', name: 'A' },
         { organizationId: 'b', name: 'B' },
       ]),
-    } as any;
-    await new CostUsageSnapshotService(spend, compute, orgRepo).build();
+    };
+    await new CostUsageSnapshotService(asSpendProbe(spend), asComputeProbe(compute), asOrgRepo(orgRepo)).build();
     expect(orgRepo.find).toHaveBeenCalledTimes(1);
   });
 });
