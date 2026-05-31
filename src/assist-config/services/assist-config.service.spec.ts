@@ -1,18 +1,20 @@
+import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
 // Must be declared BEFORE the dynamic import of the SUT (listOllamaModels uses it).
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
-jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync,
 }));
 
 const { AssistConfigService } = await import('./assist-config.service.js');
 
 describe('AssistConfigService.validateModeTransition', () => {
-  let svc: AssistConfigService;
+  let svc: AssistConfigServiceType;
   beforeEach(() => {
     // Construct with nulls for deps we don't exercise here. The dispatch table
     // for transitions is pure — no repos, vault, or events touched.
@@ -121,11 +123,11 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   const actorPerms = [PermissionENUM.ASSIST_PLATFORM_CONFIGURE];
 
   function buildSvc({ existing }: { existing: AssistPlatformConfig | null }) {
-    const platformRepo: Repository<AssistPlatformConfig> = {
+    const platformRepo = {
       findOne: jest.fn().mockResolvedValue(existing),
-      save: jest.fn().mockImplementation(async (e: AssistPlatformConfig) => e),
-      manager: { transaction: (fn: (m: { save: jest.Mock }) => Promise<unknown>) => fn({ save: jest.fn().mockImplementation(async (_e: unknown, v: unknown) => v) }) },
-    } as never;
+      save: jest.fn().mockImplementation((e: AssistPlatformConfig) => Promise.resolve(e)),
+      manager: { transaction: (fn: (m: { save: jest.Mock }) => Promise<unknown>) => fn({ save: jest.fn().mockImplementation((_e: unknown, v: unknown) => Promise.resolve(v)) }) },
+    };
     const platformRepoRead = { findOne: jest.fn().mockResolvedValue(existing) } as never;
     const events = { emit: jest.fn() } as never;
     const vault = {
@@ -133,7 +135,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       read: jest.fn().mockResolvedValue('plaintext-key'),
     } as never;
     return {
-      svc: new AssistConfigService(platformRepo, platformRepoRead, null as never, null as never, null as never, events, vault),
+      svc: new AssistConfigService(platformRepo as unknown as Repository<AssistPlatformConfig>, platformRepoRead, null as never, null as never, null as never, events, vault),
       events,
       vault,
       platformRepo,
@@ -184,15 +186,15 @@ describe('AssistConfigService.updateOrgConfig', () => {
   function buildSvc({ currentMode, existingOrgConfig, existingSecretRef }: { currentMode: AssistModeENUM; existingOrgConfig: AssistOrgConfig | null; existingSecretRef: { secretRefId: string; vaultPath: string } | null }) {
     const organizationRepo = {
       findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode }),
-      save: jest.fn().mockImplementation(async (e: unknown) => e),
+      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     } as never;
     const orgConfigRepo = {
       findOne: jest.fn().mockResolvedValue(existingOrgConfig),
-      save: jest.fn().mockImplementation(async (e: unknown) => e),
+      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     } as never;
     const secretRepo = {
       findOne: jest.fn().mockResolvedValue(existingSecretRef),
-      save: jest.fn().mockImplementation(async (e: { secretRefId?: string }) => ({ ...e, secretRefId: e.secretRefId ?? 'new-ref' })),
+      save: jest.fn().mockImplementation((e: { secretRefId?: string }) => Promise.resolve({ ...e, secretRefId: e.secretRefId ?? 'new-ref' })),
     } as never;
     const events = { emit: jest.fn() } as never;
     const vault = {
@@ -311,7 +313,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
   it('saves Ollama config without writing to vault', async () => {
     const platformRepo = {
       findOne: jest.fn().mockResolvedValue(null),
-      save: jest.fn().mockImplementation(async (e: unknown) => e),
+      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     } as never;
     const vault = { write: jest.fn() } as never;
     const events = { emit: jest.fn() } as never;
@@ -337,8 +339,8 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     assertPublicUrlAsync.mockResolvedValue(undefined); // default: public host
   });
 
-  function buildSvc() {
-    return new (AssistConfigService as never)(...Array(7).fill(null)) as { listOllamaModels: (u: string) => Promise<{ models: string[] }> };
+  function buildSvc(): AssistConfigServiceType {
+    return new AssistConfigService(null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never);
   }
 
   it('returns { models: [] } silently when assertPublicUrlAsync rejects (private host)', async () => {
@@ -363,7 +365,10 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ models: [{ name: 'gemma4:latest' }] }), { status: 200 }));
     const svc = buildSvc();
     const result = await svc.listOllamaModels('https://ollama.example.com');
-    expect(fetchSpy).toHaveBeenCalledWith('https://ollama.example.com/api/tags', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://ollama.example.com/api/tags');
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(result).toEqual({ models: ['gemma4:latest'] });
     fetchSpy.mockRestore();
   });
