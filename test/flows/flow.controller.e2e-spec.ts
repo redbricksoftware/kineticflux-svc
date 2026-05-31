@@ -8,6 +8,24 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
+import type { Response } from 'supertest';
+import { httpServer, jsonBody } from '../helpers/http.js';
+
+/** Shape of a single graph-validation error row in a 422 response. */
+interface GraphValidationError {
+  code: string;
+  nodeId?: string;
+  inputName?: string;
+}
+
+/**
+ * A 422 validation response is either `{ errors: [...] }` or a bare array.
+ * Normalize both shapes to the error-row array the assertions expect.
+ */
+function validationErrors(res: Response): GraphValidationError[] {
+  const body = jsonBody<{ errors?: GraphValidationError[] } | GraphValidationError[]>(res);
+  return Array.isArray(body) ? body : (body.errors ?? []);
+}
 
 describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   let app: INestApplication;
@@ -60,7 +78,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(200);
   });
 
@@ -77,9 +95,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(422);
-    expect(res.body.errors ?? res.body).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' })]));
+    expect(validationErrors(res)).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' })]));
   });
 
   it('rejects cross-org SECRET binding with 422 + SECRET_REF_NOT_FOUND', async () => {
@@ -129,12 +147,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     // PATCH: cross-org ref is allowed as a draft now — structural validation only.
-    const patchRes = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    const patchRes = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(patchRes.status).toBe(200);
     // POST /publish: completeness validation surfaces SECRET_REF_NOT_FOUND.
-    const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+    const publishRes = await request(httpServer(app)).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
     expect(publishRes.status).toBe(422);
-    const errs = publishRes.body.errors ?? publishRes.body;
+    const errs = validationErrors(publishRes);
     expect(errs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -144,7 +162,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       ]),
     );
     // And specifically: the WRONG_ORG diagnostic must not leak.
-    expect(errs.find((e: { code: string }) => e.code === 'SECRET_REF_WRONG_ORG')).toBeUndefined();
+    expect(errs.find((e) => e.code === 'SECRET_REF_WRONG_ORG')).toBeUndefined();
     // Cleanup: PATCH succeeded and rebuilt flow_secret_bindings to reference
     // this ref, so the binding row must go before the SecretRef itself (FK is
     // ON DELETE RESTRICT).
@@ -179,9 +197,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(422);
-    expect(res.body.errors ?? res.body).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'CYCLE_DETECTED' })]));
+    expect(validationErrors(res)).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'CYCLE_DETECTED' })]));
   });
 
   it('rejects oversized graph with 413', async () => {
@@ -197,20 +215,20 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(413);
   });
 
   it('rename-only patch skips validator and bindings rebuild', async () => {
     const before = await ds.getRepository(FlowSecretBinding).find({ where: { organizationId: orgA.org.organizationId, flowId: orgA.flow.flowId } });
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ name: 'Renamed Flow' });
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ name: 'Renamed Flow' });
     expect(res.status).toBe(200);
     const after = await ds.getRepository(FlowSecretBinding).find({ where: { organizationId: orgA.org.organizationId, flowId: orgA.flow.flowId } });
     expect(after.map((b) => b.flowSecretBindingId).sort()).toEqual(before.map((b) => b.flowSecretBindingId).sort());
   });
 
   it('FLOW_READ token gets 403 on PATCH', async () => {
-    const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userRead.accessToken}`).send({ name: 'should-not-save' });
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userRead.accessToken}`).send({ name: 'should-not-save' });
     expect(res.status).toBe(403);
   });
 
@@ -273,7 +291,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       };
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+      const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
       expect(res.status).toBe(200);
     });
 
@@ -292,13 +310,13 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       };
-      const patchRes = await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: draftData });
+      const patchRes = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: draftData });
       expect(patchRes.status).toBe(200);
 
       // Publish must fail. userEdit was granted FLOW_PUBLISH at setup.
-      const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+      const publishRes = await request(httpServer(app)).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
       expect(publishRes.status).toBe(422);
-      const errs = publishRes.body.errors ?? publishRes.body;
+      const errs = validationErrors(publishRes);
       expect(errs).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n1', inputName: firstRequired.name })]));
     });
 
@@ -324,9 +342,9 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       };
-      await request(app.getHttpServer()).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: draftData }).expect(200);
+      await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: draftData }).expect(200);
 
-      const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+      const publishRes = await request(httpServer(app)).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
       expect(publishRes.status).toBe(200);
     });
   });
