@@ -1,24 +1,34 @@
 import { Test } from '@nestjs/testing';
-import { DataSource, type EntityManager, type Repository } from 'typeorm';
+import { type EntityManager } from 'typeorm';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
-import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR } from '../extractors/extractor.contract.js';
 import { FlowConnectorInstanceExtractor } from '../extractors/flowConnectorInstanceExtractor.js';
 import { FlowSecretRefExtractor } from '../extractors/flowSecretRefExtractor.js';
 import { DependencyGraphService } from './dependencyGraph.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
+// A repository mock bag — plain jest.Mock methods so unbound-method does not
+// fire on `expect(repo.find)`. The `let` vars are assigned partial bags cast to
+// `never` at the provider boundary, then accessed via the typed methods here.
+interface MockRepo {
+  find: jest.Mock;
+  findOne: jest.Mock;
+  delete: jest.Mock;
+  createQueryBuilder: jest.Mock;
+}
+
 describe('DependencyGraphService.extractEdgesForFlow', () => {
   let service: DependencyGraphService;
-  let edgeRepo: jest.Mocked<Repository<FlowDependencyEdge>>;
-  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
-  let flowRepoRead: jest.Mocked<Repository<Flow>>;
-  let bindingRepo: jest.Mocked<Repository<FlowSecretBinding>>;
+  let edgeRepo: MockRepo;
+  let edgeRepoRead: MockRepo;
+  let flowRepoRead: MockRepo;
+  let bindingRepo: MockRepo;
   let dataSource: { transaction: jest.Mock; query: jest.Mock };
-  let em: { delete: jest.Mock; insert: jest.Mock; query: jest.Mock; find: jest.Mock };
+  let em: { delete: jest.Mock; insert: jest.Mock<unknown, [unknown, Partial<FlowDependencyEdge>[]]>; query: jest.Mock; find: jest.Mock };
 
   beforeEach(async () => {
-    em = { delete: jest.fn(), insert: jest.fn(), query: jest.fn(), find: jest.fn().mockResolvedValue([]) };
+    em = { delete: jest.fn(), insert: jest.fn() as jest.Mock<unknown, [unknown, Partial<FlowDependencyEdge>[]]>, query: jest.fn(), find: jest.fn().mockResolvedValue([]) };
     dataSource = {
       transaction: jest.fn(async (cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)),
       query: jest.fn(),
@@ -71,7 +81,7 @@ describe('DependencyGraphService.extractEdgesForFlow', () => {
     expect(em.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['flow-1']);
     expect(em.delete).toHaveBeenCalledWith(FlowDependencyEdge, { sourceId: 'flow-1', organizationId: 'org-1' });
     expect(em.insert).toHaveBeenCalledTimes(1);
-    const insertedRows = em.insert.mock.calls[0][1] as Array<Partial<FlowDependencyEdge>>;
+    const insertedRows = em.insert.mock.calls[0][1];
     expect(insertedRows).toHaveLength(1);
     expect(insertedRows[0]).toMatchObject({
       organizationId: 'org-1',
@@ -92,7 +102,7 @@ describe('DependencyGraphService.extractEdgesForFlow', () => {
       publishedVersionId: 'pv-1',
       draftVersionId: 'dv-1',
       publishedVersion: { flowVersionId: 'pv-1', data: { nodes: [] } },
-    } as never);
+    });
     await service.extractEdgesForFlow('flow-1', 'org-1');
     expect(em.delete).toHaveBeenCalled();
     expect(em.insert).not.toHaveBeenCalled();
@@ -101,7 +111,7 @@ describe('DependencyGraphService.extractEdgesForFlow', () => {
 
 describe('DependencyGraphService inbound/outbound', () => {
   let service: DependencyGraphService;
-  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let edgeRepoRead: MockRepo;
 
   beforeEach(async () => {
     edgeRepoRead = { find: jest.fn() } as never;
@@ -138,7 +148,7 @@ describe('DependencyGraphService inbound/outbound', () => {
 
 describe('DependencyGraphService.findInboundEdgesFresh', () => {
   let service: DependencyGraphService;
-  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let edgeRepoRead: MockRepo;
 
   beforeEach(async () => {
     edgeRepoRead = { find: jest.fn() } as never;
@@ -180,10 +190,10 @@ describe('DependencyGraphService.findInboundEdgesFresh', () => {
 
 describe('DependencyGraphService.buildOrgAtlas', () => {
   let service: DependencyGraphService;
-  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
-  let flowRepoRead: jest.Mocked<Repository<Flow>>;
-  let ciRepoRead: jest.Mocked<Repository<ConnectorInstance>>;
-  let srRepoRead: jest.Mocked<Repository<SecretRef>>;
+  let edgeRepoRead: MockRepo;
+  let flowRepoRead: MockRepo;
+  let ciRepoRead: MockRepo;
+  let srRepoRead: MockRepo;
 
   beforeEach(async () => {
     edgeRepoRead = { find: jest.fn(), createQueryBuilder: jest.fn() } as never;
@@ -241,12 +251,12 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
 
 describe('DependencyGraphService.reconcileOrg', () => {
   let service: DependencyGraphService;
-  let edgeRepoRead: jest.Mocked<Repository<FlowDependencyEdge>>;
-  let flowRepoRead: jest.Mocked<Repository<Flow>>;
-  let bindingRepo: jest.Mocked<Repository<FlowSecretBinding>>;
+  let edgeRepoRead: MockRepo;
+  let flowRepoRead: MockRepo;
+  let bindingRepo: MockRepo;
   let dataSource: { transaction: jest.Mock; query: jest.Mock };
   let em: { delete: jest.Mock; insert: jest.Mock; query: jest.Mock; find: jest.Mock };
-  let events: { emit: jest.Mock; sendMessage: jest.Mock };
+  let events: { emit: jest.Mock<unknown, [string, Record<string, unknown>]>; sendMessage: jest.Mock };
 
   beforeEach(async () => {
     em = { delete: jest.fn(), insert: jest.fn(), query: jest.fn(), find: jest.fn().mockResolvedValue([]) };
@@ -260,7 +270,7 @@ describe('DependencyGraphService.reconcileOrg', () => {
       findOne: jest.fn(),
     } as never;
     bindingRepo = { find: jest.fn().mockResolvedValue([]) } as never;
-    events = { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) };
+    events = { emit: (jest.fn() as jest.Mock<unknown, [string, Record<string, unknown>]>).mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) };
 
     const connectorExtractor = new FlowConnectorInstanceExtractor();
     const secretRefExtractor = new FlowSecretRefExtractor();
@@ -335,7 +345,7 @@ describe('DependencyGraphService.reconcileOrg', () => {
         flowVersionId: 'pv-1',
         data: { nodes: [{ id: 'v1', type: 'component', data: { componentId: 'x', componentName: 'A', componentVersion: 1, connectorInstanceId: '11111111-1111-1111-1111-111111111111' } }] },
       },
-    } as never);
+    });
 
     const out = await service.reconcileOrg('org-1');
     expect(out.driftDetected).toBe(true);
@@ -344,15 +354,12 @@ describe('DependencyGraphService.reconcileOrg', () => {
     expect(out.edgesRemoved).toBeGreaterThanOrEqual(1);
 
     // drift_detected fires for the flow that changed
-    expect(events.emit).toHaveBeenCalledWith(
-      'dependency_graph.drift_detected',
-      expect.objectContaining({
-        organizationId: 'org-1',
-        flowId: 'flow-1',
-        edgesAdded: expect.any(Number),
-        edgesRemoved: expect.any(Number),
-      }),
-    );
+    const driftCall = events.emit.mock.calls.find((c) => c[0] === 'dependency_graph.drift_detected');
+    expect(driftCall).toBeDefined();
+    const driftPayload = driftCall?.[1];
+    expect(driftPayload).toMatchObject({ organizationId: 'org-1', flowId: 'flow-1' });
+    expect(typeof driftPayload?.edgesAdded).toBe('number');
+    expect(typeof driftPayload?.edgesRemoved).toBe('number');
     // reconciled fires once at the end with summary totals
     expect(events.emit).toHaveBeenCalledWith('dependency_graph.reconciled', {
       organizationId: 'org-1',
@@ -366,7 +373,7 @@ describe('DependencyGraphService.reconcileOrg', () => {
 
 describe('DependencyGraphService purges', () => {
   let service: DependencyGraphService;
-  let edgeRepoWrite: jest.Mocked<Repository<FlowDependencyEdge>>;
+  let edgeRepoWrite: MockRepo;
 
   beforeEach(async () => {
     edgeRepoWrite = { delete: jest.fn() } as never;
@@ -406,9 +413,9 @@ describe('DependencyGraphService purges', () => {
 describe('DependencyGraphService event emissions', () => {
   let service: DependencyGraphService;
   let events: { emit: jest.Mock; sendMessage: jest.Mock };
-  let edgeRepoWrite: jest.Mocked<Repository<FlowDependencyEdge>>;
-  let flowRepoRead: jest.Mocked<Repository<Flow>>;
-  let bindingRepo: jest.Mocked<Repository<FlowSecretBinding>>;
+  let edgeRepoWrite: MockRepo;
+  let flowRepoRead: MockRepo;
+  let bindingRepo: MockRepo;
   let dataSource: { transaction: jest.Mock };
   let em: { delete: jest.Mock; insert: jest.Mock; query: jest.Mock; find: jest.Mock };
 
@@ -474,7 +481,7 @@ describe('DependencyGraphService event emissions', () => {
       publishedVersionId: 'pv-1',
       draftVersionId: null,
       publishedVersion: { flowVersionId: 'pv-1', data: { nodes: [] } },
-    } as never);
+    });
     em.find.mockResolvedValueOnce([{ targetId: '99999999-9999-9999-9999-999999999999', edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE, sourceVertexId: 'v1' }]);
     await service.extractEdgesForFlow('flow-1', 'org-1');
     expect(events.emit).toHaveBeenCalledWith('dependency_graph.recomputed', {
@@ -488,9 +495,9 @@ describe('DependencyGraphService event emissions', () => {
 
 describe('DependencyGraphService.resolveNodeNames', () => {
   let service: DependencyGraphService;
-  let flowRepoRead: jest.Mocked<Repository<Flow>>;
-  let ciRepoRead: jest.Mocked<Repository<ConnectorInstance>>;
-  let srRepoRead: jest.Mocked<Repository<SecretRef>>;
+  let flowRepoRead: MockRepo;
+  let ciRepoRead: MockRepo;
+  let srRepoRead: MockRepo;
 
   beforeEach(async () => {
     flowRepoRead = { find: jest.fn().mockResolvedValue([]) } as never;
@@ -534,9 +541,14 @@ describe('DependencyGraphService.resolveNodeNames', () => {
     ];
     const result = await service.resolveNodeNames('org-1', refs);
 
-    expect(flowRepoRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1' }) }));
-    expect(ciRepoRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1' }) }));
-    expect(srRepoRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1' }) }));
+    const whereOrgOf = (mock: jest.Mock): unknown => {
+      const calls = mock.mock.calls as unknown[][];
+      const arg = calls[0]?.[0] as { where?: { organizationId?: unknown } } | undefined;
+      return arg?.where?.organizationId;
+    };
+    expect(whereOrgOf(flowRepoRead.find)).toBe('org-1');
+    expect(whereOrgOf(ciRepoRead.find)).toBe('org-1');
+    expect(whereOrgOf(srRepoRead.find)).toBe('org-1');
 
     expect(result.get('flow-1')).toBe('My Flow');
     expect(result.get('flow-2')).toBe('Another Flow');
