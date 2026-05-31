@@ -1,16 +1,17 @@
 import { HttpException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
+import type { Redis } from 'ioredis';
 import { WebhookPollRateLimitGuard, WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from './webhook-poll-rate-limit.guard.js';
 
 const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';
 
-function mockCtx(params = { triggerId: TRIGGER_ID }): ExecutionContext {
-  const req: any = { params };
+function mockCtx(params: Record<string, unknown> = { triggerId: TRIGGER_ID }): ExecutionContext {
+  const req = { params };
   return { switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
 }
 
 function buildGuard(redisMock: { incr: jest.Mock; expire: jest.Mock }) {
-  return new WebhookPollRateLimitGuard(redisMock as any);
+  return new WebhookPollRateLimitGuard(redisMock as unknown as Redis);
 }
 
 describe('WebhookPollRateLimitGuard', () => {

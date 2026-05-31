@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import type { Repository } from 'typeorm';
 import { RunStatusENUM, type FlowRun } from '@kineticflux/shared-dto';
 import { projectRun, WebhookRunsService } from './webhook-runs.service.js';
 
@@ -82,7 +83,7 @@ describe('projectRun', () => {
 describe('WebhookRunsService.getRunStatus', () => {
   it('queries with the four-tuple where clause', async () => {
     const findOne = jest.fn().mockResolvedValue(makeRun());
-    const svc = new WebhookRunsService({ findOne } as any);
+    const svc = new WebhookRunsService({ findOne } as unknown as Repository<FlowRun>);
     await svc.getRunStatus({ flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID });
     expect(findOne).toHaveBeenCalledWith({
       where: { flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID },
@@ -91,7 +92,7 @@ describe('WebhookRunsService.getRunStatus', () => {
 
   it('throws 404 when no row matches the tuple', async () => {
     const findOne = jest.fn().mockResolvedValue(null);
-    const svc = new WebhookRunsService({ findOne } as any);
+    const svc = new WebhookRunsService({ findOne } as unknown as Repository<FlowRun>);
     await expect(svc.getRunStatus({ flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID })).rejects.toBeInstanceOf(NotFoundException);
   });
 });
