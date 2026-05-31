@@ -189,3 +189,82 @@ describe('RunsCancelService', () => {
     expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
   });
 });
+
+describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
+  // Each tier gets its OWN Redis client mock so we can assert which one fired.
+  const defaultClient = { publish: jest.fn() };
+  const highClient = { publish: jest.fn() };
+  const lowClient = { publish: jest.fn() };
+
+  const queues = {
+    'runs-default': { client: Promise.resolve(defaultClient), remove: jest.fn(), name: 'runs-default' },
+    'runs-high': { client: Promise.resolve(highClient), remove: jest.fn(), name: 'runs-high' },
+    'runs-low': { client: Promise.resolve(lowClient), remove: jest.fn(), name: 'runs-low' },
+  };
+
+  const events = { sendMessage: jest.fn() };
+  let runsRepo: { update: jest.Mock };
+  let runsReadRepo: { findOne: jest.Mock };
+  let service: RunsCancelService;
+
+  beforeEach(async () => {
+    defaultClient.publish.mockReset();
+    highClient.publish.mockReset();
+    lowClient.publish.mockReset();
+    for (const q of Object.values(queues)) q.remove.mockReset();
+    events.sendMessage.mockReset();
+
+    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
+    runsReadRepo = { findOne: jest.fn() };
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      providers: [
+        RunsCancelService,
+        { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
+        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
+        { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
+        { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+        { provide: KFEventEmitterV2, useValue: events },
+      ],
+    }).compile();
+
+    service = moduleRef.get(RunsCancelService);
+  });
+
+  it('HIGH tier RUNNING run: publish goes to high-tier client, NOT default', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(
+      makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.HIGH }),
+    );
+
+    await service.cancel('org-1', 'fr-1');
+
+    expect(highClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
+    expect(defaultClient.publish).not.toHaveBeenCalled();
+    expect(lowClient.publish).not.toHaveBeenCalled();
+  });
+
+  it('LOW tier RUNNING run: publish goes to low-tier client, NOT default', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(
+      makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.LOW }),
+    );
+
+    await service.cancel('org-1', 'fr-1');
+
+    expect(lowClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
+    expect(defaultClient.publish).not.toHaveBeenCalled();
+    expect(highClient.publish).not.toHaveBeenCalled();
+  });
+
+  it('DEFAULT tier RUNNING run: publish goes to default-tier client', async () => {
+    runsReadRepo.findOne.mockResolvedValueOnce(
+      makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.DEFAULT }),
+    );
+
+    await service.cancel('org-1', 'fr-1');
+
+    expect(defaultClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
+    expect(highClient.publish).not.toHaveBeenCalled();
+    expect(lowClient.publish).not.toHaveBeenCalled();
+  });
+});

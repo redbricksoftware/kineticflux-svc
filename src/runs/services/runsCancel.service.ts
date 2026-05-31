@@ -1,7 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
@@ -38,11 +38,15 @@ export class RunsCancelService {
     const previousStatus = run.status;
 
     // Cover the RUNNING case: worker subscribes to this channel and aborts.
+    // Publish on the queue that owns the run's priority tier so the correct
+    // Redis connection receives the message (future-proofs per-tier Redis
+    // splits; today all tiers share one instance but the semantics are
+    // correct either way).
     try {
       // bullmq's Queue.client getter returns its internal RedisClient type,
       // which does not resolve under svc's nodenext ESM — annotate as the
       // ioredis Redis it actually is so `.publish` is typed (not unsafe-call).
-      const client: Redis = await this.defaultQueue.client;
+      const client: Redis = await this.queueForTier(run.priorityTier).client;
       await client.publish(`run:${flowRunId}:cancel`, '1');
     } catch (err) {
       this.log.warn(`failed to publish cancel for run=${flowRunId}: ${(err as Error).message}`);
@@ -94,5 +98,17 @@ export class RunsCancelService {
     }
 
     return { flowRunId, status: nextStatus };
+  }
+
+  private queueForTier(tier: RunPriorityTierENUM): Queue {
+    switch (tier) {
+      case RunPriorityTierENUM.HIGH:
+        return this.highQueue;
+      case RunPriorityTierENUM.LOW:
+        return this.lowQueue;
+      case RunPriorityTierENUM.DEFAULT:
+      default:
+        return this.defaultQueue;
+    }
   }
 }
