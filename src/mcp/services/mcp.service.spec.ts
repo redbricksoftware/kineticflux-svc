@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import type { Request } from 'express';
+import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { ASSIST_TOOLS } from '../../assist/tools/registry.js';
-import { AssistToolDefinition } from '../../assist/tools/types.js';
 import { McpService } from './mcp.service.js';
 import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -15,8 +15,8 @@ describe('McpService', () => {
         { provide: McpAuditService, useValue: { record: () => undefined } },
         { provide: MCP_TOOLS_TOKEN, useValue: ASSIST_TOOLS },
         { provide: MCP_TOOL_SERVICES_TOKEN, useValue: { components: {}, flows: {}, templates: {}, secretRefs: {}, componentAiMetadata: {} } },
-        { provide: 'MembershipService', useValue: { isMember: async () => true } },
-        { provide: 'FlowsService', useValue: { getOwningOrgId: async () => '' } },
+        { provide: 'MembershipService', useValue: { isMember: () => Promise.resolve(true) } },
+        { provide: 'FlowsService', useValue: { getOwningOrgId: () => Promise.resolve('') } },
       ],
     }).compile();
     const svc = m.get(McpService);
@@ -39,10 +39,10 @@ describe('McpService', () => {
     // on a handler that reads canvas-only fields will trip this assertion.
     const fakeServices = {
       components: { listManifests: () => [] },
-      flows: { getById: async () => ({ id: '', data: {} }), updateData: async () => undefined },
-      templates: { listForOrg: async () => [], getById: async () => null, applyTo: async () => ({ vertices: [], edges: [] }) },
-      secretRefs: { listVariableNamesForFlow: async () => [], createFromForm: async () => ({ variableName: '', secretRefId: '' }) },
-      componentAiMetadata: { resolveForComponent: async () => ({ aiSummary: null, aiSystemPromptNotes: null }) },
+      flows: { getById: () => Promise.resolve({ id: '', data: {} }), updateData: () => Promise.resolve(undefined) },
+      templates: { listForOrg: () => Promise.resolve([]), getById: () => Promise.resolve(null), applyTo: () => Promise.resolve({ vertices: [], edges: [] }) },
+      secretRefs: { listVariableNamesForFlow: () => Promise.resolve([]), createFromForm: () => Promise.resolve({ variableName: '', secretRefId: '' }) },
+      componentAiMetadata: { resolveForComponent: () => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null }) },
     };
     const ctx = {
       organizationId: '00000000-0000-4000-8000-000000000001',
@@ -58,20 +58,20 @@ describe('McpService', () => {
     for (const t of readonly) {
       const inputForTool = (() => {
         switch (t.name) {
-          case 'get_component_schema':
+          case AssistToolNameENUM.GET_COMPONENT_SCHEMA:
             return { componentId: 'noop' };
-          case 'search_components':
+          case AssistToolNameENUM.SEARCH_COMPONENTS:
             return { query: '' };
-          case 'list_compatible_outputs':
+          case AssistToolNameENUM.LIST_COMPATIBLE_OUTPUTS:
             return { componentId: 'noop' };
-          case 'get_template_instructions':
+          case AssistToolNameENUM.GET_TEMPLATE_INSTRUCTIONS:
             return { templateId: 'noop' };
           default:
             return {};
         }
       })();
       try {
-        await t.handler(inputForTool, { ...ctx, flowId: t.name === 'list_user_variables' ? '00000000-0000-4000-8000-000000000002' : '' } as never);
+        await t.handler(inputForTool, { ...ctx, flowId: t.name === AssistToolNameENUM.LIST_USER_VARIABLES ? '00000000-0000-4000-8000-000000000002' : '' } as never);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         expect(msg).not.toMatch(/conversationId|messageId|workingFlowData/);
