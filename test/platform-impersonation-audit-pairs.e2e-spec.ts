@@ -14,6 +14,7 @@ import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticfl
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('Platform impersonation — start/end audit pairs (e2e)', () => {
   let app: INestApplication;
@@ -40,7 +41,7 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
     const m1 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: admin.user.userId,
-        organizationId: null,
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -65,7 +66,7 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
   });
 
   it('start emits .started; end emits .ended; both reference the same sessionId', async () => {
-    const start = await request(app.getHttpServer())
+    const start = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -74,17 +75,17 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
         reason: 'audit pairs e2e (SUP-9003)',
       })
       .expect(201);
-    const sessionId = start.body.id;
+    const sessionId = jsonBody<{ id: string }>(start).id;
 
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
-    const rows = await ds.query(`SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 ORDER BY "createdAt" ASC`, [sessionId]);
-    const actions = rows.map((r: { action: string }) => r.action);
+    const rows = await ds.query<{ action: string }[]>(`SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 ORDER BY "createdAt" ASC`, [sessionId]);
+    const actions = rows.map((r) => r.action);
     expect(actions).toEqual(expect.arrayContaining(['platform.impersonation.started', 'platform.impersonation.ended']));
   });
 
   it('end is idempotent — calling twice does not produce two ended rows', async () => {
-    const start = await request(app.getHttpServer())
+    const start = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -93,12 +94,12 @@ describe('Platform impersonation — start/end audit pairs (e2e)', () => {
         reason: 'idempotent end e2e (SUP-9003B)',
       })
       .expect(201);
-    const sessionId = start.body.id;
+    const sessionId = jsonBody<{ id: string }>(start).id;
 
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
-    const endedRows = await ds.query(`SELECT id FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.ended'`, [sessionId]);
+    const endedRows = await ds.query<{ id: string }[]>(`SELECT id FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.ended'`, [sessionId]);
     expect(endedRows).toHaveLength(1);
   });
 });

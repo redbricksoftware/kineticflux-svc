@@ -8,6 +8,7 @@ import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticfl
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('Platform impersonation — history + detail (e2e)', () => {
   let app: INestApplication;
@@ -31,7 +32,7 @@ describe('Platform impersonation — history + detail (e2e)', () => {
 
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
+    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: undefined, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m1.roleMembershipId);
     usersToClean.push(admin.user.userId);
 
@@ -57,7 +58,7 @@ describe('Platform impersonation — history + detail (e2e)', () => {
 
   it('history paginates and detail returns elevations', async () => {
     // Start + elevate (write one flow) + end.
-    const start = await request(app.getHttpServer())
+    const start = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -66,9 +67,9 @@ describe('Platform impersonation — history + detail (e2e)', () => {
         reason: 'history+detail e2e (SUP-9005)',
       })
       .expect(201);
-    const sessionId = start.body.id;
+    const sessionId = jsonBody<{ id: string }>(start).id;
 
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .set('X-Impersonation-Elevate', '1')
@@ -76,18 +77,20 @@ describe('Platform impersonation — history + detail (e2e)', () => {
       .send({ name: 'history-flow' })
       .expect(201);
 
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
     // 1. History page returns the session, ordered DESC by startedAt.
-    const hist = await request(app.getHttpServer()).get('/platform/impersonate/history').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-    expect(hist.body.items.length).toBeGreaterThan(0);
-    const ourItem = hist.body.items.find((i: any) => i.session?.id === sessionId);
+    const hist = await request(httpServer(app)).get('/platform/impersonate/history').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    const histBody = jsonBody<{ items: { session?: { id?: string }; elevationCount: number }[] }>(hist);
+    expect(histBody.items.length).toBeGreaterThan(0);
+    const ourItem = histBody.items.find((i) => i.session?.id === sessionId);
     expect(ourItem).toBeDefined();
-    expect(ourItem.elevationCount).toBe(1);
+    expect(ourItem?.elevationCount).toBe(1);
 
     // 2. Detail returns the elevation timeline.
-    const detail = await request(app.getHttpServer()).get(`/platform/impersonate/sessions/${sessionId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-    expect(detail.body.elevations).toHaveLength(1);
-    expect(detail.body.elevations[0].reason).toContain('SUP-9005');
+    const detail = await request(httpServer(app)).get(`/platform/impersonate/sessions/${sessionId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    const detailBody = jsonBody<{ elevations: { reason: string }[] }>(detail);
+    expect(detailBody.elevations).toHaveLength(1);
+    expect(detailBody.elevations[0].reason).toContain('SUP-9005');
   });
 });

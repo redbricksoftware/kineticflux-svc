@@ -17,6 +17,7 @@ import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticfl
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('Platform impersonation — elevation flow (e2e)', () => {
   let app: INestApplication;
@@ -43,7 +44,7 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     const m1 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: admin.user.userId,
-        organizationId: null,
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -74,7 +75,7 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
   });
 
   async function startSessionAndGetId(): Promise<string> {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -83,37 +84,39 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
         reason: 'elevation flow e2e (SUP-9002)',
       })
       .expect(201);
-    return res.body.id as string;
+    return jsonBody<{ id: string }>(res).id;
   }
 
   async function endSession(): Promise<void> {
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   }
 
   it('write without elevation headers → 403 IMPERSONATION_READ_ONLY', async () => {
     await startSessionAndGetId();
-    const res = await request(app.getHttpServer()).post(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'no-elevation flow' }).expect(403);
-    expect(res.body?.code ?? res.body?.message?.code).toBe('IMPERSONATION_READ_ONLY');
+    const res = await request(httpServer(app)).post(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'no-elevation flow' }).expect(403);
+    const body = jsonBody<{ code?: string; message?: { code?: string } }>(res);
+    expect(body.code ?? body.message?.code).toBe('IMPERSONATION_READ_ONLY');
     await endSession();
   });
 
   it('write with too-short reason → 400 ELEVATION_REASON_INVALID', async () => {
     await startSessionAndGetId();
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .set('X-Impersonation-Elevate', '1')
       .set('X-Impersonation-Reason', 'too short')
       .send({ name: 'short-reason flow' })
       .expect(400);
-    expect(res.body?.code ?? res.body?.message?.code).toBe('ELEVATION_REASON_INVALID');
+    const body = jsonBody<{ code?: string; message?: { code?: string } }>(res);
+    expect(body.code ?? body.message?.code).toBe('ELEVATION_REASON_INVALID');
     await endSession();
   });
 
   it('valid elevation → 201 + elevation row + event-log row carries sessionId', async () => {
     const sessionId = await startSessionAndGetId();
 
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .set('X-Impersonation-Elevate', '1')
@@ -122,7 +125,7 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
       .expect(201);
 
     // 1. Elevation row recorded BEFORE the handler ran.
-    const elev = await ds.query(`SELECT * FROM impersonation_elevations WHERE "sessionId" = $1`, [sessionId]);
+    const elev = await ds.query<{ method: string; outcome: string; reason: string }[]>(`SELECT * FROM impersonation_elevations WHERE "sessionId" = $1`, [sessionId]);
     expect(elev).toHaveLength(1);
     expect(elev[0].method).toBe('POST');
     expect(elev[0].outcome).toBe('allowed');
@@ -131,7 +134,7 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     // 2. The event-log row for the flow.created event was tagged via ALS.
     //    Let the wildcard async listener land before querying.
     await new Promise((r) => setTimeout(r, 200));
-    const eventRows = await ds.query(`SELECT * FROM platform_event_logs WHERE "eventName" = 'flow.created' AND "impersonationSessionId" = $1`, [sessionId]);
+    const eventRows = await ds.query<unknown[]>(`SELECT * FROM platform_event_logs WHERE "eventName" = 'flow.created' AND "impersonationSessionId" = $1`, [sessionId]);
     expect(eventRows.length).toBeGreaterThan(0);
 
     await endSession();
