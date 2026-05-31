@@ -1,8 +1,10 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import type { Response } from 'express';
 import * as jwt from 'jsonwebtoken';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
 import { ImpersonationContextMiddleware } from './impersonationContext.middleware.js';
+import type { RequestWithImpersonation } from './impersonationContext.middleware.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
@@ -12,10 +14,27 @@ function bearerHeader(sub: string): string {
   return 'Bearer ' + jwt.sign({ sub }, SECRET);
 }
 
+/** Minimal request shape the middleware reads; cast once at the boundary to the
+ *  full RequestWithImpersonation (a real Express Request has hundreds of fields
+ *  the middleware never touches). */
+type ReqInit = {
+  headers?: Record<string, string>;
+  method?: string;
+  path?: string;
+  route?: { path: string };
+};
+function makeReq(init: ReqInit): RequestWithImpersonation {
+  return init as unknown as RequestWithImpersonation;
+}
+const emptyRes = {} as unknown as Response;
+
 function makeRepos() {
   return {
     sessionsReader: { createQueryBuilder: jest.fn() },
-    sessionsWriter: { update: jest.fn().mockResolvedValue({}) },
+    // Typed so update.mock.calls[i] is the real [id, patch] tuple (used by the hard-cap assertion).
+    sessionsWriter: {
+      update: jest.fn().mockResolvedValue({}) as jest.Mock<Promise<unknown>, [string, { expiresAt: Date; lastActivityAt: Date }]>,
+    },
     users: {
       computeUserPermissions: jest.fn().mockResolvedValue([{ organizationId: 'org-1', permissions: ['FLOW_READ'] }]),
     },
@@ -39,14 +58,14 @@ describe('ImpersonationContextMiddleware', () => {
   it('passes through when no Authorization header is present', async () => {
     const mw = await build(makeRepos());
     const next = jest.fn();
-    await mw.use({ headers: {} } as any, {} as any, next);
+    await mw.use(makeReq({ headers: {} }), emptyRes, next);
     expect(next).toHaveBeenCalled();
   });
 
   it('passes through when the JWT is malformed (downstream AccessTokenGuard will 401)', async () => {
     const mw = await build(makeRepos());
     const next = jest.fn();
-    await mw.use({ headers: { authorization: 'Bearer not-a-jwt' } } as any, {} as any, next);
+    await mw.use(makeReq({ headers: { authorization: 'Bearer not-a-jwt' } }), emptyRes, next);
     expect(next).toHaveBeenCalled();
   });
 
@@ -54,8 +73,8 @@ describe('ImpersonationContextMiddleware', () => {
     const deps = makeRepos();
     const mw = await build(deps);
     const next = jest.fn();
-    const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'POST', path: '/platform/impersonate/end', route: { path: '/platform/impersonate/end' } };
-    await mw.use(req, {} as any, next);
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'POST', path: '/platform/impersonate/end', route: { path: '/platform/impersonate/end' } });
+    await mw.use(req, emptyRes, next);
     expect(req.impersonation).toBeNull();
     expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
   });
@@ -67,8 +86,8 @@ describe('ImpersonationContextMiddleware', () => {
     // `/Platform/Impersonate/End/` differs from the exempt key only by case and
     // a trailing slash — normalization must still match so the impersonation
     // context is cleared and no session lookup happens.
-    const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'POST', path: '/Platform/Impersonate/End/', route: { path: '/{*path}' } };
-    await mw.use(req, {} as any, next);
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'POST', path: '/Platform/Impersonate/End/', route: { path: '/{*path}' } });
+    await mw.use(req, emptyRes, next);
     expect(req.impersonation).toBeNull();
     expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
   });
@@ -90,8 +109,8 @@ describe('ImpersonationContextMiddleware', () => {
     });
     const mw = await build(deps);
     let seenCtx: ReturnType<typeof getImpersonationContext>;
-    const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } };
-    await mw.use(req, {} as any, () => {
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } });
+    await mw.use(req, emptyRes, () => {
       seenCtx = getImpersonationContext();
     });
 
@@ -101,7 +120,7 @@ describe('ImpersonationContextMiddleware', () => {
       effectiveOrgId: 'org-1',
       adminUserId: 'admin',
     });
-    expect(req.impersonation.effectiveUserPermissions).toEqual([{ organizationId: 'org-1', permissions: ['FLOW_READ'] }]);
+    expect(req.impersonation?.effectiveUserPermissions).toEqual([{ organizationId: 'org-1', permissions: ['FLOW_READ'] }]);
     expect(seenCtx?.sessionId).toBe('sess-1');
   });
 
@@ -122,12 +141,12 @@ describe('ImpersonationContextMiddleware', () => {
       }),
     });
     const mw = await build(deps);
-    const req: any = { headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } };
-    await mw.use(req, {} as any, () => {});
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } });
+    await mw.use(req, emptyRes, () => {});
     await new Promise((r) => setImmediate(r)); // let fire-and-forget land
     const updateCall = deps.sessionsWriter.update.mock.calls[0];
     expect(updateCall[0]).toBe('sess-cap');
-    const newExpiresAt = updateCall[1].expiresAt as Date;
+    const newExpiresAt = updateCall[1].expiresAt;
     const hardCap = new Date(startedAt.getTime() + 4 * 3_600_000);
     expect(newExpiresAt.getTime()).toBeLessThanOrEqual(hardCap.getTime());
   });
@@ -150,7 +169,7 @@ describe('ImpersonationContextMiddleware', () => {
     deps.sessionsWriter.update.mockRejectedValueOnce(new Error('boom'));
     const mw = await build(deps);
     const next = jest.fn();
-    await mw.use({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } } as any, {} as any, next);
+    await mw.use(makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } }), emptyRes, next);
     expect(next).toHaveBeenCalled();
   });
 });
