@@ -9,7 +9,7 @@ describe('PlatformAuditLogService', () => {
   let readRepo: jest.Mocked<Pick<Repository<PlatformAuditLog>, 'createQueryBuilder'>>;
 
   beforeEach(() => {
-    writeRepo = { save: jest.fn().mockImplementation(async (x) => ({ ...x, id: 'gen' })) };
+    writeRepo = { save: jest.fn().mockImplementation((x: Partial<PlatformAuditLog>) => Promise.resolve({ ...x, id: 'gen' })) };
     readRepo = { createQueryBuilder: jest.fn() };
     svc = new PlatformAuditLogService(writeRepo, readRepo);
   });

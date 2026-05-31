@@ -39,7 +39,7 @@ describe('PlatformEventLogController', () => {
   });
 
   it('list passes limit as number even when received as string', async () => {
-    await ctrl.list({ limit: '5' } as any);
+    await ctrl.list({ limit: '5' } as unknown as Parameters<typeof ctrl.list>[0]);
     expect(svc.listEvents).toHaveBeenCalledWith(expect.objectContaining({ limit: 5 }), expect.any(Date));
   });
 

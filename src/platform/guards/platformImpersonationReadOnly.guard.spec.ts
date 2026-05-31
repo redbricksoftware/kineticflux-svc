@@ -4,7 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { ImpersonationElevation } from '@kineticflux/shared-dto';
 import { PlatformImpersonationReadOnlyGuard } from './platformImpersonationReadOnly.guard.js';
 
-function ctxFor(req: any): ExecutionContext {
+function ctxFor(req: Record<string, unknown>): ExecutionContext {
   return {
     switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({}) }),
     getHandler: () => () => {},
