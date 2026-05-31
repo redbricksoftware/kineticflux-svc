@@ -11,6 +11,18 @@ jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
 const ORG_NAME = 'Test Org';
 
+// Shapes of the JSON request bodies token-svc receives (asserted in tests).
+interface CreateOrgBody {
+  id: string;
+  name: string;
+}
+interface WebhookBody {
+  alertWebhookUrl: string;
+  billingWebhookUrl: string;
+  alertWebhookSecret: string;
+  billingWebhookSecret: string;
+}
+
 function makeOrg(): Organization {
   return { organizationId: ORG_ID, name: ORG_NAME } as Organization;
 }
@@ -24,8 +36,8 @@ describe('TokenSvcProvisioningService', () => {
   beforeEach(() => {
     configRepo = {
       findOneBy: jest.fn().mockResolvedValue(null),
-      create: jest.fn().mockImplementation((data) => ({ ...data })),
-      save: jest.fn().mockImplementation(async (entity) => entity),
+      create: jest.fn().mockImplementation((data: Partial<TokenWebhookConfig>) => ({ ...data })),
+      save: jest.fn().mockImplementation((entity: TokenWebhookConfig) => Promise.resolve(entity)),
     };
     orgReadRepo = {
       findOne: jest.fn().mockResolvedValue(makeOrg()),
@@ -47,7 +59,7 @@ describe('TokenSvcProvisioningService', () => {
   it('persists a TokenWebhookConfig row on provisionOrg (new org)', async () => {
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).toHaveBeenCalledTimes(1);
-    const saved = (configRepo.save as jest.Mock).mock.calls[0][0] as Partial<TokenWebhookConfig>;
+    const saved = configRepo.save.mock.calls[0][0];
     expect(saved.organizationId).toBe(ORG_ID);
     expect(saved.alertWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
     expect(saved.billingWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
@@ -65,7 +77,7 @@ describe('TokenSvcProvisioningService', () => {
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).not.toHaveBeenCalled();
     const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const body = JSON.parse(webhookInit.body as string);
+    const body = JSON.parse(webhookInit.body as string) as WebhookBody;
     expect(body.alertWebhookSecret).toBe('aa'.repeat(32));
     expect(body.billingWebhookSecret).toBe('bb'.repeat(32));
   });
@@ -77,7 +89,7 @@ describe('TokenSvcProvisioningService', () => {
     const [createUrl, createInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(createUrl).toBe(`http://token-svc:3001/v1/admin/organizations`);
     expect(createInit.method).toBe('POST');
-    const createBody = JSON.parse(createInit.body as string);
+    const createBody = JSON.parse(createInit.body as string) as CreateOrgBody;
     expect(createBody.id).toBe(ORG_ID);
     expect(createBody.name).toBe(ORG_NAME);
     expect((createInit.headers as Record<string, string>)['X-Admin-Key']).toBe('tok_admin_testkey');
@@ -85,7 +97,7 @@ describe('TokenSvcProvisioningService', () => {
     const [webhookUrl, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(webhookUrl).toBe(`http://token-svc:3001/v1/admin/organizations/${ORG_ID}/webhooks`);
     expect(webhookInit.method).toBe('PUT');
-    const webhookBody = JSON.parse(webhookInit.body as string);
+    const webhookBody = JSON.parse(webhookInit.body as string) as WebhookBody;
     expect(webhookBody.alertWebhookUrl).toBe(`https://svc.example.com/webhooks/token-svc/${ORG_ID}/alert`);
     expect(webhookBody.billingWebhookUrl).toBe(`https://svc.example.com/webhooks/token-svc/${ORG_ID}/billing`);
     expect(webhookBody.alertWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
