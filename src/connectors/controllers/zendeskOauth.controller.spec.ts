@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import type { Response } from 'express';
 import { ZendeskOauthController } from './zendeskOauth.controller.js';
@@ -7,22 +8,34 @@ import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
-function mockRes() {
-  const res: Partial<Response> = {
-    status: jest.fn().mockReturnThis(),
-    type: jest.fn().mockReturnThis(),
-    send: jest.fn().mockReturnThis(),
-  };
-  return res as Response;
+interface ResMock {
+  status: jest.Mock;
+  type: jest.Mock;
+  send: jest.Mock<unknown, [string]>;
+}
+interface SvcMock {
+  isConfigured: jest.Mock;
+  buildAuthorizeUrl: jest.Mock;
+  completeCallback: jest.Mock;
 }
 
+function mockRes(): ResMock {
+  return {
+    status: jest.fn().mockReturnThis(),
+    type: jest.fn().mockReturnThis(),
+    send: (jest.fn() as jest.Mock<unknown, [string]>).mockReturnThis(),
+  };
+}
+
+const asRes = (res: ResMock): Response => res as unknown as Response;
+
 function build() {
-  const svc = {
+  const svc: SvcMock = {
     isConfigured: jest.fn().mockReturnValue(true),
     buildAuthorizeUrl: jest.fn().mockReturnValue('https://acmedev.zendesk.com/oauth/authorizations/new?client_id=x&state=abc.sig'),
     completeCallback: jest.fn().mockResolvedValue({ connectorInstanceId: 'new-ci', subdomain: 'acmedev' }),
-  } as unknown as ZendeskOauthService;
-  const ctrl = new ZendeskOauthController(svc);
+  };
+  const ctrl = new ZendeskOauthController(svc as unknown as ZendeskOauthService);
   return { ctrl, svc };
 }
 
@@ -39,7 +52,7 @@ describe('ZendeskOauthController', () => {
 
     it('returns { configured: false } when service says so', () => {
       const { ctrl, svc } = build();
-      (svc.isConfigured as jest.Mock).mockReturnValue(false);
+      svc.isConfigured.mockReturnValue(false);
       expect(ctrl.status(ORG)).toEqual({ configured: false });
     });
   });
@@ -55,8 +68,7 @@ describe('ZendeskOauthController', () => {
 
     it('propagates ServiceUnavailableException from requireConfigured when not configured', () => {
       const { ctrl, svc } = build();
-      const { ServiceUnavailableException } = jest.requireActual('@nestjs/common') as typeof import('@nestjs/common');
-      (svc.buildAuthorizeUrl as jest.Mock).mockImplementation(() => {
+      svc.buildAuthorizeUrl.mockImplementation(() => {
         throw new ServiceUnavailableException('not configured');
       });
       const dto = Object.assign(new ZendeskOauthStartDTO(), { subdomain: 'acmedev' });
@@ -64,9 +76,10 @@ describe('ZendeskOauthController', () => {
     });
 
     it('declares a 5/min/IP throttle so OAuth-start cannot be flooded', () => {
-      const proto = Object.getPrototypeOf(new ZendeskOauthController({} as never));
-      const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', proto.start);
-      const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', proto.start);
+      const proto = Object.getPrototypeOf(new ZendeskOauthController({} as never)) as Record<string, unknown>;
+      const startHandler = proto.start;
+      const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', startHandler as object) as number;
+      const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', startHandler as object) as number;
       expect(limit).toBe(5);
       expect(ttl).toBe(60_000);
     });
@@ -116,10 +129,10 @@ describe('ZendeskOauthController', () => {
     it('responds 400 + close-html when code missing', async () => {
       const { ctrl } = build();
       const res = mockRes();
-      await ctrl.callback(undefined, 'state', res);
+      await ctrl.callback(undefined, 'state', asRes(res));
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.type).toHaveBeenCalledWith('text/html');
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('window.opener');
       expect(sent).toContain('"ok":false');
       expect(sent).toContain('Missing code or state');
@@ -128,19 +141,19 @@ describe('ZendeskOauthController', () => {
     it('responds 400 + close-html when state missing', async () => {
       const { ctrl } = build();
       const res = mockRes();
-      await ctrl.callback('code', undefined, res);
+      await ctrl.callback('code', undefined, asRes(res));
       expect(res.status).toHaveBeenCalledWith(400);
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"ok":false');
     });
 
     it('responds 200 + success postMessage payload on happy path', async () => {
       const { ctrl, svc } = build();
       const res = mockRes();
-      await ctrl.callback('the-code', 'the-state', res);
+      await ctrl.callback('the-code', 'the-state', asRes(res));
       expect(svc.completeCallback).toHaveBeenCalledWith('the-code', 'the-state');
       expect(res.status).toHaveBeenCalledWith(200);
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"type":"zendesk-oauth"');
       expect(sent).toContain('"ok":true');
       expect(sent).toContain('"instanceId":"new-ci"');
@@ -149,11 +162,11 @@ describe('ZendeskOauthController', () => {
 
     it('responds 200 + failure postMessage when service throws', async () => {
       const { ctrl, svc } = build();
-      (svc.completeCallback as jest.Mock).mockRejectedValue(new Error('OAuth blew up'));
+      svc.completeCallback.mockRejectedValue(new Error('OAuth blew up'));
       const res = mockRes();
-      await ctrl.callback('c', 's', res);
+      await ctrl.callback('c', 's', asRes(res));
       expect(res.status).toHaveBeenCalledWith(200);
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"type":"zendesk-oauth"');
       expect(sent).toContain('"ok":false');
       expect(sent).toContain('OAuth blew up');
@@ -163,8 +176,8 @@ describe('ZendeskOauthController', () => {
       process.env.WEB_ORIGIN = 'https://web.example';
       const { ctrl } = build();
       const res = mockRes();
-      await ctrl.callback('c', 's', res);
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      await ctrl.callback('c', 's', asRes(res));
+      const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"https://web.example"');
       expect(sent).not.toMatch(/postMessage\([^)]*, *"\*"\)/);
     });
@@ -173,18 +186,18 @@ describe('ZendeskOauthController', () => {
       delete process.env.WEB_ORIGIN;
       const { ctrl } = build();
       const res = mockRes();
-      await ctrl.callback('c', 's', res);
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      await ctrl.callback('c', 's', asRes(res));
+      const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"http://localhost:5173"');
       expect(sent).not.toMatch(/postMessage\([^)]*, *"\*"\)/);
     });
 
     it('escapes `</` sequences in the payload to neutralize </script> injection via subdomain or message', async () => {
       const { ctrl, svc } = build();
-      (svc.completeCallback as jest.Mock).mockResolvedValue({ connectorInstanceId: 'ci', subdomain: '</script><img>' });
+      svc.completeCallback.mockResolvedValue({ connectorInstanceId: 'ci', subdomain: '</script><img>' });
       const res = mockRes();
-      await ctrl.callback('c', 's', res);
-      const sent = (res.send as jest.Mock).mock.calls[0][0] as string;
+      await ctrl.callback('c', 's', asRes(res));
+      const sent = res.send.mock.calls[0][0];
       expect(sent).not.toMatch(/<\/script><img>/);
       expect(sent).toContain('<\\/script>');
     });
