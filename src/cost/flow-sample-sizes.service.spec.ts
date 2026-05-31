@@ -1,9 +1,11 @@
 import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
+import type { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
+import type { Repository } from 'typeorm';
 
 function makeService(runRepo: object, resultRepo: object): FlowSampleSizesService {
-  return new (FlowSampleSizesService as any)(runRepo, resultRepo);
+  return new FlowSampleSizesService(runRepo as unknown as Repository<FlowRun>, resultRepo as unknown as Repository<FlowRunVertexResult>);
 }
 
 describe('FlowSampleSizesService.compute — basic sample sizes', () => {

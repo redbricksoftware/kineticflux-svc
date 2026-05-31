@@ -15,9 +15,9 @@ function getDecoratorFactory(decorator: ReturnType<typeof CurrentUser>) {
       /* noop */ void value;
     }
   }
-  const args = Reflect.getMetadata(ROUTE_ARGS_METADATA, TestClass, 'handler');
+  const args = Reflect.getMetadata(ROUTE_ARGS_METADATA, TestClass, 'handler') as Record<string, { factory: (data: unknown, ctx: ExecutionContext) => unknown }>;
   const key = Object.keys(args)[0];
-  return args[key].factory as (data: unknown, ctx: ExecutionContext) => unknown;
+  return args[key].factory;
 }
 
 describe('@CurrentUser', () => {

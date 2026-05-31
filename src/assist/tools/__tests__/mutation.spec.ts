@@ -4,7 +4,7 @@ import { setFieldValueTool } from '../mutation/set-field-value.tool.js';
 import { applyTemplateTool } from '../mutation/apply-template.tool.js';
 import { looksLikeSecret } from '../mutation/secret-pattern-detector.js';
 import { AssistToolContext } from '../types.js';
-import { InputTypeENUM, type FlowNode, type FlowEdge } from '@kineticflux/shared-dto';
+import { InputTypeENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext {
   return {
@@ -429,7 +429,7 @@ describe('mutation tools', () => {
       ['github_pat_' + 'A'.repeat(82), true],
       ['hello world again', false],
     ])('detects %p -> %p', (v, expected) => {
-      expect(looksLikeSecret(v as string)).toBe(expected);
+      expect(looksLikeSecret(v)).toBe(expected);
     });
   });
 
