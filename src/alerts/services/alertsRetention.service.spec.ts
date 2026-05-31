@@ -8,8 +8,10 @@ function build() {
     where: jest.fn().mockReturnThis(),
     execute: deleteExec,
   };
+  const find = jest.fn() as jest.Mock<Promise<unknown[]>, [{ where: Array<Record<string, unknown>> }]>;
+  find.mockResolvedValue([]);
   const repo = {
-    find: jest.fn().mockResolvedValue([]),
+    find,
     createQueryBuilder: jest.fn().mockReturnValue(qb),
   };
   const svc = new AlertsRetentionService(repo as never);
@@ -53,7 +55,7 @@ describe('AlertsRetentionService', () => {
 
     expect(deleted).toBe(2);
     // The find() filter explicitly excludes CRITICAL in both clauses.
-    const findCall = repo.find.mock.calls[0][0] as { where: Array<Record<string, unknown>> };
+    const findCall = repo.find.mock.calls[0][0];
     for (const clause of findCall.where) {
       expect(clause.severity).toBeDefined();
     }
