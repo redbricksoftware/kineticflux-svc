@@ -1,12 +1,21 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { FlowRun, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph, FlowRun, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
+
+/** 409 RUN_NOT_CANCELLABLE error envelope. */
+interface RunNotCancellableError {
+  code: string;
+}
+
+/** The seed helper attaches a `data` graph to the returned Flow (no DB column). */
+type SeededFlow = Flow & { data: FlowGraph };
 
 async function seedQueuedRun(ds: DataSource, orgId: string, flowId: string, snapshot: FlowRun['flowSnapshot']): Promise<FlowRun> {
   const repo = ds.getRepository(FlowRun);
@@ -63,16 +72,16 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
   });
 
   it('returns 401 without auth', async () => {
-    await request(app.getHttpServer()).post('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/cancel').expect(401);
+    await request(httpServer(app)).post('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/cancel').expect(401);
   });
 
   it('returns 403 with auth but no FLOW_EXECUTE permission', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const run = await seedQueuedRun(ds, org.organizationId, flow.flowId, flow.data);
+    const run = await seedQueuedRun(ds, org.organizationId, flow.flowId, (flow as SeededFlow).data);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
     try {
-      await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+      await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
     } finally {
       await deleteSeededOrg(ds, org.organizationId);
       await deleteBootstrappedUser(ds, bootstrapped);
@@ -81,11 +90,11 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
 
   it('returns 202 and transitions a QUEUED run to CANCELLED', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const run = await seedQueuedRun(ds, org.organizationId, flow.flowId, flow.data);
+    const run = await seedQueuedRun(ds, org.organizationId, flow.flowId, (flow as SeededFlow).data);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
+      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
 
       expect(res.body).toEqual({ flowRunId: run.flowRunId, status: RunStatusENUM.CANCELLED });
 
@@ -100,11 +109,11 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
 
   it('returns 202 for a RUNNING run without changing the DB row (worker handles transition)', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const run = await seedRunWithStatus(ds, org.organizationId, flow.flowId, flow.data, RunStatusENUM.RUNNING);
+    const run = await seedRunWithStatus(ds, org.organizationId, flow.flowId, (flow as SeededFlow).data, RunStatusENUM.RUNNING);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
+      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(202);
 
       expect(res.body).toEqual({ flowRunId: run.flowRunId, status: RunStatusENUM.RUNNING });
 
@@ -118,13 +127,13 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
 
   it('returns 409 when the run is in a terminal status', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const run = await seedRunWithStatus(ds, org.organizationId, flow.flowId, flow.data, RunStatusENUM.SUCCEEDED);
+    const run = await seedRunWithStatus(ds, org.organizationId, flow.flowId, (flow as SeededFlow).data, RunStatusENUM.SUCCEEDED);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(409);
+      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/${run.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(409);
 
-      expect(res.body.code).toBe('RUN_NOT_CANCELLABLE');
+      expect(jsonBody<RunNotCancellableError>(res).code).toBe('RUN_NOT_CANCELLABLE');
     } finally {
       await deleteSeededOrg(ds, org.organizationId);
       await deleteBootstrappedUser(ds, bootstrapped);
@@ -134,11 +143,11 @@ describe('POST /organizations/:orgId/runs/:flowRunId/cancel (e2e)', () => {
   it('returns 403 for cross-org cancel attempt', async () => {
     const { org: orgA } = await seedOrgAndFlow(ds);
     const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
-    const runB = await seedQueuedRun(ds, orgB.organizationId, flowB.flowId, flowB.data);
+    const runB = await seedQueuedRun(ds, orgB.organizationId, flowB.flowId, (flowB as SeededFlow).data);
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
     try {
-      await request(app.getHttpServer()).post(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+      await request(httpServer(app)).post(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/cancel`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
     } finally {
       await deleteSeededOrg(ds, orgA.organizationId);
       await deleteSeededOrg(ds, orgB.organizationId);
