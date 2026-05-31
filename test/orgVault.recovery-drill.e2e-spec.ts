@@ -16,13 +16,25 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, type FlowGraph, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module.js';
 import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service.js';
+import type { InitOrgVaultResult, RecoverOrgVaultResult } from '../src/orgVault/services/orgVault.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
+
+/** POST /vault/lock response. */
+interface LockResult {
+  status: string;
+}
+
+/** POST /internal/runs/:runId/resolve-secrets response. */
+interface ResolveSecretsResult {
+  secrets: Record<string, string>;
+}
 
 // ---------------------------------------------------------------------------
 // Suite
@@ -61,7 +73,7 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
     fixture = await seedOrgAndFlow(ds);
     admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
 
-    const flowGraph = (fixture.flow as any).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const flowGraph: FlowGraph = (fixture.flow as Flow & { data?: FlowGraph }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const savedRun = await ds.getRepository(FlowRun).save(
       ds.getRepository(FlowRun).create({
         organizationId: fixture.org.organizationId,
@@ -97,14 +109,15 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   // Step 1 — Initialize with 3-of-5 shares; capture shares; discard token
   // ---------------------------------------------------------------------------
   it('step 1: initialize with 3-of-5 shares', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({ recovery: { totalShares: 5, threshold: 3 } });
 
     expect(res.status).toBe(201);
-    expect(res.body.sharesGenerated).toBe(5);
-    capturedShares = res.body.recoveryShares as string[];
+    const initBody = jsonBody<InitOrgVaultResult>(res);
+    expect(initBody.sharesGenerated).toBe(5);
+    capturedShares = initBody.recoveryShares ?? [];
     // Token NOT saved — simulating loss
   });
 
@@ -112,13 +125,13 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   // Step 2 — Create a SecretRef (vault unlocked from initialize)
   // ---------------------------------------------------------------------------
   it('step 2: create one PHASE2 SecretRef', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/secret-refs`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({ name: 'recovery-test-secret', kind: SecretKindENUM.API_KEY, value: 'recovery-plaintext' });
 
     expect(res.status).toBe(201);
-    secretRefId = res.body.secretRefId as string;
+    secretRefId = jsonBody<SecretRef>(res).secretRefId;
 
     const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId } });
     expect(ref.migrationState).toBe(SecretRefMigrationStateENUM.PHASE2);
@@ -128,10 +141,10 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   // Step 3 — Lock vault (token "lost")
   // ---------------------------------------------------------------------------
   it('step 3: lock vault to simulate token loss', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
 
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('LOCKED');
+    expect(jsonBody<LockResult>(res).status).toBe('LOCKED');
     expect(kDerivedCache.getForKekVersion(fixture.org.organizationId, 1)).toBeUndefined();
   });
 
@@ -141,12 +154,13 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   it('step 4: POST /vault/recover with 3 shares → success, cache repopulated', async () => {
     const threeshares = capturedShares.slice(0, 3);
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/recover`).set('Authorization', `Bearer ${admin.accessToken}`).send({ shares: threeshares });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/recover`).set('Authorization', `Bearer ${admin.accessToken}`).send({ shares: threeshares });
 
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('ACTIVE');
+    const recoverBody = jsonBody<RecoverOrgVaultResult>(res);
+    expect(recoverBody.status).toBe('ACTIVE');
     // recover() internally rotates to a new kekVersion
-    const newKekVersion = res.body.kekVersion as number;
+    const newKekVersion = recoverBody.kekVersion;
     expect(newKekVersion).toBeGreaterThanOrEqual(1);
 
     // K_derived should be warm at the new kekVersion after recovery
@@ -159,14 +173,15 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   // Step 5 — Verify secrets are resolvable after recovery
   // ---------------------------------------------------------------------------
   it('step 5: resolve-secrets post-recovery → plaintext returned', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/internal/runs/${flowRunId}/resolve-secrets`)
       .set('Authorization', `Bearer ${internalToken}`)
       .send({ secretRefIds: [secretRefId] });
 
     expect([200, 201]).toContain(res.status);
-    expect(typeof res.body.secrets[secretRefId]).toBe('string');
-    expect((res.body.secrets[secretRefId] as string).length).toBeGreaterThan(0);
+    const resolveBody = jsonBody<ResolveSecretsResult>(res);
+    expect(typeof resolveBody.secrets[secretRefId]).toBe('string');
+    expect(resolveBody.secrets[secretRefId].length).toBeGreaterThan(0);
   });
 
   // ---------------------------------------------------------------------------
@@ -174,11 +189,11 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 6: lock then recover with only 2 shares → 422 (threshold not met)', async () => {
     // Lock first
-    await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
+    await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
 
     // Attempt recovery with just 2 shares (threshold is 3)
     const twoShares = capturedShares.slice(0, 2);
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/recover`).set('Authorization', `Bearer ${admin.accessToken}`).send({ shares: twoShares });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/recover`).set('Authorization', `Bearer ${admin.accessToken}`).send({ shares: twoShares });
 
     // Should fail — canary will not verify with wrong reconstructed token
     expect(res.status).toBeGreaterThanOrEqual(400);
