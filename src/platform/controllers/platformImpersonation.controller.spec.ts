@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -38,7 +39,7 @@ describe('PlatformImpersonationController', () => {
   });
 
   it('start passes admin context from req.user.sub + req.platformRole into the service', async () => {
-    const req: any = { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN' };
+    const req = { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
     const body = { targetUserId: '00000000-0000-0000-0000-000000000001', targetOrgId: '00000000-0000-0000-0000-000000000002', reason: 'investigating SUP-1234' };
     await ctrl.start(body, req);
     expect(svc.start).toHaveBeenCalledWith({
@@ -49,13 +50,13 @@ describe('PlatformImpersonationController', () => {
   });
 
   it('end passes admin context with endReason="user"', async () => {
-    const req: any = { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN' };
+    const req = { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
     await ctrl.end(req);
     expect(svc.end).toHaveBeenCalledWith({ adminUserId: 'admin-1', adminRole: 'PLATFORM_ADMIN', endReason: 'user' });
   });
 
   it('current calls getCurrent with admin sub', async () => {
-    const req: any = { user: { sub: 'admin-1' } };
+    const req = { user: { sub: 'admin-1' } } as unknown as PlatformRequest;
     await ctrl.current(req);
     expect(svc.getCurrent).toHaveBeenCalledWith('admin-1');
   });

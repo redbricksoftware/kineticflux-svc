@@ -53,10 +53,10 @@ describe('LiveWorkersProbe', () => {
         workerId: 'abc-12-1700000000000',
         flowRunId: 'fr-1',
         flowName: 'Lead sync',
-        startedAt: new Date(now - 15_000) as unknown as FlowRun['startedAt'],
-        heartbeatAt: new Date(now - 5_000) as unknown as FlowRun['heartbeatAt'],
+        startedAt: new Date(now - 15_000),
+        heartbeatAt: new Date(now - 5_000),
       } as Partial<FlowRun>,
-    ] as unknown as Array<Partial<FlowRun>>);
+    ]);
 
     const probe = new LiveWorkersProbe(redis, flowRuns, 120);
     const rows = await probe.probe();
@@ -97,10 +97,10 @@ describe('LiveWorkersProbe', () => {
         workerId: 'ghi-14-1700000000002',
         flowRunId: 'fr-stuck',
         flowName: 'Order import',
-        startedAt: new Date(now - 600_000) as unknown as FlowRun['startedAt'],
-        heartbeatAt: new Date(now - 240_000) as unknown as FlowRun['heartbeatAt'],
+        startedAt: new Date(now - 600_000),
+        heartbeatAt: new Date(now - 240_000),
       } as Partial<FlowRun>,
-    ] as unknown as Array<Partial<FlowRun>>);
+    ]);
 
     const probe = new LiveWorkersProbe(redis, flowRuns, 120);
     const rows = await probe.probe();
