@@ -4,18 +4,36 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { RolesAndPermissionService } from './rolesAndPermission.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
-export function repoStub<T>(rows: T[]): Repository<T> {
+// Plain jest.Mock bag (one Mock per stubbed method) so `expect(repo.create)`
+// is not an unbound method ref; cast to Repository<T> only at the ctor.
+export interface RepoStub {
+  find: jest.Mock;
+  findOne: jest.Mock;
+  count: jest.Mock;
+  save: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+  softDelete: jest.Mock;
+  insert: jest.Mock;
+  delete: jest.Mock;
+}
+
+export function repoStub<T extends object>(rows: T[]): RepoStub {
   return {
-    find: jest.fn(async () => rows),
-    findOne: jest.fn(async (opts: { where: Record<string, unknown>; relations?: string[] }) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null),
-    count: jest.fn(async () => 0),
-    save: jest.fn(async (entity: any) => entity),
-    create: jest.fn((entity: any) => entity),
-    update: jest.fn(async () => ({ affected: 1 })),
-    softDelete: jest.fn(async () => ({ affected: 1 })),
-    insert: jest.fn(async () => ({})),
-    delete: jest.fn(async () => ({ affected: 0 })),
-  } as unknown as Repository<T>;
+    find: jest.fn(() => Promise.resolve(rows)),
+    findOne: jest.fn((opts: { where: Record<string, unknown>; relations?: string[] }) => Promise.resolve(rows.find((r) => Object.entries(opts.where).every(([k, v]) => (r as Record<string, unknown>)[k] === v)) ?? null)),
+    count: jest.fn(() => Promise.resolve(0)),
+    save: jest.fn((entity: T) => Promise.resolve(entity)),
+    create: jest.fn((entity: T) => entity),
+    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    softDelete: jest.fn(() => Promise.resolve({ affected: 1 })),
+    insert: jest.fn(() => Promise.resolve({})),
+    delete: jest.fn(() => Promise.resolve({ affected: 0 })),
+  };
+}
+
+function asRepo<T>(stub: RepoStub): Repository<T> {
+  return stub as unknown as Repository<T>;
 }
 
 export function dataSourceStub(): {
@@ -24,10 +42,10 @@ export function dataSourceStub(): {
   transaction: jest.Mock;
 } {
   const manager = {
-    delete: jest.fn(async () => ({ affected: 0 })),
-    insert: jest.fn(async () => ({})),
+    delete: jest.fn(() => Promise.resolve({ affected: 0 })),
+    insert: jest.fn(() => Promise.resolve({})),
   };
-  const transaction = jest.fn(async (cb: (mgr: EntityManager) => Promise<unknown>) => cb(manager as unknown as EntityManager));
+  const transaction = jest.fn((cb: (mgr: EntityManager) => Promise<unknown>) => cb(manager as unknown as EntityManager));
   const ds = { transaction } as unknown as DataSource;
   return { ds, manager, transaction };
 }
@@ -41,8 +59,8 @@ function makeSut(opts: { roles?: Role[]; permissions?: Permission[]; memberships
   const permReadRepo = repoStub<Permission>(perms);
   const membershipReadRepo = repoStub<RoleMembership>(memberships);
   const ds = opts.ds ?? dataSourceStub().ds;
-  const events = { emit: jest.fn(() => true), sendMessage: jest.fn(async () => undefined) } as unknown as KFEventEmitterV2;
-  const sut = new RolesAndPermissionService(roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds, events);
+  const events = { emit: jest.fn(() => true), sendMessage: jest.fn(() => Promise.resolve(undefined)) };
+  const sut = new RolesAndPermissionService(asRepo<Role>(roleRepo), asRepo<Role>(roleReadRepo), asRepo<Permission>(permReadRepo), asRepo<RoleMembership>(membershipReadRepo), ds, events as unknown as KFEventEmitterV2);
   return { sut, roleRepo, roleReadRepo, permReadRepo, membershipReadRepo, ds, events };
 }
 
@@ -76,11 +94,13 @@ describe('RolesAndPermissionService — read methods', () => {
 describe('RolesAndPermissionService.createRole', () => {
   it('trims name, sets roleENUM=null, saves, and returns the row', async () => {
     const { sut, roleRepo } = makeSut({});
-    (roleRepo.create as jest.Mock).mockImplementation((e) => e);
-    (roleRepo.save as jest.Mock).mockImplementation(async (e) => ({
-      ...e,
-      roleId: 'newRoleId',
-    }));
+    roleRepo.create.mockImplementation((e: Role) => e);
+    roleRepo.save.mockImplementation((e: Record<string, unknown>) =>
+      Promise.resolve({
+        ...e,
+        roleId: 'newRoleId',
+      }),
+    );
 
     const dto: CreateRoleDTO = { name: '  Viewer Plus  ', description: 'desc' };
     const out = await sut.createRole(dto);
@@ -172,7 +192,7 @@ describe('RolesAndPermissionService.deleteRole', () => {
     const { sut, roleRepo, membershipReadRepo } = makeSut({
       roles: [customRole],
     });
-    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(0);
+    membershipReadRepo.count.mockResolvedValueOnce(0);
 
     await expect(sut.deleteRole('r1')).resolves.toBeUndefined();
 
@@ -196,9 +216,9 @@ describe('RolesAndPermissionService.deleteRole', () => {
     const { sut, membershipReadRepo, roleRepo } = makeSut({
       roles: [customRole],
     });
-    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(3);
+    membershipReadRepo.count.mockResolvedValueOnce(3);
 
-    const err = await sut.deleteRole('r1').catch((e) => e);
+    const err = await sut.deleteRole('r1').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect((err as Error).message).toMatch(/3 active membership/i);
     expect(roleRepo.softDelete).not.toHaveBeenCalled();
@@ -208,7 +228,7 @@ describe('RolesAndPermissionService.deleteRole', () => {
     const { sut, membershipReadRepo, roleRepo } = makeSut({
       roles: [customRole],
     });
-    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(0);
+    membershipReadRepo.count.mockResolvedValueOnce(0);
 
     await sut.deleteRole('r1');
 
@@ -246,7 +266,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       ds,
     });
     // Override findOne so the *post-transaction* read returns the relation-populated row.
-    (roleReadRepo.findOne as jest.Mock)
+    roleReadRepo.findOne
       .mockResolvedValueOnce(customRole) // first call (in getRole at start)
       .mockResolvedValueOnce(roleWithRels); // second call (the relations: ['rolePermissions'] reload)
 
@@ -261,7 +281,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       { role: { roleId: 'r1' }, permission: { permissionId: 'p1' } },
       { role: { roleId: 'r1' }, permission: { permissionId: 'p2' } },
     ]);
-    expect((roleReadRepo.findOne as jest.Mock).mock.calls.at(-1)?.[0]).toEqual({
+    expect((roleReadRepo.findOne.mock.calls as unknown[][]).at(-1)?.[0]).toEqual({
       where: { roleId: 'r1' },
       relations: { rolePermissions: true },
     });
@@ -285,9 +305,9 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
     });
     // Override the find: the service calls find({ where: { permissionId: In(['p1','pX','pY']) } });
     // simulate the FK-resolved subset by returning only p1.
-    (permReadRepo.find as jest.Mock).mockResolvedValueOnce([perms[0]]);
+    permReadRepo.find.mockResolvedValueOnce([perms[0]]);
 
-    const err = await sut.setRolePermissions('r1', { permissionIds: ['p1', 'pX', 'pY'] }).catch((e) => e);
+    const err = await sut.setRolePermissions('r1', { permissionIds: ['p1', 'pX', 'pY'] }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect((err as Error).message).toMatch(/pX/);
     expect((err as Error).message).toMatch(/pY/);
@@ -300,7 +320,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       permissions: perms,
       ds,
     });
-    (roleReadRepo.findOne as jest.Mock).mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
 
     const out = await sut.setRolePermissions('r1', { permissionIds: [] });
 
@@ -309,7 +329,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       roleId: 'r1',
     });
     expect(manager.insert).not.toHaveBeenCalled();
-    expect((out as any).rolePermissions).toEqual([]);
+    expect(out.rolePermissions).toEqual([]);
   });
 
   it('dedupes duplicate permissionIds before insert', async () => {
@@ -319,7 +339,7 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       permissions: perms,
       ds,
     });
-    (roleReadRepo.findOne as jest.Mock).mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
 
     await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p1', 'p2'] });
 
@@ -335,30 +355,30 @@ describe('RolesAndPermissionService — domain events (M5)', () => {
 
   it('createRole emits role.created', async () => {
     const { sut, roleRepo, events } = makeSut({});
-    (roleRepo.save as jest.Mock).mockImplementation(async (e) => ({ ...e, roleId: 'r-new' }));
+    roleRepo.save.mockImplementation((e: Record<string, unknown>) => Promise.resolve({ ...e, roleId: 'r-new' }));
     await sut.createRole({ name: 'Viewer' });
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.created', expect.objectContaining({ roleId: 'r-new', name: 'Viewer' }));
+    expect(events.emit).toHaveBeenCalledWith('role.created', expect.objectContaining({ roleId: 'r-new', name: 'Viewer' }));
   });
 
   it('updateRole emits role.updated', async () => {
     const { sut, events } = makeSut({ roles: [customRole] });
     await sut.updateRole('r1', { name: 'Renamed' });
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.updated', expect.objectContaining({ roleId: 'r1', name: 'Renamed' }));
+    expect(events.emit).toHaveBeenCalledWith('role.updated', expect.objectContaining({ roleId: 'r1', name: 'Renamed' }));
   });
 
   it('deleteRole emits role.deleted', async () => {
     const { sut, membershipReadRepo, events } = makeSut({ roles: [customRole] });
-    (membershipReadRepo.count as jest.Mock).mockResolvedValueOnce(0);
+    membershipReadRepo.count.mockResolvedValueOnce(0);
     await sut.deleteRole('r1');
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.deleted', { roleId: 'r1' });
+    expect(events.emit).toHaveBeenCalledWith('role.deleted', { roleId: 'r1' });
   });
 
   it('setRolePermissions emits role.permissions.updated', async () => {
     const { ds } = dataSourceStub();
     const perms = [{ permissionId: 'p1', name: 'FLOW_READ' }] as Permission[];
     const { sut, roleReadRepo, events } = makeSut({ roles: [customRole], permissions: perms, ds });
-    (roleReadRepo.findOne as jest.Mock).mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
     await sut.setRolePermissions('r1', { permissionIds: ['p1'] });
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('role.permissions.updated', expect.objectContaining({ roleId: 'r1', permissionIds: ['p1'] }));
+    expect(events.emit).toHaveBeenCalledWith('role.permissions.updated', expect.objectContaining({ roleId: 'r1', permissionIds: ['p1'] }));
   });
 });
