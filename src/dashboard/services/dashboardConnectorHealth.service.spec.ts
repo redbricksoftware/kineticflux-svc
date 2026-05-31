@@ -17,8 +17,12 @@ describe('bandFor', () => {
 
 describe('DashboardConnectorHealthService', () => {
   function build(vendorRows: unknown[], configuredRows: unknown[]) {
-    const frvr = { query: jest.fn().mockResolvedValue(vendorRows) };
-    const flows = { query: jest.fn().mockResolvedValue(configuredRows) };
+    const frvrQuery = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+    frvrQuery.mockResolvedValue(vendorRows);
+    const flowsQuery = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+    flowsQuery.mockResolvedValue(configuredRows);
+    const frvr = { query: frvrQuery };
+    const flows = { query: flowsQuery };
     const svc = new DashboardConnectorHealthService(frvr as never, flows as never);
     return { svc, frvr, flows };
   }

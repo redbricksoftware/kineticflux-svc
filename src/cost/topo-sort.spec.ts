@@ -3,7 +3,7 @@ import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 
 function graph(nodes: string[], edges: Array<[string, string]>): FlowGraph {
   return {
-    nodes: nodes.map((id) => ({ id, position: { x: 0, y: 0 }, data: {} as any })),
+    nodes: nodes.map((id) => ({ id, position: { x: 0, y: 0 }, data: {} })),
     edges: edges.map(([s, t], i) => ({ id: `e${i}`, source: s, target: t })),
     viewport: { x: 0, y: 0, zoom: 1 },
   };
