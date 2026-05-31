@@ -1,6 +1,8 @@
 import { NotFoundException } from '@nestjs/common';
+import type { Repository, SelectQueryBuilder } from 'typeorm';
 import { Connector } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import { ConnectorCatalogService } from './connectorCatalog.service.js';
 
 const CONNECTOR_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -11,26 +13,28 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     connectorId: CONNECTOR_ID,
     vendor: 'adp',
     displayName: 'ADP',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
     docsUrl: 'https://developers.adp.com/',
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
-    standardFields: {} as any,
+    standardFields: {} as unknown as StandardFields,
     ...overrides,
   };
 }
 
-function makeQueryBuilder(results: Connector[]) {
-  const qb: any = {
+type ConnectorQueryBuilder = Pick<SelectQueryBuilder<Connector>, 'where' | 'andWhere' | 'orderBy' | 'getMany' | 'getOne'>;
+type ConnectorReadRepo = Pick<Repository<Connector>, 'findOne' | 'find' | 'createQueryBuilder'>;
+
+function makeQueryBuilder(results: Connector[]): ConnectorQueryBuilder {
+  return {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
     getMany: jest.fn().mockResolvedValue(results),
     getOne: jest.fn().mockResolvedValue(results[0] ?? null),
   };
-  return qb;
 }
 
 function build(rows: Connector[] = [buildConnector()]) {
@@ -46,9 +50,9 @@ function build(rows: Connector[] = [buildConnector()]) {
     }),
     find: jest.fn().mockResolvedValue(rows),
     createQueryBuilder: jest.fn().mockReturnValue(qb),
-  } as any;
+  } as unknown as ConnectorReadRepo & { findOne: jest.Mock; find: jest.Mock; createQueryBuilder: jest.Mock };
 
-  const svc = new ConnectorCatalogService(readRepo);
+  const svc = new ConnectorCatalogService(readRepo as unknown as Repository<Connector>);
   return { svc, readRepo, qb };
 }
 
