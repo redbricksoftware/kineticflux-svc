@@ -5,9 +5,13 @@ import { DataSource, Repository } from 'typeorm';
 import nock from 'nock';
 import request from 'supertest';
 import { FlowRun, FlowRunKindENUM, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
+import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
+import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 
@@ -139,13 +143,14 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     };
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/rollups`).query({ from: FROM, to: TO }).reply(200, upstreamBody);
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/token-svc/usage/rollups`).query({ from: FROM, to: TO }).set('Authorization', `Bearer ${owner.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/rollups`).query({ from: FROM, to: TO }).set('Authorization', `Bearer ${owner.accessToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.items).toHaveLength(2);
-    expect(res.body.items[0].totalCostCents).toBe('1234');
-    expect(res.body.from).toBe(FROM);
-    expect(res.body.to).toBe(TO);
+    const body = jsonBody<DailyUsageRollupResponseDTO>(res);
+    expect(body.items).toHaveLength(2);
+    expect(body.items[0].totalCostCents).toBe('1234');
+    expect(body.from).toBe(FROM);
+    expect(body.to).toBe(TO);
   });
 
   // ---------------------------------------------------------------------------
@@ -163,11 +168,12 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     };
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).reply(200, upstreamBody);
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).set('Authorization', `Bearer ${owner.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).set('Authorization', `Bearer ${owner.accessToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.items).toHaveLength(2);
-    expect(res.body.items[0].key).toBe('openai');
+    const body = jsonBody<UsageBreakdownResponseDTO>(res);
+    expect(body.items).toHaveLength(2);
+    expect(body.items[0].key).toBe('openai');
   });
 
   it('GET usage/breakdown by=flow remaps to flow_run_id upstream', async () => {
@@ -180,10 +186,10 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     // svc maps friendly `flow` → `flow_run_id`; assert the remapping fires.
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'flow_run_id' }).reply(200, upstreamBody);
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'flow' }).set('Authorization', `Bearer ${owner.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'flow' }).set('Authorization', `Bearer ${owner.accessToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.items[0].key).toBe(runIdA);
+    expect(jsonBody<UsageBreakdownResponseDTO>(res).items[0].key).toBe(runIdA);
   });
 
   // ---------------------------------------------------------------------------
@@ -208,15 +214,16 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     // OVER_FETCH = 20 — svc always asks upstream for 20 rows regardless of caller limit.
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/top-flow-runs`).query({ from: FROM, to: TO, limit: 20 }).reply(200, upstreamBody);
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/token-svc/usage/top-flows`).query({ from: FROM, to: TO, limit: 5 }).set('Authorization', `Bearer ${owner.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/top-flows`).query({ from: FROM, to: TO, limit: 5 }).set('Authorization', `Bearer ${owner.accessToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.items).toHaveLength(1);
-    expect(res.body.items[0].flowId).toBe(flowId);
-    expect(res.body.items[0].flowName).toBe('e2e-flow');
-    expect(res.body.items[0].totalCostCents).toBe('1000');
-    expect(res.body.items[0].runCount).toBe('2');
-    expect(res.body.limit).toBe(5); // caller's requested topN echoed back
+    const body = jsonBody<TopFlowsResponseDTO>(res);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0].flowId).toBe(flowId);
+    expect(body.items[0].flowName).toBe('e2e-flow');
+    expect(body.items[0].totalCostCents).toBe('1000');
+    expect(body.items[0].runCount).toBe('2');
+    expect(body.limit).toBe(5); // caller's requested topN echoed back
   });
 
   // ---------------------------------------------------------------------------
@@ -224,7 +231,7 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
   // ---------------------------------------------------------------------------
   it('rejects caller without FLOW_READ with 403 (no upstream call)', async () => {
     // No nock — if the guard fails, supertest would error on net-connect block.
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/token-svc/usage/rollups`).query({ from: FROM, to: TO }).set('Authorization', `Bearer ${unauth.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/rollups`).query({ from: FROM, to: TO }).set('Authorization', `Bearer ${unauth.accessToken}`);
 
     expect(res.status).toBe(403);
   });
