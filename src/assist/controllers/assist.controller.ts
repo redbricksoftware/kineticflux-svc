@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
+import { Throttle } from '@nestjs/throttler';
 import { AssistConversationDTO, AssistMessageDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -8,6 +9,11 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AssistService } from '../services/assist.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
+
+// 20 streaming calls per minute per IP. Each call spawns a new Anthropic SDK
+// stream that may run up to 12 dispatch-loop iterations with max_tokens:4096 —
+// an uncapped endpoint is a direct path to platform API-key exhaustion. Sec H1.
+const ASSIST_STREAM_THROTTLE = { default: { ttl: 60_000, limit: 20 } } as const;
 
 @ApiTags('Assist')
 @ApiBearerAuth()
@@ -64,6 +70,7 @@ export class AssistController {
   }
 
   @Post('messages')
+  @Throttle(ASSIST_STREAM_THROTTLE)
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
     summary: 'Send a user turn (SSE stream).',

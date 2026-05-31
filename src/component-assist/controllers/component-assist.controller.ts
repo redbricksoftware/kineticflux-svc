@@ -1,7 +1,8 @@
 import { Body, Controller, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
-import { IsString, IsUUID } from 'class-validator';
+import { IsString, IsUUID, MaxLength } from 'class-validator';
+import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -9,7 +10,11 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { ComponentAssistService } from '../services/component-assist.service.js';
 import { createSseSink } from '../../assist/services/assist-stream.service.js';
 
-class StreamComponentAssistDTO {
+// 20 streaming calls per minute per IP. Each call hits the Anthropic API — an
+// uncapped endpoint is a direct path to platform API-key exhaustion. Sec H1.
+const COMPONENT_ASSIST_STREAM_THROTTLE = { default: { ttl: 60_000, limit: 20 } } as const;
+
+export class StreamComponentAssistDTO {
   @ApiProperty({
     description: 'In-flow vertex id whose component config the assist turn will propose to update.',
     example: 'node-slack-1',
@@ -23,8 +28,10 @@ class StreamComponentAssistDTO {
     description: 'Free-form user prompt that drives the LLM turn.',
     example: 'Set the channel to #engineering and message to the failure summary.',
     type: String,
+    maxLength: 4000,
   })
   @IsString()
+  @MaxLength(4000)
   userPrompt!: string;
 }
 
@@ -45,6 +52,7 @@ export class ComponentAssistController {
   constructor(private readonly svc: ComponentAssistService) {}
 
   @Post('stream')
+  @Throttle(COMPONENT_ASSIST_STREAM_THROTTLE)
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   @ApiOperation({
     summary: 'Ephemeral per-vertex proposal stream',
