@@ -521,7 +521,7 @@ export class AssistService {
           .join(',')}]`,
     );
     try {
-      await this.flowsService.updateData(orgId, flowId, workingFlowData as unknown as FlowGraph, actorUserId);
+      await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
     } catch (e) {
       // Log the full graph payload on validation failure so the validator's
       // per-node/per-edge error list can be matched against the offending data.

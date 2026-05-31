@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
-import type { Repository, SelectQueryBuilder } from 'typeorm';
+import type { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsReconcilerService } from './runsReconciler.service.js';
 
@@ -54,12 +54,7 @@ describe('RunsReconcilerService', () => {
     runsRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
 
     return Test.createTestingModule({
-      providers: [
-        RunsReconcilerService,
-        { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
-        { provide: KFEventEmitterV2, useValue: events },
-      ],
+      providers: [RunsReconcilerService, { provide: getRepositoryToken(FlowRun), useValue: runsRepo }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo }, { provide: KFEventEmitterV2, useValue: events }],
     }).compile();
   }
 
@@ -147,10 +142,11 @@ describe('RunsReconcilerService', () => {
     await service.reconcileStaleRunningRuns();
 
     expect(queryBuilder.where).toHaveBeenCalledWith('run.status = :status', { status: RunStatusENUM.RUNNING });
-    expect(queryBuilder.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('heartbeatAt'),
-      expect.objectContaining({ threshold: expect.any(Date) }),
-    );
+    // jest's expect.any(Date) is typed `any`, so capture the call args and
+    // narrow them instead of nesting matchers (avoids no-unsafe-assignment).
+    const andWhereCall = queryBuilder.andWhere.mock.calls[0] as [string, { threshold: unknown }];
+    expect(andWhereCall[0]).toContain('heartbeatAt');
+    expect(andWhereCall[1].threshold).toBeInstanceOf(Date);
   });
 
   it('onApplicationBootstrap calls reconcileStaleRunningRuns without throwing', async () => {

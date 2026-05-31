@@ -233,9 +233,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   });
 
   it('HIGH tier RUNNING run: publish goes to high-tier client, NOT default', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(
-      makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.HIGH }),
-    );
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.HIGH }));
 
     await service.cancel('org-1', 'fr-1');
 
@@ -245,9 +243,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   });
 
   it('LOW tier RUNNING run: publish goes to low-tier client, NOT default', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(
-      makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.LOW }),
-    );
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.LOW }));
 
     await service.cancel('org-1', 'fr-1');
 
@@ -257,9 +253,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   });
 
   it('DEFAULT tier RUNNING run: publish goes to default-tier client', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(
-      makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.DEFAULT }),
-    );
+    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.DEFAULT }));
 
     await service.cancel('org-1', 'fr-1');
 

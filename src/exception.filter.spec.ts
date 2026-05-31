@@ -1,4 +1,4 @@
-import { ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
+import { ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
 import { GlobalExceptionFilter } from './exception.filter.js';
@@ -91,12 +91,11 @@ describe('GlobalExceptionFilter — production logging behaviour', () => {
   });
 
   beforeEach(() => {
-    // Spy on the private logger methods.
-    // GlobalExceptionFilter uses NestJS Logger; we patch prototype methods.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    errorSpy = jest.spyOn((prodFilter as any).logger, 'error').mockImplementation(() => undefined);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    warnSpy = jest.spyOn((prodFilter as any).logger, 'warn').mockImplementation(() => undefined);
+    // Spy on the private logger field. GlobalExceptionFilter holds a NestJS
+    // Logger; reach it via a typed structural cast (no `any`).
+    const filterLogger = (prodFilter as unknown as { logger: Logger }).logger;
+    errorSpy = jest.spyOn(filterLogger, 'error').mockImplementation(() => undefined);
+    warnSpy = jest.spyOn(filterLogger, 'warn').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
@@ -155,10 +154,9 @@ describe('GlobalExceptionFilter — dev logging behaviour', () => {
   });
 
   beforeEach(() => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    errorSpy = jest.spyOn((devFilter as any).logger, 'error').mockImplementation(() => undefined);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    warnSpy = jest.spyOn((devFilter as any).logger, 'warn').mockImplementation(() => undefined);
+    const filterLogger = (devFilter as unknown as { logger: Logger }).logger;
+    errorSpy = jest.spyOn(filterLogger, 'error').mockImplementation(() => undefined);
+    warnSpy = jest.spyOn(filterLogger, 'warn').mockImplementation(() => undefined);
   });
 
   afterEach(() => {

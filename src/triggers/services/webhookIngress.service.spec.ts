@@ -471,13 +471,10 @@ describe('WebhookIngressService — body-hash idempotency window (HIGH-3)', () =
     await svc.ingress(baseArgs);
 
     // The where clause must include triggerId so a hash match on a different
-    // trigger can't suppress this trigger's run.
-    expect(dedupRead.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          triggerId: TRIGGER_ROW.triggerId,
-        }),
-      }),
-    );
+    // trigger can't suppress this trigger's run. expect.objectContaining is
+    // typed `any`, so capture the call arg and narrow it instead of nesting
+    // matchers (avoids no-unsafe-assignment).
+    const [findOneArg] = dedupRead.findOne.mock.calls[0] as [{ where?: { triggerId?: unknown } }];
+    expect(findOneArg.where?.triggerId).toBe(TRIGGER_ROW.triggerId);
   });
 });

@@ -53,7 +53,7 @@ const makeFlow = (overrides: Partial<Flow> = {}): Flow =>
 const makeFlowVersion = (): FlowVersion =>
   ({
     flowVersionId: 'version-1',
-    data: { nodes: [], edges: [] } as never,
+    data: { nodes: [], edges: [] },
   }) as FlowVersion;
 
 // ---------------------------------------------------------------------------
