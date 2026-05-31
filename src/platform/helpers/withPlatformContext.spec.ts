@@ -3,10 +3,10 @@ import { withPlatformContext, isInPlatformContext, getPlatformContext } from './
 describe('withPlatformContext', () => {
   it('exposes platform-context inside the callback', async () => {
     expect(isInPlatformContext()).toBe(false);
-    const result = await withPlatformContext({ actorUserId: 'u1', actorRole: 'PLATFORM_ADMIN' }, async () => {
+    const result = await withPlatformContext({ actorUserId: 'u1', actorRole: 'PLATFORM_ADMIN' }, () => {
       expect(isInPlatformContext()).toBe(true);
       expect(getPlatformContext()).toEqual({ actorUserId: 'u1', actorRole: 'PLATFORM_ADMIN' });
-      return 42;
+      return Promise.resolve(42);
     });
     expect(result).toBe(42);
     expect(isInPlatformContext()).toBe(false);

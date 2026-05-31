@@ -26,7 +26,7 @@ describe('RunInspectorService', () => {
     };
     runsReadRepo = {
       findOne: jest.fn(),
-      createQueryBuilder: jest.fn().mockReturnValue(qb) as unknown as jest.Mock,
+      createQueryBuilder: jest.fn().mockReturnValue(qb),
     };
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [RunInspectorService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo }],

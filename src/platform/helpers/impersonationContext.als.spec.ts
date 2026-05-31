@@ -8,9 +8,9 @@ describe('impersonationContext.als', () => {
 
   it('exposes the stored context inside withImpersonationContext', async () => {
     const ctx = { sessionId: 's1', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' };
-    const seen = await withImpersonationContext(ctx, async () => {
+    const seen = await withImpersonationContext(ctx, () => {
       expect(isInImpersonationContext()).toBe(true);
-      return getImpersonationContext();
+      return Promise.resolve(getImpersonationContext());
     });
     expect(seen).toEqual(ctx);
     expect(getImpersonationContext()).toBeUndefined();

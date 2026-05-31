@@ -2,7 +2,7 @@ import { HealthProbeRegistry } from './healthProbeRegistry.js';
 import type { HealthProbe } from './healthProbe.interface.js';
 
 function fakeProbe(id: string): HealthProbe {
-  return { id, kind: 'service', displayName: id, probe: async () => ({ status: 'up' }) };
+  return { id, kind: 'service', displayName: id, probe: () => Promise.resolve({ status: 'up' }) };
 }
 
 describe('HealthProbeRegistry', () => {

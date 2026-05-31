@@ -52,7 +52,7 @@ describe('RunsCancelService', () => {
     queues['runs-low'].remove.mockReset();
     events.sendMessage.mockReset();
 
-    runsRepo = { update: jest.fn(async () => ({ affected: 1 }) as never) };
+    runsRepo = { update: jest.fn(() => Promise.resolve({ affected: 1 }) as never) };
     runsReadRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({

@@ -16,8 +16,8 @@ class EchoComponent {
   static outputs = [{ name: 'value', type: 'string' as const }];
   static inputSchema = z.object({ value: z.string() });
   static outputSchema = z.object({ value: z.string() });
-  async build(ctx: { inputs: { value: string } }): Promise<{ value: string }> {
-    return { value: ctx.inputs.value };
+  build(ctx: { inputs: { value: string } }): Promise<{ value: string }> {
+    return Promise.resolve({ value: ctx.inputs.value });
   }
 }
 
