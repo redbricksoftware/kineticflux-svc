@@ -56,7 +56,7 @@ describe('TemplateTestRunService', () => {
   let service: TemplateTestRunService;
   let dataSource: { transaction: jest.Mock; getRepository: jest.Mock };
   let runsEnqueueService: jest.Mocked<Pick<RunsEnqueueService, 'kickoffWithinTransaction' | 'enqueueRun'>>;
-  let events: jest.Mocked<KFEventEmitterV2>;
+  let events: { sendMessage: jest.Mock };
   let flowRead: { createQueryBuilder: jest.Mock };
 
   beforeEach(async () => {
@@ -70,7 +70,7 @@ describe('TemplateTestRunService', () => {
 
     events = {
       sendMessage: jest.fn().mockResolvedValue(undefined),
-    } as jest.Mocked<KFEventEmitterV2>;
+    };
 
     flowRead = {
       createQueryBuilder: jest.fn().mockReturnValue(makeQbMock(null)),
@@ -82,11 +82,13 @@ describe('TemplateTestRunService', () => {
       transaction: jest.fn().mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => ({ ...(data as object) })),
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
-            ...(entity as object),
-            flowId: FAKE_FLOW_ID,
-            flowVersionId: FAKE_VERSION_ID,
-          })),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
+            Promise.resolve({
+              ...(entity as object),
+              flowId: FAKE_FLOW_ID,
+              flowVersionId: FAKE_VERSION_ID,
+            }),
+          ),
           query: jest.fn().mockResolvedValue([{ next: 1 }]),
         };
         return cb(fakeEm);
@@ -115,7 +117,7 @@ describe('TemplateTestRunService', () => {
 
       expect(result).toMatchObject({
         runId: FAKE_RUN_ID,
-        ephemeralFlowId: expect.any(String),
+        ephemeralFlowId: expect.any(String) as string,
       });
     });
 
@@ -133,7 +135,7 @@ describe('TemplateTestRunService', () => {
         expect.objectContaining({
           organizationId: ORG_ID,
           triggeredBy: RunTriggerENUM.TEMPLATE_TEST,
-          flowSnapshot: expect.any(Object),
+          flowSnapshot: expect.any(Object) as object,
         }),
       );
     });
@@ -166,11 +168,13 @@ describe('TemplateTestRunService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => ({ ...(data as object) })),
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
-            ...(entity as object),
-            flowId: FAKE_FLOW_ID,
-            flowVersionId: FAKE_VERSION_ID,
-          })),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
+            Promise.resolve({
+              ...(entity as object),
+              flowId: FAKE_FLOW_ID,
+              flowVersionId: FAKE_VERSION_ID,
+            }),
+          ),
           query: jest.fn().mockResolvedValue([{ next: 1 }]),
         };
         // kickoffWithinTransaction will throw inside the transaction callback
@@ -187,11 +191,13 @@ describe('TemplateTestRunService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => ({ ...(data as object) })),
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
-            ...(entity as object),
-            flowId: FAKE_FLOW_ID,
-            flowVersionId: FAKE_VERSION_ID,
-          })),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
+            Promise.resolve({
+              ...(entity as object),
+              flowId: FAKE_FLOW_ID,
+              flowVersionId: FAKE_VERSION_ID,
+            }),
+          ),
           query: jest.fn().mockResolvedValue([{ next: 1 }]),
         };
         return cb(fakeEm);
@@ -283,7 +289,7 @@ describe('TemplateTestRunService', () => {
       // dev-only MissingOrgFilter guard doesn't throw.
       expect(qb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
       expect(qb.where).toHaveBeenCalledWith(expect.stringContaining('isEphemeralTestRun'), { flag: true });
-      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('createdDate'), expect.objectContaining({ cutoff: expect.any(Date) }));
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('createdDate'), expect.objectContaining({ cutoff: expect.any(Date) as Date }));
       expect(deleteSpy).toHaveBeenCalledTimes(2);
       expect(deleteSpy).toHaveBeenCalledWith('orphan-1');
       expect(deleteSpy).toHaveBeenCalledWith('orphan-2');
