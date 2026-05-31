@@ -1,3 +1,5 @@
+import { FlowRun } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { DashboardHeatmapService } from './dashboardHeatmap.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -8,7 +10,7 @@ describe('DashboardHeatmapService', () => {
     const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, [string, Date, Date, number]]>;
     query.mockResolvedValue(rows);
     const repo = { query };
-    const svc = new DashboardHeatmapService(repo as never);
+    const svc = new DashboardHeatmapService(repo as unknown as Repository<FlowRun>);
     return { svc, repo };
   }
 

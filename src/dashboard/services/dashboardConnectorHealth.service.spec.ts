@@ -1,4 +1,5 @@
-import { ConnectorHealthStatusENUM, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { ConnectorHealthStatusENUM, Flow, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { DashboardConnectorHealthService, bandFor } from './dashboardConnectorHealth.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -23,7 +24,7 @@ describe('DashboardConnectorHealthService', () => {
     flowsQuery.mockResolvedValue(configuredRows);
     const frvr = { query: frvrQuery };
     const flows = { query: flowsQuery };
-    const svc = new DashboardConnectorHealthService(frvr as never, flows as never);
+    const svc = new DashboardConnectorHealthService(frvr as unknown as Repository<FlowRunVertexResult>, flows as unknown as Repository<Flow>);
     return { svc, frvr, flows };
   }
 

@@ -1,4 +1,5 @@
-import { TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { DashboardKpisService } from './dashboardKpis.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -21,7 +22,7 @@ function build(runRows: unknown[][], flowRows: unknown[][] = [[]]) {
     return Promise.resolve(r);
   });
   const flowsRepo = { query: flowQuery };
-  const svc = new DashboardKpisService(runsRepo as never, flowsRepo as never);
+  const svc = new DashboardKpisService(runsRepo as unknown as Repository<FlowRun>, flowsRepo as unknown as Repository<Flow>);
   return { svc, runsRepo, flowsRepo };
 }
 

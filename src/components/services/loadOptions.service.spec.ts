@@ -1,4 +1,5 @@
 import { LoadOptionsService, LoadOptionsServiceOptions } from './loadOptions.service.js';
+import { ComponentCategoryENUM, ComponentKindENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 
@@ -9,19 +10,19 @@ const llmManifest: ComponentManifestDTO = {
   displayName: 'Language Model',
   description: '',
   icon: 'Brain',
-  category: 'AGENT' as never,
-  kind: 'ACTION' as never,
+  category: ComponentCategoryENUM.AGENT,
+  kind: ComponentKindENUM.ACTION,
   version: 1,
   changelog: [],
   inputs: [
     {
-      type: 'DROPDOWN' as never,
+      type: InputTypeENUM.DROPDOWN,
       name: 'provider',
       displayName: 'Provider',
       options: ['anthropic', 'openai', 'ollama'],
     },
     {
-      type: 'DROPDOWN' as never,
+      type: InputTypeENUM.DROPDOWN,
       name: 'model',
       displayName: 'Model',
       options: [],
@@ -113,7 +114,7 @@ describe('LoadOptionsService', () => {
     }
     const localOpts: LoadOptionsServiceOptions = {
       manifestsByName: new Map([['llm', llmManifest]]),
-      componentClassRegistry: new Map([['kineticflux.llm', ThrowingComponent as never]]),
+      componentClassRegistry: new Map([['kineticflux.llm', ThrowingComponent]]),
     };
     const svc = new LoadOptionsService(localOpts);
     try {
@@ -139,7 +140,7 @@ describe('LoadOptionsService', () => {
       };
       const localOpts: LoadOptionsServiceOptions = {
         manifestsByName: new Map([['llm-ollama', ollamaManifest]]),
-        componentClassRegistry: new Map([['kineticflux.llm-ollama', OllamaAwareLlmClass as never]]),
+        componentClassRegistry: new Map([['kineticflux.llm-ollama', OllamaAwareLlmClass]]),
         connectorInstanceInternalService: mockSvc as ConnectorInstanceInternalService,
       };
       const svc = new LoadOptionsService(localOpts);
@@ -169,7 +170,7 @@ describe('LoadOptionsService', () => {
       }
       const localOpts: LoadOptionsServiceOptions = {
         manifestsByName: new Map([['llm', llmManifest]]),
-        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass as never]]),
+        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
         // no connectorInstanceInternalService
       };
       const svc = new LoadOptionsService(localOpts);
@@ -195,7 +196,7 @@ describe('LoadOptionsService', () => {
       }
       const localOpts: LoadOptionsServiceOptions = {
         manifestsByName: new Map([['llm', llmManifest]]),
-        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass as never]]),
+        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
         connectorInstanceInternalService: mockSvc,
       };
       const svc = new LoadOptionsService(localOpts);
@@ -217,7 +218,7 @@ describe('LoadOptionsService', () => {
       }
       const localOpts: LoadOptionsServiceOptions = {
         manifestsByName: new Map([['llm', llmManifest]]),
-        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass as never]]),
+        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
         connectorInstanceInternalService: mockSvc,
       };
       const svc = new LoadOptionsService(localOpts);

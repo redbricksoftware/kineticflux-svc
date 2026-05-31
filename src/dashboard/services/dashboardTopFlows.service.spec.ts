@@ -1,4 +1,5 @@
-import { TimeRangeENUM } from '@kineticflux/shared-dto';
+import { FlowRun, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { DashboardTopFlowsService } from './dashboardTopFlows.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -9,7 +10,7 @@ describe('DashboardTopFlowsService', () => {
     const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
     query.mockResolvedValue(rows);
     const repo = { query };
-    const svc = new DashboardTopFlowsService(repo as never);
+    const svc = new DashboardTopFlowsService(repo as unknown as Repository<FlowRun>);
     return { svc, repo };
   }
 

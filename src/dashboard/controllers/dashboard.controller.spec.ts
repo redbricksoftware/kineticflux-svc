@@ -70,25 +70,25 @@ describe('DashboardController', () => {
   });
 
   it('GET /connector-status delegates', async () => {
-    status.get.mockResolvedValueOnce([] as never);
+    status.get.mockResolvedValueOnce([]);
     await controller.getConnectorStatus(ORG, { range: TimeRangeENUM.LAST_30D });
     expect(status.get).toHaveBeenCalledWith(ORG, TimeRangeENUM.LAST_30D);
   });
 
   it('GET /alerts ignores range and calls alerts service', async () => {
-    alerts.get.mockResolvedValueOnce([] as never);
+    alerts.get.mockResolvedValueOnce([]);
     await controller.getAlerts(ORG);
     expect(alerts.get).toHaveBeenCalledWith(ORG);
   });
 
   it('GET /top-flows defaults limit to 10', async () => {
-    topFlows.get.mockResolvedValueOnce([] as never);
+    topFlows.get.mockResolvedValueOnce([]);
     await controller.getTopFlows(ORG, {});
     expect(topFlows.get).toHaveBeenCalledWith(ORG, TimeRangeENUM.LAST_24H, 10);
   });
 
   it('GET /top-flows honors limit', async () => {
-    topFlows.get.mockResolvedValueOnce([] as never);
+    topFlows.get.mockResolvedValueOnce([]);
     await controller.getTopFlows(ORG, { range: TimeRangeENUM.LAST_7D, limit: 25 });
     expect(topFlows.get).toHaveBeenCalledWith(ORG, TimeRangeENUM.LAST_7D, 25);
   });

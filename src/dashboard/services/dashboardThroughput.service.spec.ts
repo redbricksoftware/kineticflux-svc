@@ -1,4 +1,5 @@
-import { TimeRangeENUM } from '@kineticflux/shared-dto';
+import { FlowRun, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { DashboardThroughputService } from './dashboardThroughput.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -9,7 +10,7 @@ describe('DashboardThroughputService', () => {
     const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
     query.mockResolvedValue([]);
     const repo = { query };
-    const svc = new DashboardThroughputService(repo as never);
+    const svc = new DashboardThroughputService(repo as unknown as Repository<FlowRun>);
     await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
 
     const [sql, params] = repo.query.mock.calls[0];
@@ -23,7 +24,7 @@ describe('DashboardThroughputService', () => {
     const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
     query.mockResolvedValue([]);
     const repo = { query };
-    const svc = new DashboardThroughputService(repo as never);
+    const svc = new DashboardThroughputService(repo as unknown as Repository<FlowRun>);
     await svc.get(ORG, TimeRangeENUM.LAST_30D, NOW);
 
     const [sql] = repo.query.mock.calls[0];
@@ -39,7 +40,7 @@ describe('DashboardThroughputService', () => {
         { bucket_start: new Date('2026-05-09T12:00:00.000Z'), success_count: '0', error_count: '0' },
       ]),
     };
-    const svc = new DashboardThroughputService(repo as never);
+    const svc = new DashboardThroughputService(repo as unknown as Repository<FlowRun>);
     const out = await svc.get(ORG, TimeRangeENUM.LAST_1H, NOW);
 
     expect(out.bucketSizeSeconds).toBe(300);
@@ -53,7 +54,7 @@ describe('DashboardThroughputService', () => {
 
   it('returns empty buckets array when no runs', async () => {
     const repo = { query: jest.fn().mockResolvedValue([]) };
-    const svc = new DashboardThroughputService(repo as never);
+    const svc = new DashboardThroughputService(repo as unknown as Repository<FlowRun>);
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out.buckets).toEqual([]);
     expect(out.bucketSizeSeconds).toBe(3600);

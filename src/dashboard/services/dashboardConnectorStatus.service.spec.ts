@@ -1,4 +1,5 @@
-import { ConnectorHealthStatusENUM, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { ConnectorHealthStatusENUM, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { DashboardConnectorStatusService } from './dashboardConnectorStatus.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -9,7 +10,7 @@ describe('DashboardConnectorStatusService', () => {
     const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
     query.mockResolvedValue(rows);
     const repo = { query };
-    const svc = new DashboardConnectorStatusService(repo as never);
+    const svc = new DashboardConnectorStatusService(repo as unknown as Repository<FlowRunVertexResult>);
     return { svc, repo };
   }
 

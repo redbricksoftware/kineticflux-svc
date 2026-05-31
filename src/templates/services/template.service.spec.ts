@@ -1,9 +1,9 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Relation, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
-import { Category, CreateTemplateDTO, Flow, FlowGraph, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, FlowGraph, FlowVersion, GraphPayloadDTO, Organization, PatchTemplateDTO, PermissionENUM, RoleENUM, StandardFields, Template, TemplateScopeENUM, UpdateTemplateDTO, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { TemplateService, type TemplateCaller } from './template.service.js';
@@ -54,8 +54,8 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
     isActive: true,
     basedOnTemplateId: null,
     basedOnTemplate: null,
-    standardFields: {} as never,
-    organization: null as never,
+    standardFields: {} as unknown as StandardFields,
+    organization: null as unknown as Relation<Organization>,
     ...overrides,
   } as Flow;
 }
@@ -70,9 +70,9 @@ function makeFlowVersion(data: FlowGraph = { nodes: [], edges: [], viewport: { x
     publishedAt: null,
     createdByUserId: USER_ID,
     flow: null,
-    organization: null as never,
-    createdByUser: null as never,
-    standardFields: {} as never,
+    organization: null as unknown as Relation<Organization>,
+    createdByUser: null as unknown as Relation<User>,
+    standardFields: {} as unknown as StandardFields,
   };
 }
 
@@ -259,7 +259,7 @@ describe('TemplateService', () => {
   describe('list()', () => {
     it('tenant scoping: non-admin with org memberships sees PLATFORM + own ORG rows', async () => {
       const qb = makeQb([makeTemplate()]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       const caller = makeCaller({ membershipOrgIds: [ORG_A] });
       await service.list({}, caller);
@@ -272,7 +272,7 @@ describe('TemplateService', () => {
 
     it('tenant scoping: non-admin with no memberships sees only PLATFORM rows', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       const caller = makeCaller({ membershipOrgIds: [] });
       await service.list({}, caller);
@@ -284,7 +284,7 @@ describe('TemplateService', () => {
 
     it('platform admin: no tenant-scoping WHERE clause appended', async () => {
       const qb = makeQb([makeTemplate()]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       const caller = makePlatformAdminCaller();
       await service.list({}, caller);
@@ -296,7 +296,7 @@ describe('TemplateService', () => {
 
     it('archive filter: archivedAt IS NULL clause when includeArchived not set', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({}, makeCaller());
 
@@ -306,7 +306,7 @@ describe('TemplateService', () => {
 
     it('archive filter: archivedAt clause omitted when includeArchived=true + createdByMe=true', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({ includeArchived: true, createdByMe: true }, makeCaller());
 
@@ -320,14 +320,14 @@ describe('TemplateService', () => {
 
     it('includeArchived=true for PLATFORM_ADMIN caller → allowed', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await expect(service.list({ includeArchived: true }, makePlatformAdminCaller())).resolves.toBeDefined();
     });
 
     it('createdByMe=true appends createdBy WHERE clause', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({ createdByMe: true }, makeCaller());
 
@@ -338,7 +338,7 @@ describe('TemplateService', () => {
 
     it('categoryName filter appends INNER JOIN with LOWER comparison', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({ categoryName: 'Marketing' }, makeCaller());
 
@@ -347,7 +347,7 @@ describe('TemplateService', () => {
 
     it('scope filter appends t.scope WHERE clause', async () => {
       const qb = makeQb([]);
-      templateRead.createQueryBuilder.mockReturnValue(qb as never);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({ scope: TemplateScopeENUM.PLATFORM }, makePlatformAdminCaller());
 
@@ -410,7 +410,7 @@ describe('TemplateService', () => {
       // PLATFORM-scope tests (default) hit the cross-org QB path; ORG-scope
       // tests hit findOne with the org predicate. Wire both — each test only
       // exercises one.
-      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
+      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()));
       flowRead.findOne.mockResolvedValue(makeFlow());
       // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
       seedFlowVersion();
@@ -459,7 +459,7 @@ describe('TemplateService', () => {
       const nodes = [{ id: 'n1', type: 'default', position: { x: 0, y: 0 }, data: {} }];
       const customGraph = { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
       // PLATFORM-scope create → cross-org QB path
-      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
+      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()));
       // Seed the version with the same graph so _loadPublishedGraph returns the right nodes.
       seedFlowVersion(customGraph);
 
@@ -543,7 +543,7 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
       // PLATFORM-scoped existing template → cross-org QB path; provide both so
       // ORG-scoped update tests still work via findOne.
-      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
+      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()));
       flowRead.findOne.mockResolvedValue(makeFlow());
       // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
@@ -942,13 +942,13 @@ describe('TemplateService', () => {
       const template = makeTemplate({
         scope: TemplateScopeENUM.PLATFORM,
         lockVersion: 1,
-        nodes: [{ id: 'n1', data: { node: { display_name: 'Old', template: {} } } } as never],
+        nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { node: { display_name: 'Old', template: {} } } }],
         edges: [],
       });
       templateWrite.findOne.mockResolvedValue(template);
 
-      const newGraph = {
-        nodes: [{ id: 'n1', data: { node: { display_name: 'NewName', template: { promptField: { value: 'hello' } } } } }],
+      const newGraph: GraphPayloadDTO = {
+        nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { node: { display_name: 'NewName', template: { promptField: { value: 'hello' } } } } }],
         edges: [],
       };
 
@@ -969,7 +969,7 @@ describe('TemplateService', () => {
       templateRead.findOne.mockResolvedValue({
         ...template,
         name: 'edited',
-        nodes: newGraph.nodes as never,
+        nodes: newGraph.nodes,
         lockVersion: 2,
       });
 
@@ -977,7 +977,7 @@ describe('TemplateService', () => {
         TPL_ID,
         {
           name: 'edited',
-          graph: newGraph as never,
+          graph: newGraph,
           blankedFields: [],
           lockVersion: 1,
         },
@@ -985,7 +985,7 @@ describe('TemplateService', () => {
       );
 
       expect(result.name).toBe('edited');
-      expect((result.nodes[0] as never as { data: { node: { display_name: string } } }).data.node.display_name).toBe('NewName');
+      expect((result.nodes[0].data as { node: { display_name: string } }).node.display_name).toBe('NewName');
       expect(result.lockVersion).toBe(2);
       expect(events.sendMessage).toHaveBeenCalledWith(
         TEMPLATE_UPDATED,
@@ -1087,7 +1087,7 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(template);
 
       // PLATFORM-scoped template: cross-org QB path for _loadSourceFlow
-      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()) as never);
+      flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()));
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
       categoryRead.findBy.mockResolvedValue([]);
 

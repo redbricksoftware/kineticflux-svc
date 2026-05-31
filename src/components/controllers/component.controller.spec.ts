@@ -31,7 +31,7 @@ describe('ComponentController', () => {
 
     it('passes empty object to invoke when body.inputs is missing', async () => {
       loadOptions.invoke.mockResolvedValue({ options: [] });
-      await controller.invokeLoadOptions('org-1', 'llm', 'model', {} as never);
+      await controller.invokeLoadOptions('org-1', 'llm', 'model', {} as unknown as { inputs: Record<string, unknown> });
       expect(loadOptions.invoke).toHaveBeenCalledWith('org-1', 'llm', 'model', {});
     });
 
