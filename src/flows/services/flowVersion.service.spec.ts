@@ -1,7 +1,29 @@
 import { NotFoundException } from '@nestjs/common';
 import { ConnectorInstanceUsage, FlowVersion } from '@kineticflux/shared-dto';
-import { EntityManager } from 'typeorm';
+import type { FlowNode } from '@kineticflux/shared-dto';
+import { EntityManager, Repository } from 'typeorm';
 import { FlowVersionService } from './flowVersion.service.js';
+
+// Plain jest.Mock bag for the EntityManager surface the service touches; cast
+// to EntityManager only when passed to the service.
+interface MockEm {
+  query: jest.Mock;
+  create: jest.Mock;
+  save: jest.Mock;
+  findOne: jest.Mock;
+  delete: jest.Mock;
+  insert: jest.Mock;
+}
+
+function asEm(em: MockEm): EntityManager {
+  return em as unknown as EntityManager;
+}
+
+// Minimal ReactFlow node stub: only id + data are read by the service's
+// connector-instance-usage projection.
+function buildNode(id: string, data: Record<string, unknown> = {}): FlowNode {
+  return { id, data } as unknown as FlowNode;
+}
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -19,7 +41,7 @@ function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
     data: EMPTY_GRAPH,
     publishedAt: null,
     createdByUserId: ACTOR,
-    standardFields: { createdDate: new Date('2024-01-01'), updatedDate: new Date('2024-01-02') } as any,
+    standardFields: { createdDate: new Date('2024-01-01'), updatedDate: new Date('2024-01-02') } as FlowVersion['standardFields'],
     ...overrides,
   } as FlowVersion;
 }
@@ -28,7 +50,7 @@ function buildSut(versionReadOverrides: Partial<ReturnType<typeof makeVersionRep
   const versionWriteRepo = makeVersionRepo();
   const versionReadRepo = { ...makeVersionRepo(), ...versionReadOverrides };
 
-  const sut = new FlowVersionService(versionWriteRepo as never, versionReadRepo as never);
+  const sut = new FlowVersionService(versionWriteRepo as unknown as Repository<FlowVersion>, versionReadRepo as unknown as Repository<FlowVersion>);
 
   return { sut, versionWriteRepo, versionReadRepo };
 }
@@ -42,16 +64,16 @@ function makeVersionRepo() {
   };
 }
 
-function makeEm(overrides: Partial<EntityManager> = {}): EntityManager {
+function makeEm(overrides: Partial<MockEm> = {}): MockEm {
   return {
     query: jest.fn().mockResolvedValue([{ next: 1 }]),
-    create: jest.fn().mockImplementation((_cls, data) => data),
+    create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
     save: jest.fn(),
     findOne: jest.fn(),
     delete: jest.fn().mockResolvedValue({ affected: 0 }),
     insert: jest.fn().mockResolvedValue({ identifiers: [] }),
     ...overrides,
-  } as unknown as EntityManager;
+  };
 }
 
 describe('FlowVersionService.createNewVersion', () => {
@@ -63,7 +85,7 @@ describe('FlowVersionService.createNewVersion', () => {
     });
     const { sut } = buildSut();
 
-    const result = await sut.createNewVersion(em, {
+    const result = await sut.createNewVersion(asEm(em), {
       organizationId: ORG,
       flowId: FLOW_ID,
       createdByUserId: ACTOR,
@@ -82,7 +104,7 @@ describe('FlowVersionService.createNewVersion', () => {
     });
     const { sut } = buildSut();
 
-    await sut.createNewVersion(em, {
+    await sut.createNewVersion(asEm(em), {
       organizationId: ORG,
       flowId: FLOW_ID,
       createdByUserId: ACTOR,
@@ -106,7 +128,7 @@ describe('FlowVersionService.findDetailScoped', () => {
   });
 
   it('returns detail DTO including data graph', async () => {
-    const v = buildVersion({ data: { nodes: [{ id: 'n1' } as any], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
+    const v = buildVersion({ data: { nodes: [buildNode('n1')], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
     const { sut } = buildSut({
       findOne: jest.fn().mockResolvedValue(v),
     });
@@ -126,7 +148,7 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
     const em = makeEm();
     const { sut } = buildSut();
 
-    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    await sut.syncConnectorInstanceUsages(asEm(em), ORG, FLOW_ID, VERSION_ID, { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
     expect(em.delete).toHaveBeenCalledWith(ConnectorInstanceUsage, { flowVersionId: VERSION_ID });
     expect(em.insert).not.toHaveBeenCalled();
@@ -137,22 +159,18 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
     const { sut } = buildSut();
 
     const graph = {
-      nodes: [
-        { id: 'node-1', data: { connectorInstanceId: INSTANCE_A, label: 'S3 Upload' } as any },
-        { id: 'node-2', data: { connectorInstanceId: INSTANCE_B, label: '   ' } as any },
-        { id: 'node-3', data: {} as any },
-      ],
+      nodes: [buildNode('node-1', { connectorInstanceId: INSTANCE_A, label: 'S3 Upload' }), buildNode('node-2', { connectorInstanceId: INSTANCE_B, label: '   ' }), buildNode('node-3')],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
 
-    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, graph);
+    await sut.syncConnectorInstanceUsages(asEm(em), ORG, FLOW_ID, VERSION_ID, graph);
 
     expect(em.insert).toHaveBeenCalledWith(
       ConnectorInstanceUsage,
       expect.arrayContaining([expect.objectContaining({ vertexId: 'node-1', connectorInstanceId: INSTANCE_A, vertexName: 'S3 Upload' }), expect.objectContaining({ vertexId: 'node-2', connectorInstanceId: INSTANCE_B, vertexName: 'node-2' })]),
     );
-    const inserted = (em.insert as jest.Mock).mock.calls[0][1] as unknown[];
+    const inserted = (em.insert.mock.calls as unknown[][])[0][1] as unknown[];
     expect(inserted).toHaveLength(2);
   });
 
@@ -161,17 +179,14 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
     const { sut } = buildSut();
 
     const graph = {
-      nodes: [
-        { id: 'good', data: { connectorInstanceId: INSTANCE_A } as any },
-        { id: 'bad', data: { connectorInstanceId: 'not-a-uuid' } as any },
-      ],
+      nodes: [buildNode('good', { connectorInstanceId: INSTANCE_A }), buildNode('bad', { connectorInstanceId: 'not-a-uuid' })],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
 
-    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, graph);
+    await sut.syncConnectorInstanceUsages(asEm(em), ORG, FLOW_ID, VERSION_ID, graph);
 
-    const inserted = (em.insert as jest.Mock).mock.calls[0][1] as { vertexId: string }[];
+    const inserted = (em.insert.mock.calls as unknown[][])[0][1] as { vertexId: string }[];
     expect(inserted.map((r) => r.vertexId)).toEqual(['good']);
   });
 
@@ -180,17 +195,14 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
     const { sut } = buildSut();
 
     const graph = {
-      nodes: [
-        { id: 'dup', data: { connectorInstanceId: INSTANCE_A } as any },
-        { id: 'dup', data: { connectorInstanceId: INSTANCE_B } as any },
-      ],
+      nodes: [buildNode('dup', { connectorInstanceId: INSTANCE_A }), buildNode('dup', { connectorInstanceId: INSTANCE_B })],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
 
-    await sut.syncConnectorInstanceUsages(em, ORG, FLOW_ID, VERSION_ID, graph);
+    await sut.syncConnectorInstanceUsages(asEm(em), ORG, FLOW_ID, VERSION_ID, graph);
 
-    const inserted = (em.insert as jest.Mock).mock.calls[0][1] as unknown[];
+    const inserted = (em.insert.mock.calls as unknown[][])[0][1] as unknown[];
     expect(inserted).toHaveLength(1);
   });
 });
@@ -199,7 +211,7 @@ describe('FlowVersionService.createNewVersion — junction wiring', () => {
   it('syncs junction rows inside the same transaction as the version save', async () => {
     const saved = buildVersion({ versionNumber: 1, flowVersionId: VERSION_ID });
     const graph = {
-      nodes: [{ id: 'v1', data: { connectorInstanceId: '99999999-9999-9999-9999-999999999999' } as any }],
+      nodes: [buildNode('v1', { connectorInstanceId: '99999999-9999-9999-9999-999999999999' })],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -208,7 +220,7 @@ describe('FlowVersionService.createNewVersion — junction wiring', () => {
     });
     const { sut } = buildSut();
 
-    await sut.createNewVersion(em, {
+    await sut.createNewVersion(asEm(em), {
       organizationId: ORG,
       flowId: FLOW_ID,
       createdByUserId: ACTOR,
@@ -236,7 +248,7 @@ describe('FlowVersionService.listForFlow', () => {
       getMany: jest.fn().mockResolvedValue([v2, v1]),
     };
 
-    const { sut, versionReadRepo } = buildSut({
+    const { sut } = buildSut({
       createQueryBuilder: jest.fn().mockReturnValue(mockQb),
       findOne: jest.fn().mockResolvedValue(null), // no cursor
     });
@@ -249,7 +261,7 @@ describe('FlowVersionService.listForFlow', () => {
     expect(result.items[1].versionNumber).toBe(1);
 
     // M13: the list query must NOT hydrate the heavy `data` graph jsonb.
-    const projected = (mockQb.select as jest.Mock).mock.calls[0][0] as string[];
+    const projected = (mockQb.select.mock.calls as unknown[][])[0][0] as string[];
     expect(projected).not.toContain('v.data');
     expect(projected).toContain('v.versionNumber');
     expect(projected).toContain('v.standardFields.createdDate');
