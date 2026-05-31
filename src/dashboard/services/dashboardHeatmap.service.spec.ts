@@ -5,7 +5,9 @@ const NOW = new Date('2026-05-09T12:00:00.000Z');
 
 describe('DashboardHeatmapService', () => {
   function build(rows: unknown[]) {
-    const repo = { query: jest.fn().mockResolvedValue(rows) };
+    const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, [string, Date, Date, number]]>;
+    query.mockResolvedValue(rows);
+    const repo = { query };
     const svc = new DashboardHeatmapService(repo as never);
     return { svc, repo };
   }
@@ -15,7 +17,7 @@ describe('DashboardHeatmapService', () => {
     await svc.get(ORG, NOW);
     const [, params] = repo.query.mock.calls[0];
     expect(params[0]).toBe(ORG);
-    const windowStart = params[1] as Date;
+    const windowStart = params[1];
     expect(NOW.getTime() - windowStart.getTime()).toBe(30 * 24 * 60 * 60 * 1000);
     expect(params[2]).toBe(NOW);
     expect(params[3]).toBe(12);

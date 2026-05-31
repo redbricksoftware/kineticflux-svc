@@ -18,9 +18,9 @@ function transition(overrides: Partial<ComputedTransition> = {}): ComputedTransi
 }
 
 describe('HealthTransitionWriterService', () => {
-  let repo: jest.Mocked<Repository<PlatformHealthTransition>>;
-  let events: jest.Mocked<KFEventEmitterV2>;
-  let sse: jest.Mocked<HealthSseBroadcasterService>;
+  let repo: { save: jest.Mock };
+  let events: { emit: jest.Mock };
+  let sse: { push: jest.Mock };
   let svc: HealthTransitionWriterService;
 
   beforeEach(() => {
@@ -29,7 +29,7 @@ describe('HealthTransitionWriterService', () => {
     };
     events = { emit: jest.fn() };
     sse = { push: jest.fn() };
-    svc = new HealthTransitionWriterService(repo, events, sse);
+    svc = new HealthTransitionWriterService(repo as unknown as Repository<PlatformHealthTransition>, events as unknown as KFEventEmitterV2, sse as unknown as HealthSseBroadcasterService);
   });
 
   it('persists, emits, and broadcasts a transition on the happy path', async () => {
