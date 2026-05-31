@@ -1041,8 +1041,9 @@ describe('ConnectorInstanceService', () => {
       // S3 instance with the schema-driven split applied: secretAccessKey is
       // the only vault field; accessKeyId/region/bucket live on metadata.
       // The patch touches secretAccessKey (forces rotate path) AND supplies a
-      // type-mismatched accessKeyId (number instead of string), so the merged
-      // shape fails S3 schema-driven type validation.
+      // malformed-FORMAT accessKeyId (correctly-typed string that fails
+      // @Matches(/^[A-Z0-9]{16,128}$/)), so the merged shape fails the
+      // S3CredentialsDTO format validation layer that runs after schema validation.
       const existing = {
         ...buildInstance({ connectorId: S3_CONNECTOR_ID }),
         metadata: { accessKeyId: 'AKIA' + 'E'.repeat(16), region: 'us-east-1', bucket: 'old-bucket' },
@@ -1051,16 +1052,16 @@ describe('ConnectorInstanceService', () => {
       const { svc, secretRefService } = build([existing], [buildS3Connector()]);
       (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ secretAccessKey: 'e'.repeat(40) }));
 
-      // Rotate the secret AND supply a type-mismatched accessKeyId (number) —
-      // validateCredsViaSchema (schema-driven path) rejects it because the s3
-      // schema declares accessKeyId as type:'text' (expected string, got number).
+      // Rotate the secret AND supply a malformed accessKeyId (lowercase/short — fails
+      // @Matches(/^[A-Z0-9]{16,128}$/)) — the CREDS_FORMAT_DTO_BY_AUTH_TYPE layer
+      // rejects it after schema validation passes the string type check.
       await expect(
         svc.update(
           ORG_A,
           INSTANCE_ID,
           {
             credsJsonPatch: {
-              accessKeyId: 123,
+              accessKeyId: 'bad',
               secretAccessKey: 'f'.repeat(40),
             },
           },
@@ -1836,11 +1837,11 @@ describe('ConnectorInstanceService', () => {
       expect(result).toBeDefined();
     });
 
-    it('rejects invalid BOT_TOKEN botToken (non-string value) with BadRequestException on botToken property', async () => {
+    it('rejects invalid BOT_TOKEN botToken (malformed prefix) with BadRequestException on botToken property', async () => {
       // Slack is schema-registered in ConnectorRegistryService. validateCredsViaSchema
-      // checks type (string vs number) but not token prefix format — that lives in the
-      // runner's makeSlackClient. Pass a numeric botToken to trigger the schema
-      // type-mismatch rejection ("expected string, got number").
+      // passes the string type check; the CREDS_FORMAT_DTO_BY_AUTH_TYPE layer then
+      // applies SlackBotTokenCredentialsDTO.@Matches(/^xoxb-…/) which rejects a token
+      // with the wrong prefix (xoxp- instead of xoxb-).
       const botTokenConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'slack',
@@ -1852,7 +1853,7 @@ describe('ConnectorInstanceService', () => {
       const dto: CreateConnectorInstanceDTO = {
         connectorId: CONNECTOR_ID,
         name: 'Bad Slack',
-        credsJson: { botToken: 123 },
+        credsJson: { botToken: 'xoxp-1111111111-2222222222-abcdEFGH' },
         environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
@@ -2038,11 +2039,11 @@ describe('ConnectorInstanceService', () => {
       expect(saveArg.metadata).toEqual({ clientId: 'adp-client-id-123' });
     });
 
-    it('rejects invalid certificatePem (non-string value) with BadRequest on certificatePem', async () => {
-      // ADP is schema-registered. validateCredsViaSchema checks type (string vs
-      // number) but not PEM format — PEM format is enforced at runner runtime by
-      // makeAdpClient. Pass a numeric certificatePem to trigger the schema
-      // type-mismatch rejection. The error message is "Invalid credentials for 'adp'".
+    it('rejects invalid certificatePem (malformed PEM) with BadRequest on certificatePem', async () => {
+      // ADP is schema-registered. validateCredsViaSchema passes the string type check;
+      // the CREDS_FORMAT_DTO_BY_AUTH_TYPE layer then applies
+      // AdpMTLSOAuth2CredentialsDTO.@Matches(PEM_CERT_PATTERN) which rejects a string
+      // that lacks the -----BEGIN CERTIFICATE----- markers.
       const adpConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'adp',
@@ -2057,7 +2058,7 @@ describe('ConnectorInstanceService', () => {
         credsJson: {
           clientId: 'adp-client-id-123',
           clientSecret: 'adp-secret-shhh-abc-def',
-          certificatePem: 123,
+          certificatePem: 'not a valid pem',
           privateKeyPem: VALID_PEM_KEY,
         },
         environment: ConnectorEnvironmentENUM.PRODUCTION,
@@ -2066,11 +2067,11 @@ describe('ConnectorInstanceService', () => {
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid credentials for 'adp'/i, property: 'certificatePem' });
     });
 
-    it('rejects invalid privateKeyPem (non-string value) with BadRequest on privateKeyPem', async () => {
-      // ADP is schema-registered. validateCredsViaSchema checks type (string vs
-      // number) but not PEM format — PEM format is enforced at runner runtime by
-      // makeAdpClient. Pass a numeric privateKeyPem to trigger the schema
-      // type-mismatch rejection. The error message is "Invalid credentials for 'adp'".
+    it('rejects invalid privateKeyPem (malformed PEM) with BadRequest on privateKeyPem', async () => {
+      // ADP is schema-registered. validateCredsViaSchema passes the string type check;
+      // the CREDS_FORMAT_DTO_BY_AUTH_TYPE layer then applies
+      // AdpMTLSOAuth2CredentialsDTO.@Matches(PEM_KEY_PATTERN) which rejects a string
+      // that lacks the -----BEGIN ... KEY----- markers.
       const adpConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'adp',
@@ -2086,7 +2087,7 @@ describe('ConnectorInstanceService', () => {
           clientId: 'adp-client-id-123',
           clientSecret: 'adp-secret-shhh-abc-def',
           certificatePem: VALID_PEM_CERT,
-          privateKeyPem: 123,
+          privateKeyPem: 'not a valid pem',
         },
         environment: ConnectorEnvironmentENUM.PRODUCTION,
       };

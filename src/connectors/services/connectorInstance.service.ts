@@ -3,6 +3,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   AdpMTLSOAuth2CredentialsDTO,
   ApiKeyCredentialsDTO,
+  AwsSnsCredentialsDTO,
   AzureBlobCredentialsDTO,
   Connector,
   ConnectorEnvironmentENUM,
@@ -15,6 +16,7 @@ import {
   CredentialSchemaDTO,
   CredentialTestResponseDTO,
   discriminatorFieldKeys,
+  DiscordWebhookCredentialsDTO,
   FlowVersion,
   GenericHttpApiKeyCredentialsDTO,
   GenericHttpBasicCredentialsDTO,
@@ -29,8 +31,10 @@ import {
   S3CredentialsDTO,
   SalesforceUserpassCredentialsDTO,
   SecretRef,
+  SendgridCredentialsDTO,
   SftpCredentialsDTO,
   SlackBotTokenCredentialsDTO,
+  TwilioCredentialsDTO,
   UpdateConnectorInstanceDTO,
   ZendeskApiTokenCredentialsDTO,
   ZendeskOAuth2CredentialsDTO,
@@ -94,6 +98,44 @@ import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
+
+// authType → credential DTO that carries field-FORMAT decorators (@Matches / @IsPublicUrl).
+// The schema-registered validation path enforces presence/type via validateCredsViaSchema but
+// otherwise bypasses these DTOs; this map lets it re-apply the authoritative FORMAT rules
+// (single source of truth — same DTOs the switch-case path uses) without duplicating regexes.
+// NOTE: the legacy switch-case in validateCredsShape still hard-codes the same authType→DTO
+// pairs; unifying them onto this map is a tracked follow-up — keep the two in sync for now.
+const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new () => object>> = {
+  [ConnectorAuthTypeENUM.SFTP]: SftpCredentialsDTO,
+  [ConnectorAuthTypeENUM.S3_ACCESS_KEY]: S3CredentialsDTO,
+  [ConnectorAuthTypeENUM.BOT_TOKEN]: SlackBotTokenCredentialsDTO,
+  [ConnectorAuthTypeENUM.MTLS_OAUTH2]: AdpMTLSOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.API_KEY]: GenericHttpApiKeyCredentialsDTO,
+  [ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS]: GenericHttpOAuth2ClientCredentialsCredentialsDTO,
+  [ConnectorAuthTypeENUM.SALESFORCE_USERPASS]: SalesforceUserpassCredentialsDTO,
+  [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN]: ZendeskApiTokenCredentialsDTO,
+  [ConnectorAuthTypeENUM.ZENDESK_OAUTH2]: ZendeskOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.GITHUB_APP]: GitHubAppCredentialsDTO,
+  [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2]: MicrosoftOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.AWS_ACCESS_KEY]: AwsAccessKeyCredentialsDTO,
+  [ConnectorAuthTypeENUM.AWS_SNS]: AwsSnsCredentialsDTO,
+  [ConnectorAuthTypeENUM.NOTION_INTERNAL]: NotionInternalCredentialsDTO,
+  [ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN]: ShopifyAccessTokenCredentialsDTO,
+  [ConnectorAuthTypeENUM.JIRA_API_TOKEN]: JiraApiTokenCredentialsDTO,
+  [ConnectorAuthTypeENUM.XERO_OAUTH2]: XeroOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2]: QuickbooksOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.LINKEDIN_OAUTH2]: LinkedinOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.MARKETO_OAUTH2]: MarketoOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.LINEAR_API_KEY]: LinearApiKeyCredentialsDTO,
+  [ConnectorAuthTypeENUM.OLLAMA_CONNECTION]: OllamaCredentialsDTO,
+  [ConnectorAuthTypeENUM.SFMC_OAUTH2]: SfmcOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2]: PaylocityOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.AZURE_COSMOS_KEY]: AzureCosmosKeyCredentialsDTO,
+  [ConnectorAuthTypeENUM.COUPA_OAUTH2]: CoupaOAuth2CredentialsDTO,
+  [ConnectorAuthTypeENUM.TWILIO]: TwilioCredentialsDTO,
+  [ConnectorAuthTypeENUM.DISCORD_WEBHOOK]: DiscordWebhookCredentialsDTO,
+  [ConnectorAuthTypeENUM.SENDGRID_API_KEY]: SendgridCredentialsDTO,
+};
 
 @Injectable()
 export class ConnectorInstanceService {
@@ -1048,6 +1090,22 @@ export class ConnectorInstanceService {
       // base URLs or hostnames. Runs after shape validation so format errors
       // surface first. Uses DNS-resolving assertPublicUrlAsync (every env). Sec G7.
       await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, credsJson);
+      // Field-FORMAT validation (@Matches / @IsPublicUrl) using the authType's DTO.
+      // Tolerant options: validateCredsViaSchema already owns presence/required/unknown-field
+      // and requiredWhen; this layer adds FORMAT on present, declared fields only.
+      // skipMissingProperties tolerates vendor-divergent missing fields; forbidNonWhitelisted:false
+      // tolerates legitimate metadata fields the DTO doesn't declare.
+      const FormatDto = CREDS_FORMAT_DTO_BY_AUTH_TYPE[authType];
+      if (FormatDto) {
+        const instance = plainToInstance(FormatDto, credsJson);
+        const formatErrors = await validate(instance, { skipMissingProperties: true, forbidNonWhitelisted: false, whitelist: true });
+        if (formatErrors.length > 0) {
+          throw new BadRequestException({
+            message: `Invalid credentials for '${connector.vendor}'`,
+            errors: formatErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
+          });
+        }
+      }
       return;
     }
 
