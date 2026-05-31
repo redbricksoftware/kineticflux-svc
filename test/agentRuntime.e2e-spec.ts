@@ -6,6 +6,7 @@
 // Does NOT spawn the runner CLI. Tests the svc-side endpoints directly via supertest.
 // BullMQ workers are bypassed: FlowRun is inserted directly into Postgres.
 
+import type { IncomingMessage } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -15,6 +16,7 @@ import { Agent, AgentStatusENUM, FlowRun, PermissionENUM, RoleENUM, RunPriorityT
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('Agent Runtime (e2e)', () => {
   let app: INestApplication;
@@ -74,16 +76,15 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /organizations/:orgId/agents → 201 with agentId + registrationToken', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'e2e-agent' }).expect(201);
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'e2e-agent' }).expect(201);
 
-    expect(res.body).toMatchObject({
-      agentId: expect.any(String),
-      registrationToken: expect.any(String),
-      registrationTokenExpiresAt: expect.any(String),
-    });
+    const body = jsonBody<{ agentId: string; registrationToken: string; registrationTokenExpiresAt: string }>(res);
+    expect(typeof body.agentId).toBe('string');
+    expect(typeof body.registrationToken).toBe('string');
+    expect(typeof body.registrationTokenExpiresAt).toBe('string');
 
-    agentId = res.body.agentId;
-    registrationToken = res.body.registrationToken;
+    agentId = body.agentId;
+    registrationToken = body.registrationToken;
   });
 
   // ---------------------------------------------------------------------------
@@ -91,15 +92,14 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/register → 201 with sessionToken', async () => {
-    const res = await request(app.getHttpServer()).post('/agent/register').send({ agentId, registrationToken }).expect(201);
+    const res = await request(httpServer(app)).post('/agent/register').send({ agentId, registrationToken }).expect(201);
 
-    expect(res.body).toMatchObject({
-      agentId,
-      sessionToken: expect.any(String),
-      sseUrl: expect.any(String),
-    });
+    const body = jsonBody<{ agentId: string; sessionToken: string; sseUrl: string }>(res);
+    expect(body.agentId).toBe(agentId);
+    expect(typeof body.sessionToken).toBe('string');
+    expect(typeof body.sseUrl).toBe('string');
 
-    sessionToken = res.body.sessionToken;
+    sessionToken = body.sessionToken;
   });
 
   // ---------------------------------------------------------------------------
@@ -110,12 +110,12 @@ describe('Agent Runtime (e2e)', () => {
     const sseData = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('SSE timeout after 5 s')), 5000);
 
-      const req = request(app.getHttpServer())
+      const req = request(httpServer(app))
         .get('/agent/stream')
         .set('Authorization', `Bearer ${sessionToken}`)
         .set('Accept', 'text/event-stream')
         .buffer(true)
-        .parse((res, callback) => {
+        .parse((res: IncomingMessage, callback) => {
           let data = '';
           res.on('data', (chunk: Buffer) => {
             data += chunk.toString();
@@ -157,12 +157,13 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('GET /organizations/:orgId/agents → list includes agent with status ACTIVE', async () => {
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
-    expect(Array.isArray(res.body)).toBe(true);
-    const match = res.body.find((a: { agentId: string }) => a.agentId === agentId);
+    const agents = jsonBody<{ agentId: string; status: AgentStatusENUM }[]>(res);
+    expect(Array.isArray(agents)).toBe(true);
+    const match = agents.find((a) => a.agentId === agentId);
     expect(match).toBeDefined();
-    expect(match.status).toBe(AgentStatusENUM.ACTIVE);
+    expect(match?.status).toBe(AgentStatusENUM.ACTIVE);
   });
 
   // ---------------------------------------------------------------------------
@@ -170,9 +171,9 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('GET /organizations/:orgId/agents/:agentId → detail view', async () => {
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/agents/${agentId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/agents/${agentId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
-    expect(res.body).toMatchObject({
+    expect(jsonBody<Partial<Agent>>(res)).toMatchObject({
       agentId,
       organizationId: orgId,
       name: 'e2e-agent',
@@ -213,7 +214,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/start → 204', async () => {
-    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/start`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
+    await request(httpServer(app)).post(`/agent/runs/${flowRunId}/start`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
   });
 
   // ---------------------------------------------------------------------------
@@ -221,23 +222,21 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('GET /agent/runs/:flowRunId/snapshot → returns flowRun + flow + resolvedSecrets', async () => {
-    const res = await request(app.getHttpServer()).get(`/agent/runs/${flowRunId}/snapshot`).set('Authorization', `Bearer ${sessionToken}`).expect(200);
+    const res = await request(httpServer(app)).get(`/agent/runs/${flowRunId}/snapshot`).set('Authorization', `Bearer ${sessionToken}`).expect(200);
 
-    expect(res.body).toMatchObject({
-      flowRun: expect.objectContaining({
-        flowRunId,
-        flowId: fixture.flow.flowId,
-        organizationId: orgId,
-      }),
-      flow: expect.objectContaining({
-        flowId: fixture.flow.flowId,
-        name: expect.any(String),
-      }),
-      actorContext: expect.objectContaining({
-        organizationId: orgId,
-      }),
-      resolvedSecrets: expect.any(Object),
-    });
+    const body = jsonBody<{
+      flowRun: { flowRunId: string; flowId: string; organizationId: string };
+      flow: { flowId: string; name: string };
+      actorContext: { organizationId: string };
+      resolvedSecrets: object;
+    }>(res);
+    expect(body.flowRun.flowRunId).toBe(flowRunId);
+    expect(body.flowRun.flowId).toBe(fixture.flow.flowId);
+    expect(body.flowRun.organizationId).toBe(orgId);
+    expect(body.flow.flowId).toBe(fixture.flow.flowId);
+    expect(typeof body.flow.name).toBe('string');
+    expect(body.actorContext.organizationId).toBe(orgId);
+    expect(typeof body.resolvedSecrets).toBe('object');
   });
 
   // ---------------------------------------------------------------------------
@@ -245,7 +244,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/heartbeat → 204', async () => {
-    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
+    await request(httpServer(app)).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
   });
 
   it('heartbeatAt updated in DB after heartbeat', async () => {
@@ -259,7 +258,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/terminal → 204', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/agent/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${sessionToken}`)
       .send({ status: 'SUCCEEDED', result: { output: 'ok' } })
@@ -278,7 +277,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('second POST /agent/runs/:flowRunId/terminal on SUCCEEDED run → 204 (idempotent no-op)', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/agent/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${sessionToken}`)
       .send({ status: 'SUCCEEDED', result: { output: 'duplicate' } })
@@ -295,7 +294,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /agent/runs/:flowRunId/heartbeat on SUCCEEDED run → 410 Gone', async () => {
-    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(410);
+    await request(httpServer(app)).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(410);
   });
 
   // ---------------------------------------------------------------------------
@@ -303,7 +302,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('POST /organizations/:orgId/agents/:agentId/revoke → 204', async () => {
-    await request(app.getHttpServer()).post(`/organizations/${orgId}/agents/${agentId}/revoke`).set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post(`/organizations/${orgId}/agents/${agentId}/revoke`).set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 
   it('agent status = REVOKED in DB after revoke', async () => {
@@ -317,7 +316,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('revoked agent sessionToken → 401 on runtime endpoints', async () => {
-    await request(app.getHttpServer()).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(401);
+    await request(httpServer(app)).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(401);
   });
 
   // ---------------------------------------------------------------------------
@@ -325,7 +324,7 @@ describe('Agent Runtime (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('DELETE /organizations/:orgId/agents/:agentId → 204', async () => {
-    await request(app.getHttpServer()).delete(`/organizations/${orgId}/agents/${agentId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).delete(`/organizations/${orgId}/agents/${agentId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 
   it('agent is gone from DB after delete', async () => {
