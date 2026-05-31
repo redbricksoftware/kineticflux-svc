@@ -1,12 +1,25 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, PartialRunPreviewResponseDTO, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
+
+/** Created-partial-run response (mirrors PartialRunCreatedResponseDTO). */
+interface PartialRunCreated {
+  flowRunId: string;
+  kind: string;
+}
+
+/** Error envelope shape emitted by the global exception filter. */
+interface ErrorEnvelope {
+  code?: string;
+  message?: { code?: string };
+}
 
 // Convenience graph builders
 function componentGraph(vertexId: string) {
@@ -49,16 +62,17 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
 
         expect(res.status).toBe(201);
-        expect(res.body).toMatchObject({ kind: FlowRunKindENUM.PARTIAL });
-        expect(typeof res.body.flowRunId).toBe('string');
-        expect(res.body.flowRunId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+        const created = jsonBody<PartialRunCreated>(res);
+        expect(created).toMatchObject({ kind: FlowRunKindENUM.PARTIAL });
+        expect(typeof created.flowRunId).toBe('string');
+        expect(created.flowRunId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
         // Confirm DB row
         const row = await ds.getRepository(FlowRun).findOne({
-          where: { flowRunId: res.body.flowRunId },
+          where: { flowRunId: created.flowRunId },
         });
         expect(row).toBeDefined();
         expect(row?.kind).toBe(FlowRunKindENUM.PARTIAL);
@@ -78,7 +92,7 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE], RoleENUM.OPERATOR);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
 
         expect(res.status).toBe(403);
       } finally {
@@ -95,7 +109,7 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EDIT], RoleENUM.MEMBER);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
 
         expect(res.status).toBe(403);
       } finally {
@@ -111,10 +125,10 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-trigger' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-trigger' });
 
         expect(res.status).toBe(400);
-        expect(res.body?.message?.code ?? res.body?.code).toBe('INVALID_PARTIAL_TARGET');
+        expect(jsonBody<ErrorEnvelope>(res).message?.code ?? jsonBody<ErrorEnvelope>(res).code).toBe('INVALID_PARTIAL_TARGET');
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -130,10 +144,10 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-NOPE' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-NOPE' });
 
         expect(res.status).toBe(400);
-        expect(res.body?.message?.code ?? res.body?.code).toBe('INVALID_PARTIAL_TARGET');
+        expect(jsonBody<ErrorEnvelope>(res).message?.code ?? jsonBody<ErrorEnvelope>(res).code).toBe('INVALID_PARTIAL_TARGET');
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -150,10 +164,10 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
 
         expect(res.status).toBe(409);
-        expect(res.body?.message?.code ?? res.body?.code).toBe('FLOW_DISABLED');
+        expect(jsonBody<ErrorEnvelope>(res).message?.code ?? jsonBody<ErrorEnvelope>(res).code).toBe('FLOW_DISABLED');
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -167,12 +181,13 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial/preview`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial/preview`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
         expect(res.status).toBe(200);
-        expect(res.body).toHaveProperty('reusable');
-        expect(res.body).toHaveProperty('mustReExecute');
-        expect(Array.isArray(res.body.reusable)).toBe(true);
-        expect(Array.isArray(res.body.mustReExecute)).toBe(true);
+        const preview = jsonBody<PartialRunPreviewResponseDTO>(res);
+        expect(preview).toHaveProperty('reusable');
+        expect(preview).toHaveProperty('mustReExecute');
+        expect(Array.isArray(preview.reusable)).toBe(true);
+        expect(Array.isArray(preview.mustReExecute)).toBe(true);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -184,7 +199,7 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE]);
 
       try {
-        const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial/preview`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
+        const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs/partial/preview`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ targetVertexId: 'v-1' });
         expect(res.status).toBe(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
@@ -204,7 +219,7 @@ describe('POST /organizations/:orgId/flows/:flowId/runs/partial (e2e)', () => {
       const bootstrappedB = await bootstrapTestUser(ds, orgB.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
       try {
-        const res = await request(app.getHttpServer())
+        const res = await request(httpServer(app))
           // Note: orgA's orgId in the path — this is the cross-org attempt
           .post(`/organizations/${orgA.organizationId}/flows/${flowA.flowId}/runs/partial`)
           .set('Authorization', `Bearer ${bootstrappedB.accessToken}`)
