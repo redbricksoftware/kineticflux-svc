@@ -323,8 +323,6 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
 
   function seedFlowRun(overrides: { flowRunId: string; organizationId: string } & Partial<FlowRun>): FlowRun {
     const run: Partial<FlowRun> = {
-      flowRunId: overrides.flowRunId,
-      organizationId: overrides.organizationId,
       status: RunStatusENUM.RUNNING, // default so run-state gate passes; override via overrides
       ...overrides,
     };
