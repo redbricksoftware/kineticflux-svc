@@ -1,4 +1,7 @@
 import { WebhookDeliverabilitySnapshotService } from './webhookDeliverabilitySnapshot.service.js';
+import type { InboundRollupProbe } from '../probes/inboundRollup.probe.js';
+import type { VendorBreakdownProbe } from '../probes/vendorBreakdown.probe.js';
+import type { OutboundDlqProbe } from '../probes/outboundDlq.probe.js';
 
 describe('WebhookDeliverabilitySnapshotService', () => {
   it('composes the three probes in parallel and stamps snapshotAt', async () => {
@@ -13,7 +16,7 @@ describe('WebhookDeliverabilitySnapshotService', () => {
     };
     const outboundDlq = { probe: jest.fn().mockResolvedValue([]) };
 
-    const svc = new WebhookDeliverabilitySnapshotService(inboundRollup as any, vendorBreakdown as any, outboundDlq as any);
+    const svc = new WebhookDeliverabilitySnapshotService(inboundRollup as unknown as InboundRollupProbe, vendorBreakdown as unknown as VendorBreakdownProbe, outboundDlq as unknown as OutboundDlqProbe);
 
     const before = Date.now();
     const result = await svc.build();
@@ -35,7 +38,7 @@ describe('WebhookDeliverabilitySnapshotService', () => {
 
   it('runs the three probes in parallel (Promise.all)', async () => {
     const resolveOrder: string[] = [];
-    const slow = (label: string, value: any, ms: number) => ({
+    const slow = (label: string, value: unknown, ms: number) => ({
       probe: jest.fn().mockImplementation(
         () =>
           new Promise((r) =>
@@ -46,7 +49,11 @@ describe('WebhookDeliverabilitySnapshotService', () => {
           ),
       ),
     });
-    const svc = new WebhookDeliverabilitySnapshotService(slow('inbound', { kpi: { total: 0, accepted: 0, rejected: 0 }, hourly: [] }, 20) as any, slow('vendors', [], 10) as any, slow('dlq', [], 30) as any);
+    const svc = new WebhookDeliverabilitySnapshotService(
+      slow('inbound', { kpi: { total: 0, accepted: 0, rejected: 0 }, hourly: [] }, 20) as unknown as InboundRollupProbe,
+      slow('vendors', [], 10) as unknown as VendorBreakdownProbe,
+      slow('dlq', [], 30) as unknown as OutboundDlqProbe,
+    );
 
     const t0 = Date.now();
     await svc.build();

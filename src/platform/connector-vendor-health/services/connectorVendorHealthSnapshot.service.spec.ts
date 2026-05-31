@@ -1,4 +1,6 @@
 import { ConnectorVendorHealthSnapshotService } from './connectorVendorHealthSnapshot.service.js';
+import type { VendorBreakdownProbe } from '../probes/vendorBreakdown.probe.js';
+import type { RecentVendorFailuresProbe } from '../probes/recentVendorFailures.probe.js';
 
 describe('ConnectorVendorHealthSnapshotService', () => {
   it('composes the two probes in parallel, derives KPI, stamps snapshotAt', async () => {
@@ -10,7 +12,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
     };
     const recentFailures = { probe: jest.fn().mockResolvedValue([]) };
 
-    const svc = new ConnectorVendorHealthSnapshotService(vendorBreakdown as any, recentFailures as any);
+    const svc = new ConnectorVendorHealthSnapshotService(vendorBreakdown as unknown as VendorBreakdownProbe, recentFailures as unknown as RecentVendorFailuresProbe);
 
     const before = Date.now();
     const result = await svc.build();
@@ -33,7 +35,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
 
   it('runs the two probes in parallel (Promise.all)', async () => {
     const resolveOrder: string[] = [];
-    const slow = (label: string, value: any, ms: number) => ({
+    const slow = (label: string, value: unknown, ms: number) => ({
       probe: jest.fn().mockImplementation(
         () =>
           new Promise((r) =>
@@ -44,7 +46,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
           ),
       ),
     });
-    const svc = new ConnectorVendorHealthSnapshotService(slow('vendors', [], 20) as any, slow('failures', [], 10) as any);
+    const svc = new ConnectorVendorHealthSnapshotService(slow('vendors', [], 20) as unknown as VendorBreakdownProbe, slow('failures', [], 10) as unknown as RecentVendorFailuresProbe);
 
     const t0 = Date.now();
     await svc.build();
@@ -55,7 +57,7 @@ describe('ConnectorVendorHealthSnapshotService', () => {
   });
 
   it('zero-vendors → KPI all zero and errorRate 0', async () => {
-    const svc = new ConnectorVendorHealthSnapshotService({ probe: jest.fn().mockResolvedValue([]) } as any, { probe: jest.fn().mockResolvedValue([]) } as any);
+    const svc = new ConnectorVendorHealthSnapshotService({ probe: jest.fn().mockResolvedValue([]) } as unknown as VendorBreakdownProbe, { probe: jest.fn().mockResolvedValue([]) } as unknown as RecentVendorFailuresProbe);
     const result = await svc.build();
     expect(result.kpi).toEqual({ totalCalls: 0, totalErrors: 0, errorRate: 0 });
   });
