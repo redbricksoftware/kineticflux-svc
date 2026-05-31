@@ -3223,6 +3223,12 @@ describe('credential host parsers', () => {
     it('returns [] for garbage', () => {
       expect(parseMongoConnectionHosts('not a uri')).toEqual([]);
     });
+    it('strips userinfo via the LAST @ — a double-@ decoy cannot mask the real host (SSRF bypass regression)', () => {
+      expect(parseMongoConnectionHosts('mongodb://decoy@public.host:27017@169.254.169.254/db')).toEqual(['169.254.169.254']);
+    });
+    it('strips a single userinfo @ correctly', () => {
+      expect(parseMongoConnectionHosts('mongodb://user:p%40ss@10.0.0.1:27017/db')).toEqual(['10.0.0.1']);
+    });
   });
 });
 
@@ -3327,6 +3333,47 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
       connectorId: connector.connectorId,
       name: 'SFDC',
       credsJson: { loginUrl: 'https://10.0.0.1/', username: 'u', password: 'p', securityToken: 't' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a mongodb double-@ bypass attempt — the svc gate checks the REAL host, not the decoy', async () => {
+    // Reject ONLY the real private host. If the parser were bypassable it would check the
+    // public decoy `public.host`, which resolves, and create would wrongly succeed.
+    assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('169.254.169.254') ? Promise.reject(new Error('blocked')) : Promise.resolve(undefined)));
+    const connector = buildConnector({
+      connectorId: '0f0f0f0f-m0ng-m0ng-m0ng-0f0f0f0f0f0f',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo',
+      credsJson: { connectionString: 'mongodb://decoy@public.host:27017@169.254.169.254/db' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a kafka broker entry containing "@" (no userinfo allowed; fails closed)', async () => {
+    // assertPublicUrlAsync resolves everything — rejection must come from the @ pre-check.
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '1a1a1a1a-kafk-kafk-kafk-1a1a1a1a1a1a',
+      vendor: 'kafka',
+      authType: ConnectorAuthTypeENUM.KAFKA_SASL,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.KAFKA_SASL],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Kafka',
+      credsJson: { brokers: '10.0.0.1@safe.com:9092', saslMechanism: 'PLAIN', username: 'u', password: 'p' },
       environment: ConnectorEnvironmentENUM.PRODUCTION,
     };
     await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);

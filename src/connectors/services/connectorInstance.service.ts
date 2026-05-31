@@ -155,11 +155,20 @@ export function parseHostPort(hostPort: string): string | null {
  * Extract the host(s) from a MongoDB connection string. Supports `mongodb://` (with
  * an optional `user:pass@` prefix and a comma-separated replica-set host list) and
  * `mongodb+srv://` (single host). Returns [] when the string is not a MongoDB URI.
+ *
+ * Userinfo is stripped via the LAST `@` in the authority — a host cannot contain `@`,
+ * so everything up to and including the final `@` is user:pass. This matches WHATWG URL
+ * parsing, the MongoDB driver, and the runner's parser; a naive "up to the first `@`"
+ * approach is bypassable (`mongodb://decoy@public.host:27017@10.0.0.1/` would otherwise
+ * resolve to `public.host` while the driver connects to `10.0.0.1`).
  */
 export function parseMongoConnectionHosts(connectionString: string): string[] {
-  const match = /^mongodb(?:\+srv)?:\/\/(?:[^@/]*@)?([^/?]+)/i.exec(connectionString);
+  const match = /^mongodb(?:\+srv)?:\/\/([^/?]+)/i.exec(connectionString);
   if (!match) return [];
-  return match[1]
+  const authority = match[1];
+  const lastAt = authority.lastIndexOf('@');
+  const hostList = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
+  return hostList
     .split(',')
     .map((hostPort) => parseHostPort(hostPort))
     .filter((host): host is string => host !== null && host.length > 0);
@@ -2317,6 +2326,15 @@ export class ConnectorInstanceService {
   private async enforceKafkaBrokersSsrfGuard(brokers: unknown): Promise<void> {
     if (typeof brokers !== 'string' || !brokers) return;
     for (const broker of brokers.split(',')) {
+      // Kafka broker addresses have no userinfo component. An '@' would let
+      // `https://${host}` parse the part after '@' as the host, checking the wrong
+      // target — reject it rather than guess (fail closed).
+      if (broker.includes('@')) {
+        throw new BadRequestException({
+          message: 'Invalid Kafka credentials',
+          errors: [{ property: 'brokers', constraints: { format: 'broker address must not contain "@"' } }],
+        });
+      }
       const host = parseHostPort(broker);
       if (host) await this.enforceHostSsrfGuard(host, 'Kafka');
     }
