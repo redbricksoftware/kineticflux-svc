@@ -1,5 +1,7 @@
 import { Connector } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import type { Repository } from 'typeorm';
 import { ConnectorSeedService } from './connectorSeed.service.js';
 
 function buildConnectorRow(vendor: string): Connector {
@@ -10,34 +12,42 @@ function buildConnectorRow(vendor: string): Connector {
     category: ConnectorCategoryENUM.OTHER,
     icon: null,
     authType: ConnectorAuthTypeENUM.NONE,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.NONE],
     status: ConnectorStatusENUM.GA,
     docsUrl: null,
     deprecationNote: null,
-    standardFields: {} as any,
+    // Relation field never read in these unit tests — minimal boundary stub.
+    standardFields: {} as unknown as StandardFields,
   };
+}
+
+interface ConnectorRepoMock {
+  findOne: jest.Mock<Promise<Connector | null>, [{ where: { vendor: string } }]>;
+  create: jest.Mock<Connector, [Partial<Connector>]>;
+  save: jest.Mock<Promise<Connector>, [Connector]>;
 }
 
 function build(existingVendors: string[] = []) {
   const saved: string[] = [];
   const createdRows: Connector[] = [];
 
-  const connectorWrite = {
-    findOne: jest.fn().mockImplementation(({ where }: { where: { vendor: string } }) => {
+  const connectorWrite: ConnectorRepoMock = {
+    findOne: jest.fn(({ where }: { where: { vendor: string } }) => {
       const found = existingVendors.includes(where.vendor);
       return Promise.resolve(found ? buildConnectorRow(where.vendor) : null);
     }),
-    create: jest.fn().mockImplementation((data: Partial<Connector>) => {
+    create: jest.fn((data: Partial<Connector>) => {
       const row = { ...buildConnectorRow(data.vendor ?? ''), ...data };
       createdRows.push(row);
       return row;
     }),
-    save: jest.fn().mockImplementation((row: Connector) => {
+    save: jest.fn((row: Connector) => {
       saved.push(row.vendor);
       return Promise.resolve(row);
     }),
-  } as any;
+  };
 
-  const svc = new ConnectorSeedService(connectorWrite);
+  const svc = new ConnectorSeedService(connectorWrite as unknown as Repository<Connector>);
   return { svc, connectorWrite, saved, createdRows };
 }
 
