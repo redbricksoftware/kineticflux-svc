@@ -11,7 +11,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import type { UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { OrgTokenSvcController } from './org-token-svc.controller.js';
@@ -67,7 +69,7 @@ describe('OrgTokenSvcController', () => {
         monthlyCutoffCents: '100000',
         yearlyCutoffCents: '1000000',
       };
-      clientMock.adminGet.mockResolvedValueOnce(config as any);
+      clientMock.adminGet.mockResolvedValueOnce(config);
 
       const result = await controller.getBudgetConfig(ORG);
 
@@ -84,7 +86,8 @@ describe('OrgTokenSvcController', () => {
 
     it('is decorated with FLOW_READ permission', () => {
       const reflector = new Reflector();
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, OrgTokenSvcController.prototype.getBudgetConfig);
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, object>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getBudgetConfig);
       expect(perms).toEqual([PermissionENUM.FLOW_READ]);
     });
   });
@@ -93,14 +96,14 @@ describe('OrgTokenSvcController', () => {
 
   describe('PUT budget-config', () => {
     it('forwards body and returns updated config', async () => {
-      const body = { dailyCutoffCents: '500', monthlyCutoffCents: '50000' } as any;
+      const body: UpdateOrgBudgetConfigDTO = { dailyCutoffCents: '500', monthlyCutoffCents: '50000' };
       const updated = {
         dailyCutoffCents: '500',
         weeklyCutoffCents: null,
         monthlyCutoffCents: '50000',
         yearlyCutoffCents: null,
       };
-      clientMock.adminPut.mockResolvedValueOnce(updated as any);
+      clientMock.adminPut.mockResolvedValueOnce(updated);
 
       const result = await controller.updateBudgetConfig(ORG, body);
 
@@ -110,7 +113,8 @@ describe('OrgTokenSvcController', () => {
 
     it('is decorated with ORG_BUDGET_MANAGE permission (required for 403 enforcement)', () => {
       const reflector = new Reflector();
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, OrgTokenSvcController.prototype.updateBudgetConfig);
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, object>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateBudgetConfig);
       expect(perms).toEqual([PermissionENUM.ORG_BUDGET_MANAGE]);
     });
   });
@@ -130,7 +134,7 @@ describe('OrgTokenSvcController', () => {
 
   describe('GET usage/rollups', () => {
     it('forwards from/to to the correct upstream path', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01' } as any);
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01' });
       await controller.getRollups(ORG, '2026-05-01', '2026-06-01');
       expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining(`/v1/admin/usage/${ORG}/rollups?from=2026-05-01&to=2026-06-01`));
     });
@@ -138,15 +142,15 @@ describe('OrgTokenSvcController', () => {
 
   describe('GET usage/breakdown', () => {
     it('maps "flow" alias to flow_run_id in the upstream path', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', by: 'flow_run_id' } as any);
-      await controller.getBreakdown(ORG, 'F', 'T', 'flow' as any);
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', by: 'flow_run_id' });
+      await controller.getBreakdown(ORG, 'F', 'T', 'flow' as UsageBreakdownDimensionENUM);
       expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining('by=flow_run_id'));
     });
   });
 
   describe('GET usage/top-flows', () => {
     it('over-fetches 20 then delegates to enrichment with topN=5 default', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 } as any);
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 });
       enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 5 });
       await controller.getTopFlows(ORG, 'F', 'T', undefined);
       expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining('limit=20'));
@@ -154,7 +158,7 @@ describe('OrgTokenSvcController', () => {
     });
 
     it('clamps user-supplied limit to [1, 50]', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 } as any);
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 });
       enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 50 });
       await controller.getTopFlows(ORG, 'F', 'T', '999');
       expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.anything(), 50);
