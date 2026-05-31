@@ -1,9 +1,79 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import type { Repository, DataSource, EntityManager } from 'typeorm';
+import { jest as jestEsm } from '@jest/globals';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import type { FlowVersion, ConnectorInstanceUsage } from '@kineticflux/shared-dto';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
+import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { GoogleOauthService } from './googleOauth.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
+
+// Minimal value-object stub; the SUT never reads embedded standardFields.
+const EMPTY_STANDARD_FIELDS = {} as unknown as StandardFields;
+
+/**
+ * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
+ * typed as the caller-declared shape — avoids the `no-unsafe-member-access`
+ * cascade from reading `mock.calls[0][0].field` (calls is `any[][]`).
+ */
+function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
+  const call = fn.mock.calls[callIndex] as unknown[] | undefined;
+  if (!call) throw new Error(`callArg: mock has no call at index ${callIndex}`);
+  return call[argIndex] as T;
+}
+
+/** Shape of a class-validator-style error response thrown by the validate path. */
+interface ValidationErrorResponse {
+  message?: string;
+  errors?: Array<{ property?: string; constraints?: Record<string, string> }>;
+}
+interface RejectionWithResponse {
+  response?: ValidationErrorResponse;
+}
+
+/**
+ * Capture a rejected promise and assert its `response` validation-error shape
+ * (message regex and/or a specific field's constraint). Replaces deeply-nested
+ * `expect.objectContaining`/`arrayContaining`/`stringMatching` literals (each
+ * inner matcher returns `any`, cascading no-unsafe-assignment).
+ */
+async function expectRejectionResponse(promise: Promise<unknown>, opts: { messagePattern?: RegExp; property?: string; constraintKey?: string }): Promise<void> {
+  const err = await promise.then(
+    () => {
+      throw new Error('expected rejection');
+    },
+    (e: unknown) => e as RejectionWithResponse,
+  );
+  const response = err.response;
+  expect(response).toBeDefined();
+  if (opts.messagePattern) {
+    expect(response?.message).toMatch(opts.messagePattern);
+  }
+  if (opts.property) {
+    const match = response?.errors?.find((e) => e.property === opts.property);
+    expect(match).toBeDefined();
+    if (opts.constraintKey) {
+      expect(Object.keys(match?.constraints ?? {})).toContain(opts.constraintKey);
+    }
+  }
+}
+
+// A `Repository<T>` test double whose mocked methods are also addressable as
+// `jest.Mock` handles for assertions (`expect(repo.save)…`), avoiding both the
+// `unbound-method` trip (class-method shape) and the `no-unsafe-*` cascade from
+// an `as any` repo object.
+type MockRepo<T extends import('typeorm').ObjectLiteral> = Repository<T> & {
+  find: jest.Mock;
+  findOne: jest.Mock;
+  findOneOrFail: jest.Mock;
+  create: jest.Mock;
+  save: jest.Mock;
+  remove: jest.Mock;
+};
 
 // Mock assertPublicUrlAsync so that validate/create/update paths that call the
 // DNS-resolving SSRF guard don't fail on fake hostnames used in unit tests.
@@ -11,7 +81,7 @@ import { ConnectorRegistryService } from './connectorRegistry.service.js';
 // blocking should override with mockRejectedValueOnce(new Error('host not allowed')).
 // Sec G6/G7 — replaces legacy prod-only isBlockedSsrfHostname.
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
-jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync,
   assertPublicUrlSync: jest.fn(),
   isBlockedIp: jest.fn().mockReturnValue(false),
@@ -42,14 +112,14 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     connectorId: CONNECTOR_ID,
     vendor: 'adp',
     displayName: 'ADP',
-    category: ConnectorCategoryENUM.HR_PAYROLL,
+    category: ConnectorCategoryENUM.HRIS,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
     allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
     docsUrl: 'https://developers.adp.com/',
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
-    standardFields: {} as any,
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   };
 }
@@ -66,7 +136,7 @@ function buildSftpConnector(overrides: Partial<Connector> = {}): Connector {
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
-    standardFields: {} as any,
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   };
 }
@@ -83,7 +153,7 @@ function buildS3Connector(overrides: Partial<Connector> = {}): Connector {
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
-    standardFields: {} as any,
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   };
 }
@@ -101,7 +171,7 @@ function buildPostgresConnector(overrides: Partial<Connector> = {}): Connector {
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
-    standardFields: {} as any,
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   };
 }
@@ -119,7 +189,7 @@ function buildGenericHttpConnector(overrides: Partial<Connector> = {}): Connecto
     docsUrl: null,
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,
-    standardFields: {} as any,
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   };
 }
@@ -136,7 +206,7 @@ function buildInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorIns
     lastUsedAt: null,
     metadata: null,
     connector: buildConnector(),
-    standardFields: {} as any,
+    standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   } as ConnectorInstance;
 }
@@ -146,10 +216,10 @@ function buildSecretRefRow(overrides: Partial<SecretRef> = {}): SecretRef {
     secretRefId: NEW_SECRET_REF_ID,
     organizationId: ORG_A,
     name: 'connector-secret',
-    kind: 'GENERIC' as any,
+    kind: SecretKindENUM.GENERIC,
     vaultPath: `orgs/${ORG_A}/${NEW_SECRET_REF_ID}`,
     isActive: true,
-    migrationState: 'PHASE1' as any,
+    migrationState: SecretRefMigrationStateENUM.PHASE1,
     wrappedDek: null,
     kekVersion: null,
     ...overrides,
@@ -177,7 +247,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
       });
       return Promise.resolve(match ?? null);
     }),
-  } as any;
+  } as unknown as MockRepo<ConnectorInstance>;
 
   const instanceWrite = {
     findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => {
@@ -193,13 +263,13 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...buildInstance(), ...d })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? INSTANCE_ID })),
     remove: jest.fn().mockResolvedValue(undefined),
-  } as any;
+  } as unknown as MockRepo<ConnectorInstance>;
 
   const connectorRead = {
     findOne: jest.fn().mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve(connectors.find((c) => c.connectorId === where.connectorId) ?? null)),
-  } as any;
+  } as unknown as MockRepo<Connector>;
 
-  const secretRefRead = {} as any;
+  const secretRefRead = {} as unknown as Repository<SecretRef>;
 
   // Query mock shared between flowVersionRead and usageRead.manager.query.
   // After the Phase 1.3 → §3.2 (b) promotion, listUsage hits the
@@ -220,16 +290,16 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
 
   const flowVersionRead = {
     manager: { query: queryMock },
-  } as any;
+  } as unknown as Repository<FlowVersion>;
 
   const usageRead = {
     manager: { query: queryMock },
-  } as any;
+  } as unknown as Repository<ConnectorInstanceUsage>;
 
-  const events: KFEventEmitterV2 = {
+  const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
-  } as unknown as KFEventEmitterV2;
+  } as unknown as KFEventEmitterV2 & { sendMessage: jest.Mock; emit: jest.Mock };
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue(buildSecretRefRow()),
@@ -241,7 +311,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     // EntityManager-aware call to flip the old SecretRef inactive inside the
     // outer txn (see secretRef.service.ts).
     markInactive: jest.fn().mockResolvedValue(undefined),
-  } as unknown as SecretRefService;
+  } as unknown as SecretRefService & { create: jest.Mock; softDelete: jest.Mock; resolve: jest.Mock; markInactive: jest.Mock };
 
   // GoogleOauthService is injected so the Google JSON-paste arm can call
   // exchangeUserSuppliedRefresh. Most tests don't touch the Google path —
@@ -263,7 +333,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
       grantedScopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.send'],
       accountEmail: 'user@example.com',
     }),
-  } as any;
+  } as unknown as GoogleOauthService & { isConfigured: jest.Mock; exchangeUserSuppliedRefresh: jest.Mock };
 
   // Real ConnectorRegistryService — it has no injected deps and the in-process
   // registry is what we want under test (adp / s3 / sftp schemas + adapters).
@@ -278,9 +348,9 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // that inspect instanceWrite.save.mock.calls continue to work.
   // SecretAccessLog.save is a no-op (the rotation tests don't inspect audit).
   const dataSource = {
-    transaction: jest.fn().mockImplementation(async (cb: (em: any) => Promise<any>) => {
+    transaction: jest.fn().mockImplementation((cb: (em: EntityManager) => Promise<unknown>) => {
       const em = {
-        save: jest.fn().mockImplementation((entityClass: any, entity: any) => {
+        save: jest.fn().mockImplementation((entityClass: unknown, entity: unknown) => {
           // Two-arg em.save(Class, entity) form. ConnectorInstance entries
           // route to the existing instanceWrite.save mock so test assertions
           // that check the saved row keep working.
@@ -288,15 +358,15 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
           // SecretRef and SecretAccessLog inserts are resolved straight away
           // because secretRefService is fully mocked at the service boundary.
           if (entityClass === ConnectorInstance) {
-            return (instanceWrite.save as jest.Mock)(entity);
+            return instanceWrite.save(entity) as Promise<unknown>;
           }
           return Promise.resolve(entity);
         }),
         update: jest.fn().mockResolvedValue({ affected: 1 }),
-      };
+      } as unknown as EntityManager;
       return cb(em);
     }),
-  } as any;
+  } as unknown as DataSource;
 
   const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource);
   return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource };
@@ -351,7 +421,7 @@ describe('ConnectorInstanceService', () => {
   // ─── create ───────────────────────────────────────────────────────────────
   describe('create', () => {
     it('creates and returns the instance with correct fields', async () => {
-      const { svc, instanceWrite, events } = build([], [buildConnector()]);
+      const { svc, instanceWrite } = build([], [buildConnector()]);
       instanceWrite.findOne.mockResolvedValue(null); // no existing
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID };
       const result = await svc.create(ORG_A, dto, ACTOR);
@@ -580,7 +650,7 @@ describe('ConnectorInstanceService', () => {
           docsUrl: 'https://developer.zendesk.com/api-reference/',
           status: ConnectorStatusENUM.GA,
           deprecationNote: null,
-          standardFields: {} as any,
+          standardFields: EMPTY_STANDARD_FIELDS,
           ...overrides,
         };
       }
@@ -672,7 +742,7 @@ describe('ConnectorInstanceService', () => {
           lastTestedAt: isoNow,
         };
         await svc.create(ORG_A, dto, ACTOR);
-        const saved = instanceWrite.save.mock.calls[0][0];
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
         expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
         expect(saved.lastTestedAt).toBeInstanceOf(Date);
@@ -689,7 +759,7 @@ describe('ConnectorInstanceService', () => {
           // environment intentionally omitted — service must default
         } as CreateConnectorInstanceDTO;
         await svc.create(ORG_A, dto, ACTOR);
-        const saved = instanceWrite.save.mock.calls[0][0];
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
         expect(saved.lastTestStatus).toBeNull();
         expect(saved.lastTestedAt).toBeNull();
@@ -712,7 +782,7 @@ describe('ConnectorInstanceService', () => {
     it('returns ok=true for valid S3 creds when the live probe succeeds', async () => {
       const { svc } = build([], [buildS3Connector()]);
       // Stub the probe — service uses an injectable probe function for testability
-      (svc as any).probeS3 = jest.fn().mockResolvedValue({ ok: true });
+      (svc as unknown as { probeS3: jest.Mock }).probeS3 = jest.fn().mockResolvedValue({ ok: true });
       const result = await svc.previewTest(ORG_A, {
         connectorId: S3_CONNECTOR_ID,
         credsJson: VALID_S3_CREDS,
@@ -722,7 +792,7 @@ describe('ConnectorInstanceService', () => {
 
     it('returns ok=false with message when the S3 probe rejects', async () => {
       const { svc } = build([], [buildS3Connector()]);
-      (svc as any).probeS3 = jest.fn().mockResolvedValue({ ok: false, message: 'HeadBucket failed: AccessDenied' });
+      (svc as unknown as { probeS3: jest.Mock }).probeS3 = jest.fn().mockResolvedValue({ ok: false, message: 'HeadBucket failed: AccessDenied' });
       const result = await svc.previewTest(ORG_A, {
         connectorId: S3_CONNECTOR_ID,
         credsJson: VALID_S3_CREDS,
@@ -774,13 +844,13 @@ describe('ConnectorInstanceService', () => {
 
     it('does NOT persist anything (no save, no SecretRef write)', async () => {
       const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
-      (svc as any).probeS3 = jest.fn().mockResolvedValue({ ok: true });
+      (svc as unknown as { probeS3: jest.Mock }).probeS3 = jest.fn().mockResolvedValue({ ok: true });
       await svc.previewTest(ORG_A, {
         connectorId: S3_CONNECTOR_ID,
         credsJson: VALID_S3_CREDS,
       });
       expect(instanceWrite.save).not.toHaveBeenCalled();
-      expect((secretRefService as any).create).not.toHaveBeenCalled();
+      expect(secretRefService.create).not.toHaveBeenCalled();
     });
   });
 
@@ -839,7 +909,7 @@ describe('ConnectorInstanceService', () => {
       expect(secretRefService.resolve).not.toHaveBeenCalled();
       expect(secretRefService.softDelete).not.toHaveBeenCalled();
 
-      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.secretRefId).toBe(SECRET_REF_ID);
       expect((saved.metadata as Record<string, unknown>).region).toBe('eu-west-1');
       expect((saved.metadata as Record<string, unknown>).bucket).toBe('new-bucket');
@@ -865,7 +935,7 @@ describe('ConnectorInstanceService', () => {
       expect(secretRefService.softDelete).not.toHaveBeenCalled();
 
       // Row was saved keeping the same secretRefId; metadata reflects the new clientId.
-      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.secretRefId).toBe(SECRET_REF_ID);
       expect((saved.metadata as Record<string, unknown>).clientId).toBe('new-client-id');
     });
@@ -948,7 +1018,7 @@ describe('ConnectorInstanceService', () => {
       expect(secretRefService.create).not.toHaveBeenCalled();
       expect(secretRefService.resolve).not.toHaveBeenCalled();
 
-      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect((saved.metadata as Record<string, unknown>).baseUrl).toBe('https://new.example.com');
     });
 
@@ -971,7 +1041,7 @@ describe('ConnectorInstanceService', () => {
         expect(secretRefService.softDelete).not.toHaveBeenCalled();
 
         // secretRefId unchanged on the saved row; metadata reflects the patch
-        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.secretRefId).toBe(SECRET_REF_ID);
         expect(saved.metadata).toMatchObject({ clientId: 'new-cid' });
       });
@@ -1032,7 +1102,7 @@ describe('ConnectorInstanceService', () => {
         // Rotate path fires even though authMode itself is a non-secret select.
         expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
         expect(secretRefService.create).toHaveBeenCalledTimes(1);
-        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
         expect(saved.secretRefId).not.toBe(SECRET_REF_ID);
       });
@@ -1046,17 +1116,7 @@ describe('ConnectorInstanceService', () => {
         });
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
 
-        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { notAField: 'x' } }, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/invalid credsjsonpatch/i),
-            errors: expect.arrayContaining([
-              expect.objectContaining({
-                property: 'notAField',
-                constraints: expect.objectContaining({ unknown: expect.any(String) }),
-              }),
-            ]),
-          }),
-        });
+        await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { notAField: 'x' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'notAField', constraintKey: 'unknown' });
         // Fast-path: rejection happens before any vault round-trip.
         expect(secretRefService.resolve).not.toHaveBeenCalled();
         expect(secretRefService.create).not.toHaveBeenCalled();
@@ -1081,17 +1141,7 @@ describe('ConnectorInstanceService', () => {
         };
         const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
 
-        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '22' } }, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/invalid credsjsonpatch/i),
-            errors: expect.arrayContaining([
-              expect.objectContaining({
-                property: 'port',
-                constraints: expect.objectContaining({ type: expect.stringMatching(/number/i) }),
-              }),
-            ]),
-          }),
-        });
+        await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '22' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'port', constraintKey: 'type' });
         expect(secretRefService.resolve).not.toHaveBeenCalled();
         expect(secretRefService.create).not.toHaveBeenCalled();
       });
@@ -1126,7 +1176,7 @@ describe('ConnectorInstanceService', () => {
         // SecretRef is created, and the instance row points at the new ref.
         expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
         expect(secretRefService.create).toHaveBeenCalledTimes(1);
-        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
       });
 
@@ -1152,17 +1202,7 @@ describe('ConnectorInstanceService', () => {
 
         it('S3 PATCH with invalid endpoint URL is rejected (BadRequestException, property=endpoint)', async () => {
           const { svc, secretRefService } = build([buildS3FastPathInstance()], [buildS3Connector()]);
-          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'not-a-url' } }, ACTOR)).rejects.toMatchObject({
-            response: expect.objectContaining({
-              message: expect.stringMatching(/invalid credsjsonpatch/i),
-              errors: expect.arrayContaining([
-                expect.objectContaining({
-                  property: 'endpoint',
-                  constraints: expect.objectContaining({ isUrl: expect.any(String) }),
-                }),
-              ]),
-            }),
-          });
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'not-a-url' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'endpoint', constraintKey: 'isUrl' });
           // Rejection happens before vault.
           expect(secretRefService.resolve).not.toHaveBeenCalled();
           expect(secretRefService.create).not.toHaveBeenCalled();
@@ -1173,60 +1213,31 @@ describe('ConnectorInstanceService', () => {
           await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'https://minio.example.com' } }, ACTOR);
           expect(secretRefService.resolve).not.toHaveBeenCalled();
           expect(secretRefService.create).not.toHaveBeenCalled();
-          const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+          const saved = callArg<ConnectorInstance>(instanceWrite.save);
           expect((saved.metadata as Record<string, unknown>).endpoint).toBe('https://minio.example.com');
         });
 
         it('S3 PATCH with bad accessKeyId format is rejected (constraint mentions matches regex)', async () => {
           const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
           // S3 accessKeyId regex is /^[A-Z0-9]{16,128}$/. 'bad' fails both length and char class.
-          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR)).rejects.toMatchObject({
-            response: expect.objectContaining({
-              message: expect.stringMatching(/invalid credsjsonpatch/i),
-              errors: expect.arrayContaining([
-                expect.objectContaining({
-                  property: 'accessKeyId',
-                  // class-validator @Matches reports a `matches` constraint key.
-                  constraints: expect.objectContaining({ matches: expect.any(String) }),
-                }),
-              ]),
-            }),
-          });
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'accessKeyId', constraintKey: 'matches' });
         });
 
         it('S3 PATCH with a valid accessKeyId succeeds', async () => {
           const { svc, instanceWrite } = build([buildS3FastPathInstance()], [buildS3Connector()]);
           await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'AKIAIOSFODNN7EXAMPLE' } }, ACTOR);
-          const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+          const saved = callArg<ConnectorInstance>(instanceWrite.save);
           expect((saved.metadata as Record<string, unknown>).accessKeyId).toBe('AKIAIOSFODNN7EXAMPLE');
         });
 
         it('S3 PATCH with bad bucket name is rejected (uppercase + underscore fails @Matches)', async () => {
           const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
-          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { bucket: 'Invalid_Bucket' } }, ACTOR)).rejects.toMatchObject({
-            response: expect.objectContaining({
-              errors: expect.arrayContaining([
-                expect.objectContaining({
-                  property: 'bucket',
-                  constraints: expect.objectContaining({ matches: expect.any(String) }),
-                }),
-              ]),
-            }),
-          });
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { bucket: 'Invalid_Bucket' } }, ACTOR), { property: 'bucket', constraintKey: 'matches' });
         });
 
         it('S3 PATCH with bad region (uppercase) is rejected by @Matches', async () => {
           const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
-          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'US-EAST-1' } }, ACTOR)).rejects.toMatchObject({
-            response: expect.objectContaining({
-              errors: expect.arrayContaining([
-                expect.objectContaining({
-                  property: 'region',
-                  constraints: expect.objectContaining({ matches: expect.any(String) }),
-                }),
-              ]),
-            }),
-          });
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'US-EAST-1' } }, ACTOR), { property: 'region', constraintKey: 'matches' });
         });
 
         it('generic_http API_KEY PATCH with bad header name is rejected (RFC-7230 token)', async () => {
@@ -1241,16 +1252,7 @@ describe('ConnectorInstanceService', () => {
             secretRefId: SECRET_REF_ID,
           });
           const { svc } = build([ghInstance], [buildGenericHttpConnector()]);
-          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { headerName: 'has space' } }, ACTOR)).rejects.toMatchObject({
-            response: expect.objectContaining({
-              errors: expect.arrayContaining([
-                expect.objectContaining({
-                  property: 'headerName',
-                  constraints: expect.objectContaining({ matches: expect.any(String) }),
-                }),
-              ]),
-            }),
-          });
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { headerName: 'has space' } }, ACTOR), { property: 'headerName', constraintKey: 'matches' });
         });
 
         it('generic_http OAUTH2 PATCH with non-https tokenUrl is rejected (@IsUrl protocols=https)', async () => {
@@ -1264,16 +1266,7 @@ describe('ConnectorInstanceService', () => {
             secretRefId: SECRET_REF_ID,
           });
           const { svc } = build([ghInstance], [buildGenericHttpConnector()]);
-          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: 'http://insecure.example.com' } }, ACTOR)).rejects.toMatchObject({
-            response: expect.objectContaining({
-              errors: expect.arrayContaining([
-                expect.objectContaining({
-                  property: 'tokenUrl',
-                  constraints: expect.objectContaining({ isUrl: expect.any(String) }),
-                }),
-              ]),
-            }),
-          });
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: 'http://insecure.example.com' } }, ACTOR), { property: 'tokenUrl', constraintKey: 'isUrl' });
         });
 
         // SFTP fast-path SSRF guard (DNS-resolving, every env — sec G6)
@@ -1292,17 +1285,7 @@ describe('ConnectorInstanceService', () => {
               secretRefId: SECRET_REF_ID,
             };
             const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
-            await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR)).rejects.toMatchObject({
-              response: expect.objectContaining({
-                message: expect.stringMatching(/invalid sftp credentials/i),
-                errors: expect.arrayContaining([
-                  expect.objectContaining({
-                    property: 'host',
-                    constraints: expect.objectContaining({ ssrf: expect.any(String) }),
-                  }),
-                ]),
-              }),
-            });
+            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR), { messagePattern: /invalid sftp credentials/i, property: 'host', constraintKey: 'ssrf' });
             // SSRF gate fires before vault even though it lives after the
             // class-validator block — fast-path never reaches resolve/create.
             expect(secretRefService.resolve).not.toHaveBeenCalled();
@@ -1318,7 +1301,7 @@ describe('ConnectorInstanceService', () => {
             };
             const { svc, instanceWrite } = build([sftpInstance], [buildSftpConnector()]);
             await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'sftp.example.com' } }, ACTOR);
-            const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+            const saved = callArg<ConnectorInstance>(instanceWrite.save);
             expect((saved.metadata as Record<string, unknown>).host).toBe('sftp.example.com');
           });
         });
@@ -1350,7 +1333,7 @@ describe('ConnectorInstanceService', () => {
 
         // Rotated: a new SecretRef was created and the row points at it.
         expect(secretRefService.create).toHaveBeenCalledTimes(1);
-        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
         expect(saved.secretRefId).not.toBe(SECRET_REF_ID);
       });
@@ -1375,12 +1358,12 @@ describe('ConnectorInstanceService', () => {
 
         // Row was saved with the new secretRefId; old-ref soft-delete failure is
         // logged and swallowed (the new ref is already live).
-        const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.secretRefId).toBe(NEW_SECRET_REF_ID);
         expect(secretRefService.softDelete).toHaveBeenCalledTimes(1);
 
         // The new envelope carries the patched secret.
-        const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+        const createCall = callArg<{ value: string }>(secretRefService.create, 1);
         const written = JSON.parse(createCall.value) as Record<string, unknown>;
         expect(written).toMatchObject({ clientSecret: 'new-shh' });
       });
@@ -1442,17 +1425,17 @@ describe('ConnectorInstanceService', () => {
       // create: emulates Postgres partial unique index. If the (orgId, name)
       // key is already active, throw a QueryFailedError-shaped error. Else
       // mint a new secretRefId, register it active, and return the row.
-      (h.secretRefService.create as jest.Mock).mockImplementation(async (orgId: string, dto: { name: string }) => {
+      h.secretRefService.create.mockImplementation((orgId: string, dto: { name: string }) => {
         const key = `${orgId}::${dto.name}`;
         if (activeKeys.has(key)) {
           const err = new Error(`duplicate key value violates unique constraint "UQ_secret_refs_org_name"`);
-          (err as any).code = '23505';
-          (err as any).constraint = 'UQ_secret_refs_org_name';
-          throw err;
+          (err as { code?: string; constraint?: string }).code = '23505';
+          (err as { code?: string; constraint?: string }).constraint = 'UQ_secret_refs_org_name';
+          return Promise.reject(err);
         }
         activeKeys.add(key);
         const newRefId = `00000000-0000-0000-0000-${String(nextRefIdSeq++).padStart(12, '0')}`;
-        return buildSecretRefRow({ secretRefId: newRefId, name: dto.name });
+        return Promise.resolve(buildSecretRefRow({ secretRefId: newRefId, name: dto.name }));
       });
 
       // markInactive: drop the (orgId, name) key from the active set. The
@@ -1462,7 +1445,7 @@ describe('ConnectorInstanceService', () => {
       // pre-flip-old; the slackInstance still carries it on the in-memory
       // object at this point. Read the instance's current name (it may have
       // been renamed by the update dto).
-      (h.secretRefService.markInactive as jest.Mock).mockImplementation(async (_em: unknown, orgId: string) => {
+      h.secretRefService.markInactive.mockImplementation((_em: unknown, orgId: string) => {
         // Drop ANY key matching this org's `connector-instance:<instance.name>`
         // — there's only one such instance per test. The key was either
         // seeded (first rotation) or added by a previous create() call
@@ -1471,22 +1454,23 @@ describe('ConnectorInstanceService', () => {
         if (!activeKeys.has(key)) {
           // Mirror what NotFoundException would do in production —
           // markInactive throws when the row isn't found.
-          throw new Error(`SecretRef not found in org ${orgId} (markInactive)`);
+          return Promise.reject(new Error(`SecretRef not found in org ${orgId} (markInactive)`));
         }
         activeKeys.delete(key);
+        return Promise.resolve();
       });
 
       // softDelete is mocked at the service boundary; in production it'd
       // hit Vault + (optionally) hard-remove the inactive row. The active
       // key was already dropped by markInactive inside the txn so there's
       // nothing left to do — resolve cleanly.
-      (h.secretRefService.softDelete as jest.Mock).mockResolvedValue({ hardDeleted: true });
+      h.secretRefService.softDelete.mockResolvedValue({ hardDeleted: true });
 
       // Vault `resolve` for any rotate-path patches (the rotate arm of
       // credsJsonPatch decrypts the existing envelope before applying patch).
       // The bot-token rotation test uses credsJson (full envelope) so resolve
       // never fires for those — but keep a sane default.
-      (h.secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ botToken: 'xoxb-existing-bot-token' }));
+      h.secretRefService.resolve.mockResolvedValue(JSON.stringify({ botToken: 'xoxb-existing-bot-token' }));
 
       return { ...h, activeKeys, getCurrentInstanceName: () => slackInstance.name };
     }
@@ -1514,7 +1498,7 @@ describe('ConnectorInstanceService', () => {
       expect(secretRefService.softDelete).toHaveBeenCalledTimes(2);
 
       // The instance row was saved with the second rotation's new ref.
-      const lastSaveArg = (instanceWrite.save as jest.Mock).mock.calls.at(-1)![0] as ConnectorInstance;
+      const lastSaveArg = callArg<ConnectorInstance>(instanceWrite.save, 0, instanceWrite.save.mock.calls.length - 1);
       expect(lastSaveArg.secretRefId).toBe('00000000-0000-0000-0000-000000000002');
     });
 
@@ -1571,7 +1555,7 @@ describe('ConnectorInstanceService', () => {
     it('persists environment when provided', async () => {
       const { svc, instanceWrite } = build();
       await svc.update(ORG_A, INSTANCE_ID, { environment: ConnectorEnvironmentENUM.SANDBOX }, ACTOR);
-      const saved = instanceWrite.save.mock.calls[0][0];
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
     });
 
@@ -1587,7 +1571,7 @@ describe('ConnectorInstanceService', () => {
         },
         ACTOR,
       );
-      const saved = instanceWrite.save.mock.calls[0][0];
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
       expect(saved.lastTestedAt).toBeInstanceOf(Date);
       expect((saved.lastTestedAt as Date).toISOString()).toBe(isoNow);
@@ -1596,7 +1580,7 @@ describe('ConnectorInstanceService', () => {
     it('clears lastTestStatus + lastTestedAt when caller passes null', async () => {
       const { svc, instanceWrite } = build([buildInstance({ lastTestStatus: CredentialTestStatusENUM.VERIFIED, lastTestedAt: new Date('2026-05-17T20:00:00.000Z') })]);
       await svc.update(ORG_A, INSTANCE_ID, { lastTestStatus: null, lastTestedAt: null } as never, ACTOR);
-      const saved = instanceWrite.save.mock.calls[0][0];
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.lastTestStatus).toBeNull();
       expect(saved.lastTestedAt).toBeNull();
     });
@@ -1605,7 +1589,7 @@ describe('ConnectorInstanceService', () => {
       const existing = buildInstance({ environment: ConnectorEnvironmentENUM.SANDBOX, lastTestStatus: CredentialTestStatusENUM.FAILED });
       const { svc, instanceWrite } = build([existing]);
       await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
-      const saved = instanceWrite.save.mock.calls[0][0];
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
       expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.FAILED);
     });
@@ -1639,14 +1623,11 @@ describe('ConnectorInstanceService', () => {
       // field; accessKeyId / region / bucket are `type: 'text'` and land in
       // metadata. The optional `endpoint` (type: 'url') and any extra fields
       // (e.g. forcePathStyle) would also be metadata.
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG_A,
-        expect.objectContaining({
-          value: expect.stringContaining('secretAccessKey'),
-        }),
-        ACTOR,
-      );
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      expect(secretRefService.create).toHaveBeenCalled();
+      expect(callArg<string>(secretRefService.create, 0)).toBe(ORG_A);
+      expect(callArg<string>(secretRefService.create, 2)).toBe(ACTOR);
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
+      expect(createCall.value).toContain('secretAccessKey');
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toEqual({ secretAccessKey: 'x'.repeat(40) });
 
@@ -1654,7 +1635,7 @@ describe('ConnectorInstanceService', () => {
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
 
       // metadata contains accessKeyId, region, and bucket
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       const metadata = saveArg.metadata as Record<string, unknown>;
       expect(metadata?.accessKeyId).toBe('AKIA' + 'X'.repeat(16));
       expect(metadata?.region).toBe('us-east-1');
@@ -1683,14 +1664,16 @@ describe('ConnectorInstanceService', () => {
 
       // Vault now carries the password only — host/username/authMode/port are
       // non-secret schema fields and live on metadata.
-      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('password') }), ACTOR);
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      expect(secretRefService.create).toHaveBeenCalled();
+      expect(callArg<string>(secretRefService.create, 0)).toBe(ORG_A);
+      expect(callArg<string>(secretRefService.create, 2)).toBe(ACTOR);
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toEqual({ password: 'hunter2' });
 
       // Row was saved with the new secretRefId and the non-secret fields on metadata
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saveArg.metadata).toEqual({
         host: 'sftp.example.com',
         port: 22,
@@ -1716,7 +1699,7 @@ describe('ConnectorInstanceService', () => {
 
       await svc.create(ORG_A, dto, ACTOR);
 
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       // ssh_key mode: vault contains exactly the PEM private key. Host /
       // username / authMode (non-secret) live on metadata; passphrase is
@@ -1764,14 +1747,16 @@ describe('ConnectorInstanceService', () => {
       const result = await svc.create(ORG_A, dto, ACTOR);
 
       // Vault was written with the full botToken
-      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('botToken') }), ACTOR);
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      expect(secretRefService.create).toHaveBeenCalled();
+      expect(callArg<string>(secretRefService.create, 0)).toBe(ORG_A);
+      expect(callArg<string>(secretRefService.create, 2)).toBe(ACTOR);
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toHaveProperty('botToken');
 
       // Row was saved with the new secretRefId and empty metadata
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saveArg.metadata).toEqual({});
 
       expect(result).toBeDefined();
@@ -1792,12 +1777,7 @@ describe('ConnectorInstanceService', () => {
         credsJson: { botToken: 'xoxp-this-is-a-user-token-not-a-bot-token' },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid slack credentials/i),
-          errors: expect.arrayContaining([expect.objectContaining({ property: 'botToken' })]),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid slack credentials/i, property: 'botToken' });
     });
 
     it('rejects blank BOT_TOKEN botToken with BadRequestException on botToken property', async () => {
@@ -1815,12 +1795,7 @@ describe('ConnectorInstanceService', () => {
         credsJson: { botToken: '' },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid slack credentials/i),
-          errors: expect.arrayContaining([expect.objectContaining({ property: 'botToken' })]),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid slack credentials/i, property: 'botToken' });
     });
 
     // Phase 6 Wedge: API_KEY (generic) is now supported for inline credsJson —
@@ -1842,13 +1817,15 @@ describe('ConnectorInstanceService', () => {
 
       const result = await svc.create(ORG_A, dto, ACTOR);
 
-      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('apiKey') }), ACTOR);
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      expect(secretRefService.create).toHaveBeenCalled();
+      expect(callArg<string>(secretRefService.create, 0)).toBe(ORG_A);
+      expect(callArg<string>(secretRefService.create, 2)).toBe(ACTOR);
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).toHaveProperty('apiKey', 'sk_test_4eC39HqLyjWDarjtT1zdp7dc');
 
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saveArg.metadata).toEqual({});
 
       expect(result).toBeDefined();
@@ -1869,12 +1846,7 @@ describe('ConnectorInstanceService', () => {
         credsJson: { apiKey: '' },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid api key credentials/i),
-          errors: expect.arrayContaining([expect.objectContaining({ property: 'apiKey' })]),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid api key credentials/i, property: 'apiKey' });
     });
 
     it('rejects API_KEY credsJson with unknown fields (forbidNonWhitelisted)', async () => {
@@ -1892,11 +1864,7 @@ describe('ConnectorInstanceService', () => {
         credsJson: { apiKey: 'sk_test_valid', stowaway: 'should-be-rejected' },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid api key credentials/i),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid api key credentials/i });
     });
 
     // Phase 3 Wedge 2: MTLS_OAUTH2 is now fully supported for inline credsJson.
@@ -1928,8 +1896,10 @@ describe('ConnectorInstanceService', () => {
 
       // Vault was written with the 3 sensitive fields only — clientId (type:'text')
       // is now declared non-secret by the runner schema and routes to metadata.
-      expect(secretRefService.create).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ value: expect.stringContaining('clientSecret') }), ACTOR);
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      expect(secretRefService.create).toHaveBeenCalled();
+      expect(callArg<string>(secretRefService.create, 0)).toBe(ORG_A);
+      expect(callArg<string>(secretRefService.create, 2)).toBe(ACTOR);
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
       const written = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(written).not.toHaveProperty('clientId');
       expect(written).toHaveProperty('clientSecret');
@@ -1939,7 +1909,7 @@ describe('ConnectorInstanceService', () => {
 
       // Row was saved with clientId + tokenUrl in metadata
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saveArg.metadata).toEqual({
         clientId: 'adp-client-id-123',
         tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
@@ -1970,7 +1940,7 @@ describe('ConnectorInstanceService', () => {
 
       await svc.create(ORG_A, dto, ACTOR);
 
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saveArg.metadata).toEqual({ clientId: 'adp-client-id-123' });
     });
 
@@ -1994,12 +1964,7 @@ describe('ConnectorInstanceService', () => {
         },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid adp credentials/i),
-          errors: expect.arrayContaining([expect.objectContaining({ property: 'certificatePem' })]),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid adp credentials/i, property: 'certificatePem' });
     });
 
     it('rejects malformed privateKeyPem (missing BEGIN markers) with BadRequest on privateKeyPem', async () => {
@@ -2022,12 +1987,7 @@ describe('ConnectorInstanceService', () => {
         },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid adp credentials/i),
-          errors: expect.arrayContaining([expect.objectContaining({ property: 'privateKeyPem' })]),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid adp credentials/i, property: 'privateKeyPem' });
     });
 
     it('rejects non-https tokenUrl with BadRequest on tokenUrl', async () => {
@@ -2051,12 +2011,7 @@ describe('ConnectorInstanceService', () => {
         },
       };
 
-      await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          message: expect.stringMatching(/invalid adp credentials/i),
-          errors: expect.arrayContaining([expect.objectContaining({ property: 'tokenUrl' })]),
-        }),
-      });
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid adp credentials/i, property: 'tokenUrl' });
     });
 
     // ─── Phase 4: generic_http (multi-authType per instance) ────────────────
@@ -2095,11 +2050,7 @@ describe('ConnectorInstanceService', () => {
           credsJson: { token: 'abc' },
         };
 
-        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/authType is required/i),
-          }),
-        });
+        await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /authType is required/i });
       });
 
       it('rejects creation when authType is not a member of allowedAuthTypes', async () => {
@@ -2114,11 +2065,7 @@ describe('ConnectorInstanceService', () => {
           credsJson: {},
         };
 
-        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/authType .* is not allowed/i),
-          }),
-        });
+        await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /authType .* is not allowed/i });
       });
 
       it('BEARER mode persists {token} to Vault', async () => {
@@ -2161,12 +2108,7 @@ describe('ConnectorInstanceService', () => {
           credsJson: { token: '' },
         };
 
-        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/invalid generic_http credentials/i),
-            errors: expect.arrayContaining([expect.objectContaining({ property: 'token' })]),
-          }),
-        });
+        await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid generic_http credentials/i, property: 'token' });
       });
 
       it('BASIC mode persists {password} to Vault and {username} to metadata (schema-driven)', async () => {
@@ -2194,12 +2136,9 @@ describe('ConnectorInstanceService', () => {
           }),
           ACTOR,
         );
-        expect(instanceWrite.save).toHaveBeenCalledWith(
-          expect.objectContaining({
-            authType: ConnectorAuthTypeENUM.BASIC,
-            metadata: expect.objectContaining({ username: 'svc' }),
-          }),
-        );
+        const basicSaved = callArg<ConnectorInstance>(instanceWrite.save);
+        expect(basicSaved.authType).toBe(ConnectorAuthTypeENUM.BASIC);
+        expect(basicSaved.metadata).toMatchObject({ username: 'svc' });
       });
 
       it('API_KEY mode persists {value} to Vault and {headerName} to metadata', async () => {
@@ -2223,11 +2162,8 @@ describe('ConnectorInstanceService', () => {
           }),
           ACTOR,
         );
-        expect(instanceWrite.save).toHaveBeenCalledWith(
-          expect.objectContaining({
-            metadata: expect.objectContaining({ headerName: 'X-API-Key' }),
-          }),
-        );
+        const apiKeySaved = callArg<ConnectorInstance>(instanceWrite.save);
+        expect(apiKeySaved.metadata).toMatchObject({ headerName: 'X-API-Key' });
       });
 
       it('API_KEY mode rejects invalid header-name characters (spaces / colons)', async () => {
@@ -2242,12 +2178,7 @@ describe('ConnectorInstanceService', () => {
           credsJson: { headerName: 'X-API Key', value: 'abc' }, // space rejected
         };
 
-        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/invalid generic_http credentials/i),
-            errors: expect.arrayContaining([expect.objectContaining({ property: 'headerName' })]),
-          }),
-        });
+        await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid generic_http credentials/i, property: 'headerName' });
       });
 
       it('OAUTH2_CLIENT_CREDENTIALS persists {clientSecret} to Vault and {clientId, tokenUrl, scopes} to metadata (schema-driven)', async () => {
@@ -2284,16 +2215,13 @@ describe('ConnectorInstanceService', () => {
           }),
           ACTOR,
         );
-        expect(instanceWrite.save).toHaveBeenCalledWith(
-          expect.objectContaining({
-            authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-            metadata: expect.objectContaining({
-              clientId: 'app-id',
-              tokenUrl: 'https://auth.example.com/oauth/token',
-              scopes: 'read:foo write:bar',
-            }),
-          }),
-        );
+        const oauthSaved = callArg<ConnectorInstance>(instanceWrite.save);
+        expect(oauthSaved.authType).toBe(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS);
+        expect(oauthSaved.metadata).toMatchObject({
+          clientId: 'app-id',
+          tokenUrl: 'https://auth.example.com/oauth/token',
+          scopes: 'read:foo write:bar',
+        });
       });
 
       it('OAUTH2_CLIENT_CREDENTIALS rejects non-https tokenUrl', async () => {
@@ -2312,12 +2240,7 @@ describe('ConnectorInstanceService', () => {
           },
         };
 
-        await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toMatchObject({
-          response: expect.objectContaining({
-            message: expect.stringMatching(/invalid generic_http credentials/i),
-            errors: expect.arrayContaining([expect.objectContaining({ property: 'tokenUrl' })]),
-          }),
-        });
+        await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid generic_http credentials/i, property: 'tokenUrl' });
       });
     });
   });
@@ -2329,17 +2252,17 @@ describe('ConnectorInstanceService', () => {
 
       const { svc, instanceWrite, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID, connectorId: S3_CONNECTOR_ID })], [buildS3Connector()]);
 
-      (secretRefService.create as jest.Mock).mockImplementation(async () => {
+      secretRefService.create.mockImplementation(() => {
         callOrder.push('create');
-        return buildSecretRefRow();
+        return Promise.resolve(buildSecretRefRow());
       });
-      instanceWrite.save.mockImplementation(async (e: ConnectorInstance) => {
+      instanceWrite.save.mockImplementation((e: ConnectorInstance) => {
         callOrder.push('save');
-        return { ...e, connectorInstanceId: INSTANCE_ID };
+        return Promise.resolve({ ...e, connectorInstanceId: INSTANCE_ID });
       });
-      (secretRefService.softDelete as jest.Mock).mockImplementation(async () => {
+      secretRefService.softDelete.mockImplementation(() => {
         callOrder.push('softDelete');
-        return { hardDeleted: false };
+        return Promise.resolve({ hardDeleted: false });
       });
 
       const dto: UpdateConnectorInstanceDTO = {
@@ -2426,7 +2349,7 @@ describe('ConnectorInstanceService', () => {
         ACTOR,
       );
 
-      const saved = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
       const meta = saved.metadata as Record<string, unknown>;
       expect(meta.accessKeyId).toBe(NEW_AKID);
       expect(meta.region).toBe('us-east-2');
@@ -2552,12 +2475,14 @@ describe('ConnectorInstanceService', () => {
     it('rejects with CONNECTOR_INSTANCE_IN_USE when usage > 0; payload carries the flow list', async () => {
       const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' }];
       const { svc } = build([buildInstance()], [buildConnector()], rawRows);
-      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toMatchObject({
-        response: expect.objectContaining({
-          code: 'CONNECTOR_INSTANCE_IN_USE',
-          flows: expect.arrayContaining([expect.objectContaining({ flowId: FLOW_ID })]),
-        }),
-      });
+      const err = await svc.delete(ORG_A, INSTANCE_ID, ACTOR).then(
+        () => {
+          throw new Error('expected rejection');
+        },
+        (e: unknown) => e as { response?: { code?: string; flows?: Array<{ flowId?: string }> } },
+      );
+      expect(err.response?.code).toBe('CONNECTOR_INSTANCE_IN_USE');
+      expect(err.response?.flows?.some((f) => f.flowId === FLOW_ID)).toBe(true);
     });
 
     it('proceeds normally when usage = 0', async () => {
@@ -2628,7 +2553,7 @@ describe('ConnectorInstanceService', () => {
       // accessToken / accessTokenExpiresAt are dropped entirely (the runner
       // refreshes from refreshToken on every call).
       expect(secretRefService.create).toHaveBeenCalled();
-      const written = JSON.parse((secretRefService.create as jest.Mock).mock.calls[0][1].value) as Record<string, unknown>;
+      const written = JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value) as Record<string, unknown>;
       expect(written).toHaveProperty('refreshToken', '1//abcRefresh');
       expect(written).toHaveProperty('clientSecret', 'GOCSPX-shh-its-a-secret');
       expect(written).not.toHaveProperty('clientId');
@@ -2642,7 +2567,7 @@ describe('ConnectorInstanceService', () => {
       // grantedScopes + googleAccountEmail are non-schema extras that also
       // flow to metadata (display + runtime scope-subset check, both
       // readable without a Vault round-trip).
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       const metadata = saveArg.metadata ?? {};
       expect(metadata.clientId).toBe('12345-abc.apps.googleusercontent.com');
       expect(metadata.googleAccountEmail).toBe('user@example.com');
@@ -2672,14 +2597,14 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         vendor: 'adp',
         displayName: 'ADP',
-        category: ConnectorCategoryENUM.HR_PAYROLL,
+        category: ConnectorCategoryENUM.HRIS,
         icon: 'adp-logo',
         authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
         allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
         docsUrl: 'https://developers.adp.com/',
         status: ConnectorStatusENUM.GA,
         deprecationNote: null,
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
       };
       const VALID_PEM_CERT = '-----BEGIN CERTIFICATE-----\n' + 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' + '-----END CERTIFICATE-----\n';
       const VALID_PEM_KEY = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' + '-----END PRIVATE KEY-----\n';
@@ -2703,11 +2628,11 @@ describe('ConnectorInstanceService', () => {
       );
 
       // Row's metadata column carries clientId (the modal-prefill bug fix)
-      const saveArg = (instanceWrite.save as jest.Mock).mock.calls[0][0] as ConnectorInstance;
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saveArg.metadata).toMatchObject({ clientId: 'cid-X' });
 
       // The Vault envelope passed to SecretRefService.create does NOT contain clientId
-      const createCall = (secretRefService.create as jest.Mock).mock.calls[0][1];
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
       const vaultEnvelope = JSON.parse(createCall.value) as Record<string, unknown>;
       expect(vaultEnvelope).not.toHaveProperty('clientId');
       expect(vaultEnvelope).toHaveProperty('clientSecret');
@@ -2738,7 +2663,7 @@ describe('ConnectorInstanceService', () => {
         docsUrl: null,
         status: ConnectorStatusENUM.GA,
         deprecationNote: null,
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
         ...overrides,
       };
     }
@@ -2755,7 +2680,7 @@ describe('ConnectorInstanceService', () => {
         lastUsedAt: null,
         metadata: {},
         connector: buildStripeConnector(),
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
         ...overrides,
       } as ConnectorInstance;
     }
@@ -2896,14 +2821,14 @@ describe('ConnectorInstanceService', () => {
         connectorId: SLACK_CONNECTOR_ID,
         vendor: 'slack',
         displayName: 'Slack',
-        category: ConnectorCategoryENUM.COMMUNICATION,
+        category: ConnectorCategoryENUM.COMMUNICATIONS,
         icon: 'slack',
         authType: ConnectorAuthTypeENUM.BOT_TOKEN,
         allowedAuthTypes: [ConnectorAuthTypeENUM.BOT_TOKEN],
         docsUrl: null,
         status: ConnectorStatusENUM.GA,
         deprecationNote: null,
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
       };
     }
 
@@ -2919,7 +2844,7 @@ describe('ConnectorInstanceService', () => {
         docsUrl: null,
         status: ConnectorStatusENUM.GA,
         deprecationNote: null,
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
       };
     }
 
@@ -2935,7 +2860,7 @@ describe('ConnectorInstanceService', () => {
         docsUrl: null,
         status: ConnectorStatusENUM.GA,
         deprecationNote: null,
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
       };
     }
 
@@ -2951,7 +2876,7 @@ describe('ConnectorInstanceService', () => {
         docsUrl: null,
         status: ConnectorStatusENUM.GA,
         deprecationNote: null,
-        standardFields: {} as any,
+        standardFields: EMPTY_STANDARD_FIELDS,
       };
     }
 
@@ -3002,13 +2927,13 @@ describe('ConnectorInstanceService', () => {
       fetchMock = jest.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ ok: true }),
+        json: () => Promise.resolve({ ok: true }),
       });
-      (globalThis as any).fetch = fetchMock;
+      (globalThis as { fetch?: unknown }).fetch = fetchMock;
     });
 
     afterEach(() => {
-      delete (globalThis as any).fetch;
+      delete (globalThis as { fetch?: unknown }).fetch;
     });
 
     // -------------------------------------------------------------------------
@@ -3025,10 +2950,10 @@ describe('ConnectorInstanceService', () => {
 
       // Revocation fetch was called once targeting Slack's auth.revoke endpoint.
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0];
+      const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
       expect(url).toBe('https://slack.com/api/auth.revoke');
-      expect((init as RequestInit).method).toBe('POST');
-      expect((init as RequestInit).headers?.['Authorization']).toBe('Bearer xoxb-slack-token');
+      expect(init.method).toBe('POST');
+      expect(init.headers?.['Authorization']).toBe('Bearer xoxb-slack-token');
 
       // Row must still be removed and event emitted.
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
@@ -3048,7 +2973,7 @@ describe('ConnectorInstanceService', () => {
       await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url] = fetchMock.mock.calls[0];
+      const [url] = (fetchMock.mock.calls[0] ?? []) as [string];
       expect(url).toContain('https://oauth2.googleapis.com/revoke');
       expect(url).toContain(encodeURIComponent('google-refresh-token'));
 
@@ -3068,10 +2993,10 @@ describe('ConnectorInstanceService', () => {
       await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0];
+      const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
       expect(url).toBe('https://airtable.com/oauth2/v1/token/revoke');
-      expect((init as RequestInit).method).toBe('DELETE');
-      expect((init as RequestInit).headers?.['Authorization']).toBe('Bearer airtable-access-token');
+      expect(init.method).toBe('DELETE');
+      expect(init.headers?.['Authorization']).toBe('Bearer airtable-access-token');
 
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });
@@ -3123,7 +3048,7 @@ describe('ConnectorInstanceService', () => {
       (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ botToken: 'xoxb-already-revoked' }));
 
       // Provider returns 400 (token already revoked).
-      fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ ok: false, error: 'token_revoked' }) });
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: () => Promise.resolve({ ok: false, error: 'token_revoked' }) });
 
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
