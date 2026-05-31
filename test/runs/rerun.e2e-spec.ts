@@ -1,12 +1,21 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
+
+/** The seed helper attaches a `data` graph to the returned Flow (no DB column). */
+type SeededFlow = Flow & { data: FlowGraph };
+
+/** POST /rerun created-run response. */
+interface RunCreated {
+  flowRunId: string;
+}
 
 describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   let app: INestApplication;
@@ -42,16 +51,16 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
         maxRetries: 3,
         autoRetry: true,
         inputs: { v1: { value: 'orig' } },
-        flowSnapshot: flow.data, // NOT NULL per spec § 9.1
+        flowSnapshot: (flow as SeededFlow).data, // NOT NULL per spec § 9.1
         error: { type: 'Boom', message: 'kaboom' },
       }),
     );
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(201);
+      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(201);
 
-      const newId = res.body.flowRunId;
+      const newId = jsonBody<RunCreated>(res).flowRunId;
       expect(newId).not.toBe(parent.flowRunId);
 
       const child = await repo.findOneOrFail({ where: { flowRunId: newId } });
@@ -80,20 +89,20 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
         maxRetries: 3,
         autoRetry: true,
         inputs: { v1: { value: 'orig' } },
-        flowSnapshot: flow.data,
+        flowSnapshot: (flow as SeededFlow).data,
       }),
     );
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${org.organizationId}/runs/${parent.flowRunId}/rerun`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { v1: { value: 'new' } } })
         .expect(201);
 
       const child = await repo.findOneOrFail({
-        where: { flowRunId: res.body.flowRunId },
+        where: { flowRunId: jsonBody<RunCreated>(res).flowRunId },
       });
       expect(child.inputs).toEqual({ v1: { value: 'new' } });
     } finally {
@@ -117,13 +126,13 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
         maxRetries: 3,
         autoRetry: true,
         inputs: {},
-        flowSnapshot: flowB.data,
+        flowSnapshot: (flowB as SeededFlow).data,
       }),
     );
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
 
     try {
-      await request(app.getHttpServer()).post(`/organizations/${orgA.organizationId}/runs/${parentB.flowRunId}/rerun`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(404);
+      await request(httpServer(app)).post(`/organizations/${orgA.organizationId}/runs/${parentB.flowRunId}/rerun`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(404);
     } finally {
       await deleteBootstrappedUser(ds, bootstrapped);
       await deleteSeededOrg(ds, orgA.organizationId);

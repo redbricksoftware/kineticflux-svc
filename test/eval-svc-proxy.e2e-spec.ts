@@ -25,8 +25,21 @@ import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet } from './helpers/tokenSvcNock.js';
+
+/** Minimal eval-svc test-case shape asserted by this proxy suite. */
+interface EvalTestCaseRow {
+  id: string;
+  name: string;
+}
+
+/** {items, nextCursor} list envelope returned by the eval-svc proxy. */
+interface EvalTestCaseList {
+  items: EvalTestCaseRow[];
+  nextCursor: string | null;
+}
 
 const EVAL_SVC_BASE_URL = process.env.EVAL_SVC_BASE_URL ?? 'http://eval-svc.test';
 const EVAL_INTERNAL_TOKEN = process.env.EVAL_INTERNAL_TOKEN ?? 'eval-internal-test-token-with-enough-entropy';
@@ -96,9 +109,9 @@ describe('Eval-svc proxy (e2e)', () => {
       const upstreamItems = [{ id: 'tc-1', name: 'smoke' }];
       evalSvcNock().get('/test-cases').reply(200, { items: upstreamItems, nextCursor: null });
 
-      const res = await request(app.getHttpServer()).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(res.body.items[0].id).toBe('tc-1');
+      expect(jsonBody<EvalTestCaseList>(res).items[0].id).toBe('tc-1');
     });
 
     it('forwards user JWT cookie alongside internal token Bearer header (spec §9)', async () => {
@@ -108,7 +121,7 @@ describe('Eval-svc proxy (e2e)', () => {
       const fakeCookie = `kf_refresh=some-refresh-token; kf_session=sess-abc`;
       nock(EVAL_SVC_BASE_URL).matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`).matchHeader('cookie', fakeCookie).get('/test-cases').reply(200, { items: [], nextCursor: null });
 
-      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).set('Cookie', fakeCookie).expect(200);
+      await request(httpServer(app)).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).set('Cookie', fakeCookie).expect(200);
 
       // No pending mocks = nock matched both headers = both conditions satisfied
       expect(nock.pendingMocks()).toHaveLength(0);
@@ -117,7 +130,7 @@ describe('Eval-svc proxy (e2e)', () => {
     it('forwards query params to eval-svc', async () => {
       evalSvcNock().get('/test-cases').query({ limit: '5', cursor: 'c1' }).reply(200, { items: [], nextCursor: null });
 
-      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases?limit=5&cursor=c1').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      await request(httpServer(app)).get('/admin/eval-svc/test-cases?limit=5&cursor=c1').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
     });
   });
 
@@ -138,10 +151,11 @@ describe('Eval-svc proxy (e2e)', () => {
 
       evalSvcNock().post('/test-cases', requestBody).reply(201, upstreamResponse);
 
-      const res = await request(app.getHttpServer()).post('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send(requestBody).expect(201);
+      const res = await request(httpServer(app)).post('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send(requestBody).expect(201);
 
-      expect(res.body.id).toBe('tc-new');
-      expect(res.body.name).toBe('billing-smoke');
+      const created = jsonBody<EvalTestCaseRow>(res);
+      expect(created.id).toBe('tc-new');
+      expect(created.name).toBe('billing-smoke');
     });
   });
 
@@ -149,11 +163,11 @@ describe('Eval-svc proxy (e2e)', () => {
 
   describe('authorization', () => {
     it('returns 401 when no JWT provided', async () => {
-      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases').expect(401);
+      await request(httpServer(app)).get('/admin/eval-svc/test-cases').expect(401);
     });
 
     it('returns 403 for org member without PLATFORM_ADMIN', async () => {
-      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
+      await request(httpServer(app)).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
     });
   });
 
@@ -171,7 +185,7 @@ describe('Eval-svc proxy (e2e)', () => {
           'cache-control': 'no-cache',
         });
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .get('/admin/eval-svc/runs/run-abc/events')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .buffer(true)
@@ -185,7 +199,7 @@ describe('Eval-svc proxy (e2e)', () => {
       expect(res.headers['content-type']).toMatch(/text\/event-stream/);
       expect(res.headers['cache-control']).toMatch(/no-cache/);
       expect(res.headers['connection']).toMatch(/keep-alive/);
-      const body = (res.body as Buffer).toString('utf8');
+      const body = jsonBody<Buffer>(res).toString('utf8');
       expect(body).toContain('event: cell.status');
       expect(body).toContain('event: run.completed');
     });
@@ -197,13 +211,13 @@ describe('Eval-svc proxy (e2e)', () => {
     it('propagates 404 from eval-svc as 404', async () => {
       evalSvcNock().get('/test-cases/no-such-id').reply(404, { code: 'NOT_FOUND', message: 'Test case not found' });
 
-      await request(app.getHttpServer()).get('/admin/eval-svc/test-cases/no-such-id').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+      await request(httpServer(app)).get('/admin/eval-svc/test-cases/no-such-id').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
     });
 
     it('propagates 409 from eval-svc as 409', async () => {
       evalSvcNock().post('/test-cases').reply(409, { code: 'NAME_CONFLICT', message: 'Name already exists' });
 
-      await request(app.getHttpServer()).post('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'duplicate' }).expect(409);
+      await request(httpServer(app)).post('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'duplicate' }).expect(409);
     });
   });
 });
