@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: lint · typecheck · build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      # Private @kineticflux/* deps install via github: URLs — give git a read token.
+      # --add: insteadOf is multi-valued; cover https / scp / ssh URL forms.
+      - name: Authenticate git for private @kineticflux deps
+        run: |
+          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
+            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
+          done
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+
+  test:
+    name: unit tests (postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: svc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: svc_test
+      DB_READ_NAME: svc_test
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Authenticate git for private @kineticflux deps
+        run: |
+          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
+            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
+          done
+      - run: npm ci
+      - run: npm run migration:run
+      - run: npm test
