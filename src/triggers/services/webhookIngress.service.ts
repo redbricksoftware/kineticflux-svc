@@ -11,11 +11,12 @@ import {
   SecretRef,
   SignatureStrategyENUM,
   Trigger,
+  WebhookDelivery,
   WebhookDeliveryResultENUM,
   type WebhookTriggerConfig,
 } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
-import { Repository } from 'typeorm';
+import { MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -46,6 +47,14 @@ export interface WebhookIngressResult {
 }
 
 const SIG_HEADER_LOG_PREFIX_LEN = 12; // sha256=abcdef…
+
+/**
+ * How long to retain body-hash dedup state. Within this window a second
+ * delivery with the same bodyHash from the same trigger is suppressed and
+ * the prior run id is returned — preventing duplicate flow runs when the
+ * sender retries on timeout. Defaults to 5 minutes; override via env.
+ */
+const DEDUP_WINDOW_MS = parseInt(process.env.WEBHOOK_DEDUP_WINDOW_MS ?? String(5 * 60 * 1000), 10);
 
 /**
  * Orchestrates the inbound webhook path:
@@ -81,6 +90,7 @@ export class WebhookIngressService {
     private readonly signatures: TriggerSignatureService,
     private readonly delivery: WebhookDeliveryService,
     private readonly events: KFEventEmitterV2,
+    @InjectRepository(WebhookDelivery, 'read') private readonly webhookDeliveriesRead: Repository<WebhookDelivery>,
   ) {}
 
   async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult> {
@@ -373,6 +383,44 @@ export class WebhookIngressService {
         errorMessage: 'Body is JSON null.',
       });
       throw new BadRequestException({ error: 'invalid_body' });
+    }
+
+    // Body-hash idempotency window (HIGH-3): check for a recent ACCEPTED
+    // delivery with the same (triggerId, bodyHash) before enqueueing.  Webhook
+    // senders routinely retry on timeout — without dedup, a retry after a 202
+    // response (where the enqueue succeeded but the response was lost) would
+    // duplicate the flow run.  The dedup is scoped to triggerId so hash
+    // collisions across different triggers can never suppress legitimate runs.
+    const dedupThreshold = new Date(Date.now() - DEDUP_WINDOW_MS);
+    const priorDelivery = await this.webhookDeliveriesRead.findOne({
+      where: {
+        triggerId: trigger.triggerId,
+        bodyHash,
+        result: WebhookDeliveryResultENUM.ACCEPTED,
+        receivedAt: MoreThan(dedupThreshold),
+      },
+      select: { webhookDeliveryId: true, flowRunId: true, receivedAt: true },
+      order: { receivedAt: 'DESC' },
+    });
+    if (priorDelivery?.flowRunId) {
+      this.logger.debug(`Webhook dedup: suppressed duplicate delivery for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — returning prior run ${priorDelivery.flowRunId}`, {
+        triggerId: trigger.triggerId,
+        org_id: trigger.organizationId,
+        priorFlowRunId: priorDelivery.flowRunId,
+      });
+      const links = {
+        self: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${priorDelivery.flowRunId}`,
+        status: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${priorDelivery.flowRunId}`,
+      };
+      return {
+        flowRunId: priorDelivery.flowRunId,
+        organizationId: trigger.organizationId,
+        flowId: trigger.flowId,
+        triggerId: trigger.triggerId,
+        status: RunStatusENUM.QUEUED,
+        enqueuedAt: priorDelivery.receivedAt.toISOString(),
+        links,
+      };
     }
 
     // Enqueue.

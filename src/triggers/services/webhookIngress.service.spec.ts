@@ -1,5 +1,5 @@
 import { GoneException, UnauthorizedException } from '@nestjs/common';
-import { Flow, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowVersion, SecretRef, Trigger, WebhookDelivery, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -30,6 +30,7 @@ function makeSvc(
     signatures: unknown;
     delivery: unknown;
     events: unknown;
+    webhookDeliveriesRead: unknown;
   }> = {},
 ) {
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn() };
@@ -48,6 +49,8 @@ function makeSvc(
   const signatures = overrides.signatures ?? { verify: jest.fn().mockReturnValue({ ok: true }) };
   const delivery = overrides.delivery ?? { record: jest.fn().mockResolvedValue(undefined) };
   const events = overrides.events ?? { sendMessage: jest.fn().mockResolvedValue(undefined) };
+  // Default: no prior delivery found (dedup returns null)
+  const webhookDeliveriesRead = overrides.webhookDeliveriesRead ?? { findOne: jest.fn().mockResolvedValue(null) };
 
   return {
     svc: new WebhookIngressService(
@@ -61,11 +64,13 @@ function makeSvc(
       signatures as unknown as TriggerSignatureService,
       delivery as unknown as WebhookDeliveryService,
       events as unknown as KFEventEmitterV2,
+      webhookDeliveriesRead as unknown as Repository<WebhookDelivery>,
     ),
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
     flowVersionsRead: flowVersionsRead as { findOne: jest.Mock },
     delivery: delivery as { record: jest.Mock },
+    webhookDeliveriesRead: webhookDeliveriesRead as { findOne: jest.Mock },
   };
 }
 
@@ -368,5 +373,111 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
     const result = await svc.ingress(baseArgs);
     expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.HMAC_SHA256, expect.objectContaining({ secret: 'real-secret' }));
     expect(result.status).toBe('QUEUED');
+  });
+});
+
+describe('WebhookIngressService — body-hash idempotency window (HIGH-3)', () => {
+  // Use NONE strategy so tests aren't blocked by the signature-secret gate.
+  // HMAC/API_KEY paths are covered by the existing strategy suites above.
+  const TRIGGER_ROW = {
+    triggerId: 'trigger-1',
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    config: { signatureStrategy: SignatureStrategyENUM.NONE },
+    signingSecretRefId: null,
+  };
+
+  const PRIOR_DELIVERY: Partial<WebhookDelivery> = {
+    webhookDeliveryId: 'wd-prior-1',
+    flowRunId: 'run-prior-1',
+    result: WebhookDeliveryResultENUM.ACCEPTED,
+    receivedAt: new Date(Date.now() - 60_000), // 1 minute ago — within window
+    status: 202,
+  };
+
+  it('same bodyHash within window — does NOT call enqueue a second time', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      // Prior delivery with the same bodyHash found within window
+      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(PRIOR_DELIVERY) },
+    });
+
+    const result = await svc.ingress(baseArgs);
+
+    // Enqueue must NOT be called — we short-circuit on the prior delivery
+    expect(enqueueMock).not.toHaveBeenCalled();
+    // The prior flowRunId should be returned
+    expect(result.flowRunId).toBe('run-prior-1');
+  });
+
+  it('same bodyHash within window — returns the prior run id and QUEUED status', async () => {
+    const enqueueMock = jest.fn();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(PRIOR_DELIVERY) },
+    });
+
+    const result = await svc.ingress(baseArgs);
+
+    expect(result.flowRunId).toBe('run-prior-1');
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('different bodyHash — enqueue IS called (not a duplicate)', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      // No prior delivery for this hash
+      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(null) },
+    });
+
+    const result = await svc.ingress(baseArgs);
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(result.flowRunId).toBe('run-new');
+  });
+
+  it('same bodyHash but outside the window — enqueue IS called (not suppressed)', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      // No recent delivery found — simulates query returning null when date
+      // filter excludes the old delivery
+      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(null) },
+    });
+
+    const result = await svc.ingress(baseArgs);
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(result.flowRunId).toBe('run-new');
+  });
+
+  it('dedup query is scoped to triggerId so cross-trigger hash collisions do not suppress', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
+    const dedupRead = { findOne: jest.fn().mockResolvedValue(null) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      webhookDeliveriesRead: dedupRead,
+    });
+
+    await svc.ingress(baseArgs);
+
+    // The where clause must include triggerId so a hash match on a different
+    // trigger can't suppress this trigger's run.
+    expect(dedupRead.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          triggerId: TRIGGER_ROW.triggerId,
+        }),
+      }),
+    );
   });
 });
