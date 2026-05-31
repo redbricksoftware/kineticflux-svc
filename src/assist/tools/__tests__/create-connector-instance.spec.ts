@@ -55,7 +55,8 @@ describe('create_connector_instance', () => {
   });
 
   it('uses organizationId and actorUserId from ctx, not from args', async () => {
-    const createMock = jest.fn().mockResolvedValue({
+    const createMock = jest.fn() as jest.Mock<Promise<unknown>, [string, Record<string, unknown>, string]>;
+    createMock.mockResolvedValue({
       connectorInstanceId: 'ci-new-2',
       name: 'My Conn',
       connector: { vendor: 'sftp' },
@@ -88,8 +89,6 @@ describe('create_connector_instance', () => {
   });
 
   it('rejects unknown extra keys (strict mode)', async () => {
-    const createMock = jest.fn();
-    const ctx = buildCtx(createMock);
     await expect(
       createConnectorInstanceTool.inputSchema.parseAsync({
         connectorId: CONNECTOR_ID,
@@ -161,7 +160,8 @@ describe('create_connector_instance', () => {
   });
 
   it('remains backward compatible when environment/lastTest fields are omitted', async () => {
-    const createMock = jest.fn().mockResolvedValue({
+    const createMock = jest.fn() as jest.Mock<Promise<unknown>, [string, Record<string, unknown>, string]>;
+    createMock.mockResolvedValue({
       connectorInstanceId: 'ci-bc-1',
       name: 'Plain S3',
       connector: { vendor: 's3' },

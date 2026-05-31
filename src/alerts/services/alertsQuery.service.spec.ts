@@ -26,8 +26,14 @@ function makeAlert(overrides: Partial<Alert> = {}): Alert {
 }
 
 function build() {
+  interface FakeQb {
+    andWhere: jest.Mock;
+    orderBy: jest.Mock;
+    take: jest.Mock;
+    getMany: jest.Mock;
+  }
   const qbState: { wheres: Array<{ sql: string; params: Record<string, unknown> }>; rows: Alert[]; order?: { col: string; dir: 'ASC' | 'DESC' }; limit?: number } = { wheres: [], rows: [] };
-  const qb = {
+  const qb: FakeQb = {
     andWhere: jest.fn((sql: string, params?: Record<string, unknown>) => {
       qbState.wheres.push({ sql, params: params ?? {} });
       return qb;
@@ -40,7 +46,7 @@ function build() {
       qbState.limit = n;
       return qb;
     }),
-    getMany: jest.fn(async () => qbState.rows),
+    getMany: jest.fn(() => Promise.resolve(qbState.rows)),
   };
   const repo = {
     createQueryBuilder: jest.fn().mockReturnValue(qb),
