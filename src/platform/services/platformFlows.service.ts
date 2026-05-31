@@ -108,7 +108,11 @@ export class PlatformFlowsService {
       organizationId: flow.organizationId,
       organizationName: flow.organization?.name ?? '',
       externalOrgId: flow.organization?.externalOrgId ?? null,
-      data: (version?.data as Record<string, unknown> | null) ?? null,
+      // FlowGraph is now a sealed structural interface (decoupled from
+      // @xyflow/react) without an index signature, so it is not directly
+      // assignable to the DTO's Record<string, unknown>. The persisted graph
+      // is a plain JSON object at runtime; widen via unknown.
+      data: (version?.data as unknown as Record<string, unknown> | null) ?? null,
       updatedAt: updatedDate instanceof Date ? updatedDate.toISOString() : new Date(0).toISOString(),
     };
   }
