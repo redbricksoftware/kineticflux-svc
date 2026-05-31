@@ -4,10 +4,10 @@ import { PlatformLookupService } from './platformLookup.service.js';
 
 describe('PlatformLookupService', () => {
   let svc: PlatformLookupService;
-  let queryFn: jest.Mock;
+  let queryFn: jest.Mock<Promise<unknown>, [string, unknown[]]>;
 
   beforeEach(async () => {
-    queryFn = jest.fn().mockResolvedValue([]);
+    queryFn = jest.fn<Promise<unknown>, [string, unknown[]]>().mockResolvedValue([]);
     const ds = { query: queryFn };
     const mod = await Test.createTestingModule({
       providers: [PlatformLookupService, { provide: getDataSourceToken('read'), useValue: ds }],
