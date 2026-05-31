@@ -3,7 +3,8 @@ import { JwtService } from '@nestjs/jwt';
 import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { createHash } from 'crypto';
 import { Repository } from 'typeorm';
-import type { AuthService as AuthServiceType } from './auth.service.js';
+import { jest as jestEsm } from '@jest/globals';
+import type { UserService } from './user.service.js';
 
 // Mirror auth.service.ts's hashJti — sha256 hex of the JTI used as the
 // indexed lookup key for refresh sessions.
@@ -12,10 +13,10 @@ const hashJti = (jti: string) => createHash('sha256').update(jti).digest('hex');
 const TEST_PWHASH = '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10)
 
 const fakeBcrypt = {
-  compare: jest.fn(async (plain: string, hash: string) => plain === 'right-password' && hash === TEST_PWHASH),
-  hash: jest.fn(async (plain: string) => `hashed:${plain}`),
+  compare: jest.fn((plain: string, hash: string) => Promise.resolve(plain === 'right-password' && hash === TEST_PWHASH)),
+  hash: jest.fn((plain: string) => Promise.resolve(`hashed:${plain}`)),
 };
-jest.unstable_mockModule('bcrypt', () => ({
+jestEsm.unstable_mockModule('bcrypt', () => ({
   compare: fakeBcrypt.compare,
   hash: fakeBcrypt.hash,
 }));
@@ -23,59 +24,96 @@ jest.unstable_mockModule('bcrypt', () => ({
 const { AuthService } = await import('./auth.service.js');
 
 function fakeMailer(): { send: jest.Mock } {
-  return { send: jest.fn(async () => undefined) };
+  return { send: jest.fn(() => Promise.resolve(undefined)) };
+}
+
+/**
+ * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
+ * typed as the caller-declared shape — avoids the `no-unsafe-member-access`
+ * cascade from reading `mock.calls[0][0].field` (calls is `any[][]`).
+ */
+function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
+  const call = fn.mock.calls[callIndex] as unknown[] | undefined;
+  if (!call) throw new Error(`callArg: mock has no call at index ${callIndex}`);
+  return call[argIndex] as T;
 }
 
 class FakeUserService {
   user: User | null = null;
-  async findActiveByEmail(): Promise<User | null> {
-    return this.user;
+  findActiveByEmail(): Promise<User | null> {
+    return Promise.resolve(this.user);
   }
-  async findActiveById(): Promise<User | null> {
-    return this.user;
+  findActiveById(): Promise<User | null> {
+    return Promise.resolve(this.user);
   }
-  async computeUserPermissions(): Promise<any[]> {
-    return [];
+  computeUserPermissions(): Promise<unknown[]> {
+    return Promise.resolve([]);
   }
 }
 
-function repoStub<T>(rows: T[]): Repository<T> & {
+type WhereClause = Record<string, unknown>;
+
+type RepoStub<T extends object> = Repository<T> & {
   rows: T[];
   deleteQueryBuilder: { execute: jest.Mock; where: jest.Mock };
-} {
-  const out: any = { rows };
+  findOne: jest.Mock;
+  find: jest.Mock;
+  save: jest.Mock;
+  create: jest.Mock;
+  delete: jest.Mock;
+  update: jest.Mock;
+  createQueryBuilder: jest.Mock;
+};
+
+function repoStub<T extends object>(rows: T[]): RepoStub<T> {
   // Match top-level fields with strict equality and one level of nested
   // object fields with shallow equality, mirroring TypeORM's `where`
   // semantics for relation predicates like `{ user: { userId } }`.
-  const matches = (row: any, where: any): boolean => Object.entries(where).every(([k, v]) => (v !== null && typeof v === 'object' ? Object.entries(v).every(([k2, v2]) => row[k]?.[k2] === v2) : row[k] === v));
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matches(r, opts.where)) ?? null);
-  out.find = jest.fn(async () => rows);
-  out.save = jest.fn(async (entity: any) => {
-    rows.push(entity);
-    return entity;
-  });
-  out.create = jest.fn((dto: any) => ({ ...dto }));
-  // Row-aware delete so the M3 "only one of two concurrent refreshes wins"
-  // contract is exercised: the first delete of a matching row removes it and
-  // reports affected:1; a second concurrent delete of the now-gone row reports
-  // affected:0. A delete with no `where` (or no match) reports affected:0.
-  out.delete = jest.fn(async (where?: any) => {
-    if (!where) return { affected: 0 };
-    const before = rows.length;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      if (matches(rows[i], where)) rows.splice(i, 1);
-    }
-    return { affected: before - rows.length };
-  });
-  out.update = jest.fn(async () => ({ affected: 1 }));
-  // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
-  const dqb: any = { execute: jest.fn(async () => ({ affected: 0, raw: [] })) };
-  dqb.where = jest.fn(() => dqb);
-  dqb.andWhere = jest.fn(() => dqb);
-  dqb.from = jest.fn(() => dqb);
-  out.deleteQueryBuilder = dqb;
-  out.createQueryBuilder = jest.fn(() => ({ delete: jest.fn(() => dqb) }));
-  return out;
+  const asRec = (r: T): Record<string, unknown> => r as Record<string, unknown>;
+  const matches = (row: Record<string, unknown>, where: WhereClause): boolean =>
+    Object.entries(where).every(([k, v]) => {
+      if (v !== null && typeof v === 'object') {
+        const nested = row[k] as Record<string, unknown> | undefined;
+        return Object.entries(v as Record<string, unknown>).every(([k2, v2]) => nested?.[k2] === v2);
+      }
+      return row[k] === v;
+    });
+  const dqb = {
+    execute: jest.fn(() => Promise.resolve({ affected: 0, raw: [] })),
+    where: jest.fn(),
+    andWhere: jest.fn(),
+    from: jest.fn(),
+  };
+  dqb.where.mockImplementation(() => dqb);
+  dqb.andWhere.mockImplementation(() => dqb);
+  dqb.from.mockImplementation(() => dqb);
+  const out = {
+    rows,
+    deleteQueryBuilder: dqb,
+    findOne: jest.fn((opts: { where: WhereClause }) => Promise.resolve(rows.find((r) => matches(asRec(r), opts.where)) ?? null)),
+    find: jest.fn(() => Promise.resolve(rows)),
+    save: jest.fn((entity: T) => {
+      rows.push(entity);
+      return Promise.resolve(entity);
+    }),
+    create: jest.fn((dto: Partial<T>) => ({ ...dto })),
+    // Row-aware delete so the M3 "only one of two concurrent refreshes wins"
+    // contract is exercised: the first delete of a matching row removes it and
+    // reports affected:1; a second concurrent delete of the now-gone row reports
+    // affected:0. A delete with no `where` (or no match) reports affected:0.
+    delete: jest.fn((where?: WhereClause) => {
+      if (!where) return Promise.resolve({ affected: 0 });
+      const before = rows.length;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (matches(asRec(rows[i]), where)) rows.splice(i, 1);
+      }
+      return Promise.resolve({ affected: before - rows.length });
+    }),
+    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
+    createQueryBuilder: jest.fn(() => ({ delete: jest.fn(() => dqb) })),
+  };
+  return out as unknown as RepoStub<T>;
 }
 
 describe('AuthService.login', () => {
@@ -93,11 +131,11 @@ describe('AuthService.login', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = {
-      signAsync: jest.fn(async (payload, opts) => `signed:${JSON.stringify(payload)}:${opts?.secret}`),
+      signAsync: jest.fn((payload: object, opts?: { secret?: string }) => Promise.resolve(`signed:${JSON.stringify(payload)}:${opts?.secret}`)),
     } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       userRepo,
       sessionRepo,
       jwt,
@@ -154,7 +192,7 @@ describe('AuthService.login', () => {
 
   it('runs a dummy bcrypt.compare when the user exists but has no password (OAuth-only account)', async () => {
     const { sut, userSvc } = build();
-    userSvc.user = { ...u, hashedPassword: undefined } as User;
+    userSvc.user = { ...u, hashedPassword: undefined };
     fakeBcrypt.compare.mockClear();
     await expect(sut.login({ emailOrUserName: 'a@b', password: 'p' })).rejects.toBeInstanceOf(UnauthorizedException);
     expect(fakeBcrypt.compare).toHaveBeenCalledTimes(1);
@@ -186,8 +224,8 @@ describe('AuthService.refresh', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
-    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation((plain: string, hash: string) => Promise.resolve(hash === `bc(${plain})`));
+    fakeBcrypt.hash.mockImplementation((plain: string) => Promise.resolve(`bc(${plain})`));
   });
 
   function build(sessionRows: RefreshTokenSession[] = []) {
@@ -196,11 +234,11 @@ describe('AuthService.refresh', () => {
     const sessionRepo = repoStub<RefreshTokenSession>(sessionRows);
     const userRepo = repoStub<User>([u]);
     const jwt = {
-      signAsync: jest.fn(async () => 'new-token'),
+      signAsync: jest.fn(() => Promise.resolve('new-token')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       userRepo,
       sessionRepo,
       jwt,
@@ -246,7 +284,7 @@ describe('AuthService.refresh', () => {
     const rejected = [a, b].filter((r) => r.status === 'rejected');
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
-    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(UnauthorizedException);
+    expect(rejected[0].reason).toBeInstanceOf(UnauthorizedException);
   });
 
   it('throws Unauthorized when no session matches', async () => {
@@ -265,10 +303,10 @@ describe('AuthService.refresh', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = {
-      signAsync: jest.fn(async () => 'x'),
+      signAsync: jest.fn(() => Promise.resolve('x')),
     } as unknown as JwtService;
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       userRepo,
       sessionRepo,
       jwt,
@@ -287,7 +325,7 @@ describe('AuthService.refresh', () => {
 describe('AuthService.logout', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation((plain: string, hash: string) => Promise.resolve(hash === `bc(${plain})`));
   });
 
   it('deletes the matched session row', async () => {
@@ -298,7 +336,7 @@ describe('AuthService.logout', () => {
     } as RefreshTokenSession;
     const sessionRepo = repoStub<RefreshTokenSession>([session]);
     const sut = new AuthService(
-      new FakeUserService() as any,
+      new FakeUserService() as unknown as UserService,
       repoStub<User>([]),
       sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -326,7 +364,7 @@ describe('AuthService.logout', () => {
     } as RefreshTokenSession;
     const sessionRepo = repoStub<RefreshTokenSession>([session]);
     const sut = new AuthService(
-      new FakeUserService() as any,
+      new FakeUserService() as unknown as UserService,
       repoStub<User>([]),
       sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -348,8 +386,8 @@ describe('AuthService.changePassword', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
-    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation((plain: string, hash: string) => Promise.resolve(hash === `bc(${plain})`));
+    fakeBcrypt.hash.mockImplementation((plain: string) => Promise.resolve(`bc(${plain})`));
   });
 
   const u: User = {
@@ -367,7 +405,7 @@ describe('AuthService.changePassword', () => {
     const userRepo = repoStub<User>([u]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       userRepo,
       sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -395,7 +433,7 @@ describe('AuthService.changePassword', () => {
     userSvc.user = u;
     const userRepo = repoStub<User>([u]);
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       userRepo,
       repoStub<RefreshTokenSession>([]),
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -417,7 +455,7 @@ describe('AuthService.changePassword', () => {
     const userSvc = new FakeUserService();
     userSvc.user = u;
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       repoStub<User>([u]),
       repoStub<RefreshTokenSession>([]),
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -436,7 +474,7 @@ describe('AuthService.changePassword', () => {
     const userSvc = new FakeUserService();
     userSvc.user = null;
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       repoStub<User>([]),
       repoStub<RefreshTokenSession>([]),
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -456,7 +494,7 @@ describe('AuthService.requestPasswordReset', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+    fakeBcrypt.hash.mockImplementation((plain: string) => Promise.resolve(`bc(${plain})`));
   });
 
   function build() {
@@ -464,10 +502,10 @@ describe('AuthService.requestPasswordReset', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = {
-      signAsync: jest.fn(async () => 'tok'),
+      signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
     return { sut, userSvc, userRepo, mailer };
   }
 
@@ -507,17 +545,19 @@ describe('AuthService.requestPasswordReset', () => {
 
     // bcrypt.hash called once with a UUID-shaped plaintext and the standard rounds
     expect(fakeBcrypt.hash).toHaveBeenCalledTimes(1);
-    const [hashedPlaintext, hashedRounds] = fakeBcrypt.hash.mock.calls[0];
+    const hashedPlaintext = callArg<string>(fakeBcrypt.hash, 0);
+    const hashedRounds = callArg<number>(fakeBcrypt.hash, 1);
     expect(hashedPlaintext).toMatch(/^[0-9a-f-]{36}$/);
     expect(hashedRounds).toBe(12);
 
     // userRepo.update called once with the right where + payload shape
     expect(userRepo.update).toHaveBeenCalledTimes(1);
-    const [where, payload] = (userRepo.update as jest.Mock).mock.calls[0];
+    const where = callArg<Record<string, unknown>>(userRepo.update, 0);
+    const payload = callArg<{ passwordResetCodeHash: string; passwordResetCodeExpiresAt: Date }>(userRepo.update, 1);
     expect(where).toEqual({ userId: 'u1' });
     expect(payload.passwordResetCodeHash).toBe(`bc(${hashedPlaintext})`);
     expect(payload.passwordResetCodeExpiresAt).toBeInstanceOf(Date);
-    const expiryMs = (payload.passwordResetCodeExpiresAt as Date).getTime();
+    const expiryMs = payload.passwordResetCodeExpiresAt.getTime();
     expect(expiryMs).toBeGreaterThanOrEqual(before + 60 * 60 * 1000);
     expect(expiryMs).toBeLessThanOrEqual(after + 60 * 60 * 1000);
 
@@ -540,7 +580,7 @@ describe('AuthService.requestPasswordReset', () => {
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
 
     expect(userRepo.update).toHaveBeenCalledTimes(1);
-    const payload = (userRepo.update as jest.Mock).mock.calls[0][1];
+    const payload = callArg<{ passwordResetCodeHash: string }>(userRepo.update, 1);
     expect(payload.passwordResetCodeHash).not.toBe('bc(old-uuid)');
     expect(payload.passwordResetCodeHash).toMatch(/^bc\([0-9a-f-]{36}\)$/);
     expect(userRepo.save).not.toHaveBeenCalled(); // no insert into a separate table
@@ -558,7 +598,7 @@ describe('AuthService.requestPasswordReset', () => {
 
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
 
-    const [params] = mailer.send.mock.calls[0];
+    const params = callArg<{ to: string; subject: string; body: string }>(mailer.send, 0);
     expect(params.to).toBe('a@b');
     expect(params.subject).toContain('Reset');
     expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
@@ -570,8 +610,8 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
-    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation((plain: string, hash: string) => Promise.resolve(hash === `bc(${plain})`));
+    fakeBcrypt.hash.mockImplementation((plain: string) => Promise.resolve(`bc(${plain})`));
   });
 
   function build() {
@@ -579,10 +619,10 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = {
-      signAsync: jest.fn(async () => 'tok'),
+      signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
@@ -677,8 +717,8 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   beforeEach(() => {
     fakeBcrypt.compare.mockReset();
     fakeBcrypt.hash.mockReset();
-    fakeBcrypt.compare.mockImplementation(async (plain: string, hash: string) => hash === `bc(${plain})`);
-    fakeBcrypt.hash.mockImplementation(async (plain: string) => `bc(${plain})`);
+    fakeBcrypt.compare.mockImplementation((plain: string, hash: string) => Promise.resolve(hash === `bc(${plain})`));
+    fakeBcrypt.hash.mockImplementation((plain: string) => Promise.resolve(`bc(${plain})`));
   });
 
   function build() {
@@ -686,10 +726,10 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
     const jwt = {
-      signAsync: jest.fn(async () => 'tok'),
+      signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(userSvc as any, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
@@ -717,7 +757,8 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
 
     // exactly one userRepo.update with the four expected fields
     expect(userRepo.update).toHaveBeenCalledTimes(1);
-    const [where, payload] = (userRepo.update as jest.Mock).mock.calls[0];
+    const where = callArg<Record<string, unknown>>(userRepo.update, 0);
+    const payload = callArg<{ hashedPassword: string; tokenVersion: number }>(userRepo.update, 1);
     expect(where).toEqual({ userId: 'u1' });
     expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
@@ -747,7 +788,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const mailer = fakeMailer();
     const sut = new AuthService(
-      userSvc as any,
+      userSvc as unknown as UserService,
       userRepo,
       sessionRepo,
       { signAsync: jest.fn() } as unknown as JwtService,
@@ -780,28 +821,28 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   it('getProfile returns user + memberships', async () => {
     const { sut, userSvc } = build();
     // Stub computeUserPermissions on the fake (or just spy)
-    const memberships = [
+    const memberships: RoleMembership[] = [
       {
         roleMembershipId: 'm1',
         roleId: 'r1',
         userId: 'u1',
         organizationId: 'org-A',
         isActive: true,
-      } as any,
+      } as RoleMembership,
       {
         roleMembershipId: 'm2',
         roleId: 'r-platform',
         userId: 'u1',
         organizationId: undefined,
         isActive: true,
-      } as any,
+      } as unknown as RoleMembership,
     ];
     userSvc.user = u;
-    (sut as any).membershipReadRepoForProfile = {
-      find: jest.fn(async () => memberships),
-    };
-    // The service uses an injected membershipReadRepo; override below for assertion clarity.
-    jest.spyOn(sut as any, 'loadMembershipsForProfile').mockResolvedValue(memberships);
+    // The service uses an injected membershipReadRepo; override the private
+    // loader below for assertion clarity (private surface accessed via a typed
+    // view, not `any`).
+    const privateSut = sut as unknown as { loadMembershipsForProfile: (userId: string) => Promise<RoleMembership[]> };
+    jest.spyOn(privateSut, 'loadMembershipsForProfile').mockResolvedValue(memberships);
 
     const out = await sut.getProfile('u1');
 
@@ -814,7 +855,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   it('getUserAccess returns the userPermissions shape', async () => {
     const { sut, userSvc } = build();
     userSvc.user = u;
-    (userSvc as any).computeUserPermissions = jest.fn(async () => [{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]);
+    (userSvc as unknown as UserService).computeUserPermissions = jest.fn(() => Promise.resolve([{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]));
 
     const out = await sut.getUserAccess('u1');
 
@@ -824,22 +865,46 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   it('loadMembershipsForProfile queries via QueryBuilder carrying the @cross-org: marker', async () => {
     // Builds a custom membership repo whose createQueryBuilder records .comment() calls.
     const recordedComments: string[] = [];
-    const rows: RoleMembership[] = [{ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', isActive: true } as any];
-    const qb: any = {
-      comment: jest.fn((c: string) => {
-        recordedComments.push(c);
-        return qb;
-      }),
-      where: jest.fn(() => qb),
-      andWhere: jest.fn(() => qb),
-      getMany: jest.fn(async () => rows),
+    const rows: RoleMembership[] = [{ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', isActive: true } as RoleMembership];
+    interface RecordingQb {
+      comment: jest.Mock;
+      where: jest.Mock;
+      andWhere: jest.Mock;
+      getMany: jest.Mock;
+    }
+    const qb: RecordingQb = {
+      comment: jest.fn(),
+      where: jest.fn(),
+      andWhere: jest.fn(),
+      getMany: jest.fn(),
     };
-    const membershipRepo = { createQueryBuilder: jest.fn(() => qb) } as unknown as Repository<RoleMembership>;
-    const sut = new AuthService(new FakeUserService() as any, repoStub<User>([u]), repoStub<RefreshTokenSession>([]), { signAsync: jest.fn() } as unknown as JwtService, 'a', 'r', '15m', '30d', membershipRepo, fakeMailer(), 'http://test.local');
+    qb.comment.mockImplementation((c: string) => {
+      recordedComments.push(c);
+      return qb;
+    });
+    qb.where.mockImplementation(() => qb);
+    qb.andWhere.mockImplementation(() => qb);
+    qb.getMany.mockImplementation(() => Promise.resolve(rows));
+    const createQueryBuilder = jest.fn(() => qb);
+    const membershipRepo = { createQueryBuilder } as unknown as Repository<RoleMembership>;
+    const sut = new AuthService(
+      new FakeUserService() as unknown as UserService,
+      repoStub<User>([u]),
+      repoStub<RefreshTokenSession>([]),
+      { signAsync: jest.fn() } as unknown as JwtService,
+      'a',
+      'r',
+      '15m',
+      '30d',
+      membershipRepo,
+      fakeMailer(),
+      'http://test.local',
+    );
 
-    const out = await (sut as any).loadMembershipsForProfile('u1');
+    const privateSut = sut as unknown as { loadMembershipsForProfile: (userId: string) => Promise<RoleMembership[]> };
+    const out = await privateSut.loadMembershipsForProfile('u1');
 
-    expect(membershipRepo.createQueryBuilder).toHaveBeenCalled();
+    expect(createQueryBuilder).toHaveBeenCalled();
     expect(recordedComments.some((c) => /@cross-org:/i.test(c))).toBe(true);
     expect(out).toEqual(rows);
   });
