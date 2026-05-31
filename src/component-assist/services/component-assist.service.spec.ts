@@ -16,8 +16,11 @@ import { AssistConfigService } from '../../assist-config/services/assist-config.
  */
 function asyncIter<T>(items: T[]): AsyncIterable<T> {
   return {
-    async *[Symbol.asyncIterator]() {
-      for (const item of items) yield item;
+    [Symbol.asyncIterator]() {
+      let i = 0;
+      return {
+        next: (): Promise<IteratorResult<T>> => Promise.resolve(i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true }),
+      };
     },
   };
 }
@@ -205,9 +208,8 @@ describe('ComponentAssistService', () => {
 
     // Second turn must include the previous-attempt error so the model can
     // course-correct (this is the whole point of the retry).
-    const secondCallArgs = anth.messages.stream.mock.calls[1]![0] as {
-      messages: Array<{ content: string }>;
-    };
+    const streamCalls = anth.messages.stream.mock.calls as Array<[{ messages: Array<{ content: string }> }]>;
+    const secondCallArgs = streamCalls[1][0];
     expect(secondCallArgs.messages[0].content).toContain('Previous attempt failed');
   });
 
