@@ -4,12 +4,19 @@ import { CallHandler, ExecutionContext } from '@nestjs/common';
 import { of } from 'rxjs';
 import { AuditPlatformAccessInterceptor } from './auditPlatformAccess.interceptor.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
-import { AUDIT_PLATFORM_ACCESS_KEY } from '../decorators/auditPlatformAccess.decorator.js';
+import type { AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
 
-function makeCtx(req: any, decoratorOpts: any = null): ExecutionContext {
+// Handler carrier used by makeCtx so the reflector mock can read the decorator
+// options off the (faked) route handler.
+interface DecoratorHandler {
+  __decoratorOpts: AuditPlatformAccessOptions | null;
+}
+
+function makeCtx(req: Record<string, unknown>, decoratorOpts: AuditPlatformAccessOptions | null = null): ExecutionContext {
+  const handler: DecoratorHandler = { __decoratorOpts: decoratorOpts };
   return {
     switchToHttp: () => ({ getRequest: () => req }),
-    getHandler: () => ({ __decoratorOpts: decoratorOpts }),
+    getHandler: () => handler,
     getClass: () => class {},
   } as unknown as ExecutionContext;
 }
@@ -22,7 +29,7 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
   beforeEach(async () => {
     audit = { auditPlatformAction: jest.fn().mockResolvedValue(undefined) };
     reflector = new Reflector();
-    jest.spyOn(reflector, 'get').mockImplementation((key, handler: any) => handler?.__decoratorOpts ?? undefined);
+    jest.spyOn(reflector, 'get').mockImplementation((_key, handler: DecoratorHandler) => handler.__decoratorOpts ?? undefined);
     const mod = await Test.createTestingModule({
       providers: [AuditPlatformAccessInterceptor, { provide: Reflector, useValue: reflector }, { provide: PlatformAuditLogService, useValue: audit }],
     }).compile();
@@ -64,7 +71,7 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
         action: 'platform.impersonation.viewed',
         impersonationSessionId: 's1',
         targetOrgId: 'o1',
-        metadata: expect.objectContaining({ cursored: true }),
+        metadata: expect.objectContaining({ cursored: true }) as Record<string, unknown>,
       }),
     );
   });
