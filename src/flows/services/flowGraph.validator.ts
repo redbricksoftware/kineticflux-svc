@@ -600,15 +600,46 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
         }
         break;
       // HANDLE is filtered out earlier (continue at the top of the loop), so
-      // it's already excluded from `input.type` here. The remaining members are
-      // intentionally not value-validated (TABLE dropped in C.5; the others
-      // carry their own structural shape) — keep in sync with the runtime
-      // mirror in runner. Explicit arms keep the switch exhaustive so a future
-      // new InputType re-triggers the lint; do NOT add type checks here.
-      case InputTypeENUM.TABLE:
-      case InputTypeENUM.DATA_MAPPER_CONFIG:
-      case InputTypeENUM.JSON_SCHEMA:
+      // it's already excluded from `input.type` here.
+      //
+      // The three structured-config inputs below get a SHALLOW shape check only
+      // (added 2026-05-31). Their values come from structured canvas controls
+      // (CONNECTOR_INSTANCE picker → id string; JSON_SCHEMA builder → object;
+      // DATA_MAPPER_CONFIG modal → object), so the check is a no-op for every
+      // UI-authored flow — it exists to fail fast at SAVE time on a corrupt /
+      // API-authored / hand-edited graph instead of deferring the crash to run
+      // time. DEEP semantics are deliberately delegated to the consumer, NOT
+      // duplicated here: CONNECTOR_INSTANCE existence + vendor + org-scope are
+      // enforced at run time by ctx.connectorInstanceResolver; JSON_SCHEMA
+      // well-formedness and DATA_MAPPER_CONFIG structural validity are enforced
+      // by the consuming component's build(). Keep in sync with the runtime
+      // mirror in runner/src/engine/validateInputValuesAgainstManifest.ts.
       case InputTypeENUM.CONNECTOR_INSTANCE:
+        if (typeof value !== 'string') {
+          errors.push({
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'connectorInstanceId',
+          });
+        }
+        break;
+      case InputTypeENUM.JSON_SCHEMA:
+      case InputTypeENUM.DATA_MAPPER_CONFIG:
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+          errors.push({
+            code: 'INVALID_TYPE',
+            nodeId: node.id,
+            inputName: input.name,
+            expected: 'object',
+          });
+        }
+        break;
+      // TABLE was dropped in C.5 and is not actively used; it carries no
+      // value-shape contract, so it is left intentionally unvalidated. The
+      // default-less switch keeps switch-exhaustiveness firing if a NEW
+      // InputType is added without a deliberate arm here.
+      case InputTypeENUM.TABLE:
         break;
     }
   }

@@ -116,7 +116,29 @@ const GATED_MANIFEST: ComponentManifestDTO = {
   ],
   outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
 };
-const MANIFESTS = [FULL_MANIFEST, PRODUCER, GATED_MANIFEST];
+// Carries the three structured-config inputs that get a SHALLOW shape check
+// (CONNECTOR_INSTANCE → id string; JSON_SCHEMA / DATA_MAPPER_CONFIG → object).
+// All optional so a missing value is skipped and only a PRESENT value is
+// shape-checked.
+const STRUCTURED_MANIFEST: ComponentManifestDTO = {
+  componentId: 'test.structured',
+  vendor: 'test',
+  name: 'structured',
+  displayName: 'Structured',
+  description: '',
+  icon: '',
+  category: ComponentCategoryENUM.CONNECTOR,
+  kind: ComponentKindENUM.ACTION,
+  version: 1,
+  changelog: [],
+  inputs: [
+    { type: InputTypeENUM.CONNECTOR_INSTANCE, name: 'conn', displayName: 'conn', vendor: 'slack' },
+    { type: InputTypeENUM.JSON_SCHEMA, name: 'schema', displayName: 'schema' },
+    { type: InputTypeENUM.DATA_MAPPER_CONFIG, name: 'mapper', displayName: 'mapper' },
+  ],
+  outputs: [],
+};
+const MANIFESTS = [FULL_MANIFEST, PRODUCER, GATED_MANIFEST, STRUCTURED_MANIFEST];
 
 const node = (id: string, componentId: string, data: Record<string, unknown> = {}): FlowGraph['nodes'][number] => ({
   id,
@@ -478,6 +500,60 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     const sReqErrors = errs.filter((e) => 'inputName' in e && e.inputName === 'sReq');
     expect(sReqErrors).toHaveLength(1);
     expect(sReqErrors[0].code).toBe('MISSING_REQUIRED_INPUT');
+  });
+
+  // Shallow shape checks for the structured-config inputs (added 2026-05-31).
+  // Deep semantics (instance existence/vendor, JSON-Schema/mapper validity) are
+  // delegated to the resolver / component build, not asserted here.
+  describe('structured-config inputs — shallow shape', () => {
+    it('CONNECTOR_INSTANCE accepts a string id', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { conn: 'ci_abc123' })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'INVALID_TYPE' && e.inputName === 'conn')).toBeUndefined();
+    });
+
+    it('CONNECTOR_INSTANCE with non-string -> INVALID_TYPE (connectorInstanceId)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { conn: 12345 })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'conn', expected: 'connectorInstanceId' });
+    });
+
+    it('JSON_SCHEMA accepts an object (incl. empty {})', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { schema: {} })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'INVALID_TYPE' && e.inputName === 'schema')).toBeUndefined();
+    });
+
+    it('JSON_SCHEMA with a string -> INVALID_TYPE (object)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { schema: 'not-an-object' })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'schema', expected: 'object' });
+    });
+
+    it('JSON_SCHEMA with an array -> INVALID_TYPE (object)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { schema: [1, 2, 3] })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'schema', expected: 'object' });
+    });
+
+    it('DATA_MAPPER_CONFIG accepts an object', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { mapper: { rules: [] } })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs.find((e) => e.code === 'INVALID_TYPE' && e.inputName === 'mapper')).toBeUndefined();
+    });
+
+    it('DATA_MAPPER_CONFIG with a string -> INVALID_TYPE (object)', async () => {
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.structured', { mapper: 'oops' })];
+      const errs = await v.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'mapper', expected: 'object' });
+    });
   });
 });
 
