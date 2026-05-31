@@ -33,25 +33,27 @@ function restoreEnv() {
 }
 
 function build() {
+  // Plain jest.Mock bags; cast to the real collaborator type only at the
+  // constructor boundary, so `expect(repo.create)` is not an unbound-method ref.
   const connectorRead = {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'slack' }),
-  } as unknown as Repository<Connector>;
+  };
 
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
-  } as unknown as Repository<ConnectorInstance>;
+  };
 
-  const secretRefRead = {} as Repository<SecretRef>;
+  const secretRefRead = {};
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Slack OAuth — Acme (T123)' }),
-  } as unknown as SecretRefService;
+  };
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
-  } as unknown as KFEventEmitterV2;
+  };
 
   // Default behavior: first nonce claim succeeds (returns 'OK').
   // Tests that exercise the replay path override this mock.
@@ -59,7 +61,14 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new SlackOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  const svc = new SlackOauthService(
+    connectorRead as unknown as Repository<Connector>,
+    instanceWrite as unknown as Repository<ConnectorInstance>,
+    secretRefRead as unknown as Repository<SecretRef>,
+    secretRefService as unknown as SecretRefService,
+    events as unknown as KFEventEmitterV2,
+    redis as never,
+  );
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -145,18 +154,18 @@ describe('SlackOauthService', () => {
       const { svc, redis } = build();
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
-      (redis.set as jest.Mock).mockResolvedValueOnce(null);
+      redis.set.mockResolvedValueOnce(null);
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_REPLAYED' } });
     });
 
     it('claims the nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
       const { svc, redis } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => '', json: async () => ({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) });
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       await expect(svc.completeCallback('code', state)).rejects.toBeDefined();
       expect(redis.set).toHaveBeenCalledTimes(1);
-      const [key, value, ...opts] = (redis.set as jest.Mock).mock.calls[0];
+      const [key, value, ...opts] = redis.set.mock.calls[0] as [string, string, ...unknown[]];
       expect(typeof key).toBe('string');
       expect(key.startsWith('kf:oauth:slack:state:')).toBe(true);
       expect(value).toBeDefined();
@@ -177,13 +186,14 @@ describe('SlackOauthService', () => {
       const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({
-          ok: true,
-          access_token: 'xoxb-real-bot-token-1234',
-          team: { id: 'T123', name: 'Acme Inc' },
-          bot_user_id: 'U-BOT',
-          scope: 'chat:write,chat:write.public',
-        }),
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            access_token: 'xoxb-real-bot-token-1234',
+            team: { id: 'T123', name: 'Acme Inc' },
+            bot_user_id: 'U-BOT',
+            scope: 'chat:write,chat:write.public',
+          }),
       });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
@@ -191,7 +201,9 @@ describe('SlackOauthService', () => {
       const result = await svc.completeCallback('auth-code', state);
 
       expect(fetchSpy).toHaveBeenCalledWith('https://slack.com/api/oauth.v2.access', expect.objectContaining({ method: 'POST' }));
-      expect(secretRefService.create).toHaveBeenCalledWith(ORG, expect.objectContaining({ value: 'xoxb-real-bot-token-1234', name: expect.stringContaining('Slack OAuth — Acme Inc') }), USER);
+      const nameMatcher: unknown = expect.stringContaining('Slack OAuth — Acme Inc');
+      expect(secretRefService.create).toHaveBeenCalledWith(ORG, expect.objectContaining({ value: 'xoxb-real-bot-token-1234', name: nameMatcher }), USER);
+      const metadataMatcher: unknown = expect.objectContaining({ workspaceId: 'T123', workspaceName: 'Acme Inc', botUserId: 'U-BOT' });
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,
@@ -199,7 +211,7 @@ describe('SlackOauthService', () => {
           authType: ConnectorAuthTypeENUM.OAUTH2,
           secretRefId: 'new-secret-id',
           enabled: true,
-          metadata: expect.objectContaining({ workspaceId: 'T123', workspaceName: 'Acme Inc', botUserId: 'U-BOT' }),
+          metadata: metadataMatcher,
         }),
       );
       expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'slack-oauth' }));
@@ -212,7 +224,7 @@ describe('SlackOauthService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ ok: false, error: 'invalid_code' }),
+        json: () => Promise.resolve({ ok: false, error: 'invalid_code' }),
       });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
@@ -224,7 +236,7 @@ describe('SlackOauthService', () => {
 
     it('throws SLACK_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, json: async () => ({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, json: () => Promise.resolve({}) });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
