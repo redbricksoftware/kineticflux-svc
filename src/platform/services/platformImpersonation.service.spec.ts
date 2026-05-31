@@ -13,7 +13,7 @@ function makeRepos() {
   return {
     sessionsWriter: {
       update: jest.fn().mockResolvedValue({}),
-      save: jest.fn().mockImplementation(async (r) => ({ ...r, id: 'sess-id' })),
+      save: jest.fn().mockImplementation((r: Record<string, unknown>) => Promise.resolve({ ...r, id: 'sess-id' })),
     },
     sessionsReader: { createQueryBuilder: jest.fn() },
     users: { findOne: jest.fn(), find: jest.fn() },
@@ -107,10 +107,10 @@ describe('PlatformImpersonationService.start', () => {
     await svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' });
 
     // Target user resolution must require an active account (deactivated users cannot be impersonated).
-    expect(deps.users.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: TARGET, isAccountActive: true }) }));
+    expect(deps.users.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: TARGET, isAccountActive: true }) as Record<string, unknown> }));
     // The "is the target a platform admin?" guard must only see ACTIVE platform memberships,
     // otherwise a stale/revoked platform-admin row could be missed or matched incorrectly.
-    expect(deps.memberships.findOne).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: expect.objectContaining({ userId: TARGET, isActive: true }) }));
+    expect(deps.memberships.findOne).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: expect.objectContaining({ userId: TARGET, isActive: true }) as Record<string, unknown> }));
   });
 });
 
@@ -144,7 +144,7 @@ describe('PlatformImpersonationService.end', () => {
       expect.objectContaining({
         action: 'platform.impersonation.ended',
         impersonationSessionId: 'sess-x',
-        metadata: expect.objectContaining({ endReason: 'user' }),
+        metadata: expect.objectContaining({ endReason: 'user' }) as Record<string, unknown>,
       }),
     );
   });
@@ -259,7 +259,7 @@ describe('getSessionDetail', () => {
     deps.elevations.find = jest.fn().mockResolvedValue([{ id: 'e1', sessionId: 'sess-z', requestedAt: new Date('2026-05-18T10:00Z'), method: 'POST', route: '/x', routeParams: null, reason: 'why', outcome: 'allowed' }]);
     const svc = await build(deps);
     const out = await svc.getSessionDetail('sess-z');
-    expect((out.session as any).id).toBe('sess-z');
+    expect(out.session.id).toBe('sess-z');
     expect(out.elevations).toHaveLength(1);
     expect(out.elevations[0].outcome).toBe('allowed');
   });
