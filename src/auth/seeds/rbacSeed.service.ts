@@ -372,15 +372,18 @@ export class RbacSeedService implements OnApplicationBootstrap {
         const perm = permByEnum.get(permEnum);
         if (!perm) continue;
 
-        const existing = await this.rolePermissionRepo.findOne({
-          where: {
-            role: { roleId: role.roleId },
-            permission: { permissionId: perm.permissionId },
-          },
-        });
-        if (!existing) {
-          await this.rolePermissionRepo.save(this.rolePermissionRepo.create({ role, permission: perm }));
-        }
+        // Upsert on (roleId, permissionId) — matches the DB unique constraint
+        // UQ_role_permissions_role_permission. DO NOTHING on conflict means
+        // duplicate seeds are safe even if the findOne-guard is bypassed under
+        // concurrent boot or test reruns.
+        // Cast is required because TypeORM's upsert() generic uses
+        // QueryDeepPartialEntity which doesn't allow populated Relation<T> objects;
+        // at runtime TypeORM serializes the relation to its FK column correctly.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await this.rolePermissionRepo.upsert(
+          { role, permission: perm } as any,
+          { conflictPaths: ['roleId', 'permissionId'], skipUpdateIfNoValuesChanged: true },
+        );
       }
     }
   }

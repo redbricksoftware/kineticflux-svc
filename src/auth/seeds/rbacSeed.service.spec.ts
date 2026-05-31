@@ -5,6 +5,18 @@ import { RbacSeedService } from './rbacSeed.service.js';
 
 function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
   const rows = [...initialRows];
+
+  const materializeRow = (dto: Partial<T>): Record<string, unknown> => {
+    const out = { ...dto } as Record<string, unknown>;
+    if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
+    if (!out.permissionId && (dto as Record<string, unknown>).permissionENUM !== undefined) out.permissionId = `perm-${rows.length}`;
+    if (!out.rolePermissionId && (dto as Record<string, unknown>).role !== undefined) out.rolePermissionId = `rp-${rows.length}`;
+    // Backfill scalar FKs the seeder reads.
+    if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
+    if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
+    return out;
+  };
+
   return {
     rows,
     findOne: jest.fn((opts: { where: Partial<T> }) => {
@@ -22,16 +34,21 @@ function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> &
     find: jest.fn(() => Promise.resolve([...rows])),
     create: jest.fn((dto: Partial<T>) => ({ ...dto }) as T),
     save: jest.fn((dto: T) => {
-      // Assign a fake id if missing.
-      const out = { ...dto } as Record<string, unknown>;
-      if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
-      if (!out.permissionId && (dto as Record<string, unknown>).permissionENUM !== undefined) out.permissionId = `perm-${rows.length}`;
-      if (!out.rolePermissionId && (dto as Record<string, unknown>).role !== undefined) out.rolePermissionId = `rp-${rows.length}`;
-      // Backfill scalar FKs the seeder reads.
-      if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
-      if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
+      const out = materializeRow(dto);
       rows.push(out as T);
       return Promise.resolve(out as T);
+    }),
+    // Simulate INSERT ... ON CONFLICT (conflictPaths) DO NOTHING
+    upsert: jest.fn((dto: T, opts: { conflictPaths: string[] }) => {
+      const out = materializeRow(dto);
+      const isDuplicate = rows.some((existing) => {
+        const r = existing as Record<string, unknown>;
+        return opts.conflictPaths.every((col) => r[col] !== undefined && r[col] === out[col]);
+      });
+      if (!isDuplicate) {
+        rows.push(out as T);
+      }
+      return Promise.resolve({ identifiers: [], generatedMaps: [], raw: [] });
     }),
   } as unknown as Repository<T> & { rows: T[] };
 }
@@ -187,5 +204,28 @@ describe('RbacSeedService', () => {
     expect(permRepo.rows.length).toBe(permsAfterFirst);
     expect(roleRepo.rows.length).toBe(rolesAfterFirst);
     expect(rpRepo.rows.length).toBe(rpsAfterFirst);
+  });
+
+  // HIGH-1 regression: duplicate grants must not accumulate across multiple seeds.
+  // Before the upsert fix, calling seedGrants() twice (or seeding on a DB that
+  // already has rows) would insert a second role_permission row for each grant,
+  // causing softRemove of one row to leave the second duplicate effective.
+  it('HIGH-1: uses upsert — no duplicate (roleId, permissionId) rows after repeated seeds', async () => {
+    const roleRepo = buildRepoMock<Role>();
+    const permRepo = buildRepoMock<Permission>();
+    const rpRepo = buildRepoMock<RolePermission>();
+    const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+
+    await sut.onApplicationBootstrap();
+    await sut.onApplicationBootstrap();
+
+    // All grant rows must be unique by (roleId, permissionId)
+    const rows = rpRepo.rows as Array<Record<string, unknown>>;
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const key = `${String(row['roleId'])}:${String(row['permissionId'])}`;
+      expect(seen.has(key)).toBe(false); // duplicate would fail here
+      seen.add(key);
+    }
   });
 });

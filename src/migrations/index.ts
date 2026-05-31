@@ -1,5 +1,8 @@
 import { InitialSchema1700000000000 } from './1700000000000-InitialSchema.js';
 import { AddMongoDbAndWoocommerceAuthTypes1780094969135 } from './1780094969135-AddMongoDbAndWoocommerceAuthTypes.js';
+import { AddRolePermissionUniqueConstraint1780235860000 } from './1780235860000-AddRolePermissionUniqueConstraint.js';
+import { FixAgentDefaultToUuidv7_1780235861000 } from './1780235861000-FixAgentDefaultToUuidv7.js';
+import { AddRefreshTokenSessionUserIdIndex1780235862000 } from './1780235862000-AddRefreshTokenSessionUserIdIndex.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -7,4 +10,10 @@ import { AddMongoDbAndWoocommerceAuthTypes1780094969135 } from './1780094969135-
  * CJS build used, so every migration is imported and listed here. Append new
  * migrations in timestamp order.
  */
-export const MIGRATIONS = [InitialSchema1700000000000, AddMongoDbAndWoocommerceAuthTypes1780094969135];
+export const MIGRATIONS = [
+  InitialSchema1700000000000,
+  AddMongoDbAndWoocommerceAuthTypes1780094969135,
+  AddRolePermissionUniqueConstraint1780235860000,
+  FixAgentDefaultToUuidv7_1780235861000,
+  AddRefreshTokenSessionUserIdIndex1780235862000,
+];
