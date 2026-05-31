@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Don't persist the default GITHUB_TOKEN as a global http extraheader —
+          # it's scoped to THIS repo only and would override our PAT on the
+          # private @kineticflux/* dep clones (→ "Repository not found").
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -58,6 +63,11 @@ jobs:
       NODE_ENV: test
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Don't persist the default GITHUB_TOKEN as a global http extraheader —
+          # it's scoped to THIS repo only and would override our PAT on the
+          # private @kineticflux/* dep clones (→ "Repository not found").
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
