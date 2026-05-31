@@ -1,16 +1,17 @@
+import { jest as jestEsm } from '@jest/globals';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { Job, UnrecoverableError } from 'bullmq';
 import type { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
-import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { WebhookDeliveryProcessor as WebhookDeliveryProcessorType } from './webhookDelivery.processor.js';
 
 const network = {
   assertPublicUrlAsync: jest.fn(),
   signWebhookBody: jest.fn(() => 'sha256=deadbeef'),
 };
 
-jest.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync: network.assertPublicUrlAsync,
   signWebhookBody: network.signWebhookBody,
 }));
@@ -47,24 +48,24 @@ function makeJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDe
 }
 
 describe('WebhookDeliveryProcessor', () => {
-  let processor: WebhookDeliveryProcessor;
-  const mockDeliveryRepo = { save: jest.fn().mockResolvedValue(undefined), create: jest.fn((v) => v) };
+  let processor: WebhookDeliveryProcessorType;
+  const mockDeliveryRepo = { save: jest.fn().mockResolvedValue(undefined), create: jest.fn((v: Partial<WebhookDelivery>) => v) };
   const mockSecretRefService = { resolve: jest.fn() };
   const fetchMock = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
     mockDeliveryRepo.save.mockResolvedValue(undefined);
-    mockDeliveryRepo.create.mockImplementation((v) => v);
+    mockDeliveryRepo.create.mockImplementation((v: Partial<WebhookDelivery>) => v);
     network.assertPublicUrlAsync.mockResolvedValue(undefined);
     network.signWebhookBody.mockReturnValue('sha256=deadbeef');
     global.fetch = fetchMock;
-    fetchMock.mockResolvedValue({ ok: true, status: 202, text: async () => '' });
+    fetchMock.mockResolvedValue({ ok: true, status: 202, text: () => Promise.resolve('') });
 
     const module = await Test.createTestingModule({
       providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefServiceCls, useValue: mockSecretRefService }],
     }).compile();
-    processor = module.get(WebhookDeliveryProcessor);
+    processor = module.get<WebhookDeliveryProcessorType>(WebhookDeliveryProcessor);
   });
 
   it('validates the URL with assertPublicUrlAsync (SSRF, every env)', async () => {
@@ -90,7 +91,7 @@ describe('WebhookDeliveryProcessor', () => {
     await processor.process(makeJob({ webhookSecretRefId: null }));
     expect(mockSecretRefService.resolve).not.toHaveBeenCalled();
     expect(network.signWebhookBody).not.toHaveBeenCalled();
-    const [url, opts] = fetchMock.mock.calls[0];
+    const [url, opts] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://example.com/hook');
     expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBeUndefined();
   });
@@ -100,7 +101,7 @@ describe('WebhookDeliveryProcessor', () => {
     await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
     expect(mockSecretRefService.resolve).toHaveBeenCalledWith('org1', 'sr-1');
     expect(network.signWebhookBody).toHaveBeenCalledWith(expect.any(String), 'topsecret');
-    const [, opts] = fetchMock.mock.calls[0];
+    const [, opts] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBe('sha256=deadbeef');
   });
 
@@ -132,19 +133,19 @@ describe('WebhookDeliveryProcessor', () => {
   });
 
   it('records ERROR and throws on a non-2xx response (BullMQ retries)', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'boom' });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: () => Promise.resolve('boom') });
     await expect(processor.process(makeJob())).rejects.toThrow('Webhook returned 500');
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
   });
 
   it('a non-2xx response is RETRYABLE — it must NOT be an UnrecoverableError (transient failures keep retrying)', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: async () => 'unavailable' });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: () => Promise.resolve('unavailable') });
     await expect(processor.process(makeJob())).rejects.not.toBeInstanceOf(UnrecoverableError);
   });
 
   it('a transient network error is RETRYABLE — not an UnrecoverableError', async () => {
     fetchMock.mockRejectedValueOnce(new Error('ECONNRESET'));
-    const err = await processor.process(makeJob()).catch((e) => e);
+    const err = await processor.process(makeJob()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
   });
