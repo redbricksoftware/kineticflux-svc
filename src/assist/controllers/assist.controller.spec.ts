@@ -46,7 +46,7 @@ describe('AssistController — messages client-disconnect', () => {
     };
   }
 
-  it('closes the sink when the request emits "close" (client disconnect)', async () => {
+  it('closes the sink when the request emits "close" (client disconnect)', () => {
     // sendUserMessage never resolves — simulates a slow in-flight Anthropic call
     assistService.sendUserMessage.mockReturnValue(
       new Promise(() => {
