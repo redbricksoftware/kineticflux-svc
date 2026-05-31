@@ -124,7 +124,16 @@ export class EvalSvcProxyController {
       return;
     }
 
+    // HIGH 1 fix (A+B): track whether we already counted this connection and whether
+    // cleanup has already run. The `counted` boolean prevents a double-decrement if
+    // forwardStream throws after the increment (catch path below decrements directly
+    // using this flag, and the success-path cleanup is not registered yet).
+    // The `cleaned` flag inside `cleanup` makes the three event listeners
+    // (req.close / stream.error / stream.end) idempotent — only the first one that
+    // fires will decrement the counter; subsequent fires are no-ops.
+    let counted = false;
     this.sseActiveConnections++;
+    counted = true;
 
     const method = req.method.toUpperCase() as 'GET' | 'POST';
 
@@ -137,7 +146,18 @@ export class EvalSvcProxyController {
     res.flushHeaders(); // Flush headers before the first event arrives.
 
     const cookie = req.headers['cookie'];
-    const upstream = await this.proxy.forwardStream({ method, path, params, cookie });
+
+    let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
+    try {
+      upstream = await this.proxy.forwardStream({ method, path, params, cookie });
+    } catch (err) {
+      // forwardStream threw (e.g. ECONNREFUSED) after we already incremented.
+      // Undo the increment now — cleanup has not been registered yet so this is
+      // the only place that can do it.
+      if (counted) this.sseActiveConnections--;
+      throw err;
+    }
+
     this.logger.debug(`[SSE] proxy upstream connected path=${path} status=${upstream.status}`);
 
     // If eval-svc returned a non-2xx for the SSE connect, surface it as an error frame.
@@ -158,13 +178,20 @@ export class EvalSvcProxyController {
       if (!res.writableEnded) res.end();
     }, this.sseMaxDurationMs);
 
-    // Pipe the Node Readable (eval-svc SSE body) directly into the Express Response.
-    stream.pipe(res);
-
+    // HIGH 1 fix (B): idempotency guard so cleanup fires exactly once regardless
+    // of how many of the three event paths (req.close, stream.error, stream.end)
+    // arrive. Without this, a natural stream completion triggers stream.on('end')
+    // AND subsequently req.on('close'), driving the counter to −1.
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearTimeout(maxDurationTimer);
       this.sseActiveConnections--;
     };
+
+    // Pipe the Node Readable (eval-svc SSE body) directly into the Express Response.
+    stream.pipe(res);
 
     // Clean up when the client disconnects so we don't leak the upstream socket.
     req.on('close', () => {

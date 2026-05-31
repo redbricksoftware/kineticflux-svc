@@ -341,6 +341,117 @@ describe('EvalSvcProxyController', () => {
     expect(res.end).toHaveBeenCalled();
   });
 
+  // ─── HIGH 1: SSE counter idempotency (double-decrement + throw-leak) ────
+
+  it('counter returns to 0 after a successful stream.end — no underflow from multiple event paths', async () => {
+    // A successful SSE: forwardStream resolves, stream ends naturally.
+    // stream.on('end') fires, then req.on('close') also fires (normal Node behaviour).
+    // Counter must NOT go negative — exactly one decrement must occur.
+    const fakeStream = new Readable({ read() {} }) as Readable & {
+      pipe: jest.Mock;
+      destroy: jest.Mock;
+    };
+    fakeStream.pipe = jest.fn();
+    fakeStream.destroy = jest.fn();
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
+
+    // Capture all registered listeners so we can fire them manually.
+    const reqHandlers: Record<string, () => void> = {};
+    const streamHandlers: Record<string, (err?: Error) => void> = {};
+    const req = makeReq({
+      method: 'GET',
+      path: '/admin/eval-svc/runs/abc-123/events',
+      on: jest.fn((event: string, cb: () => void) => {
+        reqHandlers[event] = cb;
+      }),
+    });
+    // Override fakeStream.on so we can fire listeners.
+    const origOn = fakeStream.on.bind(fakeStream);
+    jest.spyOn(fakeStream, 'on').mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
+      streamHandlers[event] = cb as (err?: Error) => void;
+      return origOn(event, cb as () => void);
+    });
+
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    // Counter is now 1.
+    const ctrl = controller as unknown as { sseActiveConnections: number };
+    expect(ctrl.sseActiveConnections).toBe(1);
+
+    // Fire stream.on('end') — normal stream completion.
+    streamHandlers['end']?.();
+    // Counter must drop to 0, not below.
+    expect(ctrl.sseActiveConnections).toBe(0);
+
+    // Fire req.on('close') — client disconnect arriving shortly after.
+    // With the idempotency guard, this must NOT decrement again.
+    reqHandlers['close']?.();
+    expect(ctrl.sseActiveConnections).toBe(0);
+  });
+
+  it('counter returns to 0 after stream.error fires followed by req.close — no underflow', async () => {
+    const fakeStream = new Readable({ read() {} }) as Readable & {
+      pipe: jest.Mock;
+      destroy: jest.Mock;
+    };
+    fakeStream.pipe = jest.fn();
+    fakeStream.destroy = jest.fn();
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
+
+    const reqHandlers: Record<string, () => void> = {};
+    const streamHandlers: Record<string, (err?: Error) => void> = {};
+    const req = makeReq({
+      method: 'GET',
+      path: '/admin/eval-svc/runs/abc-123/events',
+      on: jest.fn((event: string, cb: () => void) => {
+        reqHandlers[event] = cb;
+      }),
+    });
+    const origOn = fakeStream.on.bind(fakeStream);
+    jest.spyOn(fakeStream, 'on').mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
+      streamHandlers[event] = cb as (err?: Error) => void;
+      return origOn(event, cb as () => void);
+    });
+
+    const res = makeRes();
+    await controller.proxyAll(req, res);
+
+    const ctrl = controller as unknown as { sseActiveConnections: number };
+    expect(ctrl.sseActiveConnections).toBe(1);
+
+    // Simulate upstream stream error (e.g., eval-svc restarts mid-stream).
+    streamHandlers['error']?.(new Error('upstream reset'));
+    expect(ctrl.sseActiveConnections).toBe(0);
+
+    // req.close fires shortly after stream.error — must be idempotent.
+    reqHandlers['close']?.();
+    expect(ctrl.sseActiveConnections).toBe(0);
+  });
+
+  it('counter returns to prior value when forwardStream throws (no leak)', async () => {
+    // Simulate eval-svc being unreachable: forwardStream throws BEFORE the
+    // success path can set up cleanup. Counter must NOT stay at 1.
+    proxyService.forwardStream.mockRejectedValue(new Error('ECONNREFUSED'));
+
+    const req = makeReq({
+      method: 'GET',
+      path: '/admin/eval-svc/runs/abc-123/events',
+      on: jest.fn(),
+    });
+    const res = makeRes();
+
+    const ctrl = controller as unknown as { sseActiveConnections: number };
+    expect(ctrl.sseActiveConnections).toBe(0);
+
+    // proxyAll propagates the error.
+    await expect(controller.proxyAll(req, res)).rejects.toThrow('ECONNREFUSED');
+
+    // Counter must NOT have leaked — back to 0.
+    expect(ctrl.sseActiveConnections).toBe(0);
+  });
+
   // ─── Cookie forwarding + Authorization contract ──────────────────────
 
   it('forwards the cookie header to the service but not the user Authorization header', async () => {
