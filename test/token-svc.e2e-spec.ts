@@ -8,11 +8,11 @@ import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
-import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service.js';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 /**
  * Token-svc proxy e2e suite — covers admin routes (Batch A).
@@ -89,8 +89,8 @@ describe('Token-svc proxy (e2e)', () => {
 
     it('POST /admin/token-svc/orgs proxies to upstream and returns 201', async () => {
       tokenSvcAdminNock().post('/v1/admin/organizations', { name: 'Acme' }).reply(201, upstreamRow);
-      const res = await request(app.getHttpServer()).post('/admin/token-svc/orgs').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'Acme' }).expect(201);
-      expect(res.body.id).toBe(upstreamRow.id);
+      const res = await request(httpServer(app)).post('/admin/token-svc/orgs').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'Acme' }).expect(201);
+      expect(jsonBody<{ id: string }>(res).id).toBe(upstreamRow.id);
     });
 
     it('GET /admin/token-svc/orgs forwards cursor/limit', async () => {
@@ -98,21 +98,21 @@ describe('Token-svc proxy (e2e)', () => {
         .get('/v1/admin/organizations')
         .query({ cursor: 'c1', limit: '50' })
         .reply(200, { items: [upstreamRow], nextCursor: null });
-      const res = await request(app.getHttpServer()).get('/admin/token-svc/orgs?cursor=c1&limit=50').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
-      expect(res.body.items[0].id).toBe(upstreamRow.id);
+      const res = await request(httpServer(app)).get('/admin/token-svc/orgs?cursor=c1&limit=50').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      expect(jsonBody<{ items: { id: string }[] }>(res).items[0].id).toBe(upstreamRow.id);
     });
 
     it('GET /admin/token-svc/orgs/:id forwards 404', async () => {
       tokenSvcAdminNock().get('/v1/admin/organizations/99999999-9999-9999-9999-999999999999').reply(404, { code: 'ORG_NOT_FOUND', message: 'no' });
-      await request(app.getHttpServer()).get('/admin/token-svc/orgs/99999999-9999-9999-9999-999999999999').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+      await request(httpServer(app)).get('/admin/token-svc/orgs/99999999-9999-9999-9999-999999999999').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
     });
 
     it('PATCH /admin/token-svc/orgs/:id returns updated row', async () => {
       tokenSvcAdminNock()
         .patch(`/v1/admin/organizations/${upstreamRow.id}`, { name: 'Acme Inc.' })
         .reply(200, { ...upstreamRow, name: 'Acme Inc.' });
-      const res = await request(app.getHttpServer()).patch(`/admin/token-svc/orgs/${upstreamRow.id}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'Acme Inc.' }).expect(200);
-      expect(res.body.name).toBe('Acme Inc.');
+      const res = await request(httpServer(app)).patch(`/admin/token-svc/orgs/${upstreamRow.id}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'Acme Inc.' }).expect(200);
+      expect(jsonBody<{ name: string }>(res).name).toBe('Acme Inc.');
     });
   });
 
@@ -130,13 +130,13 @@ describe('Token-svc proxy (e2e)', () => {
         scope: 'STANDARD',
         createdAt: '2026-05-09T00:00:00Z',
       });
-      const res = await request(app.getHttpServer()).post(`/admin/token-svc/orgs/${orgId}/api-keys`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'primary' }).expect(201);
-      expect(res.body.plaintext).toMatch(/^tok_live_/);
+      const res = await request(httpServer(app)).post(`/admin/token-svc/orgs/${orgId}/api-keys`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'primary' }).expect(201);
+      expect(jsonBody<{ plaintext: string }>(res).plaintext).toMatch(/^tok_live_/);
     });
 
     it('DELETE revokes a key and returns 204', async () => {
       tokenSvcAdminNock().delete(`/v1/admin/organizations/${orgId}/api-keys/${keyId}`).reply(204);
-      await request(app.getHttpServer()).delete(`/admin/token-svc/orgs/${orgId}/api-keys/${keyId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/admin/token-svc/orgs/${orgId}/api-keys/${keyId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
     });
   });
 
@@ -163,8 +163,8 @@ describe('Token-svc proxy (e2e)', () => {
           yearlyCutoffCents: '10000000',
         })
         .reply(200, upstream);
-      const res = await request(app.getHttpServer()).put(`/admin/token-svc/orgs/${orgId}/budget-config`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ yearlyWarningCents: '8000000', yearlyCutoffCents: '10000000' }).expect(200);
-      expect(res.body.currency).toBe('USD');
+      const res = await request(httpServer(app)).put(`/admin/token-svc/orgs/${orgId}/budget-config`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ yearlyWarningCents: '8000000', yearlyCutoffCents: '10000000' }).expect(200);
+      expect(jsonBody<{ currency: string }>(res).currency).toBe('USD');
     });
 
     it('PUT webhooks returns the upstream row', async () => {
@@ -178,7 +178,7 @@ describe('Token-svc proxy (e2e)', () => {
         billingExportDayOfMonth: 1,
       };
       tokenSvcAdminNock().put(`/v1/admin/organizations/${orgId}/webhooks`).reply(200, upstream);
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .put(`/admin/token-svc/orgs/${orgId}/webhooks`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -187,7 +187,7 @@ describe('Token-svc proxy (e2e)', () => {
           emailRecipients: ['ops@acme.com'],
         })
         .expect(200);
-      expect(res.body.alertWebhookConfigured).toBe(true);
+      expect(jsonBody<{ alertWebhookConfigured: boolean }>(res).alertWebhookConfigured).toBe(true);
     });
   });
 
@@ -195,14 +195,14 @@ describe('Token-svc proxy (e2e)', () => {
   describe('admin catalog', () => {
     it('POST /admin/token-svc/catalog/llms creates an LLM', async () => {
       tokenSvcAdminNock().post('/v1/admin/catalog/llms', { slug: 'anthropic', displayName: 'Anthropic' }).reply(201, { id: 'L1', slug: 'anthropic', displayName: 'Anthropic' });
-      const res = await request(app.getHttpServer()).post('/admin/token-svc/catalog/llms').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ slug: 'anthropic', displayName: 'Anthropic' }).expect(201);
-      expect(res.body.slug).toBe('anthropic');
+      const res = await request(httpServer(app)).post('/admin/token-svc/catalog/llms').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ slug: 'anthropic', displayName: 'Anthropic' }).expect(201);
+      expect(jsonBody<{ slug: string }>(res).slug).toBe('anthropic');
     });
 
     it('POST /admin/token-svc/catalog/models creates a model', async () => {
       const llmId = 'aaaaaaaa-bbbb-4ccc-addd-111111111111';
       tokenSvcAdminNock().post('/v1/admin/catalog/models').reply(201, { id: 'aaaaaaaa-bbbb-4ccc-addd-222222222222', llmId, slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', isActive: true, retiredAt: null });
-      await request(app.getHttpServer()).post('/admin/token-svc/catalog/models').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ llmId, slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' }).expect(201);
+      await request(httpServer(app)).post('/admin/token-svc/catalog/models').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ llmId, slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' }).expect(201);
     });
 
     it('POST /admin/token-svc/catalog/models/:id/prices inserts a price', async () => {
@@ -217,7 +217,7 @@ describe('Token-svc proxy (e2e)', () => {
         effectiveFrom: '2026-05-09T00:00:00Z',
         effectiveTo: null,
       });
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post('/admin/token-svc/catalog/models/M1/prices')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -227,7 +227,7 @@ describe('Token-svc proxy (e2e)', () => {
           cacheReadMicroCentsPerToken: '0',
         })
         .expect(201);
-      expect(res.body.id).toBe('P1');
+      expect(jsonBody<{ id: string }>(res).id).toBe('P1');
     });
   });
 
@@ -251,12 +251,12 @@ describe('Token-svc proxy (e2e)', () => {
         payloadHash: 'sha',
         createdAt: '2026-05-09T00:00:00Z',
       });
-      const res = await request(app.getHttpServer()).post(`/admin/token-svc/orgs/${orgId}/billing-export/run?period=2026-04`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
-      expect(res.body.id).toBe('R1');
+      const res = await request(httpServer(app)).post(`/admin/token-svc/orgs/${orgId}/billing-export/run?period=2026-04`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
+      expect(jsonBody<{ id: string }>(res).id).toBe('R1');
     });
 
     it('rejects malformed period with 400', async () => {
-      await request(app.getHttpServer()).post(`/admin/token-svc/orgs/${orgId}/billing-export/run?period=not-a-date`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(400);
+      await request(httpServer(app)).post(`/admin/token-svc/orgs/${orgId}/billing-export/run?period=not-a-date`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(400);
     });
   });
 
@@ -266,17 +266,18 @@ describe('Token-svc proxy (e2e)', () => {
 
     it('GET forwards pagination params', async () => {
       tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}/usage`).query({ from: '2026-04-01', to: '2026-05-01', cursor: 'c1' }).reply(200, { items: [], nextCursor: null });
-      await request(app.getHttpServer()).get(`/admin/token-svc/orgs/${orgId}/usage?from=2026-04-01&to=2026-05-01&cursor=c1`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      await request(httpServer(app)).get(`/admin/token-svc/orgs/${orgId}/usage?from=2026-04-01&to=2026-05-01&cursor=c1`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
     });
   });
 
   // ─── T19: system env ─────────────────────────────────────────────────
   describe('system env', () => {
     it('GET /admin/token-svc/system/env returns config-derived values, no admin key', async () => {
-      const res = await request(app.getHttpServer()).get('/admin/token-svc/system/env').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
-      expect(res.body.baseUrl).toBe(process.env.TOKEN_SVC_BASE_URL);
-      expect(res.body.perOrgKeysEnabled).toBe(false);
-      expect(res.body).not.toHaveProperty('adminKey');
+      const res = await request(httpServer(app)).get('/admin/token-svc/system/env').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const body = jsonBody<{ baseUrl: string; perOrgKeysEnabled: boolean }>(res);
+      expect(body.baseUrl).toBe(process.env.TOKEN_SVC_BASE_URL);
+      expect(body.perOrgKeysEnabled).toBe(false);
+      expect(body).not.toHaveProperty('adminKey');
     });
   });
 
@@ -287,9 +288,10 @@ describe('Token-svc proxy (e2e)', () => {
         .get('/v1/admin/api-keys')
         .query({ scope: 'ADMIN' })
         .reply(200, [{ id: 'K1', name: 'platform-admin', keyPrefix: 'admin_AB', lastUsedAt: null, revokedAt: null, createdAt: '2026-05-09T00:00:00Z' }]);
-      const res = await request(app.getHttpServer()).get('/admin/token-svc/system/admin-keys').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
-      expect(res.body[0].keyPrefix).toMatch(/^admin_/);
-      expect(res.body[0]).not.toHaveProperty('plaintext');
+      const res = await request(httpServer(app)).get('/admin/token-svc/system/admin-keys').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const keys = jsonBody<{ keyPrefix: string }[]>(res);
+      expect(keys[0].keyPrefix).toMatch(/^admin_/);
+      expect(keys[0]).not.toHaveProperty('plaintext');
     });
   });
 
@@ -297,7 +299,7 @@ describe('Token-svc proxy (e2e)', () => {
   describe('cross-org billing exports', () => {
     it('GET /admin/token-svc/billing-exports forwards filters', async () => {
       tokenSvcAdminNock().get('/v1/admin/billing-exports').query({ status: 'failed' }).reply(200, { items: [], nextCursor: null });
-      await request(app.getHttpServer()).get('/admin/token-svc/billing-exports?status=failed').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      await request(httpServer(app)).get('/admin/token-svc/billing-exports?status=failed').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
     });
   });
 
@@ -322,7 +324,7 @@ describe('Token-svc proxy (e2e)', () => {
             effectiveTo: '2026-05-01T00:00:00Z',
           },
         ]);
-      const res = await request(app.getHttpServer()).get(`/admin/token-svc/catalog/models/${modelId}/prices`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/admin/token-svc/catalog/models/${modelId}/prices`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
       expect(res.body).toHaveLength(2);
     });
   });
@@ -330,11 +332,11 @@ describe('Token-svc proxy (e2e)', () => {
   // ─── authorization ─────────────────────────────────────────────────────
   describe('authorization', () => {
     it('admin route → 401 when no JWT', async () => {
-      await request(app.getHttpServer()).get('/admin/token-svc/orgs').expect(401);
+      await request(httpServer(app)).get('/admin/token-svc/orgs').expect(401);
     });
 
     it('admin route → 403 for org member without PLATFORM_ADMIN', async () => {
-      await request(app.getHttpServer()).get('/admin/token-svc/orgs').set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
+      await request(httpServer(app)).get('/admin/token-svc/orgs').set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
     });
   });
 
@@ -356,7 +358,7 @@ describe('Token-svc proxy (e2e)', () => {
         createdAt: '2026-05-09T00:00:00.000Z',
         updatedAt: '2026-05-09T00:00:00.000Z',
       });
-      await request(app.getHttpServer()).post('/admin/token-svc/orgs').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'EventSpyOrg' }).expect(201);
+      await request(httpServer(app)).post('/admin/token-svc/orgs').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'EventSpyOrg' }).expect(201);
       expect(spy).toHaveBeenCalledWith('token_svc.org.created', expect.objectContaining({ name: 'EventSpyOrg' }));
       spy.mockRestore();
     });
@@ -375,7 +377,7 @@ describe('Token-svc proxy (e2e)', () => {
           'content-type': 'text/csv; charset=utf-8',
           'content-disposition': `attachment; filename="export.csv"`,
         });
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .get(`/admin/token-svc/orgs/${orgId}/exports/${exportId}.csv`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .buffer(true)
