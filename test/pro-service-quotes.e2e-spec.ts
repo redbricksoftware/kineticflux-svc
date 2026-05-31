@@ -9,21 +9,22 @@ import { AppModule } from '../src/app.module.js';
 import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
+import { jsonBody, httpServer } from './helpers/http.js';
 
 interface MockReceiver {
   url: string;
-  captured: Array<{ headers: Record<string, string>; body: any }>;
+  captured: Array<{ headers: Record<string, string>; body: unknown }>;
   close: () => Promise<void>;
 }
 
 async function startMockReceiver(): Promise<MockReceiver> {
-  const captured: Array<{ headers: Record<string, string>; body: any }> = [];
+  const captured: Array<{ headers: Record<string, string>; body: unknown }> = [];
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
       try {
-        const parsed = JSON.parse(body);
+        const parsed: unknown = JSON.parse(body);
         captured.push({ headers: req.headers as Record<string, string>, body: parsed });
       } catch {
         captured.push({ headers: req.headers as Record<string, string>, body: null });
@@ -140,10 +141,7 @@ describe('Pro-Service Quotes (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('rejects submit when actor lacks PRO_SERVICE_QUOTE_SUBMIT', async () => {
-    const res = await request(app.getHttpServer())
-      .post(`/organizations/${orgAId}/flows/${flowAId}/pro-service-quotes`)
-      .set('Authorization', `Bearer ${noPermUserA.accessToken}`)
-      .send({ minutesLow: 1, minutesHigh: 2, headlineSummary: 'h', narrative: 'n' });
+    const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowAId}/pro-service-quotes`).set('Authorization', `Bearer ${noPermUserA.accessToken}`).send({ minutesLow: 1, minutesHigh: 2, headlineSummary: 'h', narrative: 'n' });
 
     expect(res.status).toBe(403);
   });
@@ -154,53 +152,55 @@ describe('Pro-Service Quotes (e2e)', () => {
 
   it('happy path: submit → list → 409 on second submit → close → resubmit OK', async () => {
     // ---- submit ----
-    const submitRes = await request(app.getHttpServer())
+    const submitRes = await request(httpServer(app))
       .post(`/organizations/${orgAId}/flows/${flowAId}/pro-service-quotes`)
       .set('Authorization', `Bearer ${submitterA.accessToken}`)
       .send({ minutesLow: 30, minutesHigh: 60, headlineSummary: 'Migrate to TS', narrative: 'Full migration required.' });
 
     expect(submitRes.status).toBe(201);
-    const quoteId: string = submitRes.body.id;
+    const quoteId: string = jsonBody<{ id: string }>(submitRes).id;
     expect(typeof quoteId).toBe('string');
-    expect(submitRes.body.status).toBe('OPEN');
+    expect(jsonBody<{ status: string }>(submitRes).status).toBe('OPEN');
 
     // ---- list contains the quote ----
-    const listRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/pro-service-quotes`).set('Authorization', `Bearer ${submitterA.accessToken}`);
+    const listRes = await request(httpServer(app)).get(`/organizations/${orgAId}/pro-service-quotes`).set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(listRes.status).toBe(200);
-    expect(Array.isArray(listRes.body.items)).toBe(true);
-    expect((listRes.body.items as Array<{ id: string }>).map((q) => q.id)).toContain(quoteId);
+    const listBody = jsonBody<{ items: Array<{ id: string }> }>(listRes);
+    expect(Array.isArray(listBody.items)).toBe(true);
+    expect(listBody.items.map((q) => q.id)).toContain(quoteId);
 
     // ---- get by id ----
-    const getRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`);
+    const getRes = await request(httpServer(app)).get(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(getRes.status).toBe(200);
-    expect(getRes.body.id).toBe(quoteId);
+    expect(jsonBody<{ id: string }>(getRes).id).toBe(quoteId);
 
     // ---- second submit on same flow → 409 ----
-    const secondRes = await request(app.getHttpServer())
+    const secondRes = await request(httpServer(app))
       .post(`/organizations/${orgAId}/flows/${flowAId}/pro-service-quotes`)
       .set('Authorization', `Bearer ${submitterA.accessToken}`)
       .send({ minutesLow: 1, minutesHigh: 2, headlineSummary: 'h', narrative: 'n' });
 
     expect(secondRes.status).toBe(409);
-    expect(secondRes.body).toMatchObject({ code: 'ps_request_active' });
+    expect(jsonBody<{ code: string }>(secondRes)).toMatchObject({ code: 'ps_request_active' });
 
     // ---- close (PATCH status=CLOSED) → requester close → REJECTED_BY_REQUESTER ----
-    const closeRes = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`).send({ status: 'CLOSED' });
+    const closeRes = await request(httpServer(app)).patch(`/organizations/${orgAId}/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`).send({ status: 'CLOSED' });
 
     expect(closeRes.status).toBe(200);
-    expect(closeRes.body.status).toBe('CLOSED');
-    expect(closeRes.body.closeReason).toBe('REJECTED_BY_REQUESTER');
+    const closeBody = jsonBody<{ status: string; closeReason: string }>(closeRes);
+    expect(closeBody.status).toBe('CLOSED');
+    expect(closeBody.closeReason).toBe('REJECTED_BY_REQUESTER');
 
     // ---- resubmit on same flow after close → 201 ----
-    const resubmitRes = await request(app.getHttpServer())
+    const resubmitRes = await request(httpServer(app))
       .post(`/organizations/${orgAId}/flows/${flowAId}/pro-service-quotes`)
       .set('Authorization', `Bearer ${submitterA.accessToken}`)
       .send({ minutesLow: 10, minutesHigh: 20, headlineSummary: 'Retry', narrative: 'Second attempt.' });
 
     expect(resubmitRes.status).toBe(201);
-    expect(resubmitRes.body.status).toBe('OPEN');
+    expect(jsonBody<{ status: string }>(resubmitRes).status).toBe('OPEN');
   });
 
   // ---------------------------------------------------------------------------
@@ -209,16 +209,16 @@ describe('Pro-Service Quotes (e2e)', () => {
 
   it('returns 404 when org-A user fetches a quote that belongs to org-B', async () => {
     // orgB submitter creates a quote
-    const createRes = await request(app.getHttpServer())
+    const createRes = await request(httpServer(app))
       .post(`/organizations/${orgBId}/flows/${flowBId}/pro-service-quotes`)
       .set('Authorization', `Bearer ${submitterB.accessToken}`)
       .send({ minutesLow: 5, minutesHigh: 10, headlineSummary: 'Org B quote', narrative: 'Belongs to org B.' });
 
     expect(createRes.status).toBe(201);
-    const orgBQuoteId: string = createRes.body.id;
+    const orgBQuoteId: string = jsonBody<{ id: string }>(createRes).id;
 
     // orgA submitter tries to fetch it via orgA's namespace
-    const fetchRes = await request(app.getHttpServer()).get(`/organizations/${orgAId}/pro-service-quotes/${orgBQuoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`);
+    const fetchRes = await request(httpServer(app)).get(`/organizations/${orgAId}/pro-service-quotes/${orgBQuoteId}`).set('Authorization', `Bearer ${submitterA.accessToken}`);
 
     expect(fetchRes.status).toBe(404);
   });
@@ -229,27 +229,29 @@ describe('Pro-Service Quotes (e2e)', () => {
 
   it('admin can mark in_progress then close a quote', async () => {
     // orgC submitter creates a quote
-    const submitRes = await request(app.getHttpServer())
+    const submitRes = await request(httpServer(app))
       .post(`/organizations/${orgCId}/flows/${flowCId}/pro-service-quotes`)
       .set('Authorization', `Bearer ${submitterC.accessToken}`)
       .send({ minutesLow: 10, minutesHigh: 20, headlineSummary: 'Admin test quote', narrative: 'Admin transition test.' });
 
     expect(submitRes.status).toBe(201);
-    const quoteId: string = submitRes.body.id;
+    const quoteId: string = jsonBody<{ id: string }>(submitRes).id;
 
     // Admin marks IN_PROGRESS
-    const inProgRes = await request(app.getHttpServer()).patch(`/admin/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'IN_PROGRESS' });
+    const inProgRes = await request(httpServer(app)).patch(`/admin/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'IN_PROGRESS' });
 
     expect(inProgRes.status).toBe(200);
-    expect(inProgRes.body.status).toBe('IN_PROGRESS');
-    expect(inProgRes.body.assignedAdminUserId).not.toBeNull();
+    const inProgBody = jsonBody<{ status: string; assignedAdminUserId: string | null }>(inProgRes);
+    expect(inProgBody.status).toBe('IN_PROGRESS');
+    expect(inProgBody.assignedAdminUserId).not.toBeNull();
 
     // Admin closes
-    const closedRes = await request(app.getHttpServer()).patch(`/admin/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'CLOSED', closeReason: 'RESOLVED' });
+    const closedRes = await request(httpServer(app)).patch(`/admin/pro-service-quotes/${quoteId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'CLOSED', closeReason: 'RESOLVED' });
 
     expect(closedRes.status).toBe(200);
-    expect(closedRes.body.status).toBe('CLOSED');
-    expect(closedRes.body.closeReason).toBe('RESOLVED');
+    const closedBody = jsonBody<{ status: string; closeReason: string }>(closedRes);
+    expect(closedBody.status).toBe('CLOSED');
+    expect(closedBody.closeReason).toBe('RESOLVED');
   });
 
   // ---------------------------------------------------------------------------
@@ -270,7 +272,7 @@ describe('Pro-Service Quotes (e2e)', () => {
     });
 
     // Submit a quote with orgNotes containing sensitive text
-    const submitRes = await request(app.getHttpServer())
+    const submitRes = await request(httpServer(app))
       .post(`/organizations/${orgCId}/flows/${flowCId}/pro-service-quotes`)
       .set('Authorization', `Bearer ${submitterC.accessToken}`)
       .send({ minutesLow: 5, minutesHigh: 10, headlineSummary: 'Webhook test', narrative: 'Check redaction.', orgNotes: 'SECRET' });
