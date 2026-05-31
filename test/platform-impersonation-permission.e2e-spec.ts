@@ -19,7 +19,16 @@ import request from 'supertest';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+
+/** POST /platform/impersonate created-session response (subset asserted here). */
+interface ImpersonationSession {
+  id: string;
+  adminUserId: string;
+  targetUserId: string;
+  targetOrgId: string;
+}
 
 describe('Platform impersonation — permission split (e2e)', () => {
   let app: INestApplication;
@@ -50,7 +59,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
     const m1 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: adminWithImpersonate.user.userId,
-        organizationId: null,
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -63,7 +72,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
     const m2 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: adminWithoutImpersonate.user.userId,
-        organizationId: null,
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -92,7 +101,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
   });
 
   it('403s when admin lacks PLATFORM_IMPERSONATE', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${adminWithoutImpersonate.accessToken}`)
       .send({
@@ -104,7 +113,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
   });
 
   it('201s when admin has PLATFORM_IMPERSONATE', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${adminWithImpersonate.accessToken}`)
       .send({
@@ -113,9 +122,10 @@ describe('Platform impersonation — permission split (e2e)', () => {
         reason: 'investigating SUP-1234 (e2e permission test)',
       })
       .expect(201);
-    expect(res.body.id).toBeDefined();
-    expect(res.body.adminUserId).toBe(adminWithImpersonate.user.userId);
-    expect(res.body.targetUserId).toBe(target.user.userId);
-    expect(res.body.targetOrgId).toBe(seeded.orgs[0].organizationId);
+    const session = jsonBody<ImpersonationSession>(res);
+    expect(session.id).toBeDefined();
+    expect(session.adminUserId).toBe(adminWithImpersonate.user.userId);
+    expect(session.targetUserId).toBe(target.user.userId);
+    expect(session.targetOrgId).toBe(seeded.orgs[0].organizationId);
   });
 });

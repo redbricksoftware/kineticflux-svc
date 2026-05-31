@@ -5,6 +5,7 @@ import { FlowRun, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTrigger
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
+import { httpServer } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
@@ -69,7 +70,7 @@ describe('FlowLatestVertexOutput (e2e)', () => {
       });
 
       try {
-        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/agent-v1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(httpServer(app)).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/agent-v1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({
           flowRunId: newer.flowRunId,
@@ -91,7 +92,7 @@ describe('FlowLatestVertexOutput (e2e)', () => {
       });
 
       try {
-        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/missing-vertex/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(httpServer(app)).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/missing-vertex/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ flowRunId: null, output: null, capturedAt: null });
       } finally {
@@ -115,11 +116,11 @@ describe('FlowLatestVertexOutput (e2e)', () => {
       try {
         // orgA caller asking about orgB's flowId — server should reject path-
         // params mismatch by returning the null envelope (org-scoped query).
-        const res = await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v-1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v-1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ flowRunId: null, output: null, capturedAt: null });
         // Also assert: caller on its own org+flow sees null (no run exists).
-        const ownRes = await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/flows/${flowA.flowId}/vertices/v-1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const ownRes = await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/flows/${flowA.flowId}/vertices/v-1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(ownRes.status).toBe(200);
         expect(ownRes.body).toEqual({ flowRunId: null, output: null, capturedAt: null });
       } finally {
@@ -134,7 +135,7 @@ describe('FlowLatestVertexOutput (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []);
 
       try {
-        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v-1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
+        const res = await request(httpServer(app)).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v-1/latest-output`).set('Authorization', `Bearer ${bootstrapped.accessToken}`);
         expect(res.status).toBe(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
@@ -145,7 +146,7 @@ describe('FlowLatestVertexOutput (e2e)', () => {
     it('returns 401 without auth', async () => {
       const { org, flow } = await seedOrgAndFlow(ds);
       try {
-        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v-1/latest-output`);
+        const res = await request(httpServer(app)).get(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v-1/latest-output`);
         expect(res.status).toBe(401);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);

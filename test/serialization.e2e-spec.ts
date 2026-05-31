@@ -3,6 +3,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { Exclude, Expose } from 'class-transformer';
 import request from 'supertest';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 /**
  * Proves the global ClassSerializerInterceptor wiring (registered in
@@ -77,15 +78,16 @@ describe('Global ClassSerializerInterceptor (e2e)', () => {
   });
 
   it('omits @Exclude() fields from a serialized class instance', async () => {
-    const res = await request(app.getHttpServer()).get('/serialization-fixture/resource').expect(200);
-    expect(res.body.id).toBe('res-1');
-    expect(res.body.name).toBe('visible-name');
+    const res = await request(httpServer(app)).get('/serialization-fixture/resource').expect(200);
+    const body = jsonBody<Partial<SecretBearingResource>>(res);
+    expect(body.id).toBe('res-1');
+    expect(body.name).toBe('visible-name');
     // The interceptor must strip the @Exclude() field.
-    expect(res.body.sessionTokenHash).toBeUndefined();
+    expect(body.sessionTokenHash).toBeUndefined();
   });
 
   it('passes plain objects through unchanged', async () => {
-    const res = await request(app.getHttpServer()).get('/serialization-fixture/plain').expect(200);
-    expect(res.body).toEqual({ id: 'p-1', visible: 'kept' });
+    const res = await request(httpServer(app)).get('/serialization-fixture/plain').expect(200);
+    expect(jsonBody<{ id: string; visible: string }>(res)).toEqual({ id: 'p-1', visible: 'kept' });
   });
 });

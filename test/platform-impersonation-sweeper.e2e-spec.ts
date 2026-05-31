@@ -8,6 +8,11 @@ import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from 
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import { PlatformImpersonationSweeperService } from '../src/platform/services/platformImpersonationSweeper.service.js';
 
+/** Row shape for the impersonation_sessions endReason probe. */
+interface SessionEndReasonRow {
+  endReason: string | null;
+}
+
 describe('Platform impersonation — sweeper (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
@@ -35,11 +40,11 @@ describe('Platform impersonation — sweeper (e2e)', () => {
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
 
     adminIdle = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    membershipsToClean.push((await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminIdle.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }))).roleMembershipId);
+    membershipsToClean.push((await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminIdle.user.userId, organizationId: undefined, roleId: platformRole.roleId, isActive: true }))).roleMembershipId);
     usersToClean.push(adminIdle.user.userId);
 
     adminCap = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    membershipsToClean.push((await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminCap.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }))).roleMembershipId);
+    membershipsToClean.push((await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminCap.user.userId, organizationId: undefined, roleId: platformRole.roleId, isActive: true }))).roleMembershipId);
     usersToClean.push(adminCap.user.userId);
 
     targetIdle = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
@@ -74,7 +79,7 @@ describe('Platform impersonation — sweeper (e2e)', () => {
 
     await sweeper.sweep();
 
-    const row = await ds.query(`SELECT "endReason" FROM impersonation_sessions WHERE "adminUserId" = $1`, [adminIdle.user.userId]);
+    const row = await ds.query<SessionEndReasonRow[]>(`SELECT "endReason" FROM impersonation_sessions WHERE "adminUserId" = $1`, [adminIdle.user.userId]);
     expect(row).toHaveLength(1);
     expect(row[0].endReason).toBe('idle');
   });
@@ -91,7 +96,7 @@ describe('Platform impersonation — sweeper (e2e)', () => {
 
     await sweeper.sweep();
 
-    const row = await ds.query(`SELECT "endReason" FROM impersonation_sessions WHERE "adminUserId" = $1`, [adminCap.user.userId]);
+    const row = await ds.query<SessionEndReasonRow[]>(`SELECT "endReason" FROM impersonation_sessions WHERE "adminUserId" = $1`, [adminCap.user.userId]);
     expect(row).toHaveLength(1);
     expect(row[0].endReason).toBe('hard_cap');
   });

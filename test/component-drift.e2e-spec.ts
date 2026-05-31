@@ -3,10 +3,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM } from '@kineticflux/shared-dto';
+import { type FlowComponentDriftDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 
 /**
@@ -76,18 +77,19 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
     const flowId = orgA.flow.flowId;
     const orgId = orgA.org.organizationId;
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${readerA.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${readerA.accessToken}`).expect(200);
 
-    expect(res.body.drift).toEqual([]);
-    expect(res.body.flowVersionId).toBeDefined();
-    expect(typeof res.body.computedAt).toBe('string');
+    const body = jsonBody<FlowComponentDriftDTO>(res);
+    expect(body.drift).toEqual([]);
+    expect(body.flowVersionId).toBeDefined();
+    expect(typeof body.computedAt).toBe('string');
   });
 
   it('403 — caller lacks FLOW_READ on this org', async () => {
     const flowId = orgA.flow.flowId;
     const orgId = orgA.org.organizationId;
 
-    await request(app.getHttpServer()).get(`/organizations/${orgId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${nopermsA.accessToken}`).expect(403);
+    await request(httpServer(app)).get(`/organizations/${orgId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${nopermsA.accessToken}`).expect(403);
   });
 
   it('404 — flow belongs to org A but caller presents org B', async () => {
@@ -96,6 +98,6 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
 
     // readerB has FLOW_READ on org B but the flow is in org A.
     // The service scopes by organizationId — it will not find the flow.
-    await request(app.getHttpServer()).get(`/organizations/${orgBId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${readerB.accessToken}`).expect(404);
+    await request(httpServer(app)).get(`/organizations/${orgBId}/flows/${flowId}/component-drift`).set('Authorization', `Bearer ${readerB.accessToken}`).expect(404);
   });
 });
