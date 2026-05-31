@@ -31,9 +31,16 @@ function makeAuthedReq(userId = ACTOR_ID): AuthedRequest {
   return { user: { sub: userId } } as unknown as AuthedRequest;
 }
 
+interface CategoryServiceMock {
+  list: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+  delete: jest.Mock;
+}
+
 describe('CategoryController (write routes)', () => {
   let controller: CategoryController;
-  let service: jest.Mocked<CategoryService>;
+  let service: CategoryServiceMock;
   let reflector: Reflector;
 
   beforeEach(async () => {
@@ -54,21 +61,22 @@ describe('CategoryController (write routes)', () => {
   });
 
   describe('permissions metadata', () => {
+    // Route handlers are read off the prototype as plain values so the
+    // reflector-metadata read is not treated as an unbound-method reference.
+    const handlers = CategoryController.prototype as unknown as Record<string, object>;
+
     it('POST /categories requires CATEGORY_MANAGE', () => {
-      const handler = controller.create;
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handler);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handlers.create);
       expect(perms).toContain(PermissionENUM.CATEGORY_MANAGE);
     });
 
     it('PATCH /categories/:categoryId requires CATEGORY_MANAGE', () => {
-      const handler = controller.update;
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handler);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handlers.update);
       expect(perms).toContain(PermissionENUM.CATEGORY_MANAGE);
     });
 
     it('DELETE /categories/:categoryId requires CATEGORY_MANAGE', () => {
-      const handler = controller.delete;
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handler);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handlers.delete);
       expect(perms).toContain(PermissionENUM.CATEGORY_MANAGE);
     });
   });
@@ -130,7 +138,7 @@ describe('CategoryController (write routes)', () => {
 
 describe('CategoryReadController (GET list)', () => {
   let readController: CategoryReadController;
-  let service: jest.Mocked<CategoryService>;
+  let service: CategoryServiceMock;
 
   beforeEach(async () => {
     service = {
