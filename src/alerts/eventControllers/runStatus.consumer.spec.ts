@@ -18,9 +18,22 @@ function makePayload(over: Partial<RunTerminalEventPayload> = {}): RunTerminalEv
   };
 }
 
+interface CreateAlertArg {
+  organizationId: string;
+  kind: AlertKindENUM;
+  severity: AlertSeverityENUM;
+  source: AlertSourceENUM;
+  title: string;
+  body: string;
+  impact?: { errorType?: string | null; latestRunId?: string };
+  [k: string]: unknown;
+}
+
 function build() {
-  const alerts = { create: jest.fn().mockResolvedValue(null) } as unknown as jest.Mocked<AlertService>;
-  const consumer = new RunStatusAlertConsumer(alerts);
+  const create = jest.fn() as jest.Mock<Promise<null>, [CreateAlertArg]>;
+  create.mockResolvedValue(null);
+  const alerts = { create };
+  const consumer = new RunStatusAlertConsumer(alerts as unknown as AlertService);
   return { consumer, alerts };
 }
 
