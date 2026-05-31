@@ -31,9 +31,11 @@ function restoreEnv() {
 }
 
 function build() {
+  // Plain jest.Mock bags; cast to the real collaborator type only at the
+  // constructor boundary, so `expect(repo.create)` is not an unbound-method ref.
   const connectorRead = {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'zoom' }),
-  } as unknown as Repository<Connector>;
+  };
 
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
@@ -41,24 +43,31 @@ function build() {
       connectorInstanceId: 'new-instance-id',
     })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
-  } as unknown as Repository<ConnectorInstance>;
+  };
 
-  const secretRefRead = {} as Repository<SecretRef>;
+  const secretRefRead = {};
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zoom OAuth — ${ZOOM_USER_ID}` }),
-  } as unknown as SecretRefService;
+  };
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
-  } as unknown as KFEventEmitterV2;
+  };
 
   const redis = {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new ZoomOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  const svc = new ZoomOauthService(
+    connectorRead as unknown as Repository<Connector>,
+    instanceWrite as unknown as Repository<ConnectorInstance>,
+    secretRefRead as unknown as Repository<SecretRef>,
+    secretRefService as unknown as SecretRefService,
+    events as unknown as KFEventEmitterV2,
+    redis as never,
+  );
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -154,14 +163,14 @@ describe('ZoomOauthService', () => {
       // Mock fetch so exchange doesn't fail before we get to the Redis check
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'user:read meeting:read' }),
-      }) as jest.Mock;
+        json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'user:read meeting:read' }),
+      });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'OAUTH_STATE_REPLAYED' },
       });
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
   });
 
@@ -177,19 +186,19 @@ describe('ZoomOauthService', () => {
         .mockResolvedValueOnce({
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'user:read' }),
+          json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'user:read' }),
         })
         .mockResolvedValueOnce({
           // fetchUserIdentity — no id
           ok: true,
-          json: async () => ({ email: 'user@example.com', account_id: ZOOM_ACCOUNT_ID }),
-        }) as jest.Mock;
+          json: () => Promise.resolve({ email: 'user@example.com', account_id: ZOOM_ACCOUNT_ID }),
+        });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'ZOOM_OAUTH_MISSING_USER_ID' },
       });
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
 
     it('throws ZOOM_OAUTH_MISSING_USER_ID when /v2/users/me returns 401', async () => {
@@ -201,20 +210,20 @@ describe('ZoomOauthService', () => {
         .mockResolvedValueOnce({
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'user:read' }),
+          json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'user:read' }),
         })
         .mockResolvedValueOnce({
           // fetchUserIdentity — 401
           ok: false,
           status: 401,
-          json: async () => ({ code: 124, message: 'Invalid access token.' }),
-        }) as jest.Mock;
+          json: () => Promise.resolve({ code: 124, message: 'Invalid access token.' }),
+        });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'ZOOM_OAUTH_MISSING_USER_ID' },
       });
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
 
     it('happy path — creates SecretRef + ConnectorInstance with userId + accountId', async () => {
@@ -226,13 +235,13 @@ describe('ZoomOauthService', () => {
         .mockResolvedValueOnce({
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'user:read meeting:read' }),
+          json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'user:read meeting:read' }),
         })
         .mockResolvedValueOnce({
           // fetchUserIdentity
           ok: true,
-          json: async () => ({ id: ZOOM_USER_ID, account_id: ZOOM_ACCOUNT_ID, email: 'user@example.com' }),
-        }) as jest.Mock;
+          json: () => Promise.resolve({ id: ZOOM_USER_ID, account_id: ZOOM_ACCOUNT_ID, email: 'user@example.com' }),
+        });
 
       const result = await svc.completeCallback('code', validState);
       expect(result).toHaveProperty('connectorInstanceId');
@@ -243,14 +252,15 @@ describe('ZoomOauthService', () => {
         }),
         USER,
       );
+      const metadataMatcher: unknown = expect.objectContaining({ userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID });
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           authType: 'ZOOM_OAUTH2',
-          metadata: expect.objectContaining({ userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID }),
+          metadata: metadataMatcher,
         }),
       );
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
   });
 });
