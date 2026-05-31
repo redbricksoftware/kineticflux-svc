@@ -9,11 +9,20 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 const mockConnectorRead = { findOne: jest.fn() };
-const mockInstanceWrite = { create: jest.fn(), save: jest.fn() };
+const mockInstanceWrite = { create: jest.fn<unknown, [Record<string, unknown>]>(), save: jest.fn() };
 const mockSecretRefRead = { findOne: jest.fn() };
 const mockSecretRefService = { create: jest.fn() };
 const mockEvents = { emit: jest.fn() };
 const mockRedis = { set: jest.fn() };
+
+// Minimal fetch responses (the service only reads ok/status/json).
+type FetchStubResponse = Pick<Response, 'ok' | 'status'> & { json: () => Promise<unknown> };
+function stubFetch(...responses: FetchStubResponse[]): void {
+  const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
+  for (const r of responses) fn.mockResolvedValueOnce(r as unknown as Response);
+  global.fetch = fn;
+}
+const ORIGINAL_FETCH = global.fetch;
 
 describe('PinterestOauthService', () => {
   let service: PinterestOauthService;
@@ -35,6 +44,10 @@ describe('PinterestOauthService', () => {
     Object.keys(envVars).forEach((k) => {
       delete process.env[k];
     });
+  });
+
+  afterEach(() => {
+    global.fetch = ORIGINAL_FETCH;
   });
 
   beforeEach(async () => {
@@ -145,11 +158,11 @@ describe('PinterestOauthService', () => {
       const state = parsed.searchParams.get('state')!;
 
       // Mock a failed token exchange
-      global.fetch = jest.fn().mockResolvedValueOnce({
+      stubFetch({
         ok: false,
         status: 400,
-        json: async () => ({ error: 'invalid_grant', error_description: 'Code expired' }),
-      }) as unknown as typeof fetch;
+        json: () => Promise.resolve({ error: 'invalid_grant', error_description: 'Code expired' }),
+      });
 
       await expect(service.completeCallback('some-code', state)).rejects.toThrow(BadRequestException);
     });
@@ -161,11 +174,11 @@ describe('PinterestOauthService', () => {
       const parsed = new URL(url);
       const state = parsed.searchParams.get('state')!;
 
-      global.fetch = jest.fn().mockResolvedValueOnce({
+      stubFetch({
         ok: true,
         status: 200,
-        json: async () => ({ error: 'some_error', error_description: 'No token' }),
-      }) as unknown as typeof fetch;
+        json: () => Promise.resolve({ error: 'some_error', error_description: 'No token' }),
+      });
 
       await expect(service.completeCallback('some-code', state)).rejects.toThrow(BadRequestException);
     });
@@ -184,38 +197,37 @@ describe('PinterestOauthService', () => {
       const parsed = new URL(url);
       const state = parsed.searchParams.get('state')!;
 
-      global.fetch = jest
-        .fn()
+      stubFetch(
         // First call: token exchange
-        .mockResolvedValueOnce({
+        {
           ok: true,
           status: 200,
-          json: async () => ({
-            access_token: 'pina_access_tok',
-            refresh_token: 'pinr_refresh_tok',
-            scope: 'user_accounts:read,boards:read',
-            expires_in: 2592000,
-          }),
-        })
+          json: () =>
+            Promise.resolve({
+              access_token: 'pina_access_tok',
+              refresh_token: 'pinr_refresh_tok',
+              scope: 'user_accounts:read,boards:read',
+              expires_in: 2592000,
+            }),
+        },
         // Second call: /v5/user_account
-        .mockResolvedValueOnce({
+        {
           ok: true,
           status: 200,
-          json: async () => ({
-            username: 'testuser',
-            account_type: 'BUSINESS',
-          }),
-        }) as unknown as typeof fetch;
+          json: () =>
+            Promise.resolve({
+              username: 'testuser',
+              account_type: 'BUSINESS',
+            }),
+        },
+      );
 
       const result = await service.completeCallback('valid-code', state);
       expect(result.connectorInstanceId).toBe('inst-1');
 
       // Verify username was extracted and written to instance metadata
-      expect(mockInstanceWrite.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          metadata: expect.objectContaining({ username: 'testuser' }),
-        }),
-      );
+      const createArg = mockInstanceWrite.create.mock.calls[0][0] as { metadata?: { username?: unknown } };
+      expect(createArg.metadata?.username).toBe('testuser');
     });
 
     it('throws when /v5/user_account returns no username', async () => {
@@ -225,18 +237,18 @@ describe('PinterestOauthService', () => {
       const parsed = new URL(url);
       const state = parsed.searchParams.get('state')!;
 
-      global.fetch = jest
-        .fn()
-        .mockResolvedValueOnce({
+      stubFetch(
+        {
           ok: true,
           status: 200,
-          json: async () => ({ access_token: 'tok', refresh_token: 'ref' }),
-        })
-        .mockResolvedValueOnce({
+          json: () => Promise.resolve({ access_token: 'tok', refresh_token: 'ref' }),
+        },
+        {
           ok: true,
           status: 200,
-          json: async () => ({ account_type: 'BUSINESS' }), // no username
-        }) as unknown as typeof fetch;
+          json: () => Promise.resolve({ account_type: 'BUSINESS' }), // no username
+        },
+      );
 
       await expect(service.completeCallback('some-code', state)).rejects.toThrow(BadRequestException);
     });
