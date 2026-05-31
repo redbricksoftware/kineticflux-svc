@@ -115,6 +115,12 @@ function makePlatformAdminCaller(): TemplateCaller {
 // Suppress unused variable warning for RoleENUM (used in TemplateCaller type)
 void (RoleENUM as unknown);
 
+// Reads a mock's recorded calls as `unknown[][]` (narrowable) — replaces
+// `fn.mock.calls` access that would otherwise surface as `any[][]`.
+function mockCalls(fn: jest.Mock): unknown[][] {
+  return fn.mock.calls as unknown[][];
+}
+
 // ─── Mock QueryBuilder ─────────────────────────────────────────────────────────
 
 function makeQb(results: Template[] = []) {
@@ -149,14 +155,42 @@ function makeFlowQb(flow: Flow | null) {
 
 // ─── Test suite ───────────────────────────────────────────────────────────────
 
+// Repo/collaborator mocks are plain jest.Mock bags (one Mock per stubbed
+// method) so `expect(repo.save)` does not trip the unbound-method rule; they
+// are passed to NestJS via `useValue` (which accepts the structural shape).
+interface MockTemplateWrite {
+  findOne: jest.Mock;
+  save: jest.Mock;
+  delete: jest.Mock;
+  create: jest.Mock;
+}
+interface MockTemplateRead {
+  findOne: jest.Mock;
+  createQueryBuilder: jest.Mock;
+}
+interface MockFlowRead {
+  findOne: jest.Mock;
+  find: jest.Mock;
+  createQueryBuilder: jest.Mock;
+}
+interface MockFlowVersionRead {
+  findOne: jest.Mock;
+}
+interface MockCategoryRead {
+  findBy: jest.Mock;
+}
+interface MockEvents {
+  sendMessage: jest.Mock;
+}
+
 describe('TemplateService', () => {
   let service: TemplateService;
-  let templateWrite: jest.Mocked<Repository<Template>>;
-  let templateRead: jest.Mocked<Repository<Template>>;
-  let flowRead: jest.Mocked<Repository<Flow>>;
-  let flowVersionRead: jest.Mocked<Repository<FlowVersion>>;
-  let categoryRead: jest.Mocked<Repository<Category>>;
-  let events: jest.Mocked<KFEventEmitterV2>;
+  let templateWrite: MockTemplateWrite;
+  let templateRead: MockTemplateRead;
+  let flowRead: MockFlowRead;
+  let flowVersionRead: MockFlowVersionRead;
+  let categoryRead: MockCategoryRead;
+  let events: MockEvents;
   let dataSource: { transaction: jest.Mock };
 
   beforeEach(async () => {
@@ -193,10 +227,10 @@ describe('TemplateService', () => {
     // Simple transaction mock that runs the callback with a fake EntityManager.
     // Tests that need custom em behaviour override with mockImplementationOnce.
     dataSource = {
-      transaction: jest.fn().mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => {
+      transaction: jest.fn().mockImplementation((cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => entity),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => Promise.resolve(entity)),
           find: jest.fn().mockResolvedValue([]),
           delete: jest.fn().mockResolvedValue({ affected: 1, raw: {} }),
         };
@@ -230,10 +264,10 @@ describe('TemplateService', () => {
       const caller = makeCaller({ membershipOrgIds: [ORG_A] });
       await service.list({}, caller);
 
-      const andWhereCalls = qb.andWhere.mock.calls;
-      const scopeCall = andWhereCalls.find(([sql]: [string]) => sql.includes('platformScope') && sql.includes('orgScope'));
+      const andWhereCalls = mockCalls(qb.andWhere);
+      const scopeCall = andWhereCalls.find((args) => typeof args[0] === 'string' && args[0].includes('platformScope') && args[0].includes('orgScope'));
       expect(scopeCall).toBeDefined();
-      expect(scopeCall[1]).toMatchObject({ orgIds: [ORG_A] });
+      expect(scopeCall![1]).toMatchObject({ orgIds: [ORG_A] });
     });
 
     it('tenant scoping: non-admin with no memberships sees only PLATFORM rows', async () => {
@@ -243,8 +277,8 @@ describe('TemplateService', () => {
       const caller = makeCaller({ membershipOrgIds: [] });
       await service.list({}, caller);
 
-      const andWhereCalls = qb.andWhere.mock.calls;
-      const scopeCall = andWhereCalls.find(([sql]: [string]) => sql.includes('t.scope = :platformScope'));
+      const andWhereCalls = mockCalls(qb.andWhere);
+      const scopeCall = andWhereCalls.find((args) => typeof args[0] === 'string' && args[0].includes('t.scope = :platformScope'));
       expect(scopeCall).toBeDefined();
     });
 
@@ -541,9 +575,9 @@ describe('TemplateService', () => {
       let savedEntity: Partial<Template> | undefined;
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
             savedEntity = entity as Template;
-            return entity;
+            return Promise.resolve(entity);
           }),
         };
         return cb(fakeEm);
@@ -558,9 +592,9 @@ describe('TemplateService', () => {
       let savedEntity: Partial<Template> | undefined;
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
             savedEntity = entity as Template;
-            return entity;
+            return Promise.resolve(entity);
           }),
         };
         return cb(fakeEm);
@@ -590,9 +624,9 @@ describe('TemplateService', () => {
       let emSaveCalled = false;
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => {
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
             emSaveCalled = true;
-            return entity;
+            return Promise.resolve(entity);
           }),
         };
         return cb(fakeEm);
@@ -609,7 +643,7 @@ describe('TemplateService', () => {
   describe('patch()', () => {
     beforeEach(() => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
-      templateWrite.save.mockImplementation(async (entity) => entity as Template);
+      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate());
     });
 
@@ -618,9 +652,9 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(tpl);
 
       let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
+      templateWrite.save.mockImplementation((entity) => {
         saved = entity as Template;
-        return entity as Template;
+        return Promise.resolve(entity as Template);
       });
 
       const dto: PatchTemplateDTO = { description: null };
@@ -634,9 +668,9 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(tpl);
 
       let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
+      templateWrite.save.mockImplementation((entity) => {
         saved = entity as Template;
-        return entity as Template;
+        return Promise.resolve(entity as Template);
       });
 
       const dto: PatchTemplateDTO = { name: 'New Name' }; // description not in DTO
@@ -665,9 +699,9 @@ describe('TemplateService', () => {
       categoryRead.findBy.mockResolvedValue([cat]);
 
       let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
+      templateWrite.save.mockImplementation((entity) => {
         saved = entity as Template;
-        return entity as Template;
+        return Promise.resolve(entity as Template);
       });
 
       await service.patch(TPL_ID, { categoryIds: [CAT_ID] }, makePlatformAdminCaller());
@@ -684,9 +718,9 @@ describe('TemplateService', () => {
       templateRead.findOne.mockResolvedValue(existing);
 
       let savedArg: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
+      templateWrite.save.mockImplementation((entity) => {
         savedArg = entity as Template;
-        return entity as Template;
+        return Promise.resolve(entity as Template);
       });
 
       await service.patch(existing.templateId, dto, makePlatformAdminCaller());
@@ -705,9 +739,9 @@ describe('TemplateService', () => {
       templateRead.findOne.mockResolvedValue(existing);
 
       let savedArg: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation(async (entity) => {
+      templateWrite.save.mockImplementation((entity) => {
         savedArg = entity as Template;
-        return entity as Template;
+        return Promise.resolve(entity as Template);
       });
 
       await service.patch(existing.templateId, dto, makePlatformAdminCaller());
@@ -721,7 +755,7 @@ describe('TemplateService', () => {
   describe('archive()', () => {
     it('sets archivedAt and emits template.archived', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ archivedAt: null }));
-      templateWrite.save.mockImplementation(async (entity) => entity as Template);
+      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate({ archivedAt: new Date() }));
 
       await service.archive(TPL_ID, makePlatformAdminCaller());
@@ -733,7 +767,7 @@ describe('TemplateService', () => {
     it('always emits even if already archived (idempotent)', async () => {
       const alreadyArchived = makeTemplate({ archivedAt: new Date('2026-01-01') });
       templateWrite.findOne.mockResolvedValue(alreadyArchived);
-      templateWrite.save.mockImplementation(async (entity) => entity as Template);
+      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(alreadyArchived);
 
       await service.archive(TPL_ID, makePlatformAdminCaller());
@@ -745,7 +779,7 @@ describe('TemplateService', () => {
   describe('unarchive()', () => {
     it('clears archivedAt and emits template.unarchived', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ archivedAt: new Date() }));
-      templateWrite.save.mockImplementation(async (entity) => entity as Template);
+      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate({ archivedAt: null }));
 
       await service.unarchive(TPL_ID, makePlatformAdminCaller());
@@ -755,7 +789,7 @@ describe('TemplateService', () => {
 
     it('always emits even if not archived', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ archivedAt: null }));
-      templateWrite.save.mockImplementation(async (entity) => entity as Template);
+      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate());
 
       await service.unarchive(TPL_ID, makePlatformAdminCaller());
@@ -775,9 +809,9 @@ describe('TemplateService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           find: jest.fn().mockResolvedValue([]),
-          delete: jest.fn().mockImplementation(async (_cls: unknown, args: unknown) => {
+          delete: jest.fn().mockImplementation((_cls: unknown, args: unknown) => {
             emDeleteArgs = args;
-            return { affected: 1, raw: {} };
+            return Promise.resolve({ affected: 1, raw: {} });
           }),
         };
         return cb(fakeEm);
@@ -799,8 +833,9 @@ describe('TemplateService', () => {
         return cb(fakeEm);
       });
 
+      const responseMatcher: unknown = expect.objectContaining({ referencingFlowIds: [FLOW_ID] });
       await expect(service.delete(TPL_ID, makePlatformAdminCaller())).rejects.toMatchObject({
-        response: expect.objectContaining({ referencingFlowIds: [FLOW_ID] }),
+        response: responseMatcher,
       });
     });
 
@@ -835,13 +870,13 @@ describe('TemplateService', () => {
       let emDeleteCalled = false;
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          find: jest.fn().mockImplementation(async () => {
+          find: jest.fn().mockImplementation(() => {
             emFindCalled = true;
-            return [];
+            return Promise.resolve([]);
           }),
-          delete: jest.fn().mockImplementation(async () => {
+          delete: jest.fn().mockImplementation(() => {
             emDeleteCalled = true;
-            return { affected: 1, raw: {} };
+            return Promise.resolve({ affected: 1, raw: {} });
           }),
         };
         return cb(fakeEm);
@@ -920,10 +955,12 @@ describe('TemplateService', () => {
       // The transaction em.save needs to return a template with incremented lockVersion
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
-            ...(entity as Template),
-            lockVersion: 2,
-          })),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
+            Promise.resolve({
+              ...(entity as Template),
+              lockVersion: 2,
+            }),
+          ),
         };
         return cb(fakeEm);
       });
@@ -970,10 +1007,12 @@ describe('TemplateService', () => {
       // First update succeeds (lockVersion 1 → 2)
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
-          save: jest.fn().mockImplementation(async (_cls: unknown, entity: unknown) => ({
-            ...(entity as Template),
-            lockVersion: 2,
-          })),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
+            Promise.resolve({
+              ...(entity as Template),
+              lockVersion: 2,
+            }),
+          ),
         };
         return cb(fakeEm);
       });
@@ -1018,9 +1057,7 @@ describe('TemplateService', () => {
       templateWrite.findOne.mockResolvedValue(template);
 
       // _assertLockVersion passes (lockVersions match), but the DB save races and throws
-      dataSource.transaction.mockImplementationOnce(async () => {
-        throw new OptimisticLockVersionMismatchError('Template', 3, 4);
-      });
+      dataSource.transaction.mockImplementationOnce(() => Promise.reject(new OptimisticLockVersionMismatchError('Template', 3, 4)));
 
       // _reload via templateRead.findOne returns fresh template for currentLockVersion
       const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
@@ -1055,9 +1092,7 @@ describe('TemplateService', () => {
       categoryRead.findBy.mockResolvedValue([]);
 
       // _assertLockVersion passes (lockVersions match), but the DB save races and throws
-      dataSource.transaction.mockImplementationOnce(async () => {
-        throw new OptimisticLockVersionMismatchError('Template', 3, 4);
-      });
+      dataSource.transaction.mockImplementationOnce(() => Promise.reject(new OptimisticLockVersionMismatchError('Template', 3, 4)));
 
       // _handleSaveError fetches fresh template for currentLockVersion
       const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
@@ -1139,13 +1174,15 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     // both — each test exercises only one.
     const flowReadFind = jest.fn().mockResolvedValue(flow);
     const flowReadCreateQueryBuilder = jest.fn().mockReturnValue(makeFlowQb(flow));
-    const templateWriteSave = jest.fn().mockImplementation(async (_: unknown, t: Template) => ({
-      ...t,
-      templateId: TPL_ID,
-    }));
+    const templateWriteSave = jest.fn().mockImplementation((_: unknown, t: Template) =>
+      Promise.resolve({
+        ...t,
+        templateId: TPL_ID,
+      }),
+    );
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const dataSource = {
-      transaction: async (cb: (em: { create: jest.Mock; save: jest.Mock }) => Promise<unknown>) => cb({ create: jest.fn().mockImplementation((_, t) => t), save: templateWriteSave }),
+      transaction: (cb: (em: { create: jest.Mock; save: jest.Mock }) => Promise<unknown>) => cb({ create: jest.fn().mockImplementation((_cls: unknown, t: unknown) => t), save: templateWriteSave }),
     };
     return { caller, flow, flowReadFind, flowReadCreateQueryBuilder, templateWriteSave, events, dataSource };
   }
@@ -1219,9 +1256,9 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     };
     await svc.create(dto, t.caller);
 
-    const calls = t.events.sendMessage.mock.calls.map(([eventName]) => eventName);
+    const calls = mockCalls(t.events.sendMessage).map((args) => args[0]);
     expect(calls).toContain(TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
-    const ingestCall = t.events.sendMessage.mock.calls.find(([n]) => n === TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
+    const ingestCall = mockCalls(t.events.sendMessage).find((args) => args[0] === TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
     expect(ingestCall![1]).toMatchObject({
       actorUserId: USER_ID,
       sourceFlowId: FLOW_ID,
@@ -1245,7 +1282,7 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
     };
     await svc.create(dto, t.caller);
 
-    const calls = t.events.sendMessage.mock.calls.map(([eventName]) => eventName);
+    const calls = mockCalls(t.events.sendMessage).map((args) => args[0]);
     expect(calls).not.toContain(TEMPLATE_PLATFORM_INGESTED_FROM_ORG);
   });
 
