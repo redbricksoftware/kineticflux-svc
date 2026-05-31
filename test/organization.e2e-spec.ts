@@ -3,9 +3,10 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { Organization, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 
 /**
@@ -47,23 +48,23 @@ describe('Organization flowFailureContacts (e2e)', () => {
 
   describe('Organization flowFailureContacts', () => {
     it('round-trips an emails array via PATCH + GET', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .patch(`/organizations/${orgId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .send({ flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] })
         .expect(200);
 
-      const got = await request(app.getHttpServer()).get(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-      expect(got.body.flowFailureContacts).toEqual(['oncall@acme.com', 'eng@acme.com']);
+      const got = await request(httpServer(app)).get(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+      expect(jsonBody<Organization>(got).flowFailureContacts).toEqual(['oncall@acme.com', 'eng@acme.com']);
     });
 
     it('defaults to empty array on freshly-created org', async () => {
-      const got = await request(app.getHttpServer()).get(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-      expect(Array.isArray(got.body.flowFailureContacts)).toBe(true);
+      const got = await request(httpServer(app)).get(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+      expect(Array.isArray(jsonBody<Organization>(got).flowFailureContacts)).toBe(true);
     });
 
     it('rejects an invalid email in the array', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .patch(`/organizations/${orgId}`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .send({ flowFailureContacts: ['ok@acme.com', 'not-an-email'] })
@@ -72,7 +73,7 @@ describe('Organization flowFailureContacts (e2e)', () => {
 
     it('rejects an array of 21 emails', async () => {
       const tooMany = Array.from({ length: 21 }, (_, i) => `u${i}@acme.com`);
-      await request(app.getHttpServer()).patch(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ flowFailureContacts: tooMany }).expect(400);
+      await request(httpServer(app)).patch(`/organizations/${orgId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ flowFailureContacts: tooMany }).expect(400);
     });
   });
 });

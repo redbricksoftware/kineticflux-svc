@@ -20,18 +20,21 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import * as http from 'http';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { DataSource } from 'typeorm';
 import { PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
-import { KFEventEmitterV2 } from '../src/shared/events/ibEventEmitterV2.service.js';
+import { KFEventEmitterV2 } from '../src/shared/events/kfEventEmitterV2.service.js';
 import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer } from './helpers/http.js';
 
 describe('Platform event-log SSE (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
   let bus: KFEventEmitterV2;
-  let server: ReturnType<INestApplication['getHttpServer']>;
+  let server: Server;
 
   /** Platform-admin user whose JWT will be attached to the SSE request. */
   let platformUser: BootstrappedUser;
@@ -50,7 +53,7 @@ describe('Platform event-log SSE (e2e)', () => {
     ds = mod.get(DataSource);
     jwt = mod.get(JwtService);
     bus = mod.get(KFEventEmitterV2);
-    server = app.getHttpServer();
+    server = httpServer(app);
 
     // Mint a platform-admin user (JWT only) with PLATFORM_ADMIN permission.
     platformUser = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
@@ -63,7 +66,9 @@ describe('Platform event-log SSE (e2e)', () => {
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformUser.user.userId,
-        organizationId: null,
+        // Platform-scoped membership — no org. The entity field is
+        // `organizationId?: string`; TypeORM persists undefined as NULL.
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -78,7 +83,7 @@ describe('Platform event-log SSE (e2e)', () => {
   });
 
   it('streams a fired event to a connected SSE client within 1s', async () => {
-    const port = (server.address() as { port: number }).port;
+    const port = (server.address() as AddressInfo).port;
     const chunks: string[] = [];
 
     // Open the SSE connection.

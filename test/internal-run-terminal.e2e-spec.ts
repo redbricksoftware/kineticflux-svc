@@ -4,6 +4,7 @@ import { Alert, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } fr
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
+import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 
 const INTERNAL_TOKEN = 'e2e-internal-token-secret-for-testing';
@@ -69,11 +70,11 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   }
 
   it('401 without bearer token', async () => {
-    await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/terminal`).send(body()).expect(401);
+    await request(httpServer(app)).post(`/internal/runs/${flowRunId}/terminal`).send(body()).expect(401);
   });
 
   it('204 with valid token; inserts a RUN_FAILED alert via the listener', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/internal/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
       .send(body({ status: 'FAILED' }))
@@ -97,7 +98,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     // The controller does findOne({ where: { flowRunId, organizationId } }).
     // A mismatched organizationId means no row is found, which throws
     // NotFoundException (404) — not a validation error (400).
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/internal/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
       .send(body({ organizationId: '00000000-0000-0000-0000-000000000000' }))
@@ -105,11 +106,11 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   });
 
   it('404 when flowRunId does not exist', async () => {
-    await request(app.getHttpServer()).post(`/internal/runs/00000000-0000-0000-0000-000000000099/terminal`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).send(body()).expect(404);
+    await request(httpServer(app)).post(`/internal/runs/00000000-0000-0000-0000-000000000099/terminal`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).send(body()).expect(404);
   });
 
   it('400 on unknown status string', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/internal/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
       .send(body({ status: 'WAT' }))
@@ -117,7 +118,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   });
 
   it('204 for SUCCEEDED status', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/internal/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
       .send(body({ status: 'SUCCEEDED', errorType: null, errorMessage: null }))
@@ -130,7 +131,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     // insert a RUN_RECOVERED row + UPDATE the incident's resolvedAt. Pre-fix,
     // a CHECK constraint blocked the UPDATE and the listener swallowed the
     // QueryFailedError — incident stayed unresolved and no recovery row.
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/internal/runs/${flowRunId}/terminal`)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
       .send(body({ status: 'SUCCEEDED', errorType: null, errorMessage: null }))

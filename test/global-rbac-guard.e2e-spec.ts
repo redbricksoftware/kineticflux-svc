@@ -7,6 +7,7 @@ import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AuthRouteAuditService } from '../src/auth/services/authRouteAudit.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 
 /**
@@ -61,11 +62,11 @@ describe('Global RBAC guard pipeline (e2e)', () => {
 
   describe('@Public() routes serve without authentication', () => {
     it('GET / (health) → 200 with no Authorization header', async () => {
-      await request(app.getHttpServer()).get('/').expect(200);
+      await request(httpServer(app)).get('/').expect(200);
     });
 
     it('GET /connectors/:vendor/credential-schema → not 401/403 with no auth (public)', async () => {
-      const res = await request(app.getHttpServer()).get('/connectors/slack/credential-schema');
+      const res = await request(httpServer(app)).get('/connectors/slack/credential-schema');
       expect(res.status).not.toBe(401);
       expect(res.status).not.toBe(403);
     });
@@ -75,25 +76,25 @@ describe('Global RBAC guard pipeline (e2e)', () => {
     const flowsUrl = (): string => `/organizations/${orgId}/flows`;
 
     it('401 when no access token is presented (global AccessTokenGuard)', async () => {
-      await request(app.getHttpServer()).get(flowsUrl()).expect(401);
+      await request(httpServer(app)).get(flowsUrl()).expect(401);
     });
 
     it('403 when authenticated but missing FLOW_READ', async () => {
-      await request(app.getHttpServer()).get(flowsUrl()).set('Authorization', `Bearer ${noPerms.accessToken}`).expect(403);
+      await request(httpServer(app)).get(flowsUrl()).set('Authorization', `Bearer ${noPerms.accessToken}`).expect(403);
     });
 
     it('200 when authenticated and holding FLOW_READ', async () => {
-      await request(app.getHttpServer()).get(flowsUrl()).set('Authorization', `Bearer ${reader.accessToken}`).expect(200);
+      await request(httpServer(app)).get(flowsUrl()).set('Authorization', `Bearer ${reader.accessToken}`).expect(200);
     });
   });
 
   describe('@NoPermissionCheck() routes require auth but no specific permission', () => {
     it('GET /auth/profile → 401 without a token', async () => {
-      await request(app.getHttpServer()).get('/auth/profile').expect(401);
+      await request(httpServer(app)).get('/auth/profile').expect(401);
     });
 
     it('GET /auth/profile → 200 for any authenticated user (no permission needed)', async () => {
-      await request(app.getHttpServer()).get('/auth/profile').set('Authorization', `Bearer ${noPerms.accessToken}`).expect(200);
+      await request(httpServer(app)).get('/auth/profile').set('Authorization', `Bearer ${noPerms.accessToken}`).expect(200);
     });
   });
 
@@ -101,7 +102,7 @@ describe('Global RBAC guard pipeline (e2e)', () => {
     it('GET /internal/runs/:id/owner → 401 without the SVC_INTERNAL_TOKEN (own InternalRunnerGuard)', async () => {
       // @Public() exempts it from the global AccessTokenGuard, but its own
       // controller-scoped InternalRunnerGuard must still reject an unauthenticated call.
-      await request(app.getHttpServer()).get('/internal/runs/00000000-0000-0000-0000-000000000000/owner').expect(401);
+      await request(httpServer(app)).get('/internal/runs/00000000-0000-0000-0000-000000000000/owner').expect(401);
     });
   });
 });
