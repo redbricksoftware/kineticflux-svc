@@ -5,7 +5,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -45,7 +45,7 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     signingSecretRef: null,
     pollingSecretRef: null,
     ...overrides,
-  } as Trigger;
+  };
 }
 
 function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
@@ -74,12 +74,12 @@ describe('ZendeskEventsTriggerController', () => {
   let controller: ZendeskEventsTriggerController;
   let triggersRead: { findOne: jest.Mock };
   let secrets: { resolve: jest.Mock };
-  let runs: { enqueue: jest.Mock };
+  let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
     secrets = { resolve: jest.fn() };
-    runs = { enqueue: jest.fn() };
+    runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ZendeskEventsTriggerController],
@@ -137,8 +137,9 @@ describe('ZendeskEventsTriggerController', () => {
       expect(call.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
 
       // Vertex inputs carry normalized payload as JSON string.
-      const vertexInput = call.inputs[VERTEX_ID];
-      const parsed = JSON.parse(vertexInput.data);
+      const inputs = call.inputs as Record<string, { data: string }>;
+      const vertexInput = inputs[VERTEX_ID];
+      const parsed = JSON.parse(vertexInput.data) as { eventType: string; ticketId: number; eventId: string; subject: string };
       expect(parsed.eventType).toBe('ticket.created');
       expect(parsed.ticketId).toBe(42);
       expect(parsed.eventId).toBe('evt-001');
