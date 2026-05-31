@@ -1,6 +1,8 @@
 import { AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistPlatformConfigController } from './assist-platform-config.controller.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import type { AssistConfigService } from '../services/assist-config.service.js';
+import type { AssistModelRegistryService } from '../services/assist-model-registry.service.js';
 
 describe('AssistPlatformConfigController', () => {
   let svc: { getPlatformConfigView: jest.Mock; updatePlatformConfig: jest.Mock };
@@ -10,7 +12,7 @@ describe('AssistPlatformConfigController', () => {
   beforeEach(() => {
     svc = { getPlatformConfigView: jest.fn(), updatePlatformConfig: jest.fn() };
     models = { list: jest.fn() };
-    ctrl = new AssistPlatformConfigController(svc as never, models as never);
+    ctrl = new AssistPlatformConfigController(svc as unknown as AssistConfigService, models as unknown as AssistModelRegistryService);
   });
 
   it('GET returns the view DTO and never echoes the API key', async () => {

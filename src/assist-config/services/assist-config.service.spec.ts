@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -20,7 +20,18 @@ describe('AssistConfigService.validateModeTransition', () => {
   beforeEach(() => {
     // Construct with nulls for deps we don't exercise here. The dispatch table
     // for transitions is pure — no repos, vault, or events touched.
-    svc = new AssistConfigService(null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never);
+    svc = new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<Organization>,
+      null as unknown as KFEventEmitterV2,
+      null as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+    );
   });
 
   const orgPerms = [PermissionENUM.ASSIST_ORG_CONFIGURE];
@@ -75,13 +86,24 @@ describe('AssistConfigService.resolveForOrg', () => {
     vaultRead?: jest.Mock;
     secretRefById?: jest.Mock;
   }) {
-    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as never;
-    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(platform) } as never;
-    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(org) } as never;
-    const secretRepoRead = { findOne: secretRefById } as never;
-    const vault = { read: vaultRead } as never;
-    const svc = new AssistConfigService(null as never, platformRepoRead, null as never, orgConfigRepoRead, orgRepoRead, null as never, vault, null as never, null as never, null as never);
-    (svc as never as { secretRefRepoRead: unknown }).secretRefRepoRead = secretRepoRead;
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as unknown as Repository<Organization>;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(platform) } as unknown as Repository<AssistPlatformConfig>;
+    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(org) } as unknown as Repository<AssistOrgConfig>;
+    const secretRepoRead = { findOne: secretRefById } as unknown as Repository<SecretRef>;
+    const vault = { read: vaultRead } as unknown as VaultClient;
+    const svc = new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      platformRepoRead,
+      null as unknown as Repository<AssistOrgConfig>,
+      orgConfigRepoRead,
+      orgRepoRead,
+      null as unknown as KFEventEmitterV2,
+      vault,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+    );
+    (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = secretRepoRead;
     return svc;
   }
 
@@ -140,14 +162,14 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       svc: new AssistConfigService(
         platformRepo as unknown as Repository<AssistPlatformConfig>,
         platformRepoRead as unknown as Repository<AssistPlatformConfig>,
-        null as never,
-        null as never,
-        null as never,
+        null as unknown as Repository<AssistOrgConfig>,
+        null as unknown as Repository<AssistOrgConfig>,
+        null as unknown as Repository<Organization>,
         events as unknown as KFEventEmitterV2,
         vault as unknown as VaultClient,
-        null as never,
-        null as never,
-        null as never,
+        null as unknown as Repository<SecretRef>,
+        null as unknown as Repository<SecretRef>,
+        null as unknown as Repository<Organization>,
       ),
       events,
       vault,
@@ -214,19 +236,19 @@ describe('AssistConfigService.updateOrgConfig', () => {
       write: jest.fn().mockResolvedValue('assist/org/x'),
     };
     const svc = new AssistConfigService(
-      null as never,
-      null as never,
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistPlatformConfig>,
       orgConfigRepo as unknown as Repository<AssistOrgConfig>,
-      null as never,
-      null as never,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
       vault as unknown as VaultClient,
-      null as never,
-      null as never,
-      null as never,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
     );
-    (svc as never as { secretRefRepo: unknown }).secretRefRepo = secretRepo;
-    (svc as never as { organizationRepo: unknown }).organizationRepo = organizationRepo;
+    (svc as unknown as { secretRefRepo: unknown }).secretRefRepo = secretRepo;
+    (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
     return { svc, events, vault, orgConfigRepo, secretRepo, organizationRepo };
   }
 
@@ -276,12 +298,23 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
   function buildOllama(mode: AssistModeENUM, path: 'platform' | 'org') {
     const ollamaPlatform = path === 'platform' ? { apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' } : null;
     const ollamaOrg = path === 'org' ? { apiKeySecretRefId: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' } : null;
-    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as never;
-    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaPlatform) } as never;
-    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaOrg) } as never;
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as unknown as Repository<Organization>;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaPlatform) } as unknown as Repository<AssistPlatformConfig>;
+    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(ollamaOrg) } as unknown as Repository<AssistOrgConfig>;
     const vault: { read: jest.Mock } = { read: jest.fn() };
-    const svc = new AssistConfigService(null as never, platformRepoRead, null as never, orgConfigRepoRead, orgRepoRead, null as never, vault as unknown as VaultClient, null as never, null as never, null as never);
-    (svc as never as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() };
+    const svc = new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      platformRepoRead,
+      null as unknown as Repository<AssistOrgConfig>,
+      orgConfigRepoRead,
+      orgRepoRead,
+      null as unknown as KFEventEmitterV2,
+      vault as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+    );
+    (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() };
     return { svc, vault };
   }
 
@@ -299,9 +332,20 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
   });
 
   it('PLATFORM_KEY + Ollama with null baseUrl defaults to http://localhost:11434', async () => {
-    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.PLATFORM_KEY }) } as never;
-    const platformRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: null }) } as never;
-    const svc = new AssistConfigService(null as never, platformRepoRead, null as never, null as never, orgRepoRead, null as never, null as never, null as never, null as never, null as never);
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.PLATFORM_KEY }) } as unknown as Repository<Organization>;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: null }) } as unknown as Repository<AssistPlatformConfig>;
+    const svc = new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      platformRepoRead,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      orgRepoRead,
+      null as unknown as KFEventEmitterV2,
+      null as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+    );
     const result = await svc.resolveForOrg(orgId);
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
   });
@@ -320,10 +364,21 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
   });
 
   it('ORG_KEY + Ollama with stale apiKeySecretRefId still returns OK without vault', async () => {
-    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as never;
-    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeySecretRefId: 'stale-ref', provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: null }) } as never;
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as unknown as Repository<Organization>;
+    const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeySecretRefId: 'stale-ref', provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: null }) } as unknown as Repository<AssistOrgConfig>;
     const vault: { read: jest.Mock } = { read: jest.fn() };
-    const svc = new AssistConfigService(null as never, null as never, null as never, orgConfigRepoRead, orgRepoRead, null as never, vault as unknown as VaultClient, null as never, null as never, null as never);
+    const svc = new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      orgConfigRepoRead,
+      orgRepoRead,
+      null as unknown as KFEventEmitterV2,
+      vault as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+    );
     const result = await svc.resolveForOrg('00000000-0000-0000-0000-000000000001');
     expect(result).toMatchObject({ status: 'OK', provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama' });
     expect(vault.read).not.toHaveBeenCalled();
@@ -343,15 +398,15 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
     const events: { emit: jest.Mock } = { emit: jest.fn() };
     const svc = new AssistConfigService(
       platformRepo as unknown as Repository<AssistPlatformConfig>,
-      null as never,
-      null as never,
-      null as never,
-      null as never,
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
       vault as unknown as VaultClient,
-      null as never,
-      null as never,
-      null as never,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
     );
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.OLLAMA,
@@ -375,7 +430,18 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
   });
 
   function buildSvc(): AssistConfigServiceType {
-    return new AssistConfigService(null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never, null as never);
+    return new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<Organization>,
+      null as unknown as KFEventEmitterV2,
+      null as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+    );
   }
 
   it('returns { models: [] } silently when assertPublicUrlAsync rejects (private host)', async () => {

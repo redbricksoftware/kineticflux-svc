@@ -1,5 +1,7 @@
 import { AssistModeENUM, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistOrgConfigController } from './assist-org-config.controller.js';
+import type { AssistConfigService } from '../services/assist-config.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 describe('AssistOrgConfigController', () => {
   let svc: { getOrgConfigView: jest.Mock; updateOrgConfig: jest.Mock };
@@ -7,7 +9,7 @@ describe('AssistOrgConfigController', () => {
 
   beforeEach(() => {
     svc = { getOrgConfigView: jest.fn(), updateOrgConfig: jest.fn() };
-    ctrl = new AssistOrgConfigController(svc as never);
+    ctrl = new AssistOrgConfigController(svc as unknown as AssistConfigService);
   });
 
   it('GET returns view DTO without API key fields', async () => {
@@ -27,7 +29,7 @@ describe('AssistOrgConfigController', () => {
         { organizationId: 'org-2', permissions: [PermissionENUM.ASSIST_ORG_CONFIGURE] }, // wrong org, must be excluded
       ],
     };
-    await ctrl.patch('org-1', user as never, { mode: AssistModeENUM.DISABLED });
+    await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.DISABLED });
     expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'user-1', [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
   });
 
@@ -38,7 +40,7 @@ describe('AssistOrgConfigController', () => {
       sub: 'platform-admin',
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] }],
     };
-    await ctrl.patch('org-1', user as never, { mode: AssistModeENUM.PLATFORM_KEY });
+    await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.PLATFORM_KEY });
     expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'platform-admin', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { mode: AssistModeENUM.PLATFORM_KEY });
   });
 });
