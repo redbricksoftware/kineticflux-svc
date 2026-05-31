@@ -5,7 +5,7 @@ import { PlatformEventLogPruneService } from './platformEventLogPrune.service.js
 
 describe('PlatformEventLogPruneService', () => {
   let svc: PlatformEventLogPruneService;
-  let repo: any;
+  let repo: { createQueryBuilder: jest.Mock };
 
   beforeEach(async () => {
     repo = {

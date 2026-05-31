@@ -6,7 +6,7 @@ describe('PlatformRunsService', () => {
   let svc: PlatformRunsService;
   let runs: jest.Mocked<Pick<Repository<FlowRun>, 'createQueryBuilder'>>;
 
-  function makeQb(rawRows: any[]) {
+  function makeQb(rawRows: unknown[]) {
     return {
       innerJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
@@ -55,16 +55,16 @@ describe('PlatformRunsService', () => {
     const qb = makeQb([]);
     runs.createQueryBuilder.mockReturnValue(qb);
     await svc.listFailedRuns({ limit: 20, cursor: '2026-05-17T08:00:00Z', window: '7d' });
-    const calls = qb.andWhere.mock.calls.map((c: any[]) => c.join(' '));
-    expect(calls.some((c: string) => c.includes('startedAt'))).toBe(true);
+    const calls = (qb.andWhere.mock.calls as unknown[][]).map((c) => c.join(' '));
+    expect(calls.some((c) => c.includes('startedAt'))).toBe(true);
   });
 
   it('applies organizationId filter', async () => {
     const qb = makeQb([]);
     runs.createQueryBuilder.mockReturnValue(qb);
     await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h', organizationId: 'o9' });
-    const calls = qb.andWhere.mock.calls.map((c: any[]) => JSON.stringify(c));
-    expect(calls.some((c: string) => c.includes('organizationId') && c.includes('o9'))).toBe(true);
+    const calls = (qb.andWhere.mock.calls as unknown[][]).map((c) => JSON.stringify(c));
+    expect(calls.some((c) => c.includes('organizationId') && c.includes('o9'))).toBe(true);
   });
 
   it('surfaces error.message from FlowRun.error jsonb', async () => {

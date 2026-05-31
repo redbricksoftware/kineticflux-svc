@@ -8,8 +8,8 @@ describe('WebhookOutboundDispatcherService', () => {
   let service: WebhookOutboundDispatcherService;
   const mockFlowRepo = { findOne: jest.fn() };
   const mockFlowRunRepo = { findOne: jest.fn() };
-  const mockDeliveryRepo = { save: jest.fn(), create: jest.fn((v) => v) };
-  const mockQueue = { add: jest.fn() };
+  const mockDeliveryRepo = { save: jest.fn(), create: jest.fn((v: unknown) => v) };
+  const mockQueue = { add: jest.fn() as jest.Mock<unknown, [string, { body?: Record<string, unknown> } & Record<string, unknown>, Record<string, unknown>?]> };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -64,29 +64,28 @@ describe('WebhookOutboundDispatcherService', () => {
       errorMessage: 'Timed out',
     });
 
-    expect(mockQueue.add).toHaveBeenCalledWith(
-      'deliver',
-      expect.objectContaining({
-        flowRunId: 'r1',
-        flowId: 'f1',
-        organizationId: 'org1',
-        webhookUrl: 'https://example.com/hook',
-        webhookSecretRefId: null,
-        body: expect.objectContaining({
-          event: 'run.terminal',
-          status: 'FAILED',
-          attempt: 1,
-          durationMs: 5000,
-          totalCostMicros: '500',
-          triggeredBy: 'WEBHOOK',
-          error: { code: 'TIMEOUT', message: 'Timed out' },
-        }),
-      }),
-      expect.objectContaining({
-        attempts: 5,
-        backoff: { type: 'exponential', delay: 2000 },
-      }),
-    );
+    const [jobName, jobData, jobOpts] = mockQueue.add.mock.calls[0];
+    expect(jobName).toBe('deliver');
+    expect(jobData).toMatchObject({
+      flowRunId: 'r1',
+      flowId: 'f1',
+      organizationId: 'org1',
+      webhookUrl: 'https://example.com/hook',
+      webhookSecretRefId: null,
+    });
+    expect(jobData.body).toMatchObject({
+      event: 'run.terminal',
+      status: 'FAILED',
+      attempt: 1,
+      durationMs: 5000,
+      totalCostMicros: '500',
+      triggeredBy: 'WEBHOOK',
+      error: { code: 'TIMEOUT', message: 'Timed out' },
+    });
+    expect(jobOpts).toMatchObject({
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 2000 },
+    });
   });
 
   it('falls back to event name status when FlowRun not found', async () => {
@@ -99,18 +98,14 @@ describe('WebhookOutboundDispatcherService', () => {
       flowRunId: 'r1',
     });
 
-    expect(mockQueue.add).toHaveBeenCalledWith(
-      'deliver',
-      expect.objectContaining({
-        webhookSecretRefId: 'secret-ref-1',
-        body: expect.objectContaining({
-          status: 'SUCCEEDED',
-          attempt: 1,
-          durationMs: null,
-          error: null,
-        }),
-      }),
-      expect.anything(),
-    );
+    const [jobName, jobData] = mockQueue.add.mock.calls[0];
+    expect(jobName).toBe('deliver');
+    expect(jobData).toMatchObject({ webhookSecretRefId: 'secret-ref-1' });
+    expect(jobData.body).toMatchObject({
+      status: 'SUCCEEDED',
+      attempt: 1,
+      durationMs: null,
+      error: null,
+    });
   });
 });

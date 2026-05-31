@@ -1,9 +1,10 @@
 import type {} from 'fs/promises';
+import { jest as jestEsm } from '@jest/globals';
 
 // Mock fs/promises at the module level so jest can intercept the named import
 // inside vaultTokenProvider.ts
 const readFileMock = jest.fn();
-jest.unstable_mockModule('fs/promises', () => ({
+jestEsm.unstable_mockModule('fs/promises', () => ({
   readFile: readFileMock,
 }));
 
@@ -50,7 +51,7 @@ describe('AppRoleTokenProvider', () => {
     fetchSpy.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      json: async () => ({ auth: { client_token: clientToken, lease_duration: leaseDurationSec } }),
+      json: () => Promise.resolve({ auth: { client_token: clientToken, lease_duration: leaseDurationSec } }),
     });
   }
 
@@ -95,7 +96,7 @@ describe('AppRoleTokenProvider', () => {
     fetchSpy.mockResolvedValueOnce({
       ok: false,
       status: 400,
-      text: async () => 'invalid secret_id',
+      text: () => Promise.resolve('invalid secret_id'),
     });
     const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
     await expect(p.getToken()).rejects.toThrow(/Vault.*login.*400/i);
