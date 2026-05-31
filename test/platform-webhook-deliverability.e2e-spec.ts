@@ -20,9 +20,11 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import type { WebhookDeliverabilitySnapshotDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('GET /platform/webhook-deliverability (e2e)', () => {
   let app: INestApplication;
@@ -157,45 +159,46 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
   });
 
   it('returns 401 with no Authorization header', async () => {
-    await request(app.getHttpServer()).get('/platform/webhook-deliverability').expect(401);
+    await request(httpServer(app)).get('/platform/webhook-deliverability').expect(401);
   });
 
   it('returns the snapshot for a platform admin', async () => {
-    const res = await request(app.getHttpServer()).get('/platform/webhook-deliverability').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get('/platform/webhook-deliverability').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    const body = jsonBody<WebhookDeliverabilitySnapshotDTO>(res);
 
-    expect(res.body.inboundKpi.total).toBeGreaterThanOrEqual(9);
-    expect(res.body.inboundKpi.accepted).toBeGreaterThanOrEqual(6);
-    expect(res.body.inboundKpi.rejected).toBeGreaterThanOrEqual(3);
+    expect(body.inboundKpi.total).toBeGreaterThanOrEqual(9);
+    expect(body.inboundKpi.accepted).toBeGreaterThanOrEqual(6);
+    expect(body.inboundKpi.rejected).toBeGreaterThanOrEqual(3);
 
-    expect(res.body.inboundHourly).toHaveLength(24);
+    expect(body.inboundHourly).toHaveLength(24);
 
-    const stripeRow = res.body.vendors.find((v: { vendor: string }) => v.vendor === 'Stripe');
+    const stripeRow = body.vendors.find((v) => v.vendor === 'Stripe');
     expect(stripeRow).toBeDefined();
-    expect(stripeRow.total).toBeGreaterThanOrEqual(8);
-    expect(stripeRow.accepted).toBeGreaterThanOrEqual(6);
-    expect(stripeRow.rejected).toBeGreaterThanOrEqual(2);
-    expect(stripeRow.topRejectReason).toBe('SIGNATURE_INVALID');
+    expect(stripeRow?.total).toBeGreaterThanOrEqual(8);
+    expect(stripeRow?.accepted).toBeGreaterThanOrEqual(6);
+    expect(stripeRow?.rejected).toBeGreaterThanOrEqual(2);
+    expect(stripeRow?.topRejectReason).toBe('SIGNATURE_INVALID');
 
-    const slackRow = res.body.vendors.find((v: { vendor: string }) => v.vendor === 'Slack');
+    const slackRow = body.vendors.find((v) => v.vendor === 'Slack');
     expect(slackRow).toBeDefined();
-    expect(slackRow.topRejectReason).toBe('NOT_FOUND');
+    expect(slackRow?.topRejectReason).toBe('NOT_FOUND');
 
-    expect(res.body.outboundDlq.length).toBeGreaterThanOrEqual(2);
-    for (const row of res.body.outboundDlq) {
+    expect(body.outboundDlq.length).toBeGreaterThanOrEqual(2);
+    for (const row of body.outboundDlq) {
       expect(row.result).not.toBe('ACCEPTED');
     }
     // 8d-old row should NOT appear
-    const has8DayOld = res.body.outboundDlq.some((r: { errorMessage: string | null }) => r.errorMessage === 'old');
+    const has8DayOld = body.outboundDlq.some((r) => r.errorMessage === 'old');
     expect(has8DayOld).toBe(false);
 
-    expect(typeof res.body.snapshotAt).toBe('string');
+    expect(typeof body.snapshotAt).toBe('string');
   });
 
   it('returns 403 for a non-platform-admin user', async () => {
     const orgId = seeded.orgs[0].organizationId;
     const orgUser = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ]);
 
-    await request(app.getHttpServer()).get('/platform/webhook-deliverability').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
+    await request(httpServer(app)).get('/platform/webhook-deliverability').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
 
     await deleteBootstrappedUser(ds, orgUser);
   });

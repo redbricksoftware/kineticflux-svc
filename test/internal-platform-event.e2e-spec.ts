@@ -30,6 +30,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 const INTERNAL_TOKEN = 'e2e-internal-platform-event-token';
 
@@ -74,7 +75,7 @@ describe('POST /internal/platform-event (e2e)', () => {
 
   describe('InternalRunnerGuard — auth enforcement', () => {
     it('401 — no Authorization header', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .send({
           eventName: 'token.budget.exceeded',
@@ -85,7 +86,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('401 — wrong bearer token', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', 'Bearer definitely-not-the-right-token')
         .send({
@@ -103,7 +104,7 @@ describe('POST /internal/platform-event (e2e)', () => {
 
   describe('valid body — accepted', () => {
     it('204 — minimal valid body (no organizationId)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -116,7 +117,7 @@ describe('POST /internal/platform-event (e2e)', () => {
 
     it('204 — full body with organizationId and actorUserId', async () => {
       // Use real UUID v4 values — class-validator @IsUUID() rejects all-zeros UUIDs.
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -150,7 +151,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     // explicitly documents the reserved prefix, and test that a valid-regex name
     // NOT starting with that prefix is accepted (204).
     it('400 — event name with uppercase letters does not match regex', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -162,7 +163,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('400 — event name with only one segment (no dot)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -174,7 +175,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('400 — event name with four segments (too many dots)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -186,7 +187,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('204 — three-segment event name is accepted by the regex', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -206,7 +207,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — occurredAt more than 5 minutes in the future', async () => {
       const futureTs = new Date(Date.now() + 6 * 60_000).toISOString();
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -216,13 +217,14 @@ describe('POST /internal/platform-event (e2e)', () => {
         })
         .expect(400);
 
-      expect(res.body.code ?? res.body.message).toMatch(/CLOCK_SKEW|clock/i);
+      const body = jsonBody<{ code?: string; message?: string }>(res);
+      expect(body.code ?? body.message).toMatch(/CLOCK_SKEW|clock/i);
     });
 
     it('400 — occurredAt more than 5 minutes in the past', async () => {
       const pastTs = new Date(Date.now() - 6 * 60_000).toISOString();
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -232,11 +234,12 @@ describe('POST /internal/platform-event (e2e)', () => {
         })
         .expect(400);
 
-      expect(res.body.code ?? res.body.message).toMatch(/CLOCK_SKEW|clock/i);
+      const body = jsonBody<{ code?: string; message?: string }>(res);
+      expect(body.code ?? body.message).toMatch(/CLOCK_SKEW|clock/i);
     });
 
     it('204 — occurredAt exactly at now (zero skew)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -254,7 +257,7 @@ describe('POST /internal/platform-event (e2e)', () => {
 
   describe('missing required fields', () => {
     it('400 — missing payload field', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -266,7 +269,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('400 — missing eventName field', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -278,7 +281,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('400 — missing occurredAt field', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -290,7 +293,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('400 — payload is not an object (string instead)', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -312,7 +315,7 @@ describe('POST /internal/platform-event (e2e)', () => {
       const uniquePayload = { test: 'e2e-ingest-then-read', ts: occurredAt };
 
       // Ingest via the internal endpoint.
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/internal/platform-event')
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .send({
@@ -327,24 +330,25 @@ describe('POST /internal/platform-event (e2e)', () => {
       await new Promise((r) => setTimeout(r, 200));
 
       // Read back via the platform admin endpoint.
-      const res = await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      expect(res.body.items.length).toBeGreaterThan(0);
-      expect('nextCursor' in res.body).toBe(true);
+      const body = jsonBody<{ items: Record<string, unknown>[]; nextCursor?: unknown }>(res);
+      expect(Array.isArray(body.items)).toBe(true);
+      expect(body.items.length).toBeGreaterThan(0);
+      expect('nextCursor' in body).toBe(true);
 
       // Verify envelope shape: every item has the expected fields.
-      const first = res.body.items[0] as Record<string, unknown>;
+      const first = body.items[0];
       expect(first).toHaveProperty('eventName', 'token.budget.exceeded');
       expect(first).toHaveProperty('redactionStatus');
     });
 
     it('GET /platform/event-log — 401 without auth token', async () => {
-      await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).expect(401);
+      await request(httpServer(app)).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).expect(401);
     });
 
     it('GET /platform/event-log — 403 for org-scoped admin (lacks platform membership)', async () => {
-      await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
+      await request(httpServer(app)).get('/platform/event-log').query({ eventName: 'token.budget.exceeded' }).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
     });
   });
 });

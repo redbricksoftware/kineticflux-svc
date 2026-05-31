@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 /**
  * e2e for /platform/* routes.
@@ -43,18 +44,19 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
   describe('GET /platform/dashboard', () => {
     const route = '/platform/dashboard';
 
-    it('401 — no auth', () => request(app.getHttpServer()).get(route).expect(401));
+    it('401 — no auth', () => request(httpServer(app)).get(route).expect(401));
 
-    it('403 — org-scoped admin', () => request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
+    it('403 — org-scoped admin', () => request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
 
     it('200 — platform admin — body has kpis.runsTotal, runsOverTime, topOrgs', async () => {
-      const res = await request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(res.body).toHaveProperty('kpis');
-      expect(typeof res.body.kpis.runsTotal).toBe('number');
-      expect(Number.isNaN(res.body.kpis.runsTotal)).toBe(false);
-      expect(Array.isArray(res.body.runsOverTime)).toBe(true);
-      expect(Array.isArray(res.body.topOrgs)).toBe(true);
+      const body = jsonBody<{ kpis: { runsTotal: number }; runsOverTime: unknown[]; topOrgs: unknown[] }>(res);
+      expect(body).toHaveProperty('kpis');
+      expect(typeof body.kpis.runsTotal).toBe('number');
+      expect(Number.isNaN(body.kpis.runsTotal)).toBe(false);
+      expect(Array.isArray(body.runsOverTime)).toBe(true);
+      expect(Array.isArray(body.topOrgs)).toBe(true);
     });
   });
 
@@ -65,15 +67,16 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
   describe('GET /platform/flows', () => {
     const route = '/platform/flows';
 
-    it('401 — no auth', () => request(app.getHttpServer()).get(route).expect(401));
+    it('401 — no auth', () => request(httpServer(app)).get(route).expect(401));
 
-    it('403 — org-scoped admin', () => request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
+    it('403 — org-scoped admin', () => request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
 
     it('200 — platform admin — items array + nextCursor field', async () => {
-      const res = await request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      expect(res.body).toHaveProperty('nextCursor');
+      const body = jsonBody<{ items: unknown[]; nextCursor: unknown }>(res);
+      expect(Array.isArray(body.items)).toBe(true);
+      expect(body).toHaveProperty('nextCursor');
     });
   });
 
@@ -85,25 +88,26 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
     it('401 — no auth', () => {
       const orgId = seeded.orgs[0].organizationId;
       const flowId = seeded.flowsByOrg[orgId][0];
-      return request(app.getHttpServer()).get(`/platform/flows/${orgId}/${flowId}`).expect(401);
+      return request(httpServer(app)).get(`/platform/flows/${orgId}/${flowId}`).expect(401);
     });
 
     it('403 — org-scoped admin', () => {
       const orgId = seeded.orgs[0].organizationId;
       const flowId = seeded.flowsByOrg[orgId][0];
-      return request(app.getHttpServer()).get(`/platform/flows/${orgId}/${flowId}`).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
+      return request(httpServer(app)).get(`/platform/flows/${orgId}/${flowId}`).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
     });
 
     it('200 — platform admin — flowId, name, organizationId, data present', async () => {
       const orgId = seeded.orgs[0].organizationId;
       const flowId = seeded.flowsByOrg[orgId][0];
 
-      const res = await request(app.getHttpServer()).get(`/platform/flows/${orgId}/${flowId}`).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(`/platform/flows/${orgId}/${flowId}`).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(res.body).toHaveProperty('flowId');
-      expect(res.body).toHaveProperty('name');
-      expect(res.body).toHaveProperty('organizationId');
-      expect(res.body).toHaveProperty('data');
+      const body = jsonBody<{ flowId: string; name: string; organizationId: string; data: unknown }>(res);
+      expect(body).toHaveProperty('flowId');
+      expect(body).toHaveProperty('name');
+      expect(body).toHaveProperty('organizationId');
+      expect(body).toHaveProperty('data');
     });
   });
 
@@ -114,15 +118,16 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
   describe('GET /platform/drift', () => {
     const route = '/platform/drift';
 
-    it('401 — no auth', () => request(app.getHttpServer()).get(route).expect(401));
+    it('401 — no auth', () => request(httpServer(app)).get(route).expect(401));
 
-    it('403 — org-scoped admin', () => request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
+    it('403 — org-scoped admin', () => request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
 
     it('200 — platform admin — items array + nextCursor field', async () => {
-      const res = await request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      expect(res.body).toHaveProperty('nextCursor');
+      const body = jsonBody<{ items: unknown[]; nextCursor: unknown }>(res);
+      expect(Array.isArray(body.items)).toBe(true);
+      expect(body).toHaveProperty('nextCursor');
     });
   });
 
@@ -133,15 +138,16 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
   describe('GET /platform/runs/failed', () => {
     const route = '/platform/runs/failed';
 
-    it('401 — no auth', () => request(app.getHttpServer()).get(route).expect(401));
+    it('401 — no auth', () => request(httpServer(app)).get(route).expect(401));
 
-    it('403 — org-scoped admin', () => request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
+    it('403 — org-scoped admin', () => request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
 
     it('200 — platform admin — items array; every present item has status FAILED', async () => {
-      const res = await request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      for (const item of res.body.items as Array<{ status: string }>) {
+      const body = jsonBody<{ items: { status: string }[] }>(res);
+      expect(Array.isArray(body.items)).toBe(true);
+      for (const item of body.items) {
         expect(item.status).toBe('FAILED');
       }
     });
@@ -154,15 +160,16 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
   describe('GET /platform/audit-log', () => {
     const route = '/platform/audit-log';
 
-    it('401 — no auth', () => request(app.getHttpServer()).get(route).expect(401));
+    it('401 — no auth', () => request(httpServer(app)).get(route).expect(401));
 
-    it('403 — org-scoped admin', () => request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
+    it('403 — org-scoped admin', () => request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
 
     it('200 — platform admin — items array + nextCursor field', async () => {
-      const res = await request(app.getHttpServer()).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      expect(res.body).toHaveProperty('nextCursor');
+      const body = jsonBody<{ items: unknown[]; nextCursor: unknown }>(res);
+      expect(Array.isArray(body.items)).toBe(true);
+      expect(body).toHaveProperty('nextCursor');
     });
   });
 });
