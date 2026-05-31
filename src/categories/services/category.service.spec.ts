@@ -1,7 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm';
+import { QueryFailedError } from 'typeorm';
 import { Category } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../events/category.events.js';
@@ -31,11 +31,17 @@ function makeQueryFailedError(message: string): QueryFailedError {
   return err;
 }
 
+// Plain jest.Mock per method so `expect(repo.x)` does not trip unbound-method
+// (jest.Mocked<T> carries the class's `this`-typing). Cast at the DI boundary.
+type CategoryRepoMock = { create: jest.Mock; save: jest.Mock; findOne: jest.Mock; delete: jest.Mock };
+type CategoryReadRepoMock = { find: jest.Mock };
+type EventsMock = { sendMessage: jest.Mock };
+
 describe('CategoryService', () => {
   let service: CategoryService;
-  let repo: jest.Mocked<Repository<Category>>;
-  let readRepo: jest.Mocked<Repository<Category>>;
-  let events: jest.Mocked<KFEventEmitterV2>;
+  let repo: CategoryRepoMock;
+  let readRepo: CategoryReadRepoMock;
+  let events: EventsMock;
 
   beforeEach(async () => {
     repo = {
