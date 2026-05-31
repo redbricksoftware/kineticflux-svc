@@ -1,3 +1,6 @@
+import { type Redis } from 'ioredis';
+import { type FlowRunVertexResultService } from './flowRunVertexResult.service.js';
+import { type PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { VertexPayloadPurgeSchedule } from './vertexPayloadPurge.schedule.js';
 
 describe('VertexPayloadPurgeSchedule', () => {
@@ -19,7 +22,7 @@ describe('VertexPayloadPurgeSchedule', () => {
     const settings = {
       getInt: opts.getInt ?? jest.fn().mockResolvedValue(30),
     };
-    const sched = new VertexPayloadPurgeSchedule(svc as never, settings as never, redis as never);
+    const sched = new VertexPayloadPurgeSchedule(svc as unknown as FlowRunVertexResultService, settings as unknown as PlatformSettingsService, redis as unknown as Redis);
     return { sched, svc, redis, settings };
   }
 

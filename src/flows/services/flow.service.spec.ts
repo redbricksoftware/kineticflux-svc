@@ -1,7 +1,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, type FlowGraph } from '@kineticflux/shared-dto';
-import { DataSource, EntityManager, In, IsNull } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, type Repository } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import type { FlowGraphValidator } from './flowGraph.validator.js';
@@ -171,9 +171,9 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   };
 
   const sut = new FlowService(
-    flowReadRepo as never,
-    versionWrite as never,
-    versionRead as never,
+    flowReadRepo as unknown as Repository<Flow>,
+    versionWrite as unknown as Repository<FlowVersion>,
+    versionRead as unknown as Repository<FlowVersion>,
     dataSource,
     validator as unknown as FlowGraphValidator,
     events as unknown as KFEventEmitterV2,
@@ -367,7 +367,17 @@ describe('FlowService.update scalar-only patch', () => {
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
 
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSync as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     await expect(sut.update(ORG, FLOW_ID, { name: 'x' }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
   });
@@ -521,7 +531,17 @@ describe('FlowService.disable', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSyncStub as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSyncStub as unknown as TriggerSyncService,
+    );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
 
@@ -538,7 +558,17 @@ describe('FlowService.disable', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSyncStub as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSyncStub as unknown as TriggerSyncService,
+    );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
 
@@ -559,7 +589,17 @@ describe('FlowService.enable', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSyncStub as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSyncStub as unknown as TriggerSyncService,
+    );
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
 
@@ -652,7 +692,17 @@ describe('FlowService.listForOrg', () => {
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
 
-    const sut = new FlowService(flowReadRepo as never, {} as never, versionRead as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSync as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      versionRead as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     const rows = await sut.listForOrg(ORG);
 
@@ -749,7 +799,17 @@ describe('FlowService.deleteFlow', () => {
     const validator = { validate: jest.fn(), validateStructure: jest.fn(), validateCompleteness: jest.fn(), sanitizeForTemplate: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSync as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
 
@@ -770,7 +830,17 @@ describe('FlowService.deleteFlow', () => {
     const validator = {};
     const flowVersionService = {};
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSync as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     await expect(sut.deleteFlow(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
     expect(events.sendMessage).not.toHaveBeenCalledWith('flow.deleted', expect.anything());
@@ -792,7 +862,17 @@ describe('FlowService.deleteFlow', () => {
     const validator = {};
     const flowVersionService = {};
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSync as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
     await expect(sut.deleteFlow(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
@@ -805,7 +885,17 @@ describe('FlowService.deleteFlow', () => {
     const validator = {};
     const flowVersionService = {};
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, validator as never, events as never, flowVersionService as never, mockArtifactValidation, triggerSync as never);
+    const sut = new FlowService(
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
+      dataSource,
+      validator as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     const OTHER_ORG = '12345678-1234-1234-1234-123456789012';
     await expect(sut.deleteFlow(OTHER_ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
@@ -868,9 +958,9 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
-      flowReadRepo as never,
-      {} as never,
-      {} as never,
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
       dataSource,
       { validate: jest.fn() } as unknown as FlowGraphValidator,
       events as unknown as KFEventEmitterV2,
@@ -898,9 +988,9 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
-      flowReadRepo as never,
-      {} as never,
-      {} as never,
+      flowReadRepo as unknown as Repository<Flow>,
+      {} as unknown as Repository<FlowVersion>,
+      {} as unknown as Repository<FlowVersion>,
       dataSource,
       { validate: jest.fn() } as unknown as FlowGraphValidator,
       events as unknown as KFEventEmitterV2,

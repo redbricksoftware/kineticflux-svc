@@ -4,11 +4,12 @@ import { LastRunOutputController } from './last-run-output.controller.js';
 import { LastRunOutputService } from '../services/last-run-output.service.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { type RequestUser } from '../../auth/decorators/user.decorator.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = 'flow-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const VERTEX_ID = 'vertex-1';
-const MOCK_USER = { sub: 'user-1', organizationId: ORG } as never;
+const MOCK_USER = { sub: 'user-1', organizationId: ORG } as unknown as RequestUser;
 
 describe('LastRunOutputController', () => {
   let controller: LastRunOutputController;

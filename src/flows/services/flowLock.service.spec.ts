@@ -1,6 +1,6 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { Flow, type StandardFields } from '@kineticflux/shared-dto';
-import { DataSource, EntityManager } from 'typeorm';
+import { Flow, RoleMembership, type StandardFields } from '@kineticflux/shared-dto';
+import { DataSource, EntityManager, type Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { FlowLockService } from './flowLock.service.js';
 
@@ -60,7 +60,7 @@ function buildSut(flowFindResult: Flow | null, hasMembershipManage = false) {
     sendMessage: jest.fn().mockResolvedValue(undefined),
   };
 
-  const sut = new FlowLockService(flowRead as never, membershipRead as never, dataSource, events as KFEventEmitterV2);
+  const sut = new FlowLockService(flowRead as unknown as Repository<Flow>, membershipRead as unknown as Repository<RoleMembership>, dataSource, events as KFEventEmitterV2);
 
   return { sut, em, events, membershipQb };
 }

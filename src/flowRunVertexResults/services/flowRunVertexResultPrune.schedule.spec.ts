@@ -1,3 +1,5 @@
+import { type Redis } from 'ioredis';
+import { type FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 import { FlowRunVertexResultPruneSchedule, clampRetentionDays } from './flowRunVertexResultPrune.schedule.js';
 
 describe('clampRetentionDays', () => {
@@ -42,7 +44,7 @@ describe('FlowRunVertexResultPruneSchedule', () => {
     const redis = {
       set: jest.fn().mockResolvedValue(setReturns),
     };
-    const sched = new FlowRunVertexResultPruneSchedule(svc as never, 90, redis as never);
+    const sched = new FlowRunVertexResultPruneSchedule(svc as unknown as FlowRunVertexResultService, 90, redis as unknown as Redis);
     return { sched, svc, redis };
   }
 
