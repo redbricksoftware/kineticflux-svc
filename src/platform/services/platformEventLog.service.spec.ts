@@ -5,16 +5,28 @@ import { PlatformEventLogService } from './platformEventLog.service.js';
 import { PlatformEventLogStream } from './platformEventLogStream.js';
 import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
+interface WriterMock {
+  create: jest.Mock<PlatformEventLog, [Partial<PlatformEventLog>]>;
+  save: jest.Mock<Promise<PlatformEventLog>, [PlatformEventLog]>;
+}
+interface ReaderMock {
+  createQueryBuilder: jest.Mock;
+  manager: { find: jest.Mock };
+}
+interface StreamMock {
+  push: jest.Mock;
+}
+
 describe('PlatformEventLogService', () => {
   let service: PlatformEventLogService;
-  let writerRepo: any;
-  let readerRepo: any;
-  let stream: any;
+  let writerRepo: WriterMock;
+  let readerRepo: ReaderMock;
+  let stream: StreamMock;
 
   beforeEach(async () => {
     writerRepo = {
-      create: jest.fn().mockImplementation((row) => ({ ...row, id: 'gen-id' })),
-      save: jest.fn().mockImplementation(async (row) => row),
+      create: jest.fn((row: Partial<PlatformEventLog>) => ({ ...row, id: 'gen-id' }) as PlatformEventLog),
+      save: jest.fn((row: PlatformEventLog) => Promise.resolve(row)),
     };
     readerRepo = {
       createQueryBuilder: jest.fn(),
@@ -26,7 +38,7 @@ describe('PlatformEventLogService', () => {
       providers: [PlatformEventLogService, { provide: getRepositoryToken(PlatformEventLog), useValue: writerRepo }, { provide: getRepositoryToken(PlatformEventLog, 'read'), useValue: readerRepo }, { provide: PlatformEventLogStream, useValue: stream }],
     }).compile();
 
-    service = mod.get(PlatformEventLogService);
+    service = mod.get<PlatformEventLogService>(PlatformEventLogService);
   });
 
   describe('listEvents', () => {
