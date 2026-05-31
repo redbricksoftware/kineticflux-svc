@@ -6,6 +6,7 @@ import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_ALL_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { TemplateTestRunService } from '../services/templateTestRun.service.js';
 import { TemplateTestRunController } from './templateTestRun.controller.js';
+import type { TemplateCaller } from '../services/template.service.js';
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -31,11 +32,14 @@ const PLATFORM_ADMIN_REQ = makeAuthedReq(ACTOR_ID, [
   },
 ]);
 
+// Plain jest.Mock per method so `expect(service.x)` does not trip unbound-method.
+type ServiceMock = Record<keyof TemplateTestRunService, jest.Mock>;
+
 // ─── TemplateTestRunController unit tests ─────────────────────────────────────
 
 describe('TemplateTestRunController', () => {
   let controller: TemplateTestRunController;
-  let service: jest.Mocked<TemplateTestRunService>;
+  let service: ServiceMock;
   let reflector: Reflector;
 
   beforeEach(async () => {
@@ -59,14 +63,18 @@ describe('TemplateTestRunController', () => {
   // ─── Permissions metadata ─────────────────────────────────────────────────
 
   describe('permissions metadata', () => {
+    // Read route-decorator metadata off the prototype via an index-typed view so
+    // the method reference doesn't carry `this` (avoids unbound-method).
+    const proto = TemplateTestRunController.prototype as unknown as Record<string, object>;
+
     it('POST test-run requires TEMPLATE_EDIT AND FLOW_EXECUTE (all)', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_ALL_KEY, controller.kickoff);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_ALL_KEY, proto.kickoff);
       expect(perms).toContain(PermissionENUM.TEMPLATE_EDIT);
       expect(perms).toContain(PermissionENUM.FLOW_EXECUTE);
     });
 
     it('DELETE :flowId/ephemeral requires TEMPLATE_EDIT AND FLOW_EXECUTE (all)', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_ALL_KEY, controller.deleteEphemeral);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_ALL_KEY, proto.deleteEphemeral);
       expect(perms).toContain(PermissionENUM.TEMPLATE_EDIT);
       expect(perms).toContain(PermissionENUM.FLOW_EXECUTE);
     });
@@ -136,18 +144,18 @@ describe('TemplateTestRunController', () => {
 
   describe('buildTemplateCaller (via kickoff)', () => {
     it('correctly extracts userId from req.user.sub', async () => {
-      service.kickoff.mockImplementation(async (_orgId, _templateId, _graph, caller) => {
+      service.kickoff.mockImplementation((_orgId: string, _templateId: string, _graph: unknown, caller: TemplateCaller) => {
         expect(caller.userId).toBe(ACTOR_ID);
-        return { runId: RUN_ID, ephemeralFlowId: EPHEMERAL_FLOW_ID };
+        return Promise.resolve({ runId: RUN_ID, ephemeralFlowId: EPHEMERAL_FLOW_ID });
       });
 
       await controller.kickoff(ORG_ID, { templateId: TEMPLATE_ID, graph: { nodes: [], edges: [] } }, PLATFORM_ADMIN_REQ);
     });
 
     it('hasPlatformPermission returns true for platform-level permission in JWT', async () => {
-      service.kickoff.mockImplementation(async (_orgId, _templateId, _graph, caller) => {
+      service.kickoff.mockImplementation((_orgId: string, _templateId: string, _graph: unknown, caller: TemplateCaller) => {
         expect(caller.hasPlatformPermission(PermissionENUM.TEMPLATE_EDIT)).toBe(true);
-        return { runId: RUN_ID, ephemeralFlowId: EPHEMERAL_FLOW_ID };
+        return Promise.resolve({ runId: RUN_ID, ephemeralFlowId: EPHEMERAL_FLOW_ID });
       });
 
       await controller.kickoff(ORG_ID, { templateId: TEMPLATE_ID, graph: { nodes: [], edges: [] } }, PLATFORM_ADMIN_REQ);
