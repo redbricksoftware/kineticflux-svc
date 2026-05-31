@@ -1,8 +1,17 @@
+import type { Repository } from 'typeorm';
+import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { RecentVendorFailuresProbe } from './recentVendorFailures.probe.js';
 
+// The probe reads raw SQL projection rows (DB column names) — model as a loose record.
+type RawRow = Record<string, unknown>;
+type RepoMock = { query: jest.Mock<Promise<unknown>, [string, ...unknown[]]> };
+
 describe('RecentVendorFailuresProbe', () => {
-  function makeRepo(rows: any[]) {
-    return { query: jest.fn().mockResolvedValue(rows) } as any;
+  function makeRepo(rows: RawRow[]): RepoMock {
+    return { query: jest.fn<Promise<unknown>, [string, ...unknown[]]>().mockResolvedValue(rows) };
+  }
+  function asRepo(repo: RepoMock): Repository<FlowRunVertexResult> {
+    return repo as unknown as Repository<FlowRunVertexResult>;
   }
 
   it('shapes rows for the DTO with ISO createdAt', async () => {
@@ -23,7 +32,7 @@ describe('RecentVendorFailuresProbe', () => {
         createdAt: new Date('2026-05-24T10:00:00Z'),
       },
     ]);
-    const probe = new RecentVendorFailuresProbe(repo);
+    const probe = new RecentVendorFailuresProbe(asRepo(repo));
     const result = await probe.probe();
     expect(result).toHaveLength(1);
     expect(result[0]).toEqual({
@@ -61,7 +70,7 @@ describe('RecentVendorFailuresProbe', () => {
         createdAt: new Date('2026-05-24T11:00:00Z'),
       },
     ]);
-    const probe = new RecentVendorFailuresProbe(repo);
+    const probe = new RecentVendorFailuresProbe(asRepo(repo));
     const result = await probe.probe();
     expect(result[0].organizationName).toBeNull();
     expect(result[0].flowName).toBeNull();
@@ -71,8 +80,8 @@ describe('RecentVendorFailuresProbe', () => {
 
   it('sends the right SQL with 7d filter, failed-set predicate, ORDER + LIMIT 50', async () => {
     const repo = makeRepo([]);
-    await new RecentVendorFailuresProbe(repo).probe();
-    const sql = (repo.query as jest.Mock).mock.calls[0][0] as string;
+    await new RecentVendorFailuresProbe(asRepo(repo)).probe();
+    const sql = repo.query.mock.calls[0][0];
     expect(sql).toMatch(/r\."vendor" IS NOT NULL/);
     expect(sql).toMatch(/r\."status" IN \('FAILED', 'FAILED_HANDLED', 'TIMED_OUT'\)/);
     expect(sql).toMatch(/interval\s*'7 days'/);
