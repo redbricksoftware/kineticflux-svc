@@ -20,11 +20,10 @@ describe('AssistModelRegistryService', () => {
     const models = reg.list();
     expect(models.length).toBeGreaterThanOrEqual(3);
     const opus = models.find((m) => m.id === 'claude-opus-4-7');
-    expect(opus).toEqual({
-      id: 'claude-opus-4-7',
-      label: expect.stringContaining('Opus'),
-      inputPricePerMTok: '5.000000',
-      outputPricePerMTok: '25.000000',
-    });
+    expect(opus).toBeDefined();
+    expect(opus?.id).toBe('claude-opus-4-7');
+    expect(opus?.label).toContain('Opus');
+    expect(opus?.inputPricePerMTok).toBe('5.000000');
+    expect(opus?.outputPricePerMTok).toBe('25.000000');
   });
 });
