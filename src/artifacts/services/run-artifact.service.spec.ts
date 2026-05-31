@@ -1,12 +1,32 @@
 import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
-import { LessThan, Repository } from 'typeorm';
+import { type FindManyOptions } from 'typeorm';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
 import { RunArtifactService } from './run-artifact.service.js';
+
+// Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
+interface WriteRepoMock {
+  save: jest.Mock<Promise<RunArtifact[]>, [RunArtifact[]]>;
+  delete: jest.Mock;
+  find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
+  findOne: jest.Mock;
+}
+interface ReadRepoMock {
+  find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
+  findOne: jest.Mock;
+}
+interface EventsMock {
+  emit: jest.Mock;
+  sendMessage: jest.Mock;
+}
+interface SignedUrlMock {
+  mint: jest.Mock;
+  deleteObject: jest.Mock;
+}
 
 const ORG_A = 'aaaa0000-0000-0000-0000-000000000001';
 const ORG_B = 'bbbb0000-0000-0000-0000-000000000002';
@@ -46,27 +66,27 @@ function makeArtifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
 
 describe('RunArtifactService', () => {
   let service: RunArtifactService;
-  let writeRepo: jest.Mocked<Repository<RunArtifact>>;
-  let readRepo: jest.Mocked<Repository<RunArtifact>>;
-  let events: jest.Mocked<KFEventEmitterV2>;
-  let signedUrlService: jest.Mocked<SignedUrlService>;
+  let writeRepo: WriteRepoMock;
+  let readRepo: ReadRepoMock;
+  let events: EventsMock;
+  let signedUrlService: SignedUrlMock;
 
   beforeEach(async () => {
-    const mockWrite = {
-      save: jest.fn(),
+    writeRepo = {
+      save: jest.fn() as WriteRepoMock['save'],
       delete: jest.fn(),
-      find: jest.fn(),
+      find: jest.fn() as WriteRepoMock['find'],
       findOne: jest.fn(),
     };
-    const mockRead = {
-      find: jest.fn(),
+    readRepo = {
+      find: jest.fn() as ReadRepoMock['find'],
       findOne: jest.fn(),
     };
-    const mockEvents: Partial<jest.Mocked<KFEventEmitterV2>> = {
+    events = {
       emit: jest.fn().mockReturnValue(true),
       sendMessage: jest.fn().mockResolvedValue(undefined),
     };
-    const mockSignedUrl: Partial<jest.Mocked<SignedUrlService>> = {
+    signedUrlService = {
       mint: jest.fn().mockResolvedValue('https://signed-url.example.com/test'),
       deleteObject: jest.fn().mockResolvedValue('deleted'),
     };
@@ -74,18 +94,14 @@ describe('RunArtifactService', () => {
     const module = await Test.createTestingModule({
       providers: [
         RunArtifactService,
-        { provide: getRepositoryToken(RunArtifact), useValue: mockWrite },
-        { provide: getRepositoryToken(RunArtifact, 'read'), useValue: mockRead },
-        { provide: KFEventEmitterV2, useValue: mockEvents },
-        { provide: SignedUrlService, useValue: mockSignedUrl },
+        { provide: getRepositoryToken(RunArtifact), useValue: writeRepo },
+        { provide: getRepositoryToken(RunArtifact, 'read'), useValue: readRepo },
+        { provide: KFEventEmitterV2, useValue: events },
+        { provide: SignedUrlService, useValue: signedUrlService },
       ],
     }).compile();
 
-    service = module.get(RunArtifactService);
-    writeRepo = module.get(getRepositoryToken(RunArtifact));
-    readRepo = module.get(getRepositoryToken(RunArtifact, 'read'));
-    events = module.get(KFEventEmitterV2);
-    signedUrlService = module.get(SignedUrlService);
+    service = module.get<RunArtifactService>(RunArtifactService);
   });
 
   // -------------------------------------------------------------------------
@@ -110,12 +126,12 @@ describe('RunArtifactService', () => {
       };
 
       const saved = [makeArtifact()];
-      (writeRepo.save as jest.Mock).mockResolvedValue(saved);
+      writeRepo.save.mockResolvedValue(saved);
 
       const result = await service.createBatch(ORG_A, RUN_ID, [dto]);
 
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
-      const savedRow = (writeRepo.save as jest.Mock).mock.calls[0][0][0] as Partial<RunArtifact>;
+      const savedRow = writeRepo.save.mock.calls[0][0][0] as Partial<RunArtifact>;
       expect(savedRow.organizationId).toBe(ORG_A);
       expect(savedRow.flowRunId).toBe(RUN_ID);
 
@@ -145,7 +161,7 @@ describe('RunArtifactService', () => {
       };
 
       const saved = [makeArtifact({ runArtifactId: 'id1' }), makeArtifact({ runArtifactId: 'id2' })];
-      (writeRepo.save as jest.Mock).mockResolvedValue(saved);
+      writeRepo.save.mockResolvedValue(saved);
 
       await service.createBatch(ORG_A, RUN_ID, [dto as never, { ...dto } as never]);
       expect(events.emit).toHaveBeenCalledTimes(2);
@@ -165,11 +181,11 @@ describe('RunArtifactService', () => {
         checksum: 'abc',
         metadata: oversized,
       };
-      (writeRepo.save as jest.Mock).mockResolvedValue([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
 
       await service.createBatch(ORG_A, RUN_ID, [dto]);
 
-      const savedRows = (writeRepo.save as jest.Mock).mock.calls[0][0] as Array<{ metadataJson: unknown }>;
+      const savedRows = writeRepo.save.mock.calls[0][0] as Array<{ metadataJson: unknown }>;
       expect(savedRows[0].metadataJson).toMatchObject({ truncated: true });
       // Must NOT be silently dropped to null.
       expect(savedRows[0].metadataJson).not.toBeNull();
@@ -189,11 +205,11 @@ describe('RunArtifactService', () => {
         checksum: 'abc',
         metadata: small,
       };
-      (writeRepo.save as jest.Mock).mockResolvedValue([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
 
       await service.createBatch(ORG_A, RUN_ID, [dto]);
 
-      const savedRows = (writeRepo.save as jest.Mock).mock.calls[0][0] as Array<{ metadataJson: unknown }>;
+      const savedRows = writeRepo.save.mock.calls[0][0] as Array<{ metadataJson: unknown }>;
       expect(savedRows[0].metadataJson).toEqual(small);
     });
   });
@@ -203,8 +219,8 @@ describe('RunArtifactService', () => {
   // -------------------------------------------------------------------------
   describe('listForRun', () => {
     it('uses read replica and scopes by organizationId', async () => {
-      (readRepo.find as jest.Mock).mockResolvedValue([makeArtifact()]);
-      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+      readRepo.find.mockResolvedValue([makeArtifact()]);
+      signedUrlService.mint.mockResolvedValue(null);
 
       await service.listForRun(ORG_A, RUN_ID);
 
@@ -217,7 +233,7 @@ describe('RunArtifactService', () => {
     });
 
     it('does NOT return rows from a different org (query scoping)', async () => {
-      (readRepo.find as jest.Mock).mockResolvedValue([]);
+      readRepo.find.mockResolvedValue([]);
       await service.listForRun(ORG_B, RUN_ID);
       expect(readRepo.find).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -227,8 +243,8 @@ describe('RunArtifactService', () => {
     });
 
     it('includes signed URLs for S3 rows', async () => {
-      (readRepo.find as jest.Mock).mockResolvedValue([makeArtifact()]);
-      (signedUrlService.mint as jest.Mock).mockResolvedValue('https://signed.url');
+      readRepo.find.mockResolvedValue([makeArtifact()]);
+      signedUrlService.mint.mockResolvedValue('https://signed.url');
 
       const result = await service.listForRun(ORG_A, RUN_ID);
 
@@ -240,16 +256,16 @@ describe('RunArtifactService', () => {
     // detect truncation) so a run with thousands of per-iteration artifacts
     // can't trigger an unbounded find() + signed-URL fan-out.
     it('caps the find() take so the fan-out is bounded (M21)', async () => {
-      (readRepo.find as jest.Mock).mockResolvedValue([]);
+      readRepo.find.mockResolvedValue([]);
       await service.listForRun(ORG_A, RUN_ID);
-      const arg = (readRepo.find as jest.Mock).mock.calls[0][0] as { take?: number };
+      const arg = readRepo.find.mock.calls[0][0] as { take?: number };
       expect(arg.take).toBe(201);
     });
 
     it('truncates the returned rows to the cap when over the limit (M21)', async () => {
       const overCap = Array.from({ length: 201 }, (_, i) => makeArtifact({ runArtifactId: `art-${i}` }));
-      (readRepo.find as jest.Mock).mockResolvedValue(overCap);
-      (signedUrlService.mint as jest.Mock).mockResolvedValue(null);
+      readRepo.find.mockResolvedValue(overCap);
+      signedUrlService.mint.mockResolvedValue(null);
       const result = await service.listForRun(ORG_A, RUN_ID);
       expect(result).toHaveLength(200);
     });
@@ -261,9 +277,9 @@ describe('RunArtifactService', () => {
   describe('deleteOne', () => {
     it('S3 path: deletes S3 object and row, emits artifact.deleted', async () => {
       const artifact = makeArtifact({ destinationKind: DestinationKindENUM.S3 });
-      (readRepo.findOne as jest.Mock).mockResolvedValue(artifact);
-      (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('deleted');
-      (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
+      readRepo.findOne.mockResolvedValue(artifact);
+      signedUrlService.deleteObject.mockResolvedValue('deleted');
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
 
@@ -279,18 +295,18 @@ describe('RunArtifactService', () => {
     });
 
     it('SFTP path: throws 405 MethodNotAllowedException', async () => {
-      (readRepo.findOne as jest.Mock).mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.SFTP }));
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.SFTP }));
       await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(MethodNotAllowedException);
       expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
     });
 
     it('LOCAL_FS path: throws 405 MethodNotAllowedException', async () => {
-      (readRepo.findOne as jest.Mock).mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS }));
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.LOCAL_FS }));
       await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(MethodNotAllowedException);
     });
 
     it('throws 404 when artifact not found', async () => {
-      (readRepo.findOne as jest.Mock).mockResolvedValue(null);
+      readRepo.findOne.mockResolvedValue(null);
       await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(NotFoundException);
     });
   });
@@ -301,13 +317,13 @@ describe('RunArtifactService', () => {
   describe('sweepExpired', () => {
     it('deletes expired S3 rows after S3 object deletion', async () => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
-      (readRepo.find as jest.Mock)
+      readRepo.find
         .mockResolvedValueOnce([s3Artifact]) // S3 sweep
         .mockResolvedValueOnce([]) // SFTP sweep
         .mockResolvedValueOnce([]); // LOCAL_FS sweep
 
-      (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('deleted');
-      (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
+      signedUrlService.deleteObject.mockResolvedValue('deleted');
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       const result = await service.sweepExpired();
 
@@ -319,9 +335,9 @@ describe('RunArtifactService', () => {
 
     it('leaves S3 row in place when creds fail, emits sweep_failed', async () => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
-      (readRepo.find as jest.Mock).mockResolvedValueOnce([s3Artifact]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      readRepo.find.mockResolvedValueOnce([s3Artifact]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
 
-      (signedUrlService.deleteObject as jest.Mock).mockResolvedValue('creds_failed');
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
 
       const result = await service.sweepExpired();
 
@@ -339,12 +355,12 @@ describe('RunArtifactService', () => {
     it('deletes SFTP rows older than retention window (row only, no destination call)', async () => {
       const old = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000);
       const sftpArtifact = makeArtifact({ destinationKind: DestinationKindENUM.SFTP, createdAt: old, expiresAt: null });
-      (readRepo.find as jest.Mock)
+      readRepo.find
         .mockResolvedValueOnce([]) // S3
         .mockResolvedValueOnce([sftpArtifact]) // SFTP
         .mockResolvedValueOnce([]); // LOCAL_FS
 
-      (writeRepo.delete as jest.Mock).mockResolvedValue({ affected: 1 });
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       const result = await service.sweepExpired();
 
@@ -354,9 +370,9 @@ describe('RunArtifactService', () => {
     });
 
     it('uses LessThan predicate for S3 sweep', async () => {
-      (readRepo.find as jest.Mock).mockResolvedValue([]);
+      readRepo.find.mockResolvedValue([]);
       await service.sweepExpired();
-      const s3Call = (readRepo.find as jest.Mock).mock.calls[0][0] as { where: { expiresAt: unknown } };
+      const s3Call = readRepo.find.mock.calls[0][0] as { where: { expiresAt: unknown } };
       // TypeORM's LessThan helper serializes with _type='lessThan' in the object
       const serialized = JSON.stringify(s3Call.where);
       expect(serialized).toContain('lessThan');
