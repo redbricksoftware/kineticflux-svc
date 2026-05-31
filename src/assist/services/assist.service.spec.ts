@@ -1,5 +1,7 @@
+import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
+import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
@@ -8,6 +10,22 @@ import { CostCalculatorService } from './cost-calculator.service.js';
 import { CanvasSummaryService } from './canvas-summary.service.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
+
+// A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
+interface AnthropicLike {
+  messages: { stream: jest.Mock };
+}
+// `buildClient`/`resolveOrThrow`/`setAssistConfigForTest` are private/internal on
+// the SUT; a standalone view (NOT an intersection — intersecting a public method
+// onto a private one yields an error type) exposes them to the test.
+interface SvcWithSpies {
+  buildClient: (apiKey: string, baseUrl?: string) => Anthropic;
+  resolveOrThrow: (orgId: string) => Promise<unknown>;
+  setAssistConfigForTest: (cfg: AssistConfigService) => void;
+}
+function spyBuildClient(svc: AssistServiceType, client: AnthropicLike): void {
+  jest.spyOn(svc as unknown as SvcWithSpies, 'buildClient').mockReturnValue(client as unknown as Anthropic);
+}
 
 // ─── ESM mock setup ───────────────────────────────────────────────────────────
 //
@@ -42,7 +60,7 @@ let assistToolsOverride: RegistryTools | null = null;
 // ASSIST_TOOLS from it so the mock factory can fall back to real tools.
 const { ASSIST_TOOLS: realAssistTools } = await import('../tools/registry.js');
 
-jest.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).href, () => ({
+jestEsm.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).href, () => ({
   // Synchronous getter: returns override when set (fake-registry test),
   // or the real tools captured above.
   get ASSIST_TOOLS() {
@@ -52,6 +70,13 @@ jest.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).href, 
 
 // SUT imported dynamically after the mock so it picks up the intercepted registry.
 const { AssistService } = await import('./assist.service.js');
+
+// Constructs a fully-stubbed AssistService (all 17 deps null) for tests that only
+// exercise buildClient / resolveOrThrow with a per-test injected config.
+function newStubSvc(): SvcWithSpies {
+  const nulls = Array.from({ length: 17 }, () => null as never) as ConstructorParameters<typeof AssistService>;
+  return new AssistService(...nulls) as unknown as SvcWithSpies;
+}
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
@@ -381,7 +406,10 @@ describe('AssistService — greet/load/reset', () => {
 function asyncIterable<T>(items: T[]): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
-      for (const i of items) yield i;
+      for (const i of items) {
+        await Promise.resolve();
+        yield i;
+      }
     },
   };
 }
@@ -398,10 +426,10 @@ describe('AssistService — sendUserMessage', () => {
   };
   const anthropicMock: {
     streamCalls: unknown[];
-    messages: { stream: jest.Mock };
+    messages: { stream: jest.Mock<unknown, [{ messages: unknown[]; model?: string }]> };
   } = {
     streamCalls: [],
-    messages: { stream: jest.fn() },
+    messages: { stream: jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]> },
   };
 
   function fakeSink() {
@@ -417,7 +445,7 @@ describe('AssistService — sendUserMessage', () => {
     repos = fakeRepoFactory();
     events.length = 0;
     anthropicMock.streamCalls = [];
-    anthropicMock.messages.stream = jest.fn();
+    anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
 
     // Update msg.save so that updates (matching id) replace the existing row
     // — needed so finalizeAssistantMessage's update() persists. The default
@@ -451,7 +479,7 @@ describe('AssistService — sendUserMessage', () => {
       defaultOkResolver, // AssistConfigService
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
-    jest.spyOn(svc, 'buildClient').mockReturnValue(anthropicMock);
+    spyBuildClient(svc, anthropicMock);
   });
 
   it('runs a simple user message through to a final assistant text', async () => {
@@ -467,7 +495,7 @@ describe('AssistService — sendUserMessage', () => {
     const usageEvent = sink.events.find((e) => e.type === 'usage');
     expect(usageEvent).toBeTruthy();
     expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
-    const assistantMsg = repos.messages.find((m) => m.role === AssistMessageRoleENUM.ASSISTANT);
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsg).toMatchObject({ inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
     expect(sink.events.at(-1)?.type).toBe('done');
   });
@@ -546,7 +574,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver,
     );
-    jest.spyOn(svc2, 'buildClient').mockReturnValue(anthropicMock);
+    spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
     await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to ADP' }, sink);
     // updateData MUST have been called before the form-prompt suspend so that
@@ -578,7 +606,7 @@ describe('AssistService — sendUserMessage', () => {
     expect(formPrompt).toBeTruthy();
     expect(sink.events.at(-1)?.type).toBe('done');
     // The persisted assistant message should include a form-prompt block.
-    const assistantMsg = repos.messages.find((m) => m.role === AssistMessageRoleENUM.ASSISTANT);
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsg).toBeTruthy();
     const persistedBlocks = assistantMsg?.blocks as Array<{ kind: string }>;
     expect(persistedBlocks.find((b) => b.kind === 'form-prompt')).toBeTruthy();
@@ -742,9 +770,7 @@ describe('AssistService — sendUserMessage', () => {
     await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink);
 
     // Verify Anthropic was called with at most 41 messages (40 history + 1 new).
-    const callArgs = anthropicMock.messages.stream.mock.calls[0]![0] as {
-      messages: unknown[];
-    };
+    const callArgs = anthropicMock.messages.stream.mock.calls[0][0];
     expect(callArgs.messages.length).toBeLessThanOrEqual(41);
     expect(sink.events.at(-1)?.type).toBe('done');
   });
@@ -791,7 +817,7 @@ describe('AssistService — sendUserMessage', () => {
     );
     const sink = fakeSink();
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi no cache' }, sink);
-    const assistantMsg = repos.messages.find((m) => m.role === AssistMessageRoleENUM.ASSISTANT);
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsg).toMatchObject({ inputTokens: 50, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0 });
     const usageEvent = sink.events.find((e) => e.type === 'usage');
     expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 50, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0 });
@@ -816,7 +842,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       outputSchema: badOutputSchema, // won't match real handler return { categories: [] }
       mcpReadOnly: false,
       surface: 'flow' as const,
-      handler: async () => ({ categories: [] }), // returns { categories } not { requiredButMissing }
+      handler: () => Promise.resolve({ categories: [] }), // returns { categories } not { requiredButMissing }
     },
   ];
 
@@ -897,7 +923,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
           ),
       },
     };
-    jest.spyOn(localSvc, 'buildClient').mockReturnValue(anthropicMock2);
+    spyBuildClient(localSvc, anthropicMock2);
 
     const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
     const sink = {
@@ -977,7 +1003,7 @@ describe('AssistService — config resolver gates', () => {
     service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null }));
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
     const mockAnthropicInstance = { messages: { stream: streamSpy } };
-    jest.spyOn(service, 'buildClient').mockReturnValue(mockAnthropicInstance);
+    spyBuildClient(service, mockAnthropicInstance);
     const sink = { emit: jest.fn(), close: jest.fn() } as never;
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
     expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
@@ -987,7 +1013,7 @@ describe('AssistService — config resolver gates', () => {
     // SECURITY (audit L6): verify the log line never emits key-length metadata.
     service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test-key', baseUrl: null }));
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
-    jest.spyOn(service, 'buildClient').mockReturnValue({ messages: { stream: streamSpy } });
+    spyBuildClient(service, { messages: { stream: streamSpy } });
     const logSpy = jest.spyOn((service as unknown as { logger: { log: jest.Mock } }).logger, 'log');
     const sink = { emit: jest.fn(), close: jest.fn() } as never;
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
@@ -1001,15 +1027,15 @@ describe('AssistService — config resolver gates', () => {
 
 describe('AssistService.buildClient', () => {
   it('uses custom baseURL when provided', () => {
-    const svc = new (AssistService as never)(...Array(15).fill(null));
-    const client = (svc as never as { buildClient: (key: string, url?: string) => { apiKey: string; baseURL?: string } }).buildClient('ollama', 'http://localhost:11434');
+    const svc = newStubSvc();
+    const client = svc.buildClient('ollama', 'http://localhost:11434');
     expect((client as unknown as { baseURL: string }).baseURL).toContain('localhost:11434');
   });
 });
 
 describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
   it('propagates baseUrl from resolved config', async () => {
-    const svc = new (AssistService as never)(...Array(15).fill(null));
+    const svc = newStubSvc();
     const fakeCfgSvc = {
       resolveForOrg: jest.fn().mockResolvedValue({
         status: 'OK',
@@ -1018,9 +1044,9 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
         apiKey: 'ollama',
         baseUrl: 'http://localhost:11434',
       }),
-    };
+    } as unknown as AssistConfigService;
     svc.setAssistConfigForTest(fakeCfgSvc);
-    const result = await (svc as never as { resolveOrThrow: (id: string) => Promise<unknown> }).resolveOrThrow('org-1');
+    const result = await svc.resolveOrThrow('org-1');
     expect(result).toMatchObject({ provider: 'OLLAMA', baseUrl: 'http://localhost:11434' });
   });
 });
