@@ -6,9 +6,9 @@ import { BOOTSTRAP_PRICING } from './pricing-table.js';
 function makeClient(snapshot: Record<string, { inputPerMtok: number; outputPerMtok: number }> | Error): TokenSvcClient {
   return {
     isConfigured: () => true,
-    fetchCatalogSnapshot: jest.fn(async () => {
-      if (snapshot instanceof Error) throw snapshot;
-      return { modelsBySlug: snapshot };
+    fetchCatalogSnapshot: jest.fn(() => {
+      if (snapshot instanceof Error) return Promise.reject(snapshot);
+      return Promise.resolve({ modelsBySlug: snapshot });
     }),
   } as unknown as TokenSvcClient;
 }
@@ -30,7 +30,7 @@ describe('PricingCacheService', () => {
     expect(cache.lookup('claude-foo')).toBeNull();
     expect(cache.list()).toEqual([{ id: 'claude-opus-4-7', inputPerMtok: 99, outputPerMtok: 99 }]);
 
-    await cache.onModuleDestroy();
+    cache.onModuleDestroy();
   });
 
   it('on boot, falls back to BOOTSTRAP_PRICING if token-svc is unreachable', async () => {
@@ -41,15 +41,16 @@ describe('PricingCacheService', () => {
     expect(cache.lookup('claude-opus-4-7')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-7']);
     expect(cache.isKnown('claude-haiku-4-5')).toBe(true);
 
-    await cache.onModuleDestroy();
+    cache.onModuleDestroy();
   });
 
   it('refreshes on the configured TTL interval', async () => {
     jest.useFakeTimers();
     let payload: Record<string, { inputPerMtok: number; outputPerMtok: number }> = { m1: { inputPerMtok: 1, outputPerMtok: 1 } };
+    const fetchSnapshot = jest.fn(() => Promise.resolve({ modelsBySlug: payload }));
     const client = {
       isConfigured: () => true,
-      fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: payload })),
+      fetchCatalogSnapshot: fetchSnapshot,
     } as unknown as TokenSvcClient;
 
     const cache = new PricingCacheService(client, { ttlMs: 1000 });
@@ -62,9 +63,9 @@ describe('PricingCacheService', () => {
     expect(cache.lookup('m1')).toEqual({ inputPerMtok: 2, outputPerMtok: 2 });
 
     await jest.advanceTimersByTimeAsync(1000);
-    expect(client.fetchCatalogSnapshot).toHaveBeenCalledTimes(3); // boot + 2 ticks
+    expect(fetchSnapshot).toHaveBeenCalledTimes(3); // boot + 2 ticks
 
-    await cache.onModuleDestroy();
+    cache.onModuleDestroy();
     jest.useRealTimers();
   });
 
@@ -73,9 +74,9 @@ describe('PricingCacheService', () => {
     let mode: 'ok' | 'fail' = 'ok';
     const client = {
       isConfigured: () => true,
-      fetchCatalogSnapshot: jest.fn(async () => {
-        if (mode === 'fail') throw new Error('network down');
-        return { modelsBySlug: { m1: { inputPerMtok: 7, outputPerMtok: 7 } } };
+      fetchCatalogSnapshot: jest.fn(() => {
+        if (mode === 'fail') return Promise.reject(new Error('network down'));
+        return Promise.resolve({ modelsBySlug: { m1: { inputPerMtok: 7, outputPerMtok: 7 } } });
       }),
     } as unknown as TokenSvcClient;
 
@@ -87,22 +88,23 @@ describe('PricingCacheService', () => {
     await jest.advanceTimersByTimeAsync(1000);
 
     expect(cache.lookup('m1')).toEqual({ inputPerMtok: 7, outputPerMtok: 7 }); // last good preserved
-    await cache.onModuleDestroy();
+    cache.onModuleDestroy();
     jest.useRealTimers();
   });
 
   it('clears the interval on module destroy', async () => {
     jest.useFakeTimers();
+    const fetchSnapshot = jest.fn(() => Promise.resolve({ modelsBySlug: {} }));
     const client = {
       isConfigured: () => true,
-      fetchCatalogSnapshot: jest.fn(async () => ({ modelsBySlug: {} })),
+      fetchCatalogSnapshot: fetchSnapshot,
     } as unknown as TokenSvcClient;
     const cache = new PricingCacheService(client, { ttlMs: 1000 });
     await cache.onModuleInit();
 
-    await cache.onModuleDestroy();
+    cache.onModuleDestroy();
     await jest.advanceTimersByTimeAsync(5000);
-    expect(client.fetchCatalogSnapshot).toHaveBeenCalledTimes(1); // only the boot call
+    expect(fetchSnapshot).toHaveBeenCalledTimes(1); // only the boot call
     jest.useRealTimers();
   });
 
@@ -123,7 +125,7 @@ describe('PricingCacheService', () => {
     await jest.advanceTimersByTimeAsync(5000);
     expect(fetch).not.toHaveBeenCalled(); // no periodic ticks
 
-    await cache.onModuleDestroy();
+    cache.onModuleDestroy();
     jest.useRealTimers();
   });
 });
