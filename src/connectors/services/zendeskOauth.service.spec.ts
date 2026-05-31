@@ -34,25 +34,27 @@ function restoreEnv() {
 }
 
 function build() {
+  // Plain jest.Mock bags; cast to the real collaborator type only at the
+  // constructor boundary, so `expect(repo.create)` is not an unbound-method ref.
   const connectorRead = {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'zendesk' }),
-  } as unknown as Repository<Connector>;
+  };
 
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
-  } as unknown as Repository<ConnectorInstance>;
+  };
 
-  const secretRefRead = {} as Repository<SecretRef>;
+  const secretRefRead = {};
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zendesk OAuth — ${SUBDOMAIN}` }),
-  } as unknown as SecretRefService;
+  };
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
-  } as unknown as KFEventEmitterV2;
+  };
 
   // Default behavior: first nonce claim succeeds (returns 'OK').
   // Tests that exercise the replay path override this mock.
@@ -60,7 +62,14 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new ZendeskOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  const svc = new ZendeskOauthService(
+    connectorRead as unknown as Repository<Connector>,
+    instanceWrite as unknown as Repository<ConnectorInstance>,
+    secretRefRead as unknown as Repository<SecretRef>,
+    secretRefService as unknown as SecretRefService,
+    events as unknown as KFEventEmitterV2,
+    redis as never,
+  );
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -103,7 +112,9 @@ describe('ZendeskOauthService', () => {
     ])('throws BadRequestException with ZENDESK_OAUTH_SUBDOMAIN_INVALID for bad subdomain: %s', (_label, bad) => {
       const { svc } = build();
       expect(() => svc.buildAuthorizeUrl(ORG, USER, bad)).toThrow(BadRequestException);
-      expect(() => svc.buildAuthorizeUrl(ORG, USER, bad)).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'ZENDESK_OAUTH_SUBDOMAIN_INVALID' }) }));
+      const responseMatcher: unknown = expect.objectContaining({ code: 'ZENDESK_OAUTH_SUBDOMAIN_INVALID' });
+      const subdomainErrMatcher: unknown = expect.objectContaining({ response: responseMatcher });
+      expect(() => svc.buildAuthorizeUrl(ORG, USER, bad)).toThrow(subdomainErrMatcher as Error);
     });
 
     it('builds a per-tenant zendesk.com/oauth/authorizations/new URL with correct params', () => {
@@ -203,18 +214,18 @@ describe('ZendeskOauthService', () => {
       const { svc, redis } = build();
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
       const state = url.searchParams.get('state')!;
-      (redis.set as jest.Mock).mockResolvedValueOnce(null);
+      redis.set.mockResolvedValueOnce(null);
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_REPLAYED' } });
     });
 
     it('claims nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
       const { svc, redis } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => '', json: async () => ({}) } as Response);
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) } as Response);
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
       const state = url.searchParams.get('state')!;
       await expect(svc.completeCallback('code', state)).rejects.toBeDefined();
       expect(redis.set).toHaveBeenCalledTimes(1);
-      const [key, value, ...opts] = (redis.set as jest.Mock).mock.calls[0];
+      const [key, value, ...opts] = redis.set.mock.calls[0] as [string, string, ...unknown[]];
       expect(typeof key).toBe('string');
       expect(key.startsWith('kf:oauth:zendesk:state:')).toBe(true);
       expect(value).toBeDefined();
@@ -233,7 +244,7 @@ describe('ZendeskOauthService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ access_token: 'zat-token', scope: 'read write' }),
+        json: () => Promise.resolve({ access_token: 'zat-token', scope: 'read write' }),
       } as Response);
       const result = await svc.completeCallback('auth-code', state);
       // If verifyState failed it would have thrown; getting here proves it returned
@@ -255,11 +266,12 @@ describe('ZendeskOauthService', () => {
       const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({
-          access_token: 'zat-real-oauth-token-1234',
-          token_type: 'bearer',
-          scope: 'read write',
-        }),
+        json: () =>
+          Promise.resolve({
+            access_token: 'zat-real-oauth-token-1234',
+            token_type: 'bearer',
+            scope: 'read write',
+          }),
       } as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
@@ -268,16 +280,22 @@ describe('ZendeskOauthService', () => {
 
       expect(fetchSpy).toHaveBeenCalledWith(`https://${SUBDOMAIN}.zendesk.com/oauth/tokens`, expect.objectContaining({ method: 'POST' }));
 
+      const kindMatcher: unknown = expect.stringContaining('GENERIC');
+      const nameMatcher: unknown = expect.stringContaining('Zendesk OAuth —');
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
-          kind: expect.stringContaining('GENERIC'),
+          kind: kindMatcher,
           value: JSON.stringify({ accessToken: 'zat-real-oauth-token-1234' }),
-          name: expect.stringContaining('Zendesk OAuth —'),
+          name: nameMatcher,
         }),
         USER,
       );
 
+      const metadataMatcher: unknown = expect.objectContaining({
+        subdomain: SUBDOMAIN,
+        grantedScopes: ['read', 'write'],
+      });
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,
@@ -285,10 +303,7 @@ describe('ZendeskOauthService', () => {
           authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
           secretRefId: 'new-secret-id',
           enabled: true,
-          metadata: expect.objectContaining({
-            subdomain: SUBDOMAIN,
-            grantedScopes: ['read', 'write'],
-          }),
+          metadata: metadataMatcher,
         }),
       );
 
@@ -303,7 +318,7 @@ describe('ZendeskOauthService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ error: 'invalid_code', error_description: 'The code has expired.' }),
+        json: () => Promise.resolve({ error: 'invalid_code', error_description: 'The code has expired.' }),
       } as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
@@ -318,7 +333,7 @@ describe('ZendeskOauthService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ token_type: 'bearer' }), // no access_token, no error field
+        json: () => Promise.resolve({ token_type: 'bearer' }), // no access_token, no error field
       } as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
@@ -328,7 +343,7 @@ describe('ZendeskOauthService', () => {
 
     it('throws ZENDESK_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 503, json: async () => ({}) } as Response);
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 503, json: () => Promise.resolve({}) } as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
       const state = url.searchParams.get('state')!;
@@ -337,11 +352,11 @@ describe('ZendeskOauthService', () => {
 
     it('throws ZENDESK_CONNECTOR_NOT_SEEDED when Connector is not found', async () => {
       const { svc, connectorRead } = build();
-      (connectorRead.findOne as jest.Mock).mockResolvedValue(null);
+      connectorRead.findOne.mockResolvedValue(null);
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ access_token: 'zat-token', scope: 'read write' }),
+        json: () => Promise.resolve({ access_token: 'zat-token', scope: 'read write' }),
       } as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
