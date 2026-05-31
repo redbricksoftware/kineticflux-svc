@@ -971,6 +971,12 @@ export class ConnectorInstanceService {
 
     this.logger.debug(`testInstance org=${organizationId} vendor=${vendor} instanceId=${connectorInstanceId} patchKeys=[${Object.keys(credsJsonPatch).join(',')}]`);
 
+    // SSRF guard: testInstance bypasses validateCredsShape, but the runner test adapter
+    // opens a socket / HTTP request to the merged creds' host/URL — so a caller could
+    // probe internal hosts via a crafted credsJsonPatch. Apply the same DNS-resolving
+    // host/URL guard the create path runs, BEFORE dispatching to the adapter.
+    await this.enforceSchemaRegisteredUrlSsrfGuard(vendor, mergedCredsJson);
+
     // validateAndRun shape-validates then dispatches to the runner adapter.
     // The merged payload is NEVER logged (every field is a candidate secret).
     return this.connectorRegistry.validateAndRun(vendor, mergedCredsJson);

@@ -2810,6 +2810,41 @@ describe('ConnectorInstanceService', () => {
       } as ConnectorInstance;
     }
 
+    it('SSRF: rejects a credsJsonPatch whose host is private BEFORE dispatching to the adapter', async () => {
+      // testInstance bypasses validateCredsShape; the guard must still fire so a caller
+      // cannot use the test-connection endpoint to TCP-probe internal hosts.
+      const mongoConnector = buildConnector({
+        connectorId: 'mongo-test-conn-0000-000000000000',
+        vendor: 'mongodb',
+        authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+      });
+      const mongoInstance = {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_A,
+        connectorId: mongoConnector.connectorId,
+        name: 'My Mongo',
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {},
+        connector: mongoConnector,
+        standardFields: EMPTY_STANDARD_FIELDS,
+      } as ConnectorInstance;
+      const { svc, secretRefService, connectorRegistry } = build([mongoInstance], [mongoConnector]);
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ connectionString: 'mongodb://public.host:27017/db' }));
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun');
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, { connectionString: 'mongodb://169.254.169.254:27017/db' })).rejects.toBeInstanceOf(BadRequestException);
+      expect(validateAndRunSpy).not.toHaveBeenCalled();
+      validateAndRunSpy.mockRestore();
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+    });
+
     it('loads vault, merges empty patch, and calls validateAndRun with merged credsJson', async () => {
       const stripeInstance = buildStripeInstance();
       const { svc, secretRefService, connectorRegistry } = build([stripeInstance], [buildStripeConnector()]);
