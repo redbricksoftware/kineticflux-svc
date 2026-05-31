@@ -1,8 +1,13 @@
 import { ConfigService } from '@nestjs/config';
 import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException } from '@nestjs/common';
+import type { AxiosInstance } from 'axios';
 import nock from 'nock';
 import * as http from 'node:http';
 import { TokenSvcClientService } from './token-svc-client.service.js';
+
+// Exposes the service's private axios client for whitebox assertions on the
+// configured keep-alive agent.
+type WithClient = { client: AxiosInstance };
 
 describe('TokenSvcClientService', () => {
   const baseUrl = 'http://token-svc.test';
@@ -30,9 +35,10 @@ describe('TokenSvcClientService', () => {
   afterEach(() => nock.cleanAll());
 
   it('creates axios instance with http keep-alive agent', () => {
-    const axiosInstance = (svc as any).client;
-    expect(axiosInstance.defaults.httpAgent).toBeInstanceOf(http.Agent);
-    expect(axiosInstance.defaults.httpAgent.keepAlive).toBe(true);
+    const axiosInstance = (svc as unknown as WithClient).client;
+    const httpAgent = axiosInstance.defaults.httpAgent as http.Agent;
+    expect(httpAgent).toBeInstanceOf(http.Agent);
+    expect(httpAgent.keepAlive).toBe(true);
   });
 
   it('attaches X-Admin-Key on adminGet', async () => {
@@ -81,7 +87,7 @@ describe('TokenSvcClientService', () => {
   });
 
   it('destroys the http agent on module destroy', () => {
-    const agent = (svc as any).client.defaults.httpAgent as http.Agent;
+    const agent = (svc as unknown as WithClient).client.defaults.httpAgent as http.Agent;
     const destroySpy = jest.spyOn(agent, 'destroy');
     svc.onModuleDestroy();
     expect(destroySpy).toHaveBeenCalledTimes(1);
