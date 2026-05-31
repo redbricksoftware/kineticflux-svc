@@ -105,4 +105,4 @@ export const ENTITIES = [
   Runner,
   PlatformHealthTransition,
   PlatformSetting,
-] as const;
+];
