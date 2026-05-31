@@ -1,6 +1,16 @@
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { VaultClient, type AccessContext } from './vault.client.js';
+import { VaultClient, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
+
+/** A `recordAccess` mock typed to the real `VaultClientDeps.recordAccess` signature. */
+function makeRecordAccess(): jest.Mock<void, [SecretAccessLogEntry]> {
+  return jest.fn<void, [SecretAccessLogEntry]>();
+}
+
+/** Reads a header off a captured `fetch(url, opts)` call's options. */
+function headerOf(opts: RequestInit, name: string): string | undefined {
+  return (opts.headers as Record<string, string> | undefined)?.[name];
+}
 
 const baseCtx: AccessContext = {
   organizationId: 'org-1',
@@ -11,28 +21,38 @@ const baseCtx: AccessContext = {
   ipAddress: '127.0.0.1',
 };
 
+// Minimal stand-in for the parts of `Response` VaultClient touches.
+type FetchResponseMock = Pick<Response, 'ok' | 'status'> & {
+  json: () => Promise<unknown>;
+  text: () => Promise<string>;
+};
+
+/** Typed `fetch` spy so `.mockResolvedValueOnce` + `.mock.calls[i]` are `[string, RequestInit]`. */
+type FetchSpy = jest.SpyInstance<Promise<FetchResponseMock>, [string, RequestInit]>;
+
 function makeProvider(tokens: string[]): VaultTokenProvider & { calls: { get: number; refresh: number } } {
   let i = 0;
   const calls = { get: 0, refresh: 0 };
+  const tokenAt = () => tokens[Math.min(i, tokens.length - 1)];
   return {
     calls,
-    getToken: async () => {
+    getToken: () => {
       calls.get += 1;
-      return tokens[Math.min(i, tokens.length - 1)];
+      return Promise.resolve(tokenAt());
     },
-    forceRefresh: async () => {
+    forceRefresh: () => {
       calls.refresh += 1;
       i += 1;
-      return tokens[Math.min(i, tokens.length - 1)];
+      return Promise.resolve(tokenAt());
     },
-    stop: async () => {},
+    stop: () => Promise.resolve(),
   };
 }
 
 describe('VaultClient', () => {
-  let fetchSpy: jest.SpyInstance;
+  let fetchSpy: FetchSpy;
   beforeEach(() => {
-    fetchSpy = jest.spyOn(globalThis, 'fetch');
+    fetchSpy = jest.spyOn(globalThis, 'fetch') as unknown as FetchSpy;
   });
   afterEach(() => {
     fetchSpy.mockRestore();
@@ -42,13 +62,19 @@ describe('VaultClient', () => {
     fetchSpy.mockResolvedValueOnce({
       ok: status >= 200 && status < 300,
       status,
-      json: async () => body,
-      text: async () => JSON.stringify(body),
+      json: () => Promise.resolve(body),
+      text: () => Promise.resolve(JSON.stringify(body)),
     });
   }
 
+  /** Asserts the X-Vault-Token header on a captured `fetch(url, opts)` call (default: the only call). */
+  function expectVaultToken(expected: string, callIndex = 0) {
+    const [, opts] = fetchSpy.mock.calls[callIndex];
+    expect(headerOf(opts, 'X-Vault-Token')).toBe(expected);
+  }
+
   it('read happy path records succeeded:true with action READ', async () => {
-    const recordAccess = jest.fn();
+    const recordAccess = makeRecordAccess();
     const provider = makeProvider(['hvs.t1']);
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(200, { data: { data: { value: 'plaintext' } } });
@@ -66,7 +92,7 @@ describe('VaultClient', () => {
   });
 
   it('read 401 triggers forceRefresh + retry once', async () => {
-    const recordAccess = jest.fn();
+    const recordAccess = makeRecordAccess();
     const provider = makeProvider(['hvs.t1', 'hvs.t2']);
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(401, {});
@@ -80,24 +106,21 @@ describe('VaultClient', () => {
   });
 
   it('two consecutive 401s record AUTH_FAILED and throw', async () => {
-    const recordAccess = jest.fn();
+    const recordAccess = makeRecordAccess();
     const provider = makeProvider(['hvs.t1', 'hvs.t2']);
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(401, {});
     mockJson(401, {});
 
     await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow(/Vault auth failed/);
-    expect(recordAccess).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'AUTH_FAILED',
-        succeeded: false,
-        errorReason: expect.stringContaining('401'),
-      }),
-    );
+    const entry = recordAccess.mock.calls[0][0];
+    expect(entry.action).toBe('AUTH_FAILED');
+    expect(entry.succeeded).toBe(false);
+    expect(entry.errorReason).toContain('401');
   });
 
   it('read 500 records succeeded:false without retry', async () => {
-    const recordAccess = jest.fn();
+    const recordAccess = makeRecordAccess();
     const provider = makeProvider(['hvs.t1']);
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(500, { errors: ['internal'] });
@@ -105,17 +128,14 @@ describe('VaultClient', () => {
     await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow();
     expect(provider.calls.refresh).toBe(0);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(recordAccess).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'READ',
-        succeeded: false,
-        errorReason: expect.stringContaining('500'),
-      }),
-    );
+    const entry = recordAccess.mock.calls[0][0];
+    expect(entry.action).toBe('READ');
+    expect(entry.succeeded).toBe(false);
+    expect(entry.errorReason).toContain('500');
   });
 
   it('write happy path records WRITE', async () => {
-    const recordAccess = jest.fn();
+    const recordAccess = makeRecordAccess();
     const provider = makeProvider(['hvs.t1']);
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(204, {});
@@ -125,7 +145,7 @@ describe('VaultClient', () => {
   });
 
   it('delete happy path records DELETE', async () => {
-    const recordAccess = jest.fn();
+    const recordAccess = makeRecordAccess();
     const provider = makeProvider(['hvs.t1']);
     const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
     mockJson(204, {});
@@ -140,18 +160,18 @@ describe('VaultClient', () => {
 
   describe('transitCreateKey', () => {
     it('POST /v1/transit/keys/<name> with correct body using parent token', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await client.transitCreateKey('org-1-kek');
 
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/transit/keys/org-1-kek',
         expect.objectContaining({
           method: 'POST',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({ type: 'aes256-gcm96', exportable: false, allow_plaintext_backup: false }),
         }),
       );
@@ -160,7 +180,7 @@ describe('VaultClient', () => {
 
   describe('transitEncrypt', () => {
     it('POST /v1/transit/encrypt/<keyName> with base64 plaintext, returns ciphertext', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       const plaintext = Buffer.from('hello world');
@@ -168,43 +188,43 @@ describe('VaultClient', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { ciphertext } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { ciphertext } }),
+        text: () => Promise.resolve(''),
       });
 
       const result = await client.transitEncrypt('org-1-kek', plaintext);
 
       expect(result).toBe(ciphertext);
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/transit/encrypt/org-1-kek',
         expect.objectContaining({
           method: 'POST',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
         }),
       );
     });
 
     it('uses parent token when no childToken supplied', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { ciphertext: 'vault:v1:x' } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { ciphertext: 'vault:v1:x' } }),
+        text: () => Promise.resolve(''),
       });
 
       await client.transitEncrypt('org-1-kek', Buffer.from('data'));
-      const [, opts] = fetchSpy.mock.calls[0] as [string, RequestInit];
-      expect((opts.headers as Record<string, string>)['X-Vault-Token']).toBe('hvs.parent');
+      const [, opts] = fetchSpy.mock.calls[0];
+      expect(headerOf(opts, 'X-Vault-Token')).toBe('hvs.parent');
     });
   });
 
   describe('transitDecrypt', () => {
     it('POST /v1/transit/decrypt/<keyName> with ciphertext, returns decoded Buffer', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       const originalText = 'secret value';
@@ -212,8 +232,8 @@ describe('VaultClient', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { plaintext: b64Plaintext } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { plaintext: b64Plaintext } }),
+        text: () => Promise.resolve(''),
       });
 
       const result = await client.transitDecrypt('org-1-kek', 'vault:v1:AAABBB', { childToken: 'hvs.child-token' });
@@ -223,33 +243,33 @@ describe('VaultClient', () => {
     });
 
     it('uses the supplied childToken in X-Vault-Token header, NOT the parent AppRole token', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { plaintext: Buffer.from('val').toString('base64') } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { plaintext: Buffer.from('val').toString('base64') } }),
+        text: () => Promise.resolve(''),
       });
 
       await client.transitDecrypt('org-1-kek', 'vault:v1:AAABBB', { childToken: 'hvs.child-only' });
 
-      const [, opts] = fetchSpy.mock.calls[0] as [string, RequestInit];
-      expect((opts.headers as Record<string, string>)['X-Vault-Token']).toBe('hvs.child-only');
+      const [, opts] = fetchSpy.mock.calls[0];
+      expect(headerOf(opts, 'X-Vault-Token')).toBe('hvs.child-only');
       // Parent token should never have been fetched
       expect(provider.calls.get).toBe(0);
     });
 
     it('correct Vault path and body', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { plaintext: Buffer.from('x').toString('base64') } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { plaintext: Buffer.from('x').toString('base64') } }),
+        text: () => Promise.resolve(''),
       });
 
       await client.transitDecrypt('my-key', 'vault:v1:cipher', { childToken: 'hvs.child' });
@@ -266,18 +286,18 @@ describe('VaultClient', () => {
 
   describe('transitRotateKey', () => {
     it('POST /v1/transit/keys/<keyName>/rotate using parent token', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await client.transitRotateKey('org-1-kek');
 
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/transit/keys/org-1-kek/rotate',
         expect.objectContaining({
           method: 'POST',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
         }),
       );
     });
@@ -285,18 +305,18 @@ describe('VaultClient', () => {
 
   describe('transitConfigKey', () => {
     it('POST /v1/transit/keys/<keyName>/config with min_decryption_version', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await client.transitConfigKey('org-1-kek', { minDecryptionVersion: 2 });
 
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/transit/keys/org-1-kek/config',
         expect.objectContaining({
           method: 'POST',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({ min_decryption_version: 2 }),
         }),
       );
@@ -305,28 +325,28 @@ describe('VaultClient', () => {
 
   describe('writePolicy', () => {
     it('PUT /v1/sys/policies/acl/<name> with the policy body and parent token (#33)', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await client.writePolicy('svc-org-vault-decrypt', 'path "x" { capabilities = ["update"] }');
 
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/sys/policies/acl/svc-org-vault-decrypt',
         expect.objectContaining({
           method: 'PUT',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({ policy: 'path "x" { capabilities = ["update"] }' }),
         }),
       );
     });
 
     it('URL-encodes the policy name to prevent path-injection', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await client.writePolicy('weird name/with slashes', 'x');
 
@@ -334,10 +354,10 @@ describe('VaultClient', () => {
     });
 
     it('throws on non-2xx response so the boot-time provisioner fails fast', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await expect(client.writePolicy('p', 'x')).rejects.toThrow(/Vault writePolicy\(p\) failed \(503\)/);
     });
@@ -349,14 +369,14 @@ describe('VaultClient', () => {
 
   describe('kvWriteVersion', () => {
     it('POST /v1/secret/data/<path> and returns version', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { version: 3 } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { version: 3 } }),
+        text: () => Promise.resolve(''),
       });
 
       const result = await client.kvWriteVersion('orgs/org-1/sr-1', 'my-secret-value');
@@ -374,14 +394,14 @@ describe('VaultClient', () => {
 
   describe('kvReadVersion', () => {
     it('GET /v1/secret/data/<path> without version returns value + version', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { data: { value: 'secret123' }, metadata: { version: 5 } } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { data: { value: 'secret123' }, metadata: { version: 5 } } }),
+        text: () => Promise.resolve(''),
       });
 
       const result = await client.kvReadVersion('orgs/org-1/sr-1');
@@ -391,14 +411,14 @@ describe('VaultClient', () => {
     });
 
     it('GET with version appends ?version=N query param', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { data: { value: 'old-secret' }, metadata: { version: 2 } } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { data: { value: 'old-secret' }, metadata: { version: 2 } } }),
+        text: () => Promise.resolve(''),
       });
 
       await client.kvReadVersion('orgs/org-1/sr-1', 2);
@@ -407,19 +427,19 @@ describe('VaultClient', () => {
     });
 
     it('throws NotFoundException on Vault 404 (path has no data)', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await expect(client.kvReadVersion('orgs/org-1/missing')).rejects.toMatchObject({ status: 404 });
     });
 
     it('throws InternalServerErrorException on non-404 Vault failure', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await expect(client.kvReadVersion('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
     });
@@ -427,22 +447,22 @@ describe('VaultClient', () => {
 
   describe('kvRollback', () => {
     it('fetches old version then writes it as new current version', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       // First call: read old version
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { data: { value: 'rollback-value' }, metadata: { version: 2 } } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { data: { value: 'rollback-value' }, metadata: { version: 2 } } }),
+        text: () => Promise.resolve(''),
       });
       // Second call: write as new current
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { version: 6 } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { version: 6 } }),
+        text: () => Promise.resolve(''),
       });
 
       await client.kvRollback('orgs/org-1/sr-1', 2);
@@ -452,7 +472,7 @@ describe('VaultClient', () => {
       expect(fetchSpy.mock.calls[0][0]).toBe('http://v/v1/secret/data/orgs/org-1/sr-1?version=2');
       // Second call writes it as new current
       expect(fetchSpy.mock.calls[1][0]).toBe('http://v/v1/secret/data/orgs/org-1/sr-1');
-      const [, writeOpts] = fetchSpy.mock.calls[1] as [string, RequestInit];
+      const [, writeOpts] = fetchSpy.mock.calls[1];
       expect(writeOpts.method).toBe('POST');
       expect(JSON.parse(writeOpts.body as string)).toEqual({ data: { value: 'rollback-value' } });
     });
@@ -460,10 +480,10 @@ describe('VaultClient', () => {
 
   describe('kvDestroyVersions', () => {
     it('POST /v1/secret/destroy/<path> with versions array', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
-      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: async () => ({}), text: async () => '' });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 204, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
       await client.kvDestroyVersions('orgs/org-1/sr-1', [1, 2, 3]);
 
@@ -483,24 +503,24 @@ describe('VaultClient', () => {
 
   describe('identityCreateEntity', () => {
     it('POST /v1/identity/entity with name + metadata, returns entityId', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ data: { id: 'entity-abc-123' } }),
-        text: async () => '',
+        json: () => Promise.resolve({ data: { id: 'entity-abc-123' } }),
+        text: () => Promise.resolve(''),
       });
 
       const result = await client.identityCreateEntity('org-1-entity', { org_id: 'org-1' });
 
       expect(result).toEqual({ entityId: 'entity-abc-123' });
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/identity/entity',
         expect.objectContaining({
           method: 'POST',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({ name: 'org-1-entity', metadata: { org_id: 'org-1' } }),
         }),
       );
@@ -509,14 +529,14 @@ describe('VaultClient', () => {
 
   describe('tokenCreate', () => {
     it('POST /v1/auth/token/create with policies/metadata/ttl, returns clientToken', async () => {
-      const recordAccess = jest.fn();
+      const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ auth: { client_token: 'hvs.child-minted' } }),
-        text: async () => '',
+        json: () => Promise.resolve({ auth: { client_token: 'hvs.child-minted' } }),
+        text: () => Promise.resolve(''),
       });
 
       const result = await client.tokenCreate({
@@ -526,11 +546,11 @@ describe('VaultClient', () => {
       });
 
       expect(result).toEqual({ clientToken: 'hvs.child-minted' });
+      expectVaultToken('hvs.parent');
       expect(fetchSpy).toHaveBeenCalledWith(
         'http://v/v1/auth/token/create',
         expect.objectContaining({
           method: 'POST',
-          headers: expect.objectContaining({ 'X-Vault-Token': 'hvs.parent' }),
           body: JSON.stringify({
             policies: ['org-1-transit-decrypt'],
             meta: { org_id: 'org-1' },
