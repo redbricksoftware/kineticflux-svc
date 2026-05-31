@@ -1,5 +1,7 @@
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import type { AlertRowDTO } from '@kineticflux/shared-dto';
+import type { ListAlertsQueryDTO } from '../../alerts/dto/listAlerts.dto.js';
+import type { AlertsQueryService } from '../../alerts/services/alertsQuery.service.js';
 import { DashboardAlertsService } from './dashboardAlerts.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -27,8 +29,8 @@ function makeAlertRow(overrides: Partial<AlertRowDTO> = {}): AlertRowDTO {
 
 describe('DashboardAlertsService', () => {
   function build(rows: AlertRowDTO[]) {
-    const alertsQuery = { list: jest.fn().mockResolvedValue(rows) };
-    const svc = new DashboardAlertsService(alertsQuery as never);
+    const alertsQuery = { list: jest.fn<Promise<AlertRowDTO[]>, [string, ListAlertsQueryDTO]>().mockResolvedValue(rows) };
+    const svc = new DashboardAlertsService(alertsQuery as unknown as AlertsQueryService);
     return { svc, alertsQuery };
   }
 
