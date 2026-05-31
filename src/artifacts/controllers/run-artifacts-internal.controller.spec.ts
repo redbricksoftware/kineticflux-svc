@@ -5,7 +5,6 @@ import { RunArtifactsInternalController } from './run-artifacts-internal.control
 import { RunArtifactService } from '../services/run-artifact.service.js';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { Reflector } from '@nestjs/core';
-import { APP_GUARD } from '@nestjs/core';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -48,7 +47,7 @@ describe('RunArtifactsInternalController — guard wiring', () => {
 
   it('InternalRunnerGuard is applied via @UseGuards', () => {
     // Get the guards metadata from the controller class
-    const guards = Reflect.getMetadata('__guards__', RunArtifactsInternalController);
+    const guards: unknown = Reflect.getMetadata('__guards__', RunArtifactsInternalController);
     expect(guards).toBeDefined();
     expect(guards).toContain(InternalRunnerGuard);
   });

@@ -1,5 +1,5 @@
 import { InternalRunnerGuard } from './internal-runner.guard.js';
-import { UnauthorizedException } from '@nestjs/common';
+import { Logger, UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { createHmac } from 'crypto';
 
@@ -38,7 +38,7 @@ describe('InternalRunnerGuard', () => {
   beforeEach(() => {
     process.env.SVC_INTERNAL_TOKEN = REAL_TOKEN;
     guard = new InternalRunnerGuard();
-    logSpy = jest.spyOn((guard as any).logger, 'log').mockImplementation(() => {});
+    logSpy = jest.spyOn((guard as unknown as { logger: Logger }).logger, 'log').mockImplementation(() => {});
   });
 
   afterEach(() => {
