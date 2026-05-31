@@ -2,10 +2,16 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { PartitionMaintenanceService } from './partitionMaintenance.service.js';
 
+interface MockQueryRunner {
+  connect: jest.Mock;
+  query: jest.Mock;
+  release: jest.Mock;
+}
+
 describe('PartitionMaintenanceService', () => {
   let svc: PartitionMaintenanceService;
-  let mockQueryRunner: any;
-  let mockDataSource: any;
+  let mockQueryRunner: MockQueryRunner;
+  let mockDataSource: { createQueryRunner: jest.Mock };
   let executedSql: string[];
 
   beforeEach(async () => {
@@ -81,7 +87,7 @@ describe('PartitionMaintenanceService', () => {
       callOrder.push('connect');
       return Promise.resolve();
     });
-    mockQueryRunner.query.mockImplementation((sql: string) => {
+    mockQueryRunner.query.mockImplementation((_sql: string) => {
       callOrder.push('query');
       return Promise.resolve();
     });
