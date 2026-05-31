@@ -6,9 +6,15 @@ const MOCK_CLIENT_ID = 'testclientid12345678';
 const MOCK_CLIENT_SECRET = 'testsecretvalue12345678';
 const MOCK_ACCESS_TOKEN = 'mock_coupa_access_token_abc123';
 
+// Minimal fetch response: the service only reads ok/status/json.
+type FetchStubResponse = Pick<Response, 'ok' | 'status'> & { json: () => Promise<unknown> };
+function stubResponse(r: FetchStubResponse): Response {
+  return r as unknown as Response;
+}
+
 describe('CoupaTokenService', () => {
   let service: CoupaTokenService;
-  let fetchSpy: jest.SpyInstance;
+  let fetchSpy: jest.SpyInstance<Promise<Response>, Parameters<typeof fetch>>;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -27,45 +33,47 @@ describe('CoupaTokenService', () => {
 
   describe('mintToken', () => {
     it('returns access token on success (happy path)', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          token_type: 'Bearer',
-          expires_in: 3600,
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              access_token: MOCK_ACCESS_TOKEN,
+              token_type: 'Bearer',
+              expires_in: 3600,
+            }),
         }),
-      } as Response);
+      );
 
       const result = await service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(result).toBe(MOCK_ACCESS_TOKEN);
 
-      // Verify the per-tenant token URL was called
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `https://${MOCK_INSTANCE_NAME}.coupahost.com/oauth2/token`,
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Content-Type': 'application/x-www-form-urlencoded',
-          }),
-        }),
-      );
+      // Verify the per-tenant token URL was called with a POST + form headers.
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+      expect(calledUrl).toBe(`https://${MOCK_INSTANCE_NAME}.coupahost.com/oauth2/token`);
+      expect(calledInit?.method).toBe('POST');
+      const headers = calledInit?.headers as Record<string, string> | undefined;
+      expect(headers?.['Content-Type']).toBe('application/x-www-form-urlencoded');
 
       // Verify client_secret is NOT in the URL (it's in the Authorization header)
-      const [calledUrl] = fetchSpy.mock.calls[0] as [string, ...unknown[]];
-      expect(calledUrl).not.toContain(MOCK_CLIENT_SECRET);
+      expect(typeof calledUrl).toBe('string');
+      expect(calledUrl as string).not.toContain(MOCK_CLIENT_SECRET);
     });
 
     it('throws a user-friendly error on 401 auth failure', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({
-          error: 'invalid_client',
-          error_description: 'Invalid client credentials',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 401,
+          json: () =>
+            Promise.resolve({
+              error: 'invalid_client',
+              error_description: 'Invalid client credentials',
+            }),
         }),
-      } as Response);
+      );
 
       await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/invalid|credentials/i);
     });
@@ -78,21 +86,25 @@ describe('CoupaTokenService', () => {
     });
 
     it('throws on 404 (instance not found)', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-        json: async () => ({}),
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 404,
+          json: () => Promise.resolve({}),
+        }),
+      );
 
       await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/HTTP 404/);
     });
 
     it('throws on 5xx with instance-not-reachable message', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 503,
-        json: async () => ({}),
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 503,
+          json: () => Promise.resolve({}),
+        }),
+      );
 
       await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/cannot reach coupa/i);
     });
@@ -106,25 +118,30 @@ describe('CoupaTokenService', () => {
 
   describe('testCredentials', () => {
     it('returns ok: true on successful token mint', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          token_type: 'Bearer',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              access_token: MOCK_ACCESS_TOKEN,
+              token_type: 'Bearer',
+            }),
         }),
-      } as Response);
+      );
 
       const result = await service.testCredentials(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result).toEqual({ ok: true });
     });
 
     it('returns ok: false with auth-failed reason on 401', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: 'invalid_client' }),
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 401,
+          json: () => Promise.resolve({ error: 'invalid_client' }),
+        }),
+      );
 
       const result = await service.testCredentials(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
