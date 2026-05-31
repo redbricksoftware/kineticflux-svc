@@ -9,16 +9,28 @@ interface QbState {
   rows: unknown[];
 }
 
+interface QbMock {
+  comment: jest.Mock;
+  leftJoinAndSelect: jest.Mock;
+  where: jest.Mock;
+  andWhere: jest.Mock;
+  getMany: jest.Mock;
+}
+
+interface MembershipRepoMock {
+  createQueryBuilder: jest.Mock;
+}
+
 function userRepoStub(rows: User[]): Repository<User> {
   return {
-    find: jest.fn(async () => rows),
-    findOne: jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => r[k] === v)) ?? null),
+    find: jest.fn(() => Promise.resolve(rows)),
+    findOne: jest.fn((opts: { where: Partial<User> }) => Promise.resolve(rows.find((r) => Object.entries(opts.where).every(([k, v]) => r[k as keyof User] === v)) ?? null)),
   } as unknown as Repository<User>;
 }
 
-function membershipRepoStub(rows: RoleMembership[]): { repo: Repository<RoleMembership>; qb: QbState } {
+function membershipRepoStub(rows: RoleMembership[]): { repo: MembershipRepoMock; qb: QbState } {
   const qb: QbState = { comments: [], whereClauses: [], rows };
-  const qbObj: any = {
+  const qbObj: QbMock = {
     comment: jest.fn((c: string) => {
       qb.comments.push(c);
       return qbObj;
@@ -32,13 +44,15 @@ function membershipRepoStub(rows: RoleMembership[]): { repo: Repository<RoleMemb
       qb.whereClauses.push({ sql, params });
       return qbObj;
     }),
-    getMany: jest.fn(async () => qb.rows),
+    getMany: jest.fn(() => Promise.resolve(qb.rows)),
   };
-  const repo = {
+  const repo: MembershipRepoMock = {
     createQueryBuilder: jest.fn((_alias?: string) => qbObj),
-  } as unknown as Repository<RoleMembership>;
+  };
   return { repo, qb };
 }
+
+const asMembershipRepo = (m: MembershipRepoMock): Repository<RoleMembership> => m as unknown as Repository<RoleMembership>;
 
 describe('UserService', () => {
   const u: User = {
@@ -49,13 +63,13 @@ describe('UserService', () => {
 
   it('findActiveByEmail returns the row when active', async () => {
     const userRepo = userRepoStub([u]);
-    const sut = new UserService(userRepo, membershipRepoStub([]).repo);
+    const sut = new UserService(userRepo, asMembershipRepo(membershipRepoStub([]).repo));
     expect(await sut.findActiveByEmail('a@b')).toBe(u);
   });
 
   it('findActiveByEmail returns null for missing or inactive', async () => {
     const userRepo = userRepoStub([{ ...u, isAccountActive: false }]);
-    const sut = new UserService(userRepo, membershipRepoStub([]).repo);
+    const sut = new UserService(userRepo, asMembershipRepo(membershipRepoStub([]).repo));
     expect(await sut.findActiveByEmail('a@b')).toBeNull();
   });
 
@@ -91,26 +105,19 @@ describe('UserService', () => {
 
     it('groups permissions by organizationId', async () => {
       const { repo } = membershipRepoStub(memberships);
-      const sut = new UserService(userRepoStub([]), repo);
+      const sut = new UserService(userRepoStub([]), asMembershipRepo(repo));
 
       const out = await sut.computeUserPermissions('u1');
 
       out.sort((a, b) => String(b.organizationId).localeCompare(String(a.organizationId)));
-      expect(out).toEqual([
-        {
-          organizationId: 'org-A',
-          permissions: expect.arrayContaining([PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]),
-        },
-        {
-          organizationId: null,
-          permissions: expect.arrayContaining([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.ORGANIZATION_READ]),
-        },
-      ]);
+      expect(out.map((g) => g.organizationId)).toEqual(['org-A', null]);
+      expect(out[0].permissions).toEqual(expect.arrayContaining([PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]));
+      expect(out[1].permissions).toEqual(expect.arrayContaining([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.ORGANIZATION_READ]));
     });
 
     it('queries via QueryBuilder carrying the @cross-org: marker so the MissingOrgFilter guard allows it', async () => {
       const { repo, qb } = membershipRepoStub(memberships);
-      const sut = new UserService(userRepoStub([]), repo);
+      const sut = new UserService(userRepoStub([]), asMembershipRepo(repo));
 
       await sut.computeUserPermissions('u1');
 
