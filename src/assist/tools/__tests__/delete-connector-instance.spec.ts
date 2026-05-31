@@ -77,7 +77,8 @@ describe('delete_connector_instance', () => {
   });
 
   it('uses organizationId and actorUserId from ctx', async () => {
-    const del = jest.fn().mockResolvedValue(undefined);
+    const del = jest.fn() as jest.Mock<Promise<void>, [string, string, string]>;
+    del.mockResolvedValue(undefined);
     const ctx = buildCtx(del, 'org-from-ctx', 'actor-from-ctx');
     await deleteConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx);
     expect(del.mock.calls[0][0]).toBe('org-from-ctx');

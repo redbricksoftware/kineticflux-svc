@@ -37,7 +37,8 @@ describe('ComponentController', () => {
 
     it('requires FLOW_EDIT permission on invokeLoadOptions', () => {
       const reflector = new Reflector();
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, ComponentController.prototype.invokeLoadOptions);
+      const proto = ComponentController.prototype as unknown as Record<string, object>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.invokeLoadOptions);
       expect(perms).toEqual(expect.arrayContaining([PermissionENUM.FLOW_EDIT]));
     });
   });
@@ -53,7 +54,8 @@ describe('ComponentController', () => {
 
     it('requires FLOW_READ permission on list', () => {
       const reflector = new Reflector();
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, ComponentController.prototype.list);
+      const proto = ComponentController.prototype as unknown as Record<string, object>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.list);
       expect(perms).toEqual(expect.arrayContaining([PermissionENUM.FLOW_READ]));
     });
   });
