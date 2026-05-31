@@ -155,7 +155,6 @@ CREATE TYPE public.connectors_authtype_enum AS ENUM (
 );
 
 CREATE TYPE public.connectors_category_enum AS ENUM (
-    'HR_PAYROLL',
     'COMMUNICATIONS',
     'FINANCE',
     'LLM',
