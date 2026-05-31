@@ -62,28 +62,29 @@ const makeFlowVersion = (): FlowVersion =>
 
 describe('AgentRuntimeService', () => {
   let svc: AgentRuntimeService;
-  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock }>;
-  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock }>;
+  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<unknown, [unknown, unknown]> }>;
+  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<unknown, [unknown]> }>;
   let flowsRead: jest.Mocked<{ findOne: jest.Mock }>;
   let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let qbMock: {
     update: jest.Mock;
     set: jest.Mock;
-    where: jest.Mock;
+    where: jest.Mock<unknown, [string, Record<string, unknown>]>;
     execute: jest.Mock;
   };
-  let events: jest.Mocked<KFEventEmitterV2>;
+  // Plain jest.Mock so `expect(events.emit)` does not trip unbound-method.
+  let events: { emit: jest.Mock };
 
   beforeEach(async () => {
     qbMock = {
       update: jest.fn().mockReturnThis(),
       set: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
+      where: jest.fn<unknown, [string, Record<string, unknown>]>().mockReturnThis(),
       execute: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 
-    flowRunsWrite = { findOne: jest.fn(), update: jest.fn().mockResolvedValue({ affected: 1 }) };
-    flowRunsRead = { findOne: jest.fn() };
+    flowRunsWrite = { findOne: jest.fn(), update: jest.fn<unknown, [unknown, unknown]>().mockResolvedValue({ affected: 1 }) };
+    flowRunsRead = { findOne: jest.fn<unknown, [unknown]>() };
     flowsRead = { findOne: jest.fn() };
     dsManager = {
       findOne: jest.fn(),
@@ -219,7 +220,9 @@ describe('AgentRuntimeService', () => {
 
       await expect(svc.heartbeat('run-1', agentCtx)).resolves.toBeUndefined();
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ heartbeatAt: expect.any(Date) }));
+      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [unknown, { heartbeatAt?: unknown }];
+      expect(criteria).toEqual({ flowRunId: 'run-1', organizationId: 'org-1' });
+      expect(patch.heartbeatAt).toBeInstanceOf(Date);
     });
 
     it('queries the read replica for the run', async () => {
@@ -264,14 +267,11 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith(
-        { flowRunId: 'run-1', organizationId: 'org-1' },
-        expect.objectContaining({
-          status: RunStatusENUM.SUCCEEDED,
-          finishedAt: expect.any(Date),
-          result: { out: 1 },
-        }),
-      );
+      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [unknown, { status?: unknown; finishedAt?: unknown; result?: unknown }];
+      expect(criteria).toEqual({ flowRunId: 'run-1', organizationId: 'org-1' });
+      expect(patch.status).toBe(RunStatusENUM.SUCCEEDED);
+      expect(patch.finishedAt).toBeInstanceOf(Date);
+      expect(patch.result).toEqual({ out: 1 });
     });
 
     it('emits run.completed on terminal write', async () => {
@@ -311,15 +311,12 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith(
-        { flowRunId: 'run-1', organizationId: 'org-1' },
-        expect.objectContaining({
-          status: RunStatusENUM.QUEUED,
-          attempt: 2,
-          retryAvailableAt: expect.any(Date),
-          workerId: null,
-        }),
-      );
+      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [unknown, { status?: unknown; attempt?: unknown; retryAvailableAt?: unknown; workerId?: unknown }];
+      expect(criteria).toEqual({ flowRunId: 'run-1', organizationId: 'org-1' });
+      expect(patch.status).toBe(RunStatusENUM.QUEUED);
+      expect(patch.attempt).toBe(2);
+      expect(patch.retryAvailableAt).toBeInstanceOf(Date);
+      expect(patch.workerId).toBeNull();
       // Must NOT emit a terminal event on a retry, but DOES emit run.retrying
       // so the dispatcher releases the agent's concurrency slot.
       expect(events.emit).not.toHaveBeenCalledWith('run.completed', expect.anything());
@@ -375,11 +372,8 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
-      expect(flowRunsRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ organizationId: 'org-1' }),
-        }),
-      );
+      const opts = flowRunsRead.findOne.mock.calls[0][0] as { where?: { organizationId?: unknown } };
+      expect(opts.where?.organizationId).toBe('org-1');
     });
   });
 });
