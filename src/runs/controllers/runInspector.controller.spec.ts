@@ -7,7 +7,7 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 
 describe('RunInspectorController', () => {
   let controller: RunInspectorController;
-  let service: jest.Mocked<RunInspectorService>;
+  let service: { getVertexOutput: jest.Mock; getVertexInput: jest.Mock; getError: jest.Mock };
 
   beforeEach(async () => {
     service = {
@@ -47,9 +47,10 @@ describe('RunInspectorController', () => {
 
   it('routes carry FLOW_READ permission decorator', () => {
     const reflector = new Reflector();
-    const outputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getVertexOutput);
-    const inputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getVertexInput);
-    const errorPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, RunInspectorController.prototype.getError);
+    const proto = RunInspectorController.prototype as unknown as Record<string, object>;
+    const outputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getVertexOutput);
+    const inputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getVertexInput);
+    const errorPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getError);
     expect(outputPerms).toContain(PermissionENUM.FLOW_READ);
     expect(inputPerms).toContain(PermissionENUM.FLOW_READ);
     expect(errorPerms).toContain(PermissionENUM.FLOW_READ);
