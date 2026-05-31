@@ -1,34 +1,51 @@
+import type { Repository } from 'typeorm';
+import type { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { PlatformHealthReadService } from './platformHealthRead.service.js';
+import type { HealthProbe } from '../probes/healthProbe.interface.js';
+import type { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
+import type { HealthStateService } from './healthState.service.js';
+
+interface RegistryMock {
+  all: () => readonly HealthProbe[];
+}
+interface StateMock {
+  readAllStates: jest.Mock;
+}
+interface RepoMock {
+  createQueryBuilder: () => {
+    where: () => { orderBy: () => { limit: () => { getMany: () => Promise<PlatformHealthTransition[]> } } };
+  };
+}
+
+const asRegistry = (m: RegistryMock): HealthProbeRegistry => m as unknown as HealthProbeRegistry;
+const asState = (m: StateMock): HealthStateService => m as unknown as HealthStateService;
+const asRepo = (m: RepoMock): Repository<PlatformHealthTransition> => m as unknown as Repository<PlatformHealthTransition>;
+
+const emptyChain: RepoMock = {
+  createQueryBuilder: () => ({
+    where: () => ({ orderBy: () => ({ limit: () => ({ getMany: () => Promise.resolve([]) }) }) }),
+  }),
+};
 
 describe('PlatformHealthReadService', () => {
   it('orders entities by kind then displayName', async () => {
-    const registry = {
+    const registry: RegistryMock = {
       all: () => [
         { id: 'z', kind: 'service', displayName: 'Zeta' },
         { id: 'a', kind: 'store', displayName: 'Alpha' },
         { id: 'b', kind: 'service', displayName: 'Beta' },
       ],
-    } as any;
-    const state = { readAllStates: jest.fn().mockResolvedValue({}) } as any;
-    const repo = {
-      createQueryBuilder: () => ({
-        where: () => ({ orderBy: () => ({ limit: () => ({ getMany: async () => [] }) }) }),
-      }),
-    } as any;
-    const svc = new PlatformHealthReadService(registry, state, repo);
+    };
+    const state: StateMock = { readAllStates: jest.fn().mockResolvedValue({}) };
+    const svc = new PlatformHealthReadService(asRegistry(registry), asState(state), asRepo(emptyChain));
     const snap = await svc.snapshot();
     expect(snap.entities.map((e) => e.id)).toEqual(['b', 'z', 'a']);
   });
 
   it('marks an entity as unknown when state is missing', async () => {
-    const registry = { all: () => [{ id: 'a', kind: 'service', displayName: 'A' }] } as any;
-    const state = { readAllStates: jest.fn().mockResolvedValue({}) } as any;
-    const repo = {
-      createQueryBuilder: () => ({
-        where: () => ({ orderBy: () => ({ limit: () => ({ getMany: async () => [] }) }) }),
-      }),
-    } as any;
-    const svc = new PlatformHealthReadService(registry, state, repo);
+    const registry: RegistryMock = { all: () => [{ id: 'a', kind: 'service', displayName: 'A' }] };
+    const state: StateMock = { readAllStates: jest.fn().mockResolvedValue({}) };
+    const svc = new PlatformHealthReadService(asRegistry(registry), asState(state), asRepo(emptyChain));
     const snap = await svc.snapshot();
     expect(snap.entities[0].status).toBe('unknown');
   });
