@@ -6,6 +6,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { PlatformFlowRestoreController } from './platformFlowRestore.controller.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -13,7 +14,7 @@ const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const ACTOR = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const DELETED_AT = new Date('2026-01-01T00:00:00.000Z');
 
-const fakeReq = { user: { sub: ACTOR }, platformRole: 'PLATFORM_ADMIN' } as any;
+const fakeReq = { user: { sub: ACTOR }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
 
 function buildFlow(overrides: Partial<Flow> = {}): Flow {
   return {

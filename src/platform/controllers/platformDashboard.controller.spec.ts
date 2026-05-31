@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -25,7 +26,7 @@ describe('PlatformDashboardController', () => {
     ctrl = mod.get(PlatformDashboardController);
   });
 
-  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as any;
+  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
 
   it('GET /platform/dashboard defaults to 24h window', async () => {
     svc.getDashboard.mockResolvedValue({ kpis: {}, runsOverTime: [], topOrgs: [] });

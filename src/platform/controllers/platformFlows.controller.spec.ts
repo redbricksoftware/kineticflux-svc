@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -8,7 +9,7 @@ import { PlatformFlowsController } from './platformFlows.controller.js';
 describe('PlatformFlowsController', () => {
   let ctrl: PlatformFlowsController;
   const svc = { listFlows: jest.fn(), getFlowDetail: jest.fn() };
-  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as any;
+  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
 
   beforeEach(async () => {
     svc.listFlows.mockReset();

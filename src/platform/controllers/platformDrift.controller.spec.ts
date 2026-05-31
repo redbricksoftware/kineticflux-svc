@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -25,7 +26,7 @@ describe('PlatformDriftController', () => {
     ctrl = mod.get(PlatformDriftController);
   });
 
-  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as any;
+  const fakeReq = { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
 
   it('GET /platform/drift defaults: limit=50, cursor=null, minVersionsBehind=1', async () => {
     svc.listDrift.mockResolvedValue({ items: [], nextCursor: null });
