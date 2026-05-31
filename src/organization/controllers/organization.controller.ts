@@ -104,7 +104,7 @@ export class OrganizationController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_DELETE in this org.' })
   @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
-  async delete(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<void> {
-    await this.service.softDelete(orgId);
+  async delete(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string): Promise<void> {
+    await this.service.softDelete(orgId, user.sub);
   }
 }

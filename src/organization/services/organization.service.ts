@@ -141,6 +141,13 @@ export class OrganizationService {
     const org = await this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true }));
     // Fire-and-forget — provisioning failure is logged but must not fail org creation.
     void this.tokenSvcProvisioning.provisionOrg(org);
+    // SECURITY (audit svc-platform-proxies HIGH-3): emit creation event so downstream
+    // listeners (billing, run-dispatch gate, SSE) see the org lifecycle.
+    this.events.emit('organization.created', {
+      organizationId: org.organizationId,
+      name: org.name,
+      slug: org.slug,
+    });
     return org;
   }
 
@@ -223,8 +230,31 @@ export class OrganizationService {
     return this.get(organizationId);
   }
 
-  async softDelete(organizationId: string): Promise<void> {
+  // SECURITY (audit svc-platform-proxies HIGH-3 + LOW): added `actorUserId` param so
+  // the audit log has a traceable identity for this irreversible operation.
+  async softDelete(organizationId: string, actorUserId: string): Promise<void> {
+    // Guard: load org first so we throw 404 before writing any audit entry.
     await this.get(organizationId);
+
+    // Audit the deletion. We intentionally do NOT wrap in a DataSource transaction
+    // here — the audit log's `auditPlatformAction` uses its own write repo, and
+    // softDelete on the org repo auto-commits. A failure in auditPlatformAction
+    // after softDelete would be logged but must not resurrect the org. The priority
+    // is that the destructive operation never silently proceeds without an attempt
+    // to log it; a partial failure is surfaced through the auditPlatformAction error
+    // log rather than a silent no-op.
+    await this.platformAuditLog.auditPlatformAction({
+      actorUserId,
+      actorRole: 'PLATFORM_ADMIN',
+      action: 'organization.deleted',
+      targetOrgId: organizationId,
+      targetResourceType: 'organization',
+      targetResourceId: organizationId,
+      metadata: { organizationId },
+    });
+
     await this.orgRepo.softDelete({ organizationId });
+
+    this.events.emit('organization.deleted', { organizationId, actorUserId });
   }
 }

@@ -384,10 +384,75 @@ describe('OrganizationService', () => {
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
     const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
-    await sut.softDelete('org-A');
+    await sut.softDelete('org-A', 'u-actor');
     expect(orgRepo.softDelete).toHaveBeenCalledWith({
       organizationId: 'org-A',
     });
+  });
+
+  // ─── HIGH 3: softDelete audit log + event ─────────────────────────────
+
+  it('softDelete writes an audit log entry', async () => {
+    const orgRepo = repoStub<Organization>([]);
+    const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A', name: 'A', slug: 'a', isActive: true } as Organization]);
+    const membershipReadRepo = repoStub<RoleMembership>([]);
+    const { dataSource } = makeDataSourceStub();
+    const platformAuditLog = makePlatformAuditLogStub();
+    const events = makeEventsStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, platformAuditLog, events);
+
+    await sut.softDelete('org-A', 'u-actor');
+
+    expect(platformAuditLog.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: 'u-actor',
+        action: 'organization.deleted',
+        targetOrgId: 'org-A',
+        targetResourceType: 'organization',
+        targetResourceId: 'org-A',
+      }),
+    );
+  });
+
+  it('softDelete emits organization.deleted event', async () => {
+    const orgRepo = repoStub<Organization>([]);
+    const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A', name: 'A', slug: 'a', isActive: true } as Organization]);
+    const membershipReadRepo = repoStub<RoleMembership>([]);
+    const { dataSource } = makeDataSourceStub();
+    const events = makeEventsStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), events);
+
+    await sut.softDelete('org-A', 'u-actor');
+
+    expect(events.emit).toHaveBeenCalledWith('organization.deleted', expect.objectContaining({ organizationId: 'org-A', actorUserId: 'u-actor' }));
+  });
+
+  it('softDelete throws 404 when org not found, no audit written', async () => {
+    const orgRepo = repoStub<Organization>([]);
+    const orgReadRepo = repoStub<Organization>([]); // empty — org-A not found
+    const membershipReadRepo = repoStub<RoleMembership>([]);
+    const { dataSource } = makeDataSourceStub();
+    const platformAuditLog = makePlatformAuditLogStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, platformAuditLog, makeEventsStub());
+
+    await expect(sut.softDelete('org-A', 'u-actor')).rejects.toBeInstanceOf(NotFoundException);
+    expect(platformAuditLog.auditPlatformAction).not.toHaveBeenCalled();
+    expect(orgRepo.softDelete).not.toHaveBeenCalled();
+  });
+
+  // ─── HIGH 3: create event emission ────────────────────────────────────
+
+  it('create emits organization.created event after save', async () => {
+    const orgRepo = repoStub<Organization>([]);
+    const orgReadRepo = repoStub<Organization>([]);
+    const membershipReadRepo = repoStub<RoleMembership>([]);
+    const { dataSource } = makeDataSourceStub();
+    const events = makeEventsStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), events);
+
+    await sut.create({ name: 'NewOrg' });
+
+    expect(events.emit).toHaveBeenCalledWith('organization.created', expect.objectContaining({ name: 'NewOrg' }));
   });
 
   it('update persists flowFailureContacts', async () => {
