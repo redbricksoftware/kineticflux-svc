@@ -29,6 +29,19 @@ function restoreEnv() {
   }
 }
 
+// Minimal fetch responses (only `ok` + `json` are read by the service under test).
+type FetchStubResponse = Pick<Response, 'ok'> & { json: () => Promise<unknown> };
+function stubFetch(...responses: FetchStubResponse[]): void {
+  const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
+  if (responses.length === 1) {
+    fn.mockResolvedValue(responses[0] as unknown as Response);
+  } else {
+    for (const r of responses) fn.mockResolvedValueOnce(r as unknown as Response);
+  }
+  global.fetch = fn;
+}
+const ORIGINAL_FETCH = global.fetch;
+
 function build() {
   const connectorRead = {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'xero' }),
@@ -79,7 +92,10 @@ function mintState(payload: { organizationId: string; userId: string; nonce?: st
 
 describe('XeroOauthService', () => {
   beforeEach(() => setEnv());
-  afterEach(() => restoreEnv());
+  afterEach(() => {
+    restoreEnv();
+    global.fetch = ORIGINAL_FETCH;
+  });
 
   // ─── isConfigured ──────────────────────────────────────────────────────────
 
@@ -151,16 +167,14 @@ describe('XeroOauthService', () => {
       const validState = mintState({ organizationId: ORG, userId: USER });
 
       // Mock fetch so exchange doesn't fail before we get to the Redis check
-      global.fetch = jest.fn().mockResolvedValue({
+      stubFetch({
         ok: true,
-        json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
-      }) as jest.Mock;
+        json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
+      });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'OAUTH_STATE_REPLAYED' },
       });
-
-      delete (global as any).fetch;
     });
   });
 
@@ -171,46 +185,42 @@ describe('XeroOauthService', () => {
       const { svc } = build();
       const validState = mintState({ organizationId: ORG, userId: USER });
 
-      global.fetch = jest
-        .fn()
-        .mockResolvedValueOnce({
+      stubFetch(
+        {
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
-        })
-        .mockResolvedValueOnce({
+          json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
+        },
+        {
           // fetchTenantId — returns malformed tenantId
           ok: true,
-          json: async () => [{ tenantId: 'not-a-uuid', tenantType: 'ORGANISATION' }],
-        }) as jest.Mock;
+          json: () => Promise.resolve([{ tenantId: 'not-a-uuid', tenantType: 'ORGANISATION' }]),
+        },
+      );
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'XERO_OAUTH_INVALID_TENANT_ID' },
       });
-
-      delete (global as any).fetch;
     });
 
     it('throws XERO_OAUTH_NO_TENANTS when no ORGANISATION-type tenants', async () => {
       const { svc } = build();
       const validState = mintState({ organizationId: ORG, userId: USER });
 
-      global.fetch = jest
-        .fn()
-        .mockResolvedValueOnce({
+      stubFetch(
+        {
           ok: true,
-          json: async () => ({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
-        })
-        .mockResolvedValueOnce({
+          json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
+        },
+        {
           ok: true,
-          json: async () => [{ tenantId: TENANT_ID, tenantType: 'PRACTICE' }],
-        }) as jest.Mock;
+          json: () => Promise.resolve([{ tenantId: TENANT_ID, tenantType: 'PRACTICE' }]),
+        },
+      );
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'XERO_OAUTH_NO_TENANTS' },
       });
-
-      delete (global as any).fetch;
     });
   });
 });
