@@ -2,15 +2,16 @@ import { suggestProServiceQuoteTool } from '../pro-service-quote/suggest-pro-ser
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
-function buildCtx(): AssistToolContext {
-  return {
+function buildCtx(): { ctx: AssistToolContext; emit: jest.Mock } {
+  const emit = jest.fn();
+  const ctx: AssistToolContext = {
     organizationId: 'org-1',
     actorUserId: 'user-1',
     flowId: 'flow-1',
     conversationId: 'conv-1',
     messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
-    emit: jest.fn(),
+    emit,
     services: {
       components: {},
       flows: {},
@@ -19,19 +20,20 @@ function buildCtx(): AssistToolContext {
       componentAiMetadata: {},
     },
   };
+  return { ctx, emit };
 }
 
 describe('suggest_pro_service_quote', () => {
   it('returns { shown: true, reason } matching the input reason', async () => {
-    const ctx = buildCtx();
+    const { ctx } = buildCtx();
     const result = await suggestProServiceQuoteTool.handler({ reason: "I'm stuck on this mapping" }, ctx);
     expect(result).toEqual({ shown: true, reason: "I'm stuck on this mapping" });
   });
 
   it('does not emit any SSE events (read-only handler)', async () => {
-    const ctx = buildCtx();
+    const { ctx, emit } = buildCtx();
     await suggestProServiceQuoteTool.handler({ reason: 'test' }, ctx);
-    expect(ctx.emit).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('tool name matches enum value', () => {
