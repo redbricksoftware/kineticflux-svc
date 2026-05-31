@@ -1,0 +1,108 @@
+/**
+ * Canonical entity list for this NestJS service.
+ *
+ * This is the single source of truth consumed by BOTH:
+ *   - app.module.ts   (TypeOrmModule.forRoot entities:)
+ *   - data-source.ts  (AppDataSource entities: — used by the TypeORM CLI)
+ *
+ * Keeping them in sync here prevents migration:generate producing spurious
+ * CREATE TABLE diffs for entities that exist in the running app but were
+ * missing from the CLI DataSource (audit ref: 2026-05-29-svc-infra-migrations.md HIGH-1).
+ *
+ * RULE: no NestJS, no BullMQ, no module imports here — entities only.
+ */
+import {
+  Agent,
+  Alert,
+  AssistOrgConfig,
+  AssistPlatformConfig,
+  Category,
+  ComponentIntegrationMinutes,
+  Connector,
+  ConnectorInstance,
+  ConnectorInstanceUsage,
+  Flow,
+  FlowRun,
+  FlowRunVertexResult,
+  FlowSecretBinding,
+  FlowVersion,
+  ImpersonationElevation,
+  ImpersonationSession,
+  Organization,
+  OrganizationVault,
+  OrgProServiceConfig,
+  OrgVaultRecoveryShare,
+  Permission,
+  PlatformAuditLog,
+  PlatformEventLog,
+  ProServiceQuote,
+  ProServiceQuoteSettings,
+  RefreshTokenSession,
+  Role,
+  RoleMembership,
+  RolePermission,
+  SecretAccessLog,
+  SecretRef,
+  Template,
+  PlatformSetting,
+  Trigger,
+  TriggerPollCursor,
+  User,
+  WebhookDelivery,
+} from '@kineticflux/shared-dto';
+import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
+import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
+import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
+import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
+import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
+import { AssistMessage } from './assist/entities/assist-message.entity.js';
+import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
+
+export const ENTITIES = [
+  Agent,
+  Alert,
+  AssistConversation,
+  AssistMessage,
+  AssistOrgConfig,
+  AssistPlatformConfig,
+  Category,
+  ComponentAIMetadata,
+  ComponentIntegrationMinutes,
+  Connector,
+  ConnectorInstance,
+  ConnectorInstanceUsage,
+  Flow,
+  FlowDependencyEdge,
+  FlowRun,
+  FlowRunVertexResult,
+  FlowSecretBinding,
+  FlowVersion,
+  ImpersonationElevation,
+  ImpersonationSession,
+  Organization,
+  OrganizationVault,
+  OrgProServiceConfig,
+  OrgVaultRecoveryShare,
+  Permission,
+  PlatformAuditLog,
+  PlatformEventLog,
+  ProServiceQuote,
+  ProServiceQuoteSettings,
+  RefreshTokenSession,
+  Role,
+  RoleMembership,
+  RolePermission,
+  SecretAccessLog,
+  SecretRef,
+  Template,
+  TokenWebhookConfig,
+  Trigger,
+  TriggerPollCursor,
+  User,
+  WebhookDelivery,
+  RunArtifact,
+  Runner,
+  PlatformHealthTransition,
+  PlatformSetting,
+] as const;

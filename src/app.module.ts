@@ -6,57 +6,10 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
-import {
-  Agent,
-  Alert,
-  AssistOrgConfig,
-  AssistPlatformConfig,
-  Category,
-  ComponentIntegrationMinutes,
-  Connector,
-  ConnectorInstance,
-  ConnectorInstanceUsage,
-  Flow,
-  FlowRun,
-  FlowRunVertexResult,
-  FlowSecretBinding,
-  FlowVersion,
-  ImpersonationElevation,
-  ImpersonationSession,
-  Organization,
-  OrganizationVault,
-  OrgProServiceConfig,
-  OrgVaultRecoveryShare,
-  Permission,
-  PlatformAuditLog,
-  PlatformEventLog,
-  ProServiceQuote,
-  ProServiceQuoteSettings,
-  RefreshTokenSession,
-  Role,
-  RoleMembership,
-  RolePermission,
-  SecretAccessLog,
-  SecretRef,
-  Template,
-  PlatformSetting,
-  Trigger,
-  TriggerPollCursor,
-  User,
-  WebhookDelivery,
-} from '@kineticflux/shared-dto';
-
-import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
-import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
-import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
-import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
 import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
-import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
+import { ENTITIES } from './entities.js';
 import { MIGRATIONS } from './migrations/index.js';
-import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
-import { AssistMessage } from './assist/entities/assist-message.entity.js';
-import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
 import { AgentsModule } from './agents/agents.module.js';
 import { AlertsModule } from './alerts/alerts.module.js';
 
@@ -105,53 +58,8 @@ import { KafkaModule } from './connectors/kafka/kafka.module.js';
 import { PubSubModule } from './connectors/pubsub/pubsub.module.js';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module.js';
 
-export const ENTITIES = [
-  Agent,
-  Alert,
-  AssistConversation,
-  AssistMessage,
-  AssistOrgConfig,
-  AssistPlatformConfig,
-  Category,
-  ComponentAIMetadata,
-  ComponentIntegrationMinutes,
-  Connector,
-  ConnectorInstance,
-  ConnectorInstanceUsage,
-  Flow,
-  FlowDependencyEdge,
-  FlowRun,
-  FlowRunVertexResult,
-  FlowSecretBinding,
-  FlowVersion,
-  ImpersonationElevation,
-  ImpersonationSession,
-  Organization,
-  OrganizationVault,
-  OrgProServiceConfig,
-  OrgVaultRecoveryShare,
-  Permission,
-  PlatformAuditLog,
-  PlatformEventLog,
-  ProServiceQuote,
-  ProServiceQuoteSettings,
-  RefreshTokenSession,
-  Role,
-  RoleMembership,
-  RolePermission,
-  SecretAccessLog,
-  SecretRef,
-  Template,
-  TokenWebhookConfig,
-  Trigger,
-  TriggerPollCursor,
-  User,
-  WebhookDelivery,
-  RunArtifact,
-  Runner,
-  PlatformHealthTransition,
-  PlatformSetting,
-];
+// Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
+export { ENTITIES } from './entities.js';
 
 @Module({
   imports: [
