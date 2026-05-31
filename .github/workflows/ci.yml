@@ -19,14 +19,14 @@ env:
   npm_config_fetch_retry_maxtimeout: '120000'
   npm_config_fetch_timeout: '600000'
 
-# Scope note (2026-05-31): gate = typecheck + build (both green; typecheck enforces the
-# recent test-type-debt 525→0 and as-never 539→0 wins). `lint` + a Postgres `test` job are
-# deferred until two pre-existing svc-src issues are fixed (tracked): (1) 2 trivial lint
-# errors (prettier in src/migrations/index.ts + a no-useless-assignment); (2) `migration:run`
-# fails on a fresh Postgres 16 — the squashed baseline's uuidv7() defaults need Postgres 18+.
+# Scope note (2026-05-31): `check` job = lint + typecheck + build + unit tests (all green).
+# The unit suite (jest.config.cjs, src/**/*.spec.ts) is mock-based — no Postgres/Vault — so
+# it runs in `check` with no service containers. A separate Postgres-backed `e2e` job runs
+# `migration:run` + the test/**/*.e2e-spec.ts suite (needs Postgres 18 — the squashed
+# baseline's uuidv7() column defaults are a PG18 built-in).
 jobs:
   check:
-    name: typecheck · build
+    name: lint · typecheck · build · unit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,5 +50,7 @@ jobs:
             sleep 20
           done
           echo "::error::npm ci failed after 3 attempts"; exit 1
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      - run: npm test

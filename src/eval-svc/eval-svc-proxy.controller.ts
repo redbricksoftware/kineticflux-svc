@@ -124,16 +124,13 @@ export class EvalSvcProxyController {
       return;
     }
 
-    // HIGH 1 fix (A+B): track whether we already counted this connection and whether
-    // cleanup has already run. The `counted` boolean prevents a double-decrement if
-    // forwardStream throws after the increment (catch path below decrements directly
-    // using this flag, and the success-path cleanup is not registered yet).
-    // The `cleaned` flag inside `cleanup` makes the three event listeners
-    // (req.close / stream.error / stream.end) idempotent — only the first one that
-    // fires will decrement the counter; subsequent fires are no-ops.
-    let counted = false;
+    // HIGH 1 fix (A+B): the increment below is unconditional and runs right before
+    // the try, so the catch path can always undo it directly (cleanup is not
+    // registered yet at that point). The `cleaned` flag inside `cleanup` makes the
+    // three event listeners (req.close / stream.error / stream.end) idempotent —
+    // only the first one that fires will decrement the counter; subsequent fires
+    // are no-ops.
     this.sseActiveConnections++;
-    counted = true;
 
     const method = req.method.toUpperCase() as 'GET' | 'POST';
 
@@ -154,7 +151,7 @@ export class EvalSvcProxyController {
       // forwardStream threw (e.g. ECONNREFUSED) after we already incremented.
       // Undo the increment now — cleanup has not been registered yet so this is
       // the only place that can do it.
-      if (counted) this.sseActiveConnections--;
+      this.sseActiveConnections--;
       throw err;
     }
 
