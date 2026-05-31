@@ -3,13 +3,13 @@ import { TokenSvcClientService } from './token-svc-client.service.js';
 import { OrgKeyResolverService } from './org-key-resolver.service.js';
 
 describe('OrgKeyResolverService', () => {
-  let client: jest.Mocked<TokenSvcClientService>;
+  let client: { adminGet: jest.Mock };
   let resolver: OrgKeyResolverService;
 
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date('2026-05-09T00:00:00Z') });
     client = { adminGet: jest.fn() };
-    resolver = new OrgKeyResolverService(client);
+    resolver = new OrgKeyResolverService(client as unknown as TokenSvcClientService);
   });
   afterEach(() => jest.useRealTimers());
 

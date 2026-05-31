@@ -24,9 +24,8 @@ describe('PayloadOffloadService', () => {
     });
 
     it('returns false for payloads at exactly the threshold', () => {
-      // Default threshold is 262_144 (256KB). A payload just under should not offload.
-      const atThreshold = { data: 'x'.repeat(262_100) };
-      // JSON.stringify adds overhead so this will exceed — test a definitively small one
+      // Default threshold is 262_144 (256KB).
+      // JSON.stringify adds overhead so a near-threshold payload will exceed — test a definitively small one.
       const small = { data: 'x'.repeat(100) };
       expect(service.shouldOffload(small)).toBe(false);
     });
@@ -109,8 +108,9 @@ describe('PayloadOffloadService', () => {
     });
 
     it('refuses a $ref whose org segment does not match the caller org (IDOR)', async () => {
+      const send = jest.fn();
       // @ts-expect-error — overriding private fields for the test
-      service.client = { send: jest.fn() };
+      service.client = { send };
       // @ts-expect-error — overriding private fields for the test
       service.bucket = 'test-bucket';
 
@@ -119,21 +119,20 @@ describe('PayloadOffloadService', () => {
       await expect(service.resolve('org-A', crossOrgRef)).rejects.toMatchObject({ status: 403 });
 
       // It must NOT have reached S3.
-      // @ts-expect-error — private field access in test
-      expect(service.client.send).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     });
 
     it('rejects a malformed / non-payloads ref rather than fetching an arbitrary key', async () => {
+      const send = jest.fn();
       // @ts-expect-error — overriding private fields for the test
-      service.client = { send: jest.fn() };
+      service.client = { send };
       // @ts-expect-error — overriding private fields for the test
       service.bucket = 'test-bucket';
 
       // A ref that tries to escape the payloads/<org>/ prefix.
       const evil = { [OFFLOAD_REF_KEY]: 's3://test-bucket/payloads/org-A/../../etc/secret', sizeBytes: 100 };
       await expect(service.resolve('org-A', evil)).rejects.toMatchObject({ status: 403 });
-      // @ts-expect-error — private field access in test
-      expect(service.client.send).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     });
 
     it('resolves a same-org ref (happy path)', async () => {
