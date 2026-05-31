@@ -13,13 +13,15 @@ interface VaultRow {
 
 describe('OrgVaultReconcilerService', () => {
   let svc: OrgVaultReconcilerService;
-  let read: { find: jest.Mock };
-  let write: { update: jest.Mock };
+  let read: { find: jest.Mock<Promise<VaultRow[]>, [{ where: { status: unknown } }]> };
+  let write: { update: jest.Mock<Promise<{ affected: number }>, [{ orgVaultId?: string }, Record<string, unknown>]> };
   let vaultClient: { transitListKeys: jest.Mock };
 
   beforeEach(async () => {
-    read = { find: jest.fn() };
-    write = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
+    read = { find: jest.fn<Promise<VaultRow[]>, [{ where: { status: unknown } }]>() };
+    const update = jest.fn<Promise<{ affected: number }>, [{ orgVaultId?: string }, Record<string, unknown>]>();
+    update.mockResolvedValue({ affected: 0 });
+    write = { update };
     vaultClient = { transitListKeys: jest.fn() };
     const mod: TestingModule = await Test.createTestingModule({
       providers: [OrgVaultReconcilerService, { provide: getRepositoryToken(OrganizationVault), useValue: write }, { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: read }, { provide: VaultClient, useValue: vaultClient }],

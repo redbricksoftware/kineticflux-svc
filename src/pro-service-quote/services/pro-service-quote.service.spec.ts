@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User, QuoteStatusENUM } from '@kineticflux/shared-dto';
+import { ProServiceQuote, Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
 import { ProServiceQuoteService } from './pro-service-quote.service.js';
 import { ActiveRequestError } from '../errors.js';
 import { EstimateService } from './estimate.service.js';
@@ -12,8 +12,8 @@ import { WebhookService } from './webhook.service.js';
 const repoMock = () => ({
   findOne: jest.fn(),
   find: jest.fn(),
-  save: jest.fn((row) => Promise.resolve({ ...row, id: 'q1' })),
-  create: jest.fn((row) => row),
+  save: jest.fn((row: Record<string, unknown>) => Promise.resolve({ ...row, id: 'q1' })),
+  create: jest.fn((row: Record<string, unknown>) => row),
   update: jest.fn(),
   count: jest.fn().mockResolvedValue(0),
 });
