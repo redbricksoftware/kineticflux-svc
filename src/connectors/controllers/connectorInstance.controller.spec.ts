@@ -1,9 +1,25 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, NodeTypeENUM, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
-import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
+import { ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller.js';
 import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+
+type MockedInstanceService = {
+  listForOrg: jest.Mock;
+  findById: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+  delete: jest.Mock;
+  listUsage: jest.Mock;
+  previewTest: jest.Mock;
+  testInstance: jest.Mock;
+};
+
+type MockedDependencyGraph = {
+  findInboundEdgesFresh: jest.Mock;
+};
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const INSTANCE_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -12,6 +28,8 @@ const FLOW_ID = 'f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1';
 const USER_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 
 function buildInstance(): ConnectorInstance {
+  // Minimal partial-entity stub for the controller's pass-through mapping;
+  // only the fields exercised by toRowDTO + the assertions are populated.
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_A,
@@ -21,15 +39,15 @@ function buildInstance(): ConnectorInstance {
     enabled: true,
     lastUsedAt: null,
     metadata: null,
-    standardFields: {} as any,
+    standardFields: {},
     connector: {
       vendor: 'adp',
       displayName: 'ADP',
       icon: null,
-      status: ConnectorStatusENUM.ACTIVE,
+      status: ConnectorStatusENUM.GA,
       allowedAuthTypes: [],
-    } as any,
-  } as ConnectorInstance;
+    },
+  } as unknown as ConnectorInstance;
 }
 
 function buildUsageDTO(connectorInstanceId = INSTANCE_ID, flows: ConnectorInstanceUsageDTO['flows'] = []): ConnectorInstanceUsageDTO {
@@ -40,8 +58,14 @@ function buildUsageDTO(connectorInstanceId = INSTANCE_ID, flows: ConnectorInstan
   return dto;
 }
 
+// Minimal inbound-edge stub: only sourceId + sourceLocation are read by the
+// controller's dependents() / delete-guard mapping.
+function buildEdge(sourceId: string, sourceLocation: FlowDependencyEdge['sourceLocation']): FlowDependencyEdge {
+  return { sourceId, sourceLocation } as unknown as FlowDependencyEdge;
+}
+
 function build() {
-  const instanceService = {
+  const instanceService: MockedInstanceService = {
     listForOrg: jest.fn().mockResolvedValue([buildInstance()]),
     findById: jest.fn().mockResolvedValue(buildInstance()),
     create: jest.fn().mockResolvedValue(buildInstance()),
@@ -50,14 +74,19 @@ function build() {
     listUsage: jest.fn().mockResolvedValue([buildUsageDTO()]),
     previewTest: jest.fn().mockResolvedValue({ ok: true }),
     testInstance: jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 10 }),
-  } as unknown as ConnectorInstanceService;
+  };
 
-  const dependencyGraph = {
+  const dependencyGraph: MockedDependencyGraph = {
     findInboundEdgesFresh: jest.fn().mockResolvedValue([]),
-  } as unknown as DependencyGraphService;
+  };
 
-  const ctrl = new ConnectorInstanceController(instanceService, dependencyGraph);
-  const mockUser = { sub: USER_ID, userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] }] } as any;
+  const ctrl = new ConnectorInstanceController(instanceService as unknown as ConnectorInstanceService, dependencyGraph as unknown as DependencyGraphService);
+  const mockUser: RequestUser = {
+    sub: USER_ID,
+    username: 'tester',
+    tokenVersion: 0,
+    userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] }],
+  };
   return { ctrl, instanceService, dependencyGraph, mockUser };
 }
 
@@ -79,7 +108,7 @@ describe('ConnectorInstanceController', () => {
 
     it('propagates NotFoundException', async () => {
       const { ctrl, instanceService } = build();
-      (instanceService.findById as jest.Mock).mockRejectedValue(new NotFoundException());
+      instanceService.findById.mockRejectedValue(new NotFoundException());
       await expect(ctrl.findOne(ORG_A, INSTANCE_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
@@ -94,7 +123,7 @@ describe('ConnectorInstanceController', () => {
 
     it('returns the {ok, message} envelope from the service unchanged', async () => {
       const { ctrl, instanceService } = build();
-      (instanceService.previewTest as jest.Mock).mockResolvedValue({ ok: false, message: 'HeadBucket failed' });
+      instanceService.previewTest.mockResolvedValue({ ok: false, message: 'HeadBucket failed' });
       const result = await ctrl.previewTest(ORG_A, { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd' });
       expect(result).toEqual({ ok: false, message: 'HeadBucket failed' });
     });
@@ -103,9 +132,10 @@ describe('ConnectorInstanceController', () => {
       // @nestjs/throttler stores limit + ttl under per-named-throttler keys:
       // `THROTTLER:LIMIT${name}` and `THROTTLER:TTL${name}` (name === 'default'
       // for the global throttler we ship with).
-      const proto = Object.getPrototypeOf(new ConnectorInstanceController({} as never));
-      const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', proto.previewTest);
-      const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', proto.previewTest);
+      const proto: Record<string, unknown> = ConnectorInstanceController.prototype;
+      const previewTestHandler = proto.previewTest as object;
+      const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', previewTestHandler) as number;
+      const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', previewTestHandler) as number;
       expect(limit).toBe(5);
       expect(ttl).toBe(60_000);
     });
@@ -132,55 +162,59 @@ describe('ConnectorInstanceController', () => {
   describe('delete', () => {
     it('delegates to instanceService.delete when no inbound edges', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
       await ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID);
     });
 
     it('propagates ConflictException from instanceService.delete (task 1.4 usage safety)', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
-      (instanceService.delete as jest.Mock).mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }));
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
+      instanceService.delete.mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }));
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('throws ConflictException with DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 })]);
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
 
     it('bypasses the guard with ?force=true if user has ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
       const { ctrl, instanceService, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
-      const adminUser = {
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 })]);
+      const adminUser: RequestUser = {
         sub: USER_ID,
+        username: 'admin',
+        tokenVersion: 0,
         userPermissions: [{ organizationId: null, permissions: [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
-      } as any;
-      (instanceService.delete as jest.Mock) = jest.fn().mockResolvedValue(undefined);
+      };
+      instanceService.delete = jest.fn().mockResolvedValue(undefined);
       await ctrl.delete(ORG_A, INSTANCE_ID, 'true', adminUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, true);
     });
 
     it('does NOT bypass the guard with ?force=true if user lacks ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 })]);
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
 
     it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
       const { ctrl, instanceService, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([{ sourceId: 'flow-1', sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 } } as never]);
-      const user = {
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 })]);
+      const user: RequestUser = {
         sub: 'u1',
+        username: 'u1',
+        tokenVersion: 0,
         userPermissions: [
           { organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] },
           // Admin permission is for a DIFFERENT org — must NOT satisfy the org-scoped check
           { organizationId: 'org-other', permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] },
         ],
-      } as never;
+      };
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', user)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
@@ -190,8 +224,8 @@ describe('ConnectorInstanceController', () => {
     it('delegates to instanceService.update with (orgId, instanceId, body, userId)', async () => {
       const { ctrl, instanceService, mockUser } = build();
       const updated = { ...buildInstance(), name: 'New' };
-      (instanceService.update as jest.Mock).mockResolvedValue(updated);
-      (instanceService.findById as jest.Mock).mockResolvedValue(updated);
+      instanceService.update.mockResolvedValue(updated);
+      instanceService.findById.mockResolvedValue(updated);
       const result = await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, { name: 'New' }, mockUser);
       expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID);
       expect(result.name).toBe('New');
@@ -215,7 +249,7 @@ describe('ConnectorInstanceController', () => {
     it('returns the shape from instanceService.listUsage — 200 with ConnectorInstanceUsageDTO[]', async () => {
       const { ctrl, instanceService } = build();
       const usageWithFlow = buildUsageDTO(INSTANCE_ID, [{ flowId: FLOW_ID, flowName: 'My Flow', vertexNames: ['S3 Upload'] }]);
-      (instanceService.listUsage as jest.Mock).mockResolvedValue([usageWithFlow]);
+      instanceService.listUsage.mockResolvedValue([usageWithFlow]);
       const result = await ctrl.listUsage(ORG_A);
       expect(result).toHaveLength(1);
       expect(result[0]).toMatchObject({
@@ -236,13 +270,8 @@ describe('ConnectorInstanceController', () => {
   describe('dependents', () => {
     it('GET /:id/dependents maps edges to DependentFlowDTO[]', async () => {
       const { ctrl, dependencyGraph } = build();
-      const edges = [
-        {
-          sourceId: 'flow-1',
-          sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack Send', componentVersion: 2 },
-        },
-      ];
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(edges as never);
+      const edges = [buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack Send', componentVersion: 2 })];
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue(edges);
       const out = await ctrl.dependents('org-1', 'ci-1');
       expect(dependencyGraph.findInboundEdgesFresh).toHaveBeenCalledWith({
         organizationId: 'org-1',
@@ -255,7 +284,7 @@ describe('ConnectorInstanceController', () => {
 
     it('returns empty array when no inbound edges exist', async () => {
       const { ctrl, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue([]);
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
       const out = await ctrl.dependents(ORG_A, INSTANCE_ID);
       expect(out).toEqual([]);
     });
@@ -284,7 +313,7 @@ describe('ConnectorInstanceController', () => {
 
     it('propagates NotFoundException from the service (cross-org or missing instance)', async () => {
       const { ctrl, instanceService } = build();
-      (instanceService.testInstance as jest.Mock).mockRejectedValueOnce(new NotFoundException('ConnectorInstance not found'));
+      instanceService.testInstance.mockRejectedValueOnce(new NotFoundException('ConnectorInstance not found'));
 
       await expect(ctrl.testInstance(ORG_A, 'adp', INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
     });
