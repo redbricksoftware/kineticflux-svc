@@ -1,18 +1,21 @@
+import { jest as jestEsm } from '@jest/globals';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { S3Client } from '@aws-sdk/client-s3';
+import type { SignedUrlService as SignedUrlServiceType } from './signed-url.service.js';
 
 // Mock getSignedUrl from @aws-sdk/s3-request-presigner
-const getSignedUrl = jest.fn().mockResolvedValue('https://mock-signed-url.s3.amazonaws.com/key');
-jest.unstable_mockModule('@aws-sdk/s3-request-presigner', () => ({
+const getSignedUrl = jest.fn() as jest.Mock<Promise<string>, [S3Client, unknown, { expiresIn: number }]>;
+getSignedUrl.mockResolvedValue('https://mock-signed-url.s3.amazonaws.com/key');
+jestEsm.unstable_mockModule('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl,
 }));
 
 // Mock S3Client to avoid real AWS calls
-jest.unstable_mockModule('@aws-sdk/client-s3', () => ({
+jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
   S3Client: jest.fn().mockImplementation(() => ({})),
   GetObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
   DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
@@ -54,7 +57,7 @@ function makeS3Artifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
 }
 
 describe('SignedUrlService', () => {
-  let service: SignedUrlService;
+  let service: SignedUrlServiceType;
   let connectorInstanceRead: { findOne: jest.Mock };
   let secretRefRead: { findOne: jest.Mock };
   let vault: { read: jest.Mock };
@@ -68,7 +71,7 @@ describe('SignedUrlService', () => {
       providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: VaultClientCls, useValue: vault }],
     }).compile();
 
-    service = module.get(SignedUrlService);
+    service = module.get<SignedUrlServiceType>(SignedUrlService);
 
     // Set up happy-path mocks
     connectorInstanceRead.findOne.mockResolvedValue({
@@ -127,7 +130,7 @@ describe('SignedUrlService', () => {
       await service.mint(ORG_ID, artifact);
 
       const callArgs = getSignedUrl.mock.calls[0];
-      const options = callArgs[2] as { expiresIn: number };
+      const options = callArgs[2];
       expect(options.expiresIn).toBe(15 * 60); // 15 minutes
     });
 
@@ -140,7 +143,7 @@ describe('SignedUrlService', () => {
       await service.mint(ORG_ID, artifact);
 
       const callArgs = getSignedUrl.mock.calls[0];
-      const options = callArgs[2] as { expiresIn: number };
+      const options = callArgs[2];
       // TTL should be ~300 seconds (5 min), not 900 (15 min)
       expect(options.expiresIn).toBeLessThanOrEqual(300);
       expect(options.expiresIn).toBeGreaterThan(0);
