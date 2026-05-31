@@ -97,7 +97,7 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
 }));
 
-const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
+const { ConnectorInstanceService, parseHostPort, parseMongoConnectionHosts } = await import('./connectorInstance.service.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -3178,5 +3178,157 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+// ─── SSRF host extraction parsers (Bug C follow-up) ──────────────────────────
+describe('credential host parsers', () => {
+  describe('parseHostPort', () => {
+    it('strips the port from host:port', () => {
+      expect(parseHostPort('db.example.com:5432')).toBe('db.example.com');
+    });
+    it('returns the host unchanged when there is no port', () => {
+      expect(parseHostPort('db.example.com')).toBe('db.example.com');
+    });
+    it('handles an IPv4 literal with a port', () => {
+      expect(parseHostPort('10.0.0.1:27017')).toBe('10.0.0.1');
+    });
+    it('keeps the brackets for an IPv6 literal so https://${host} stays valid', () => {
+      expect(parseHostPort('[::1]:27017')).toBe('[::1]');
+    });
+    it('trims surrounding whitespace', () => {
+      expect(parseHostPort('  host:1  ')).toBe('host');
+    });
+    it('returns null for an empty token', () => {
+      expect(parseHostPort('   ')).toBeNull();
+    });
+  });
+
+  describe('parseMongoConnectionHosts', () => {
+    it('extracts a single host', () => {
+      expect(parseMongoConnectionHosts('mongodb://10.0.0.1:27017/app')).toEqual(['10.0.0.1']);
+    });
+    it('extracts every host from a comma-separated replica-set list', () => {
+      expect(parseMongoConnectionHosts('mongodb://h1:27017,h2:27017,h3/app')).toEqual(['h1', 'h2', 'h3']);
+    });
+    it('strips embedded user:pass credentials before the host', () => {
+      expect(parseMongoConnectionHosts('mongodb://user:p%40ss@169.254.169.254:27017/app')).toEqual(['169.254.169.254']);
+    });
+    it('handles mongodb+srv (single host, no port)', () => {
+      expect(parseMongoConnectionHosts('mongodb+srv://cluster.example.com/app?retryWrites=true')).toEqual(['cluster.example.com']);
+    });
+    it('returns [] for a non-mongodb URI (does not fail open)', () => {
+      expect(parseMongoConnectionHosts('https://evil.example.com/')).toEqual([]);
+    });
+    it('returns [] for garbage', () => {
+      expect(parseMongoConnectionHosts('not a uri')).toEqual([]);
+    });
+  });
+});
+
+// ─── svc-side SSRF gate for schema-registered host / URL / connection-string vendors ──
+// These vendors take the schema-registered validation path and previously reached the
+// runner with an unguarded user-supplied host/URL. The guard lives in
+// enforceSchemaRegisteredUrlSsrfGuard; assertPublicUrlAsync is the DNS-resolving check
+// (mocked here to simulate a private/metadata resolution).
+describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
+  beforeEach(() => {
+    assertPublicUrlAsync.mockReset();
+  });
+
+  it('rejects a mongodb connectionString whose host resolves to a private/metadata address', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '0a0a0a0a-m0ng-m0ng-m0ng-0a0a0a0a0a0a',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo',
+      credsJson: { connectionString: 'mongodb://169.254.169.254:27017/app' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects an unparseable mongodb connectionString (fails closed, never reaches the runner)', async () => {
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '0b0b0b0b-m0ng-m0ng-m0ng-0b0b0b0b0b0b',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo',
+      credsJson: { connectionString: 'http://evil.example.com/' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('guards EVERY kafka broker — a private host later in the list is still rejected', async () => {
+    // First broker public (resolves), second broker private (rejects).
+    assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('10.0.0.5') ? Promise.reject(new Error('blocked')) : Promise.resolve(undefined)));
+    const connector = buildConnector({
+      connectorId: '0c0c0c0c-kafk-kafk-kafk-0c0c0c0c0c0c',
+      vendor: 'kafka',
+      authType: ConnectorAuthTypeENUM.KAFKA_SASL,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.KAFKA_SASL],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Kafka',
+      credsJson: { brokers: 'public.example.com:9092,10.0.0.5:9092', saslMechanism: 'PLAIN', username: 'u', password: 'p' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a redis-streams private host (bare-host case)', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '0d0d0d0d-redi-redi-redi-0d0d0d0d0d0d',
+      vendor: 'redis-streams',
+      authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.REDIS_CONNECTION],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Redis',
+      credsJson: { host: '10.0.0.1', port: 6379 },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a salesforce loginUrl that resolves to a private address (URL case, was @IsUrl-only)', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '0e0e0e0e-sfdc-sfdc-sfdc-0e0e0e0e0e0e',
+      vendor: 'salesforce',
+      authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.SALESFORCE_USERPASS],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'SFDC',
+      credsJson: { loginUrl: 'https://10.0.0.1/', username: 'u', password: 'p', securityToken: 't' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
   });
 });

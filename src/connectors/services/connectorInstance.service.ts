@@ -137,6 +137,34 @@ const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new (
   [ConnectorAuthTypeENUM.SENDGRID_API_KEY]: SendgridCredentialsDTO,
 };
 
+/**
+ * Extract the bare host from a `host:port` authority token (or a bracketed IPv6
+ * literal like `[::1]:27017`). Returns null for an empty token. The bracketed
+ * form is preserved for IPv6 so `https://${host}` stays a valid URL downstream.
+ */
+export function parseHostPort(hostPort: string): string | null {
+  const trimmed = hostPort.trim();
+  if (!trimmed) return null;
+  const v6 = /^\[([^\]]+)\]/.exec(trimmed);
+  if (v6) return `[${v6[1]}]`;
+  const idx = trimmed.lastIndexOf(':');
+  return idx > 0 ? trimmed.slice(0, idx) : trimmed;
+}
+
+/**
+ * Extract the host(s) from a MongoDB connection string. Supports `mongodb://` (with
+ * an optional `user:pass@` prefix and a comma-separated replica-set host list) and
+ * `mongodb+srv://` (single host). Returns [] when the string is not a MongoDB URI.
+ */
+export function parseMongoConnectionHosts(connectionString: string): string[] {
+  const match = /^mongodb(?:\+srv)?:\/\/(?:[^@/]*@)?([^/?]+)/i.exec(connectionString);
+  if (!match) return [];
+  return match[1]
+    .split(',')
+    .map((hostPort) => parseHostPort(hostPort))
+    .filter((host): host is string => host !== null && host.length > 0);
+}
+
 @Injectable()
 export class ConnectorInstanceService {
   private readonly logger = new Logger(ConnectorInstanceService.name);
@@ -2209,8 +2237,87 @@ export class ConnectorInstanceService {
       case 'rabbitmq':
         await this.enforceHostSsrfGuard(credsJson.host, 'RabbitMQ');
         break;
+      // Bare-host connectors (schema-registered; switch-case guards were dead code).
+      case 'redis-streams':
+        await this.enforceHostSsrfGuard(credsJson.host, 'Redis Streams');
+        break;
+      case 'smtp':
+        await this.enforceHostSsrfGuard(credsJson.host, 'SMTP');
+        break;
+      case 'auth0':
+        await this.enforceHostSsrfGuard(credsJson.domain, 'Auth0');
+        break;
+      // URL-bearing connectors whose URL field is NOT declared on the generic
+      // authType DTO (so the format-DTO pass strips it) and which had no guard.
+      case 'mcp':
+        await this.enforceUrlSsrfGuard(credsJson.serverUrl, 'serverUrl', 'MCP');
+        break;
+      case 'azure-openai':
+        await this.enforceUrlSsrfGuard(credsJson.endpoint, 'endpoint', 'Azure OpenAI');
+        break;
+      case 'docusign':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'DocuSign');
+        break;
+      case 'zoho-crm':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zoho CRM');
+        break;
+      case 'zoho-desk':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zoho Desk');
+        break;
+      case 'tableau':
+        await this.enforceUrlSsrfGuard(credsJson.serverUrl, 'serverUrl', 'Tableau');
+        break;
+      case 'ortto':
+        await this.enforceUrlSsrfGuard(credsJson.apiHost, 'apiHost', 'Ortto');
+        break;
+      case 'dynamics365':
+        await this.enforceUrlSsrfGuard(credsJson.dataverseUrl, 'dataverseUrl', 'Dynamics 365');
+        break;
+      case 'salesforce':
+        // loginUrl was only checked by @IsUrl (string-only, no DNS). DNS-resolving guard.
+        await this.enforceUrlSsrfGuard(credsJson.loginUrl, 'loginUrl', 'Salesforce');
+        break;
+      // Connection-string / broker-list connectors need the host parsed out first.
+      case 'mongodb':
+        await this.enforceMongoConnectionStringSsrfGuard(credsJson.connectionString);
+        break;
+      case 'kafka':
+        await this.enforceKafkaBrokersSsrfGuard(credsJson.brokers);
+        break;
       default:
         break;
+    }
+  }
+
+  /**
+   * SSRF guard for a MongoDB connection string. The host(s) are embedded in the
+   * URI (standard `mongodb://` allows a comma-separated replica-set host list;
+   * `mongodb+srv://` a single host), so they must be parsed out before guarding.
+   * An unparseable connection string is rejected rather than failing open.
+   */
+  private async enforceMongoConnectionStringSsrfGuard(connectionString: unknown): Promise<void> {
+    if (typeof connectionString !== 'string' || !connectionString) return;
+    const hosts = parseMongoConnectionHosts(connectionString);
+    if (hosts.length === 0) {
+      throw new BadRequestException({
+        message: 'Invalid MongoDB credentials',
+        errors: [{ property: 'connectionString', constraints: { format: 'connectionString is not a valid MongoDB URI' } }],
+      });
+    }
+    for (const host of hosts) {
+      await this.enforceHostSsrfGuard(host, 'MongoDB');
+    }
+  }
+
+  /**
+   * SSRF guard for a Kafka bootstrap broker list (comma-separated `host:port`
+   * pairs). Each broker hostname is guarded individually.
+   */
+  private async enforceKafkaBrokersSsrfGuard(brokers: unknown): Promise<void> {
+    if (typeof brokers !== 'string' || !brokers) return;
+    for (const broker of brokers.split(',')) {
+      const host = parseHostPort(broker);
+      if (host) await this.enforceHostSsrfGuard(host, 'Kafka');
     }
   }
 
