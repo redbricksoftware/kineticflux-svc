@@ -5,7 +5,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
-import { Flow, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -13,6 +13,7 @@ import { ComponentAssistService } from '../src/component-assist/services/compone
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { FakeAnthropic, toolUse } from './helpers/anthropic-mock.js';
 
@@ -163,7 +164,7 @@ describe('Component Assist (e2e)', () => {
       }),
     ]);
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'set the field' });
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'set the field' });
 
     // SSE responses surface as 201 (POST default) — what matters is the body.
     expect(res.status).toBe(201);
@@ -185,7 +186,7 @@ describe('Component Assist (e2e)', () => {
 
     // Actor in org A targets a vertex on a flow that lives in org B. The
     // org-scoped FlowService.findOne short-circuits with NotFoundException.
-    const res = await request(app.getHttpServer()).post(`/organizations/${a.orgId}/flows/${b.flowId}/component-assist/stream`).set('Authorization', `Bearer ${a.token}`).send({ vertexId: b.vertexId, userPrompt: 'x' });
+    const res = await request(httpServer(app)).post(`/organizations/${a.orgId}/flows/${b.flowId}/component-assist/stream`).set('Authorization', `Bearer ${a.token}`).send({ vertexId: b.vertexId, userPrompt: 'x' });
 
     expect(res.status).toBe(404);
   });
@@ -194,7 +195,7 @@ describe('Component Assist (e2e)', () => {
     const { orgId, flowId, token, vertexId } = await seedScenarioWithVertex();
     listManifestsOverride = 'disabled';
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'x' });
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'x' });
 
     expect(res.status).toBe(404);
   });

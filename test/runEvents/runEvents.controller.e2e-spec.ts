@@ -8,6 +8,7 @@ import { Redis } from 'ioredis';
 import { AppModule } from '../../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service.js';
+import { httpServer } from '../helpers/http.js';
 import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
@@ -63,7 +64,7 @@ describe('RunEvents endpoints (e2e)', () => {
 
   describe('GET /organizations/:orgId/runs/:flowRunId/events', () => {
     it('returns 401 without auth', async () => {
-      await request(app.getHttpServer()).get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/events').expect(401);
+      await request(httpServer(app)).get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/events').expect(401);
     });
 
     it('returns 403 with auth but no FLOW_READ permission', async () => {
@@ -73,7 +74,7 @@ describe('RunEvents endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []);
 
       try {
-        await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+        await request(httpServer(app)).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await deleteSeededOrg(ds, org.organizationId);
         await deleteBootstrappedUser(ds, bootstrapped);
@@ -89,7 +90,7 @@ describe('RunEvents endpoints (e2e)', () => {
 
       try {
         // Try to access orgB's run using orgA's token
-        await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+        await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
         await deleteSeededOrg(ds, orgB.organizationId);
@@ -117,7 +118,7 @@ describe('RunEvents endpoints (e2e)', () => {
       await redis.xadd(streamKey, '*', 'event', runFinishedPayload);
 
       try {
-        const res = await request(app.getHttpServer())
+        const res = await request(httpServer(app))
           .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/events`)
           .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
           .buffer(true)

@@ -6,9 +6,15 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { resolve } from 'path';
 import { AppModule } from '../../src/app.module.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
+
+/** POST /runs created-run response. */
+interface RunCreated {
+  flowRunId: string;
+}
 
 describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
   let app: INestApplication;
@@ -43,13 +49,13 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { v1: { value: 'hello' } } })
         .expect(201);
 
-      const flowRunId: string = res.body.flowRunId;
+      const flowRunId = jsonBody<RunCreated>(res).flowRunId;
       expect(flowRunId).toMatch(/^[0-9a-f-]{36}$/);
 
       const repo = ds.getRepository(FlowRun);
@@ -75,7 +81,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []); // no perms
 
     try {
-      await request(app.getHttpServer()).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ inputs: {} }).expect(403);
+      await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ inputs: {} }).expect(403);
     } finally {
       // Delete org (and its FlowRuns) before user to satisfy actorUserId FK.
       await deleteSeededOrg(ds, org.organizationId);

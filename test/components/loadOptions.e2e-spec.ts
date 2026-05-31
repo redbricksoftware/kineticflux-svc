@@ -15,6 +15,7 @@ import request from 'supertest';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 
 describe('POST /organizations/:orgId/components/:componentName/inputs/:inputName/options (e2e)', () => {
@@ -50,21 +51,21 @@ describe('POST /organizations/:orgId/components/:componentName/inputs/:inputName
   });
 
   it('401 without auth', async () => {
-    await request(app.getHttpServer()).post(`/organizations/${org.org.organizationId}/components/llm/inputs/model/options`).send({ inputs: {} }).expect(401);
+    await request(httpServer(app)).post(`/organizations/${org.org.organizationId}/components/llm/inputs/model/options`).send({ inputs: {} }).expect(401);
   });
 
   it('403 with FLOW_READ only (needs FLOW_EDIT)', async () => {
-    await request(app.getHttpServer()).post(`/organizations/${org.org.organizationId}/components/llm/inputs/model/options`).set('Authorization', `Bearer ${userReadOnly.accessToken}`).send({ inputs: {} }).expect(403);
+    await request(httpServer(app)).post(`/organizations/${org.org.organizationId}/components/llm/inputs/model/options`).set('Authorization', `Bearer ${userReadOnly.accessToken}`).send({ inputs: {} }).expect(403);
   });
 
   it('403 with no permissions', async () => {
-    await request(app.getHttpServer()).post(`/organizations/${org.org.organizationId}/components/llm/inputs/model/options`).set('Authorization', `Bearer ${userNone.accessToken}`).send({ inputs: {} }).expect(403);
+    await request(httpServer(app)).post(`/organizations/${org.org.organizationId}/components/llm/inputs/model/options`).set('Authorization', `Bearer ${userNone.accessToken}`).send({ inputs: {} }).expect(403);
   });
 
   it('500 when component is unknown (FLOW_EDIT auth passes, service throws)', async () => {
     // "unknown-component" does not exist in CORE_COMPONENTS — service throws "Unknown component"
     // The global exception filter maps unhandled Error to 500.
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/organizations/${org.org.organizationId}/components/unknown-component/inputs/model/options`)
       .set('Authorization', `Bearer ${userEdit.accessToken}`)
       .send({ inputs: {} })

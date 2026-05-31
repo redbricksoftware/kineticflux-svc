@@ -5,6 +5,7 @@ import { FlowRun, FlowRunVertexResult, PermissionENUM, RunPriorityTierENUM, RunS
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
+import { httpServer } from '../helpers/http.js';
 import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
@@ -66,7 +67,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
 
   describe('GET /organizations/:orgId/runs/:flowRunId/vertex-results', () => {
     it('returns 401 without auth', async () => {
-      await request(app.getHttpServer()).get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/vertex-results').expect(401);
+      await request(httpServer(app)).get('/organizations/00000000-0000-0000-0000-000000000000/runs/00000000-0000-0000-0000-000000000001/vertex-results').expect(401);
     });
 
     it('returns 403 with auth but no FLOW_READ permission', async () => {
@@ -74,7 +75,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
       const run = await seedFlowRun(ds, org.organizationId, flow.flowId);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, []);
       try {
-        await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+        await request(httpServer(app)).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await ds.getRepository(FlowRunVertexResult).delete({ flowRunId: run.flowRunId });
         await deleteSeededOrg(ds, org.organizationId);
@@ -89,7 +90,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
       try {
-        await request(app.getHttpServer()).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+        await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
       } finally {
         await ds.getRepository(FlowRunVertexResult).delete({ flowRunId: runB.flowRunId });
         await deleteSeededOrg(ds, orgA.organizationId);
@@ -109,7 +110,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
 
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
       try {
-        const res = await request(app.getHttpServer()).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(200);
+        const res = await request(httpServer(app)).get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(200);
 
         const body = res.body as Array<{ vertexId: string; componentId: string; vendor: string | null; status: VertexResultStatusENUM; eventSeq: string }>;
         expect(body).toHaveLength(3);

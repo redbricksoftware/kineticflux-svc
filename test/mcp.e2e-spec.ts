@@ -7,7 +7,9 @@ import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { AppModule } from '../src/app.module.js';
+import type { AddressInfo } from 'node:net';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { MCP_EVENTS, type McpToolInvokedPayload } from '../src/mcp/events/mcp.events.js';
 
@@ -54,7 +56,7 @@ describe('MCP /mcp (e2e)', () => {
     await app.init();
     await app.listen(0);
 
-    const addr = app.getHttpServer().address() as { port: number };
+    const addr = httpServer(app).address() as AddressInfo;
     url = `http://127.0.0.1:${addr.port}/mcp`;
 
     ds = moduleRef.get(DataSource);
@@ -148,7 +150,9 @@ describe('MCP /mcp (e2e)', () => {
         expect((res.content as Array<{ type: string; text: string }>)[0].type).toBe('text');
         // Text should be parseable JSON
         const text = (res.content as Array<{ type: string; text: string }>)[0].text;
-        expect(() => JSON.parse(text)).not.toThrow();
+        expect(() => {
+          JSON.parse(text);
+        }).not.toThrow();
       } finally {
         await client.close();
       }

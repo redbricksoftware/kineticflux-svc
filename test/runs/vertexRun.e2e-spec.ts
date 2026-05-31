@@ -7,6 +7,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { z } from 'zod';
 import { AppModule } from '../../src/app.module.js';
+import { httpServer } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
@@ -19,8 +20,8 @@ class EchoComponent {
   static outputs = [{ name: 'value', type: 'string' as const }];
   static inputSchema = z.object({ value: z.string() });
   static outputSchema = z.object({ value: z.string() });
-  async build(ctx: { inputs: { value: string } }): Promise<{ value: string }> {
-    return { value: ctx.inputs.value };
+  build(ctx: { inputs: { value: string } }): Promise<{ value: string }> {
+    return Promise.resolve({ value: ctx.inputs.value });
   }
 }
 
@@ -55,7 +56,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
     try {
       const before = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })
@@ -77,7 +78,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
     const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
 
     try {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post(`/organizations/${orgA.organizationId}/flows/${flowB.flowId}/vertices/v1/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })

@@ -166,13 +166,13 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       // settled. The rollup is a separate UPDATE in the same transaction as the
       // vertex upsert; polling only row.costMicros > 0 can race before the
       // FlowRun UPDATE is visible to subsequent reads.
-      await pollUntil(
+      await pollUntil<{ row: FlowRunVertexResult | null; run: FlowRun | null }>(
         async () => {
           const row = await ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: fallbackRunId, vertexId: 'v-fallback-503', organizationId: orgId } });
           const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: fallbackRunId } });
           return { row, run };
         },
-        ({ row, run }) => row !== null && BigInt(String(row!.costMicros ?? 0)) > 0n && run !== null && BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
+        (v) => v != null && v.row !== null && BigInt(String(v.row.costMicros ?? 0)) > 0n && v.run !== null && BigInt(String(v.run.totalCostMicros ?? 0)) > 0n,
       );
     });
 
@@ -213,13 +213,13 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
 
       // Wait until both the vertex row AND the run's rollup are committed
       // (same race guard as Test 4 — rollup is a separate statement in the txn).
-      await pollUntil(
+      await pollUntil<{ row: FlowRunVertexResult | null; run: FlowRun | null }>(
         async () => {
           const row = await ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId } });
           const run = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: retryRunId } });
           return { row, run };
         },
-        ({ row, run }) => row !== null && BigInt(String(row!.costMicros ?? 0)) > 0n && run !== null && BigInt(String(run!.totalCostMicros ?? 0)) > 0n,
+        (v) => v != null && v.row !== null && BigInt(String(v.row.costMicros ?? 0)) > 0n && v.run !== null && BigInt(String(v.run.totalCostMicros ?? 0)) > 0n,
       );
 
       // Verify the row has null usageEventId before the sweep
