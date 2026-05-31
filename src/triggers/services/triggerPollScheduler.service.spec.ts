@@ -7,24 +7,25 @@
  * Under native ESM, jest.unstable_mockModule + dynamic import is used so that
  * mocks are registered before the SUT is imported.
  */
+import { jest as jestEsm } from '@jest/globals';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
-import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
-import type { PollFunction } from './triggerPollScheduler.service.js';
+import type { PollFunction, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
 
 // Under jest ESM + ts-jest, jest.unstable_mockModule for relative-path modules
 // must use absolute paths (file:// URL) because jest resolves relative specifiers
 // from the setup-file context, not from the spec file.  We construct the
 // absolute path at spec-evaluation time via import.meta.url so the URL is
 // always correct regardless of where jest resolves from.
-jest.unstable_mockModule(new URL('../../runs/services/runsEnqueue.service.ts', import.meta.url).href, () => ({ RunsEnqueueService: jest.fn() }));
-jest.unstable_mockModule(new URL('../../connectors/internal/connectorInstanceInternal.service.ts', import.meta.url).href, () => ({ ConnectorInstanceInternalService: jest.fn() }));
+jestEsm.unstable_mockModule(new URL('../../runs/services/runsEnqueue.service.ts', import.meta.url).href, () => ({ RunsEnqueueService: jest.fn() }));
+jestEsm.unstable_mockModule(new URL('../../connectors/internal/connectorInstanceInternal.service.ts', import.meta.url).href, () => ({ ConnectorInstanceInternalService: jest.fn() }));
 
 const { TriggerPollScheduler, TRIGGER_POLL_QUEUE } = await import('./triggerPollScheduler.service.js');
 const { RunsEnqueueService: RunsEnqueueServiceCls } = await import('../../runs/services/runsEnqueue.service.js');
@@ -61,14 +62,17 @@ function makeTrigger(overrides: Partial<Trigger> = {}): Trigger {
 }
 
 describe('TriggerPollScheduler', () => {
-  let scheduler: TriggerPollScheduler;
+  let scheduler: TriggerPollSchedulerType;
 
   let triggersRead: jest.Mocked<Pick<Repository<Trigger>, 'find' | 'findOne' | 'createQueryBuilder'>>;
   let triggersWrite: jest.Mocked<Pick<Repository<Trigger>, 'save'>>;
   let cursorsRead: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'findOne'>>;
   let cursorsWrite: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'upsert'>>;
+  // `add(name, data, opts)` — opts carries the BullMQ repeat config the clamp
+  // tests assert on; type the args so `mock.calls[i][2]` is typed, not `any`.
+  type AddOpts = { repeat?: { every: number } };
   let pollQueue: {
-    add: jest.Mock;
+    add: jest.Mock<unknown, [string, Record<string, unknown>, AddOpts]>;
     getRepeatableJobs: jest.Mock;
     removeRepeatableByKey: jest.Mock;
     client: Promise<{ set: jest.Mock; del: jest.Mock }>;
@@ -105,7 +109,7 @@ describe('TriggerPollScheduler', () => {
       del: jest.fn().mockResolvedValue(1),
     };
     pollQueue = {
-      add: jest.fn().mockResolvedValue({}),
+      add: jest.fn<unknown, [string, Record<string, unknown>, AddOpts]>().mockResolvedValue({}),
       getRepeatableJobs: jest.fn().mockResolvedValue([]),
       removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
       client: Promise.resolve(redisClient),
@@ -129,7 +133,7 @@ describe('TriggerPollScheduler', () => {
       ],
     }).compile();
 
-    scheduler = module.get(TriggerPollScheduler);
+    scheduler = module.get<TriggerPollSchedulerType>(TriggerPollScheduler);
 
     // Clear mocks between tests.
     jest.clearAllMocks();
@@ -198,7 +202,7 @@ describe('TriggerPollScheduler', () => {
       await scheduler.scheduleTrigger({ triggerId: TRIGGER_ID, organizationId: ORG_A, config: { pollIntervalMs: 1000 } });
 
       const call = pollQueue.add.mock.calls[0];
-      expect((call[2] as { repeat: { every: number } }).repeat.every).toBe(10_000);
+      expect(call[2].repeat?.every).toBe(10_000);
     });
 
     it('clamps pollIntervalMs above MAX to 300 000 ms', async () => {
@@ -241,11 +245,8 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(triggersRead.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: ORG_A }),
-        }),
-      );
+      const findOneArg = triggersRead.findOne.mock.calls[0][0];
+      expect(findOneArg.where).toMatchObject({ triggerId: TRIGGER_ID, organizationId: ORG_A });
     });
 
     it('returns early when trigger not found', async () => {
@@ -286,11 +287,10 @@ describe('TriggerPollScheduler', () => {
       expect(connectorInternal.resolveCredentialsEnvelope).toHaveBeenCalledWith(CONNECTOR_INSTANCE_ID, ORG_A);
 
       // Poll function called with config and opts (signal + cursor)
-      expect(mockPollFn).toHaveBeenCalledWith(
-        expect.objectContaining({ vendor: 'sqs', componentName: 'SqsReceiveMessages' }),
-        expect.anything(), // creds
-        expect.objectContaining({ cursor: 'cursor-v1', signal: expect.any(AbortSignal) }),
-      );
+      const pollArgs = (mockPollFn as jest.MockedFunction<PollFunction>).mock.calls[0];
+      expect(pollArgs[0]).toMatchObject({ vendor: 'sqs', componentName: 'SqsReceiveMessages' });
+      expect(pollArgs[2].cursor).toBe('cursor-v1');
+      expect(pollArgs[2].signal).toBeInstanceOf(AbortSignal);
 
       // Two flow runs enqueued
       expect(enqueueService.enqueue).toHaveBeenCalledTimes(2);
@@ -327,7 +327,9 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(mockPollFn).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ cursor: undefined, signal: expect.any(AbortSignal) }));
+      const pollArgs = (mockPollFn as jest.MockedFunction<PollFunction>).mock.calls[0];
+      expect(pollArgs[2].cursor).toBeUndefined();
+      expect(pollArgs[2].signal).toBeInstanceOf(AbortSignal);
     });
 
     it('does not re-throw when poll function throws — logs and returns', async () => {
