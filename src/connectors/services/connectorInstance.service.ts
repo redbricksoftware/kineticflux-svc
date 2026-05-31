@@ -2013,7 +2013,17 @@ export class ConnectorInstanceService {
 
     for (const field of schema.fields) {
       const value = credsJson[field.key];
-      const isRequired = field.requiredWhen === undefined ? field.required : false;
+      // A field with `requiredWhen` is required only when its condition holds against
+      // the submitted creds. The condition's `equals` may be a scalar or an array of
+      // accepted values (CredentialFieldRequiredWhenDTO). Previously any `requiredWhen`
+      // field was treated as unconditionally optional, so e.g. an SFTP key passphrase
+      // went unenforced even when authMode demanded it.
+      let isRequired = field.required;
+      if (field.requiredWhen !== undefined) {
+        const target = field.requiredWhen.equals;
+        const actual = credsJson[field.requiredWhen.fieldKey];
+        isRequired = Array.isArray(target) ? typeof actual === 'string' && target.includes(actual) : actual === target;
+      }
       if (isRequired && (value === undefined || value === null || value === '')) {
         errors.push({ property: field.key, constraints: { required: `'${field.key}' is required` } });
       }
@@ -2124,6 +2134,22 @@ export class ConnectorInstanceService {
         break;
       case 'sftp':
         await this.enforceSftpHostSsrfGuard(credsJson.host);
+        break;
+      // SQL/broker connectors: schema-registered, so they take this path and never
+      // reach the switch-case host guards in validateCredsShape. Without these cases a
+      // flow author could point the runner at a private-IP database/broker (SSRF).
+      // (redis is NOT schema-registered — its switch-case guard still applies.)
+      case 'postgres':
+        await this.enforceHostSsrfGuard(credsJson.host, 'Postgres');
+        break;
+      case 'mysql':
+        await this.enforceHostSsrfGuard(credsJson.host, 'MySQL');
+        break;
+      case 'mssql':
+        await this.enforceHostSsrfGuard(credsJson.server, 'MSSQL');
+        break;
+      case 'rabbitmq':
+        await this.enforceHostSsrfGuard(credsJson.host, 'RabbitMQ');
         break;
       default:
         break;
