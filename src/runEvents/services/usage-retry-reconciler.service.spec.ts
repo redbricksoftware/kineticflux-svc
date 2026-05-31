@@ -1,3 +1,7 @@
+import type { Repository } from 'typeorm';
+import type { Queue } from 'bullmq';
+import { FlowRunVertexResult } from '@kineticflux/shared-dto';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { UsageRetryReconciler } from './usage-retry-reconciler.service.js';
 
 function makeRepo(rows: unknown[] = []) {
@@ -39,7 +43,7 @@ describe('UsageRetryReconciler', () => {
     const repo = makeRepo(orphanedRows);
     const queue = makeQueue();
     const tokenSvc = makeTokenSvc();
-    const reconciler = new UsageRetryReconciler(repo as never, queue as never, tokenSvc as never);
+    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue, tokenSvc as unknown as TokenSvcClientService);
 
     await reconciler.onApplicationBootstrap();
 
@@ -50,7 +54,7 @@ describe('UsageRetryReconciler', () => {
     const repo = makeRepo([]);
     const queue = makeQueue();
     const tokenSvc = makeTokenSvc();
-    const reconciler = new UsageRetryReconciler(repo as never, queue as never, tokenSvc as never);
+    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue, tokenSvc as unknown as TokenSvcClientService);
 
     await reconciler.onApplicationBootstrap();
 

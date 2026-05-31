@@ -2,7 +2,7 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowVersion, type FlowGraph } from '@kineticflux/shared-dto';
-import { Executor, defaultRegistry } from '@kineticflux/runner';
+import { Executor, defaultRegistry, type ComponentClass } from '@kineticflux/runner';
 import { Repository } from 'typeorm';
 import { z } from 'zod';
 import { VertexRunService } from './vertexRun.service.js';
@@ -28,7 +28,7 @@ describe('VertexRunService', () => {
 
   beforeAll(() => {
     if (!defaultRegistry.has('echo')) {
-      defaultRegistry.register('echo', EchoComponent as never);
+      defaultRegistry.register('echo', EchoComponent as unknown as ComponentClass);
     }
   });
 

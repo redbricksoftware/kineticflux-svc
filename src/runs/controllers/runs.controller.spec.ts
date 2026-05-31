@@ -4,6 +4,8 @@ import { Reflector } from '@nestjs/core';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { RunsBulkRerunService } from '../services/runsBulkRerun.service.js';
 import { RunsCancelService } from '../services/runsCancel.service.js';
 import { RunsQueryService } from '../services/runsQuery.service.js';
 import { RunsRerunService } from '../services/runsRerun.service.js';
@@ -12,11 +14,14 @@ import { RunsController } from './runs.controller.js';
 describe('RunsController', () => {
   let controller: RunsController;
   const rerun = { rerun: jest.fn() };
+  const bulkRerun = { rerunBulk: jest.fn(), rerunFailed: jest.fn() };
   const cancel = { cancel: jest.fn() };
   const query = { get: jest.fn(), list: jest.fn(), listFlowFilterOptions: jest.fn() };
 
   beforeEach(async () => {
     rerun.rerun.mockReset();
+    bulkRerun.rerunBulk.mockReset();
+    bulkRerun.rerunFailed.mockReset();
     cancel.cancel.mockReset();
     query.get.mockReset();
     query.list.mockReset();
@@ -26,6 +31,7 @@ describe('RunsController', () => {
       controllers: [RunsController],
       providers: [
         { provide: RunsRerunService, useValue: rerun },
+        { provide: RunsBulkRerunService, useValue: bulkRerun },
         { provide: RunsCancelService, useValue: cancel },
         { provide: RunsQueryService, useValue: query },
       ],
@@ -41,7 +47,7 @@ describe('RunsController', () => {
 
   it('POST /:flowRunId/rerun delegates to RunsRerunService with actorUserId from token', async () => {
     rerun.rerun.mockResolvedValueOnce({ flowRunId: 'fr-new' });
-    const out = await controller.rerunRun('org-1', 'fr-orig', { inputs: { o: 1 } }, { sub: 'user-1' } as never);
+    const out = await controller.rerunRun('org-1', 'fr-orig', { inputs: { o: 1 } }, { sub: 'user-1' } as unknown as RequestUser);
     expect(rerun.rerun).toHaveBeenCalledWith('org-1', 'fr-orig', { inputs: { o: 1 } }, 'user-1');
     expect(out).toEqual({ flowRunId: 'fr-new' });
   });

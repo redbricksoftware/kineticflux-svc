@@ -147,14 +147,14 @@ describe('RunsQueryService', () => {
 
   describe('listFlowFilterOptions', () => {
     function makeQb(rawRows: { flowId: string; name: string; deletedAt: Date | null }[]) {
-      const qb: jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> = {
-        innerJoin: jest.fn().mockReturnThis() as never,
-        select: jest.fn().mockReturnThis() as never,
-        addSelect: jest.fn().mockReturnThis() as never,
-        where: jest.fn().mockReturnThis() as never,
-        groupBy: jest.fn().mockReturnThis() as never,
-        addGroupBy: jest.fn().mockReturnThis() as never,
-        orderBy: jest.fn().mockReturnThis() as never,
+      const qb = {
+        innerJoin: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        addGroupBy: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
         getRawMany: jest.fn().mockResolvedValue(rawRows),
       };
       return qb;

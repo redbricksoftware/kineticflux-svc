@@ -2,7 +2,8 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, Flow } from '@kineticflux/shared-dto';
+import type { Relation } from 'typeorm';
 import { Repository, UpdateResult } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsCancelService } from './runsCancel.service.js';
@@ -12,7 +13,7 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
     flowRunId: 'fr-1',
     organizationId: 'org-1',
     flowId: 'flow-1',
-    flow: { flowId: 'flow-1', name: 'Test Flow' } as never,
+    flow: { flowId: 'flow-1', name: 'Test Flow' } as unknown as Relation<Flow>,
     inputs: {},
     status: RunStatusENUM.QUEUED,
     triggeredBy: RunTriggerENUM.API,
@@ -139,7 +140,7 @@ describe('RunsCancelService', () => {
     runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
     // The guarded update matches zero rows because the worker advanced the row
     // to RUNNING between our read and write.
-    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as never);
+    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
 
     const result = await service.cancel('org-1', 'fr-1');
 
@@ -162,7 +163,7 @@ describe('RunsCancelService', () => {
         organizationId,
         flowId,
         status: RunStatusENUM.QUEUED,
-        flow: { flowId, name: 'Demo Flow' } as never,
+        flow: { flowId, name: 'Demo Flow' } as unknown as Relation<Flow>,
       }),
     );
     runsRepo.update.mockResolvedValueOnce({ affected: 1 } as unknown as UpdateResult);

@@ -1,4 +1,7 @@
-import { UsageRetryProcessor } from './usage-retry.processor.js';
+import type { Job } from 'bullmq';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { UsageRetryProcessor, type UsageRetryJobData } from './usage-retry.processor.js';
 
 jest.mock('@opentelemetry/api', () => ({
   metrics: {
@@ -24,15 +27,15 @@ function makeVertexResultSvc() {
   };
 }
 
-function makeJob(data: Record<string, unknown>) {
-  return { data } as never;
+function makeJob(data: UsageRetryJobData) {
+  return { data } as unknown as Job<UsageRetryJobData>;
 }
 
 describe('UsageRetryProcessor', () => {
   it('re-POSTs LLM usage and updates usageEventId on success', async () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
-    const processor = new UsageRetryProcessor(tokenSvc as never, vertexResultSvc as never);
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService);
 
     const job = makeJob({
       type: 'llm',
@@ -64,10 +67,11 @@ describe('UsageRetryProcessor', () => {
   it('re-POSTs connector usage without updating usageEventId', async () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
-    const processor = new UsageRetryProcessor(tokenSvc as never, vertexResultSvc as never);
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService);
 
     const job = makeJob({
       type: 'connector',
+      orgId: 'org-1',
       body: {
         orgId: 'org-1',
         connectorSlug: 'github',
