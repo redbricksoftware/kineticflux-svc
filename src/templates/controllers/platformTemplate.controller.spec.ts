@@ -47,24 +47,32 @@ function makeAuthedReq(userId = ACTOR_ID, perms: Array<{ organizationId: string 
 
 const PLATFORM_ADMIN_REQ = makeAuthedReq(ACTOR_ID, [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM] }]);
 
+// Plain-jest.Mock per method so `expect(service.x)` does not trip unbound-method
+// (jest.Mocked<T> carries the class's `this`-typing). Cast to TemplateService only
+// at the DI `useValue` boundary.
+type MockedTemplateService = Record<keyof TemplateService, jest.Mock>;
+function makeServiceMock(): MockedTemplateService {
+  return {
+    list: jest.fn(),
+    get: jest.fn(),
+    create: jest.fn(),
+    update: jest.fn(),
+    patch: jest.fn(),
+    archive: jest.fn(),
+    unarchive: jest.fn(),
+    delete: jest.fn(),
+  } as MockedTemplateService;
+}
+
 // ─── PlatformTemplateController (write routes) ─────────────────────────────────
 
 describe('PlatformTemplateController (write routes)', () => {
   let controller: PlatformTemplateController;
-  let service: jest.Mocked<TemplateService>;
+  let service: MockedTemplateService;
   let reflector: Reflector;
 
   beforeEach(async () => {
-    service = {
-      list: jest.fn(),
-      get: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
-      patch: jest.fn(),
-      archive: jest.fn(),
-      unarchive: jest.fn(),
-      delete: jest.fn(),
-    };
+    service = makeServiceMock();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [PlatformTemplateController],
@@ -78,33 +86,37 @@ describe('PlatformTemplateController (write routes)', () => {
   // ─── Permissions metadata ──────────────────────────────────────────────────
 
   describe('permissions metadata', () => {
+    // Read route-decorator metadata off the prototype via an index-typed view so
+    // the method reference doesn't carry `this` (avoids unbound-method).
+    const proto = PlatformTemplateController.prototype as unknown as Record<string, object>;
+
     it('POST /templates requires TEMPLATE_CREATE_PLATFORM', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.createPlatform);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createPlatform);
       expect(perms).toContain(PermissionENUM.TEMPLATE_CREATE_PLATFORM);
     });
 
     it('PUT /templates/:templateId requires TEMPLATE_EDIT', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.update);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.update);
       expect(perms).toContain(PermissionENUM.TEMPLATE_EDIT);
     });
 
     it('PATCH /templates/:templateId requires TEMPLATE_EDIT', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.patch);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.patch);
       expect(perms).toContain(PermissionENUM.TEMPLATE_EDIT);
     });
 
     it('POST /templates/:templateId/archive requires TEMPLATE_EDIT', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.archive);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.archive);
       expect(perms).toContain(PermissionENUM.TEMPLATE_EDIT);
     });
 
     it('POST /templates/:templateId/unarchive requires TEMPLATE_EDIT', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.unarchive);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.unarchive);
       expect(perms).toContain(PermissionENUM.TEMPLATE_EDIT);
     });
 
     it('DELETE /templates/:templateId requires TEMPLATE_DELETE', () => {
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.delete);
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.delete);
       expect(perms).toContain(PermissionENUM.TEMPLATE_DELETE);
     });
   });
@@ -228,19 +240,10 @@ describe('PlatformTemplateController (write routes)', () => {
 
 describe('PlatformTemplateReadController (GET routes)', () => {
   let readController: PlatformTemplateReadController;
-  let service: jest.Mocked<TemplateService>;
+  let service: MockedTemplateService;
 
   beforeEach(async () => {
-    service = {
-      list: jest.fn(),
-      get: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
-      patch: jest.fn(),
-      archive: jest.fn(),
-      unarchive: jest.fn(),
-      delete: jest.fn(),
-    };
+    service = makeServiceMock();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [PlatformTemplateReadController],
