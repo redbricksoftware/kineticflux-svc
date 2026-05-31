@@ -25,6 +25,7 @@ import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticfl
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('Platform audit log (e2e)', () => {
   let app: INestApplication;
@@ -68,7 +69,7 @@ describe('Platform audit log (e2e)', () => {
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformAdminWithOrgUpdate.user.userId,
-        organizationId: null,
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -91,11 +92,11 @@ describe('Platform audit log (e2e)', () => {
 
   describe('PATCH /organizations/:orgId — externalOrgId audit entry', () => {
     it('writes a platform_audit_logs row when externalOrgId changes (null → value)', async () => {
-      const countBefore = await ds.query(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
+      const countBefore = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
 
-      await request(app.getHttpServer()).patch(`/organizations/${targetOrgId}`).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).send({ externalOrgId: 'ACME-001' }).expect(200);
+      await request(httpServer(app)).patch(`/organizations/${targetOrgId}`).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).send({ externalOrgId: 'ACME-001' }).expect(200);
 
-      const rows = await ds.query(`SELECT * FROM platform_audit_logs WHERE "targetOrgId" = $1 ORDER BY "createdAt" DESC LIMIT 1`, [targetOrgId]);
+      const rows = await ds.query<{ action: string; metadata: unknown; targetResourceType: string; targetOrgId: string }[]>(`SELECT * FROM platform_audit_logs WHERE "targetOrgId" = $1 ORDER BY "createdAt" DESC LIMIT 1`, [targetOrgId]);
 
       expect(rows.length).toBe(countBefore[0].n + 1);
       expect(rows[0].action).toBe('platform.externalOrgId.updated');
@@ -107,11 +108,11 @@ describe('Platform audit log (e2e)', () => {
     it('is a no-op (no new audit entry) when PATCH sends the same externalOrgId', async () => {
       // Previous test set externalOrgId to 'ACME-001'. Sending it again must
       // not produce a second audit log row.
-      const countBefore = await ds.query(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
+      const countBefore = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
 
-      await request(app.getHttpServer()).patch(`/organizations/${targetOrgId}`).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).send({ externalOrgId: 'ACME-001' }).expect(200);
+      await request(httpServer(app)).patch(`/organizations/${targetOrgId}`).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).send({ externalOrgId: 'ACME-001' }).expect(200);
 
-      const countAfter = await ds.query(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
+      const countAfter = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
 
       expect(countAfter[0].n).toBe(countBefore[0].n);
     });
@@ -119,22 +120,23 @@ describe('Platform audit log (e2e)', () => {
 
   describe('GET /platform/audit-log — read back the entry', () => {
     it('returns the externalOrgId.updated entry when filtered by targetOrgId', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/audit-log').query({ targetOrgId }).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/audit-log').query({ targetOrgId }).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).expect(200);
 
-      expect(res.body.items).toBeDefined();
-      expect(res.body.items.length).toBeGreaterThan(0);
+      const body = jsonBody<{ items: { action: string; targetOrgId: string; metadata: unknown }[] }>(res);
+      expect(body.items).toBeDefined();
+      expect(body.items.length).toBeGreaterThan(0);
 
-      const entry = res.body.items[0];
+      const entry = body.items[0];
       expect(entry.action).toBe('platform.externalOrgId.updated');
       expect(entry.targetOrgId).toBe(targetOrgId);
       expect(entry.metadata).toMatchObject({ to: 'ACME-001' });
     });
 
     it('returns a nextCursor field (envelope shape)', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/audit-log').query({ targetOrgId }).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/audit-log').query({ targetOrgId }).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).expect(200);
 
       // nextCursor is null when no more pages; either null or a string is valid.
-      expect('nextCursor' in res.body).toBe(true);
+      expect('nextCursor' in jsonBody<{ nextCursor?: unknown }>(res)).toBe(true);
     });
   });
 });

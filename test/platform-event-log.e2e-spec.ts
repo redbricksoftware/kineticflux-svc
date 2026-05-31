@@ -30,6 +30,7 @@ import { AppModule } from '../src/app.module.js';
 import { PlatformEventLogService } from '../src/platform/services/platformEventLog.service.js';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('Platform event-log (e2e)', () => {
   let app: INestApplication;
@@ -67,7 +68,7 @@ describe('Platform event-log (e2e)', () => {
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformAdmin.user.userId,
-        organizationId: null,
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -115,12 +116,13 @@ describe('Platform event-log (e2e)', () => {
         occurredAt: new Date(),
       });
 
-      const res = await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'e2e.crossorg' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/event-log').query({ eventName: 'e2e.crossorg' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      expect(res.body).toHaveProperty('nextCursor');
+      const body = jsonBody<{ items: { organizationId: string }[]; nextCursor?: unknown }>(res);
+      expect(Array.isArray(body.items)).toBe(true);
+      expect(body).toHaveProperty('nextCursor');
 
-      const orgIds: string[] = res.body.items.map((i: any) => i.organizationId);
+      const orgIds: string[] = body.items.map((i) => i.organizationId);
       expect(orgIds).toContain(org1Id);
       expect(orgIds).toContain(org2Id);
     });
@@ -132,11 +134,11 @@ describe('Platform event-log (e2e)', () => {
 
   describe('GET /platform/event-log — RBAC', () => {
     it('403s for an org-scoped admin', async () => {
-      await request(app.getHttpServer()).get('/platform/event-log').set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
+      await request(httpServer(app)).get('/platform/event-log').set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403);
     });
 
     it('401s with no auth header', async () => {
-      await request(app.getHttpServer()).get('/platform/event-log').expect(401);
+      await request(httpServer(app)).get('/platform/event-log').expect(401);
     });
   });
 
@@ -146,7 +148,7 @@ describe('Platform event-log (e2e)', () => {
 
   describe('GET /platform/event-log — too-broad query guard', () => {
     it('400s when since/until span > 24 h and no narrowing filter is provided', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .get('/platform/event-log')
         .query({
           since: '2026-04-01T00:00:00Z',
@@ -157,7 +159,7 @@ describe('Platform event-log (e2e)', () => {
     });
 
     it('200s when the same wide window has an organizationId filter', async () => {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .get('/platform/event-log')
         .query({
           since: '2026-04-01T00:00:00Z',
@@ -167,7 +169,7 @@ describe('Platform event-log (e2e)', () => {
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
+      expect(Array.isArray(jsonBody<{ items: unknown[] }>(res).items)).toBe(true);
     });
   });
 
@@ -192,17 +194,18 @@ describe('Platform event-log (e2e)', () => {
         occurredAt: new Date(),
       });
 
-      const res = await request(app.getHttpServer()).get('/platform/event-log').query({ eventName: 'e2e.redaction' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/event-log').query({ eventName: 'e2e.redaction' }).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body.items)).toBe(true);
-      expect(res.body.items.length).toBeGreaterThan(0);
+      const responseBody = jsonBody<{ items: unknown[] }>(res);
+      expect(Array.isArray(responseBody.items)).toBe(true);
+      expect(responseBody.items.length).toBeGreaterThan(0);
 
-      const body = JSON.stringify(res.body);
-      expect(body).not.toContain('shouldnotappear');
-      expect(body).not.toContain('alsoshouldnotappear');
+      const serialized = JSON.stringify(responseBody);
+      expect(serialized).not.toContain('shouldnotappear');
+      expect(serialized).not.toContain('alsoshouldnotappear');
 
       // The non-sensitive key must still be present.
-      expect(body).toContain('visible');
+      expect(serialized).toContain('visible');
     });
   });
 });
