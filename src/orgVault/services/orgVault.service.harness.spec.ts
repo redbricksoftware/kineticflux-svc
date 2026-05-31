@@ -12,8 +12,12 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import type { Relation } from 'typeorm';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import { RunStatusENUM } from '@kineticflux/shared-dto/shared/enums/flowRun.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -21,6 +25,12 @@ import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
+
+// Relations / embedded value objects the SUT never reads but the entity type
+// requires. Declared `undefined` + widened to the real field type to keep the
+// rest of each fixture literal type-checked (vs. a blanket `as any`).
+const UNSET_ORG_RELATION = undefined as unknown as Relation<Organization>;
+const UNSET_STANDARD_FIELDS = undefined as unknown as StandardFields;
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -208,10 +218,10 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
       return Promise.resolve([]);
     }),
-    transaction: jest.fn().mockImplementation(async (fn: (m: unknown) => Promise<unknown>) => {
+    transaction: jest.fn().mockImplementation((fn: (m: unknown) => Promise<unknown>) => {
       return fn({
         delete: jest.fn().mockResolvedValue({ affected: 1 }),
-        save: jest.fn().mockImplementation(async (_target: unknown, entity: unknown) => entity),
+        save: jest.fn().mockImplementation((_target: unknown, entity: unknown) => Promise.resolve(entity)),
       });
     }),
   };
@@ -248,7 +258,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     const vault: OrganizationVault = {
       orgVaultId: `vault-${orgId}`,
       organizationId: orgId,
-      organization: undefined as any,
+      organization: UNSET_ORG_RELATION,
       transitKeyName: `org-${orgId}`,
       kekVersion: 1,
       status: OrgVaultStatusENUM.ACTIVE,
@@ -261,8 +271,8 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       createdAt: new Date('2026-01-01T00:00:00Z'),
       ...overrides,
     };
-    orgVaultRead.findOne.mockResolvedValue(vault as any);
-    orgVaultWrite.findOne.mockResolvedValue(vault as any);
+    orgVaultRead.findOne.mockResolvedValue(vault);
+    orgVaultWrite.findOne.mockResolvedValue(vault);
     return vault;
   }
 
@@ -292,12 +302,12 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     const ref: SecretRef = {
       secretRefId: `ref-${Math.random().toString(36).slice(2)}`,
       organizationId: orgId,
-      organization: undefined as any,
+      organization: UNSET_ORG_RELATION,
       name: 'test-secret',
       kind: SecretKindENUM.API_KEY,
       vaultPath: `orgs/${orgId}/test-secret`,
       isActive: true,
-      standardFields: undefined as any,
+      standardFields: UNSET_STANDARD_FIELDS,
       wrappedDek: 'vault:v1:WRAPPED_DEK',
       kekVersion: 1,
       migrationState: SecretRefMigrationStateENUM.PHASE2,
@@ -306,8 +316,8 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     seededRefs.push(ref);
     // The rotation rewrap loop reads the rewrap set from the writer (CRIT fix);
     // other read paths use the replica. Seed both so either reader sees the row.
-    secretRefRead.find.mockResolvedValue([...seededRefs] as any);
-    secretRefWrite.find.mockResolvedValue([...seededRefs] as any);
+    secretRefRead.find.mockResolvedValue([...seededRefs]);
+    secretRefWrite.find.mockResolvedValue([...seededRefs]);
     return ref;
   }
 
@@ -315,15 +325,15 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     const run: Partial<FlowRun> = {
       flowRunId: overrides.flowRunId,
       organizationId: overrides.organizationId,
-      status: 'RUNNING' as any, // default so run-state gate passes; override via overrides
+      status: RunStatusENUM.RUNNING, // default so run-state gate passes; override via overrides
       ...overrides,
     };
-    flowRunRead.findOne.mockResolvedValue(run as any);
+    flowRunRead.findOne.mockResolvedValue(run as FlowRun);
     return run as FlowRun;
   }
 
   function expectAuditLog(shape: Partial<SecretAccessLog>): void {
-    const calls = (secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
+    const calls = secretAccessLogWrite.save.mock.calls as Array<[Partial<SecretAccessLog>]>;
     const found = calls.some(([saved]) => Object.entries(shape).every(([k, v]) => (saved as Record<string, unknown>)[k] === v));
     if (!found) {
       throw new Error(`Expected secretAccessLogWrite.save to be called with ${JSON.stringify(shape)}, ` + `but actual calls were: ${JSON.stringify(calls.map(([s]) => s))}`);
