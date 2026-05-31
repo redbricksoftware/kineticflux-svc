@@ -8,9 +8,24 @@ import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { OrgKeyResolverService } from '../src/token-svc/services/org-key-resolver.service.js';
+import { OrgBudgetConfigDTO } from '../src/token-svc/dto/index.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
+
+/** 422 BUDGET_EXCEEDED error envelope (BudgetGate). */
+interface BudgetExceededError {
+  code: string;
+  blockedBy: string;
+  cap: { day?: string | null; week?: string | null; month?: string | null; year?: string | null };
+  currency: string;
+}
+
+/** POST /runs created-run response. */
+interface RunCreated {
+  flowRunId: string;
+}
 
 /**
  * Budget cap enforcement (e2e) — Spec §8.3.
@@ -96,13 +111,13 @@ describe('Budget cap enforcement (e2e)', () => {
         currency: 'USD',
       });
 
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .put(`/admin/token-svc/orgs/${orgId}/budget-config`)
       .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
       .send({ yearlyCutoffCents: '100000000', yearlyWarningCents: '90000000', monthlyCutoffCents: '100' });
 
     expect(res.status).toBe(200);
-    expect(res.body.monthlyCutoffCents).toBe('100');
+    expect(jsonBody<OrgBudgetConfigDTO>(res).monthlyCutoffCents).toBe('100');
   });
 
   // ---------------------------------------------------------------------------
@@ -141,13 +156,14 @@ describe('Budget cap enforcement (e2e)', () => {
       currency: 'USD',
     });
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
 
     expect(res.status).toBe(422);
-    expect(res.body.code).toBe('BUDGET_EXCEEDED');
-    expect(res.body.blockedBy).toBe('MONTH');
-    expect(res.body.cap.month).toBe('100');
-    expect(res.body.currency).toBe('USD');
+    const err = jsonBody<BudgetExceededError>(res);
+    expect(err.code).toBe('BUDGET_EXCEEDED');
+    expect(err.blockedBy).toBe('MONTH');
+    expect(err.cap.month).toBe('100');
+    expect(err.currency).toBe('USD');
   });
 
   // ---------------------------------------------------------------------------
@@ -170,13 +186,13 @@ describe('Budget cap enforcement (e2e)', () => {
         currency: 'USD',
       });
 
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .put(`/organizations/${orgId}/token-svc/budget-config`)
       .set('Authorization', `Bearer ${owner.accessToken}`)
       .send({ yearlyCutoffCents: '100000000', yearlyWarningCents: '90000000', monthlyCutoffCents: '100000' });
 
     expect(res.status).toBe(200);
-    expect(res.body.monthlyCutoffCents).toBe('100000');
+    expect(jsonBody<OrgBudgetConfigDTO>(res).monthlyCutoffCents).toBe('100000');
   });
 
   // ---------------------------------------------------------------------------
@@ -195,10 +211,10 @@ describe('Budget cap enforcement (e2e)', () => {
         remaining: { day: null, week: null, month: '99899', year: '99999899' },
       });
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
 
     expect(res.status).toBe(201);
-    expect(res.body.flowRunId).toEqual(expect.any(String));
+    expect(jsonBody<RunCreated>(res).flowRunId).toEqual(expect.any(String));
   });
 
   // ---------------------------------------------------------------------------
@@ -206,10 +222,7 @@ describe('Budget cap enforcement (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('6: VIEWER PUT /organizations/:orgId/token-svc/budget-config returns 403', async () => {
     // No upstream nock needed — guard rejects before reaching the proxy.
-    const res = await request(app.getHttpServer())
-      .put(`/organizations/${orgId}/token-svc/budget-config`)
-      .set('Authorization', `Bearer ${viewer.accessToken}`)
-      .send({ yearlyCutoffCents: '100000000', yearlyWarningCents: '90000000', monthlyCutoffCents: '500' });
+    const res = await request(httpServer(app)).put(`/organizations/${orgId}/token-svc/budget-config`).set('Authorization', `Bearer ${viewer.accessToken}`).send({ yearlyCutoffCents: '100000000', yearlyWarningCents: '90000000', monthlyCutoffCents: '500' });
 
     expect(res.status).toBe(403);
   });
