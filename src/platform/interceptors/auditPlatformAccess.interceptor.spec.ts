@@ -29,7 +29,10 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
   beforeEach(async () => {
     audit = { auditPlatformAction: jest.fn().mockResolvedValue(undefined) };
     reflector = new Reflector();
-    jest.spyOn(reflector, 'get').mockImplementation((_key, handler: DecoratorHandler) => handler.__decoratorOpts ?? undefined);
+    // P2: Reflector.get expects a `Type | Function` target. The test passes a
+    // DecoratorHandler object (not a real function) so the mock reads __decoratorOpts
+    // from it. Accept `unknown` for the handler param and cast inside.
+    jest.spyOn(reflector, 'get').mockImplementation((_key: unknown, handler: unknown) => (handler as DecoratorHandler).__decoratorOpts ?? undefined);
     const mod = await Test.createTestingModule({
       providers: [AuditPlatformAccessInterceptor, { provide: Reflector, useValue: reflector }, { provide: PlatformAuditLogService, useValue: audit }],
     }).compile();

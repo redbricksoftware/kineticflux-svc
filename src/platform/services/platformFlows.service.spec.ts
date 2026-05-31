@@ -2,12 +2,25 @@ import { Repository } from 'typeorm';
 import { Flow, FlowVersion } from '@kineticflux/shared-dto';
 import { PlatformFlowsService } from './platformFlows.service.js';
 
+// Local type for the chainable QB mock used by PlatformFlowsService.listFlows.
+interface FlowsListQbMock {
+  innerJoin: jest.Mock;
+  leftJoin: jest.Mock;
+  select: jest.Mock;
+  addSelect: jest.Mock;
+  where: jest.Mock;
+  andWhere: jest.Mock;
+  orderBy: jest.Mock;
+  limit: jest.Mock;
+  getRawMany: jest.Mock;
+}
+
 describe('PlatformFlowsService', () => {
   let svc: PlatformFlowsService;
   let flows: jest.Mocked<Pick<Repository<Flow>, 'createQueryBuilder' | 'findOne'>>;
   let versions: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
-  function makeListQb(rawRows: unknown[]) {
+  function makeListQb(rawRows: unknown[]): FlowsListQbMock {
     return {
       innerJoin: jest.fn().mockReturnThis(),
       leftJoin: jest.fn().mockReturnThis(),
@@ -21,10 +34,16 @@ describe('PlatformFlowsService', () => {
     };
   }
 
+  // P2: cast the QB mock to SelectQueryBuilder at the mock-return boundary
+  function asQb(qb: FlowsListQbMock): ReturnType<Repository<Flow>['createQueryBuilder']> {
+    return qb as unknown as ReturnType<Repository<Flow>['createQueryBuilder']>;
+  }
+
   beforeEach(() => {
     flows = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
     versions = { findOne: jest.fn() };
-    svc = new PlatformFlowsService(flows, versions);
+    // P1: cast Pick mocks to full Repository at the constructor seam
+    svc = new PlatformFlowsService(flows as unknown as Repository<Flow>, versions as unknown as Repository<FlowVersion>);
   });
 
   describe('listFlows', () => {
@@ -42,7 +61,7 @@ describe('PlatformFlowsService', () => {
         lastEditedByEmail: `editor${i}@acme.test`,
       }));
       const qb = makeListQb(rows);
-      flows.createQueryBuilder.mockReturnValue(qb);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
 
       const result = await svc.listFlows({ limit: 20 });
 
@@ -62,7 +81,7 @@ describe('PlatformFlowsService', () => {
 
     it('applies organizationId filter when provided', async () => {
       const qb = makeListQb([]);
-      flows.createQueryBuilder.mockReturnValue(qb);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
       await svc.listFlows({ limit: 20, organizationId: 'o42' });
       const calls = qb.andWhere.mock.calls.map((c: string[]) => c.join(' '));
       expect(calls.some((c) => c.includes('organizationId'))).toBe(true);
@@ -72,13 +91,11 @@ describe('PlatformFlowsService', () => {
 
     it('escapes % in search term so it does not wildcard-broaden the match', async () => {
       const qb = makeListQb([]);
-      flows.createQueryBuilder.mockReturnValue(qb);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
       await svc.listFlows({ limit: 20, search: '%' });
 
       // The andWhere call for search must use ESCAPE '~' and escape the % char.
-      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(
-        ([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'),
-      );
+      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'));
       expect(searchCall).toBeDefined();
       const [sql, params] = searchCall!;
       // SQL must include ESCAPE clause.
@@ -89,12 +106,10 @@ describe('PlatformFlowsService', () => {
 
     it('escapes _ in search term so it does not act as single-char wildcard', async () => {
       const qb = makeListQb([]);
-      flows.createQueryBuilder.mockReturnValue(qb);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
       await svc.listFlows({ limit: 20, search: 'test_flow' });
 
-      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(
-        ([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'),
-      );
+      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'));
       expect(searchCall).toBeDefined();
       const [sql, params] = searchCall!;
       expect(sql.toLowerCase()).toContain("escape '~'");
@@ -104,12 +119,10 @@ describe('PlatformFlowsService', () => {
 
     it('escapes ~ in search term (the escape character itself)', async () => {
       const qb = makeListQb([]);
-      flows.createQueryBuilder.mockReturnValue(qb);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
       await svc.listFlows({ limit: 20, search: 'a~b' });
 
-      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(
-        ([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'),
-      );
+      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'));
       expect(searchCall).toBeDefined();
       const [, params] = searchCall!;
       // ~ must be escaped as ~~
@@ -130,7 +143,7 @@ describe('PlatformFlowsService', () => {
           lastEditedByEmail: null,
         },
       ]);
-      flows.createQueryBuilder.mockReturnValue(qb);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
       const result = await svc.listFlows({ limit: 20 });
       expect(result.nextCursor).toBeNull();
     });
@@ -138,16 +151,18 @@ describe('PlatformFlowsService', () => {
 
   describe('getFlowDetail', () => {
     it('returns the published flow version data', async () => {
+      // P3: cast partial Flow fixture at the mock boundary — only the fields read by getFlowDetail matter
       flows.findOne.mockResolvedValue({
         flowId: 'f1',
         organizationId: 'o1',
         name: 'F',
         publishedVersionId: 'v1',
         draftVersionId: null,
-        standardFields: { updatedDate: new Date('2026-05-17T10:00:00Z') },
-        organization: { name: 'Acme', externalOrgId: 'ACME-001' },
-      });
-      versions.findOne.mockResolvedValue({ flowVersionId: 'v1', data: { nodes: [], edges: [] } });
+        standardFields: { updatedDate: new Date('2026-05-17T10:00:00Z'), modifiedByUser: null },
+        organization: { name: 'Acme', externalOrgId: 'ACME-001', organizationId: 'o1', slug: '', isActive: true, runsMaxConcurrent: 10, runsPriorityTier: 'STANDARD', assistMode: 'DISABLED', flowFailureContacts: [], standardFields: null },
+      } as unknown as Flow);
+      // P3: cast partial FlowVersion fixture at the mock boundary
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v1', data: { nodes: [], edges: [] } } as unknown as FlowVersion);
       const result = await svc.getFlowDetail('o1', 'f1');
       expect(result.flowId).toBe('f1');
       expect(result.data).toEqual({ nodes: [], edges: [] });
@@ -162,12 +177,13 @@ describe('PlatformFlowsService', () => {
         name: 'F',
         publishedVersionId: null,
         draftVersionId: 'v2',
-        standardFields: { updatedDate: new Date() },
-        organization: { name: 'X', externalOrgId: null },
-      });
-      versions.findOne.mockResolvedValue({ flowVersionId: 'v2', data: { nodes: [{}], edges: [] } });
+        standardFields: { updatedDate: new Date(), modifiedByUser: null },
+        organization: { name: 'X', externalOrgId: null, organizationId: 'o1', slug: '', isActive: true, runsMaxConcurrent: 10, runsPriorityTier: 'STANDARD', assistMode: 'DISABLED', flowFailureContacts: [], standardFields: null },
+      } as unknown as Flow);
+      // P3: cast — the node item is a plain object; FlowNode id/position/data fields not needed by service logic
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v2', data: { nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: {} }], edges: [] } } as unknown as FlowVersion);
       const result = await svc.getFlowDetail('o1', 'f1');
-      expect(result.data).toEqual({ nodes: [{}], edges: [] });
+      expect(result.data).toEqual({ nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: {} }], edges: [] });
     });
 
     it('throws NotFoundException when flow does not exist', async () => {

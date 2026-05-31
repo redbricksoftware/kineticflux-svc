@@ -309,7 +309,7 @@ describe('upsertWithCost event emission', () => {
     const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as import('typeorm').Repository<never>;
     const localMockEvents: jest.Mocked<Pick<KFEventEmitterV2, 'emit'>> = { emit: jest.fn() };
 
-    const svcWithThrowingDs = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, throwingDs, localMockEvents);
+    const svcWithThrowingDs = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, throwingDs, localMockEvents as unknown as KFEventEmitterV2);
 
     await expect(svcWithThrowingDs.upsertWithCost({ ...baseInput(vertexId, '200'), usage })).rejects.toThrow('simulated DB failure mid-transaction');
 

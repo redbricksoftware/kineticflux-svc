@@ -12,6 +12,7 @@ function makeRow(partial: Partial<PlatformEventLogDTO> = {}): PlatformEventLogDT
     actor: null,
     redactionStatus: 'redacted',
     payload: {},
+    impersonationSessionId: null,
     ...partial,
   };
 }

@@ -106,7 +106,8 @@ describe('PlatformEventLogService', () => {
           occurredAt: new Date(),
         });
       });
-      const saved = writerRepo.save.mock.calls.pop()[0];
+      // P4: narrow via typed cast on the captured call args tuple
+      const [saved] = writerRepo.save.mock.calls.pop() as [PlatformEventLog];
       expect(saved.impersonationSessionId).toBe('sess-1');
     });
 
@@ -118,7 +119,7 @@ describe('PlatformEventLogService', () => {
         payload: {},
         occurredAt: new Date(),
       });
-      const saved = writerRepo.save.mock.calls.pop()[0];
+      const [saved] = writerRepo.save.mock.calls.pop() as [PlatformEventLog];
       expect(saved.impersonationSessionId).toBeNull();
     });
   });

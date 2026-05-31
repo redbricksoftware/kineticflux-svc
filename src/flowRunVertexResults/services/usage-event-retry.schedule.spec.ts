@@ -19,7 +19,21 @@ function makeRow(overrides: Partial<ReturnType<typeof baseRow>> = {}) {
   return { ...baseRow(), ...overrides };
 }
 
-function baseRow() {
+function baseRow(): {
+  flowRunVertexResultId: string;
+  organizationId: string;
+  flowRunId: string;
+  vertexId: string;
+  inputTokens: string;
+  outputTokens: string;
+  cacheCreationTokens: string;
+  cacheReadTokens: string;
+  modelSlug: string | null;
+  providerSlug: string | null;
+  usageOccurredAt: Date | null;
+  createdAt: Date;
+  appliedEventSeqs: string[];
+} {
   return {
     flowRunVertexResultId: 'result-1',
     organizationId: 'org-1',

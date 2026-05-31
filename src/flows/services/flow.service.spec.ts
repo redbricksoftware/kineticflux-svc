@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, StandardFields, type FlowGraph } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
@@ -55,7 +55,7 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
     basedOnTemplateId: null,
     publishedVersionId: PUB_VERSION_ID,
     draftVersionId: DRAFT_VERSION_ID,
-    standardFields: { createdDate: new Date('2024-01-01'), updatedDate: new Date('2024-01-02') } satisfies StandardFields,
+    standardFields: { createdDate: new Date('2024-01-01'), updatedDate: new Date('2024-01-02') },
     ...overrides,
   } as unknown as Flow;
 }
@@ -69,7 +69,7 @@ function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
     data: EMPTY_GRAPH,
     publishedAt: null,
     createdByUserId: ACTOR,
-    standardFields: {} satisfies StandardFields,
+    standardFields: {},
     ...overrides,
   } as FlowVersion;
 }
@@ -82,12 +82,12 @@ function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
 /** TypeORM-style options object the SUT passes to em.findOne (subset we assert). */
 type FindOneArg = { where?: Record<string, unknown>; relations?: Record<string, unknown> } | undefined;
 type MockEntityManager = EntityManager & {
-  save: jest.Mock<unknown, unknown[]>;
-  findOne: jest.Mock<unknown, [unknown, FindOneArg]>;
-  find: jest.Mock<unknown, unknown[]>;
-  delete: jest.Mock<unknown, unknown[]>;
-  insert: jest.Mock<unknown, unknown[]>;
-  update: jest.Mock<unknown, unknown[]>;
+  save: jest.Mock<Promise<unknown>, unknown[]>;
+  findOne: jest.Mock<Promise<unknown>, [unknown, FindOneArg]>;
+  find: jest.Mock<Promise<unknown>, unknown[]>;
+  delete: jest.Mock<Promise<unknown>, unknown[]>;
+  insert: jest.Mock<Promise<unknown>, unknown[]>;
+  update: jest.Mock<Promise<unknown>, unknown[]>;
   query: jest.Mock;
   create: jest.Mock;
 };
@@ -317,7 +317,7 @@ describe('FlowService.update with data patch', () => {
 
     const versionLookup = em.findOne.mock.calls.find(([cls, opts]) => cls === FlowVersion && opts?.where?.flowVersionId === DRAFT_VERSION_ID);
     expect(versionLookup).toBeDefined();
-    expect(versionLookup![1].where).toMatchObject({ flowVersionId: DRAFT_VERSION_ID, organizationId: ORG });
+    expect(versionLookup![1]?.where).toMatchObject({ flowVersionId: DRAFT_VERSION_ID, organizationId: ORG });
   });
 });
 
@@ -436,7 +436,7 @@ describe('FlowService.publish', () => {
 
     const versionLookup = em.findOne.mock.calls.find(([cls, opts]) => cls === FlowVersion && opts?.where?.flowVersionId === DRAFT_VERSION_ID);
     expect(versionLookup).toBeDefined();
-    expect(versionLookup![1].where).toMatchObject({ flowVersionId: DRAFT_VERSION_ID, organizationId: ORG });
+    expect(versionLookup![1]?.where).toMatchObject({ flowVersionId: DRAFT_VERSION_ID, organizationId: ORG });
   });
 
   it('scopes the post-publish reload FlowVersion lookup by organizationId (audit svc-Vuln-2)', async () => {
@@ -457,7 +457,7 @@ describe('FlowService.publish', () => {
     const versionLookups = em.findOne.mock.calls.filter(([cls]) => cls === FlowVersion);
     expect(versionLookups.length).toBeGreaterThan(0);
     for (const [, opts] of versionLookups) {
-      expect(opts.where).toMatchObject({ organizationId: ORG });
+      expect(opts?.where).toMatchObject({ organizationId: ORG });
     }
   });
 });
@@ -596,7 +596,7 @@ describe('FlowService flowFailureContact', () => {
 
     await sut.update(ORG, FLOW_ID, { flowFailureContact: 'new@acme.com' }, ACTOR);
 
-    const savedFlow = em.save.mock.calls[0][1];
+    const savedFlow = em.save.mock.calls[0][1] as Partial<Flow>;
     expect(savedFlow.flowFailureContact).toBe('new@acme.com');
   });
 
@@ -606,7 +606,7 @@ describe('FlowService flowFailureContact', () => {
 
     await sut.update(ORG, FLOW_ID, { flowFailureContact: null }, ACTOR);
 
-    const savedFlow = em.save.mock.calls[0][1];
+    const savedFlow = em.save.mock.calls[0][1] as Partial<Flow>;
     expect(savedFlow.flowFailureContact).toBeNull();
   });
 
@@ -616,7 +616,7 @@ describe('FlowService flowFailureContact', () => {
 
     await sut.update(ORG, FLOW_ID, { name: 'Renamed' }, ACTOR);
 
-    const savedFlow = em.save.mock.calls[0][1];
+    const savedFlow = em.save.mock.calls[0][1] as Partial<Flow>;
     expect(savedFlow.flowFailureContact).toBe('keep@acme.com');
   });
 });
@@ -867,7 +867,17 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, { validate: jest.fn() } as unknown as FlowGraphValidator, events, flowVersionService, mockArtifactValidation, triggerSync);
+    const sut = new FlowService(
+      flowReadRepo as never,
+      {} as never,
+      {} as never,
+      dataSource,
+      { validate: jest.fn() } as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     await sut.disable(ORG, FLOW_ID, ACTOR);
 
@@ -887,7 +897,17 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-    const sut = new FlowService(flowReadRepo as never, {} as never, {} as never, dataSource, { validate: jest.fn() } as unknown as FlowGraphValidator, events, flowVersionService, mockArtifactValidation, triggerSync);
+    const sut = new FlowService(
+      flowReadRepo as never,
+      {} as never,
+      {} as never,
+      dataSource,
+      { validate: jest.fn() } as unknown as FlowGraphValidator,
+      events as unknown as KFEventEmitterV2,
+      flowVersionService as unknown as FlowVersionService,
+      mockArtifactValidation,
+      triggerSync as unknown as TriggerSyncService,
+    );
 
     await sut.enable(ORG, FLOW_ID, ACTOR);
 

@@ -38,6 +38,7 @@ const FULL_MANIFEST: ComponentManifestDTO = {
   category: ComponentCategoryENUM.CONNECTOR,
   kind: ComponentKindENUM.ACTION,
   version: 1,
+  changelog: [],
   inputs: [
     { type: InputTypeENUM.STRING, name: 'sReq', displayName: 'sReq', required: true },
     { type: InputTypeENUM.STRING, name: 'sOpt', displayName: 'sOpt' },
@@ -64,6 +65,7 @@ const PRODUCER: ComponentManifestDTO = {
   category: ComponentCategoryENUM.CONNECTOR,
   kind: ComponentKindENUM.ACTION,
   version: 1,
+  changelog: [],
   inputs: [],
   outputs: [{ type: 'HANDLE', name: 'out', displayName: 'Out', handleType: 'X' }],
 };
@@ -81,6 +83,7 @@ const GATED_MANIFEST: ComponentManifestDTO = {
   category: ComponentCategoryENUM.CONNECTOR,
   kind: ComponentKindENUM.ACTION,
   version: 1,
+  changelog: [],
   inputs: [
     { type: InputTypeENUM.DROPDOWN, name: 'provider', displayName: 'Provider', options: ['anthropic', 'openai'], required: true },
     {
@@ -332,6 +335,7 @@ describe('FlowGraphValidator — per-input-type validation', () => {
       category: ComponentCategoryENUM.CONNECTOR,
       kind: ComponentKindENUM.ACTION,
       version: 1,
+      changelog: [],
       inputs: [
         { type: InputTypeENUM.DROPDOWN, name: 'provider', displayName: 'provider', options: ['anthropic', 'openai', 'ollama'] },
         {
@@ -629,6 +633,7 @@ describe('FlowGraphValidator — per-component config validation', () => {
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [{ type: InputTypeENUM.HANDLE, name: 'source', displayName: 'Source', accepts: 'json' }],
     outputs: [{ type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' }],
   };
@@ -757,6 +762,7 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: opts.inputs,
     outputs: opts.outputs,
   });
@@ -969,6 +975,7 @@ describe('FlowGraphValidator — template validation', () => {
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [],
     outputs: [
       { type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' },
@@ -986,6 +993,7 @@ describe('FlowGraphValidator — template validation', () => {
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [
       { type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str', required: true },
       { type: InputTypeENUM.MULTILINE_STRING, name: 'mlsInput', displayName: 'MLS' },
@@ -1006,6 +1014,7 @@ describe('FlowGraphValidator — template validation', () => {
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [],
     outputs: [],
   };
@@ -1139,6 +1148,7 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [
       { type: InputTypeENUM.HANDLE, name: 'items', displayName: 'Items', accepts: 'json' },
       { type: InputTypeENUM.STRING, name: 'itemsPath', displayName: 'Items Path' },
@@ -1163,6 +1173,7 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [{ type: InputTypeENUM.HANDLE, name: 'bodyResult', displayName: 'Body Result', accepts: 'json' }],
     outputs: [],
   };
@@ -1178,6 +1189,7 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [{ type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str Input' }],
     outputs: [{ type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' }],
   };

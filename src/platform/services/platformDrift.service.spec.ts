@@ -3,12 +3,25 @@ import { Flow } from '@kineticflux/shared-dto';
 import { ComponentDriftService } from '../../component-drift/services/component-drift.service.js';
 import { PlatformDriftService } from './platformDrift.service.js';
 
+// Local type for the chainable QB mock used by PlatformDriftService.listDrift.
+interface DriftQbMock {
+  innerJoin: jest.Mock;
+  select: jest.Mock;
+  addSelect: jest.Mock;
+  where: jest.Mock;
+  andWhere: jest.Mock;
+  orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
+  limit: jest.Mock;
+  getRawMany: jest.Mock;
+}
+
 describe('PlatformDriftService', () => {
   let svc: PlatformDriftService;
   let flows: jest.Mocked<Pick<Repository<Flow>, 'createQueryBuilder'>>;
   let drift: jest.Mocked<Pick<ComponentDriftService, 'computeDrift'>>;
 
-  function makeQb(rows: unknown[]) {
+  function makeQb(rows: unknown[]): DriftQbMock {
     return {
       innerJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
@@ -22,18 +35,27 @@ describe('PlatformDriftService', () => {
     };
   }
 
+  // P2: cast the QB mock object to the SelectQueryBuilder type at the mock-return boundary.
+  // The service only calls the methods present in DriftQbMock; the cast is safe for this seam.
+  function asQb(qb: DriftQbMock): ReturnType<Repository<Flow>['createQueryBuilder']> {
+    return qb as unknown as ReturnType<Repository<Flow>['createQueryBuilder']>;
+  }
+
   beforeEach(() => {
     flows = { createQueryBuilder: jest.fn() };
     drift = { computeDrift: jest.fn() };
-    svc = new PlatformDriftService(flows, drift);
+    // P1: cast Pick mock to full Repository at the constructor seam
+    svc = new PlatformDriftService(flows as unknown as Repository<Flow>, drift as unknown as ComponentDriftService);
   });
 
   it('flattens per-flow drift into cross-org rows, includes externalOrgId', async () => {
     flows.createQueryBuilder.mockReturnValue(
-      makeQb([
-        { flowId: 'f1', flowName: 'Flow1', organizationId: 'o1', organizationName: 'Acme', externalOrgId: 'ACME-001' },
-        { flowId: 'f2', flowName: 'Flow2', organizationId: 'o2', organizationName: 'Beta', externalOrgId: null },
-      ]),
+      asQb(
+        makeQb([
+          { flowId: 'f1', flowName: 'Flow1', organizationId: 'o1', organizationName: 'Acme', externalOrgId: 'ACME-001' },
+          { flowId: 'f2', flowName: 'Flow2', organizationId: 'o2', organizationName: 'Beta', externalOrgId: null },
+        ]),
+      ),
     );
     drift.computeDrift.mockImplementation((_org, flowId) => {
       if (flowId === 'f1') return Promise.resolve({ flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v1', componentId: 'comp.a', stampedVersion: 1, liveVersion: 3, hasBreaking: false, entries: [] }] });
@@ -61,7 +83,7 @@ describe('PlatformDriftService', () => {
   });
 
   it('applies minVersionsBehind filter', async () => {
-    flows.createQueryBuilder.mockReturnValue(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }]));
+    flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }])));
     drift.computeDrift.mockResolvedValue({
       flowVersionId: 'v',
       computedAt: '',
@@ -76,7 +98,7 @@ describe('PlatformDriftService', () => {
   });
 
   it('applies componentName filter (substring on componentId)', async () => {
-    flows.createQueryBuilder.mockReturnValue(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }]));
+    flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }])));
     drift.computeDrift.mockResolvedValue({
       flowVersionId: 'v',
       computedAt: '',
@@ -98,7 +120,7 @@ describe('PlatformDriftService', () => {
       organizationName: 'N',
       externalOrgId: null,
     }));
-    flows.createQueryBuilder.mockReturnValue(makeQb(flowRows));
+    flows.createQueryBuilder.mockReturnValue(asQb(makeQb(flowRows)));
     drift.computeDrift.mockImplementation((_org, _flow) => Promise.resolve({ flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }] }));
     const result = await svc.listDrift({ limit: 2, cursor: null, minVersionsBehind: 1 });
     expect(result.items).toHaveLength(2);
@@ -118,7 +140,7 @@ describe('PlatformDriftService', () => {
         externalOrgId: null,
       })),
     );
-    flows.createQueryBuilder.mockReturnValue(qb);
+    flows.createQueryBuilder.mockReturnValue(asQb(qb));
     drift.computeDrift.mockImplementation((_org, _flow) =>
       Promise.resolve({
         flowVersionId: 'v',

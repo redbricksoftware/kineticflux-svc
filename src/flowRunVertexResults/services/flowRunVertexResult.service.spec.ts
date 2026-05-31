@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -119,17 +120,17 @@ describe('mapEventToUpsert', () => {
   const seq = '1714972800123';
 
   it('returns null for run-started', () => {
-    const ev: RunEvent = { type: 'run-started', runId: 'r', ts };
+    const ev: RunEvent = { type: 'run-started', runId: 'r', ts, category: 'terminal' };
     expect(mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)).toBeNull();
   });
 
   it('returns null for run-finished', () => {
-    const ev: RunEvent = { type: 'run-finished', runId: 'r', ts, status: 'SUCCEEDED' };
+    const ev: RunEvent = { type: 'run-finished', runId: 'r', ts, status: 'SUCCEEDED', category: 'terminal' };
     expect(mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)).toBeNull();
   });
 
   it('maps vertex-started → BUILDING with startedAt', () => {
-    const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts };
+    const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts, category: 'terminal' };
     const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.BUILDING);
     expect(out.startedAt?.toISOString()).toBe(ts);
@@ -139,7 +140,7 @@ describe('mapEventToUpsert', () => {
   });
 
   it('maps vertex-built → BUILT with finishedAt + outputSummary', () => {
-    const ev: RunEvent = { type: 'vertex-built', runId: 'r', vertexId: 'v1', ts, outputSummary: { keys: ['k1', 'k2'], size: 42 } };
+    const ev: RunEvent = { type: 'vertex-built', runId: 'r', vertexId: 'v1', ts, outputSummary: { keys: ['k1', 'k2'], size: 42 }, category: 'terminal' };
     const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.BUILT);
     expect(out.finishedAt?.toISOString()).toBe(ts);
@@ -147,27 +148,27 @@ describe('mapEventToUpsert', () => {
   });
 
   it('maps vertex-failed → FAILED with error', () => {
-    const ev: RunEvent = { type: 'vertex-failed', runId: 'r', vertexId: 'v1', ts, error: { errorType: 'ComponentExecutionError', message: 'oops' } };
+    const ev: RunEvent = { type: 'vertex-failed', runId: 'r', vertexId: 'v1', ts, error: { errorType: 'ComponentExecutionError', message: 'oops', code: null, retryable: false, userMessage: null }, category: 'terminal' };
     const out = mapEventToUpsert(ev, 'http.get', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.FAILED);
     expect(out.error).toMatchObject({ errorType: 'ComponentExecutionError', message: 'oops', retryable: false });
   });
 
   it('maps vertex-failed-handled → FAILED_HANDLED with error', () => {
-    const ev: RunEvent = { type: 'vertex-failed-handled', runId: 'r', vertexId: 'v1', ts, error: { errorType: 'TimeoutError', message: 'slow' } };
+    const ev: RunEvent = { type: 'vertex-failed-handled', runId: 'r', vertexId: 'v1', ts, error: { errorType: 'TimeoutError', message: 'slow', code: null, retryable: false, userMessage: null }, category: 'terminal' };
     const out = mapEventToUpsert(ev, 'http.get', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.FAILED_HANDLED);
     expect(out.error?.errorType).toBe('TimeoutError');
   });
 
   it('maps vertex-cancelled → CANCELLED', () => {
-    const ev: RunEvent = { type: 'vertex-cancelled', runId: 'r', vertexId: 'v1', ts };
+    const ev: RunEvent = { type: 'vertex-cancelled', runId: 'r', vertexId: 'v1', ts, category: 'terminal' };
     const out = mapEventToUpsert(ev, 'http.get', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.CANCELLED);
   });
 
   it('maps vertex-skipped(reason=upstream-failed) → SKIPPED with skipReason', () => {
-    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'upstream-failed' };
+    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'upstream-failed', category: 'terminal' };
     const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.SKIPPED);
     expect(out.skipReason).toBe('upstream-failed');
@@ -175,7 +176,7 @@ describe('mapEventToUpsert', () => {
   });
 
   it('maps vertex-skipped(reason=reused-from-prior-run) → CACHED with reusedFromRunId', () => {
-    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'reused-from-prior-run', reusedFromRunId: 'prior-run-id' };
+    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'reused-from-prior-run', reusedFromRunId: 'prior-run-id', category: 'terminal' };
     const out = mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)!;
     expect(out.status).toBe(VertexResultStatusENUM.CACHED);
     expect(out.skipReason).toBe('reused-from-prior-run');
@@ -183,7 +184,7 @@ describe('mapEventToUpsert', () => {
   });
 
   it('extracts vendor from componentId by splitting at first dot', () => {
-    const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts };
+    const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts, category: 'terminal' };
     expect(mapEventToUpsert(ev, 'slack.postMessage', orgId, seq)?.vendor).toBe('slack');
     expect(mapEventToUpsert(ev, 'github.action.create', orgId, seq)?.vendor).toBe('github');
     expect(mapEventToUpsert(ev, 'noVendor', orgId, seq)?.vendor).toBeNull();
@@ -197,7 +198,7 @@ describe('FlowRunSnapshotCache', () => {
       organizationId: 'org-1',
       flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
     });
-    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
+    const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>);
     expect(await cache.getComponentId('run-1', 'v1')).toBe('slack.postMessage');
     expect(await cache.getComponentId('run-1', 'v1')).toBe('slack.postMessage');
     // QueryBuilder is created once for the initial load; subsequent lookups hit the cache.
@@ -210,7 +211,7 @@ describe('FlowRunSnapshotCache', () => {
       organizationId: 'org-1',
       flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
     });
-    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
+    const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>);
     await cache.getComponentId('run-1', 'v1');
     expect(await cache.getComponentId('run-1', 'unknown')).toBeNull();
     expect(runs.createQueryBuilder).toHaveBeenCalledTimes(1);
@@ -218,7 +219,7 @@ describe('FlowRunSnapshotCache', () => {
 
   it('returns null for unknown run', async () => {
     const runs = makeSnapshotRunsMock(null);
-    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
+    const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>);
     expect(await cache.getComponentId('missing', 'v1')).toBeNull();
   });
 
@@ -228,7 +229,7 @@ describe('FlowRunSnapshotCache', () => {
       organizationId: 'org-x',
       flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
     });
-    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0]);
+    const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>);
     await cache.getComponentId('r', 'v1');
     expect(await cache.getOrganizationId('r')).toBe('org-x');
   });
@@ -239,7 +240,7 @@ describe('FlowRunSnapshotCache', () => {
       organizationId: `org-${flowRunId}`,
       flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
     }));
-    const cache = new FlowRunSnapshotCache(runs as unknown as Parameters<(typeof FlowRunSnapshotCache.prototype)['constructor']>[0], 2);
+    const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>, 2);
     await cache.getComponentId('r1', 'v1');
     await cache.getComponentId('r2', 'v1');
     await cache.getComponentId('r3', 'v1'); // evicts r1
@@ -358,7 +359,7 @@ describe('FlowRunVertexResultService', () => {
         organizationId: 'org-1',
         flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'slack.postMessage' } }] },
       });
-      const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '2026-05-08T12:00:00Z' };
+      const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '2026-05-08T12:00:00Z', category: 'terminal' };
       const wrote = await svc.upsertFromEvent(ev, '500');
       expect(wrote).toBe(true);
       // upsertFromEvent now delegates to upsertWithCost which uses dataSource.transaction
@@ -366,7 +367,7 @@ describe('FlowRunVertexResultService', () => {
     });
 
     it('skips run-started events (returns false)', async () => {
-      const ev: RunEvent = { type: 'run-started', runId: 'r1', ts: '2026-05-08T12:00:00Z' };
+      const ev: RunEvent = { type: 'run-started', runId: 'r1', ts: '2026-05-08T12:00:00Z', category: 'terminal' };
       const wrote = await svc.upsertFromEvent(ev, '500');
       expect(wrote).toBe(false);
       expect(writeRepo.query).not.toHaveBeenCalled();
@@ -378,7 +379,7 @@ describe('FlowRunVertexResultService', () => {
         organizationId: 'org-1',
         flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
       });
-      const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'unknown', ts: '2026-05-08T12:00:00Z' };
+      const ev: RunEvent = { type: 'vertex-started', runId: 'r1', vertexId: 'unknown', ts: '2026-05-08T12:00:00Z', category: 'terminal' };
       const wrote = await svc.upsertFromEvent(ev, '500');
       expect(wrote).toBe(false);
       expect(writeRepo.query).not.toHaveBeenCalled();
@@ -428,27 +429,37 @@ describe('FlowRunVertexResultService', () => {
   describe('pruneOlderThanDays', () => {
     it('iterates batched DELETEs until affected drops to 0', async () => {
       const exec = jest.fn().mockResolvedValueOnce({ affected: 10000 }).mockResolvedValueOnce({ affected: 5000 }).mockResolvedValueOnce({ affected: 0 });
-      writeRepo.createQueryBuilder = jest.fn(() => ({
-        delete: jest.fn().mockReturnThis(),
-        from: jest.fn().mockReturnThis(),
-        comment: jest.fn().mockReturnThis(),
-        where: jest.fn().mockReturnThis(),
-        execute: exec,
-      }));
+      writeRepo.createQueryBuilder = jest.fn(
+        (): MockQb => ({
+          calls: { whereClauses: [] },
+          delete: jest.fn().mockReturnThis(),
+          update: jest.fn().mockReturnThis(),
+          from: jest.fn().mockReturnThis(),
+          comment: jest.fn().mockReturnThis(),
+          set: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere: jest.fn().mockReturnThis(),
+          execute: exec,
+        }),
+      );
       const deleted = await svc.pruneOlderThanDays(90);
       expect(deleted).toBe(15000);
       expect(exec).toHaveBeenCalledTimes(3);
     });
 
     it('uses the @cross-org TTL prune comment marker on the DELETE', async () => {
-      const builder = {
+      const builder: MockQb = {
+        calls: { whereClauses: [] },
         delete: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
         from: jest.fn().mockReturnThis(),
         comment: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
         execute: jest.fn().mockResolvedValue({ affected: 0 }),
       };
-      writeRepo.createQueryBuilder = jest.fn(() => builder);
+      writeRepo.createQueryBuilder = jest.fn((): MockQb => builder);
       await svc.pruneOlderThanDays(90);
       expect(builder.comment).toHaveBeenCalledWith('@cross-org: TTL prune across all orgs');
     });

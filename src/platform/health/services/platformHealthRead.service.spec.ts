@@ -27,13 +27,17 @@ const emptyChain: RepoMock = {
   }),
 };
 
+// Minimal stub for HealthProbe.probe(); it is never called by PlatformHealthReadService.snapshot()
+// (snapshot reads from healthState, not by invoking probes directly).
+const stubProbe = (): Promise<{ status: 'up' }> => Promise.resolve({ status: 'up' });
+
 describe('PlatformHealthReadService', () => {
   it('orders entities by kind then displayName', async () => {
     const registry: RegistryMock = {
       all: () => [
-        { id: 'z', kind: 'service', displayName: 'Zeta' },
-        { id: 'a', kind: 'store', displayName: 'Alpha' },
-        { id: 'b', kind: 'service', displayName: 'Beta' },
+        { id: 'z', kind: 'service', displayName: 'Zeta', probe: stubProbe },
+        { id: 'a', kind: 'store', displayName: 'Alpha', probe: stubProbe },
+        { id: 'b', kind: 'service', displayName: 'Beta', probe: stubProbe },
       ],
     };
     const state: StateMock = { readAllStates: jest.fn().mockResolvedValue({}) };
@@ -43,7 +47,7 @@ describe('PlatformHealthReadService', () => {
   });
 
   it('marks an entity as unknown when state is missing', async () => {
-    const registry: RegistryMock = { all: () => [{ id: 'a', kind: 'service', displayName: 'A' }] };
+    const registry: RegistryMock = { all: () => [{ id: 'a', kind: 'service', displayName: 'A', probe: stubProbe }] };
     const state: StateMock = { readAllStates: jest.fn().mockResolvedValue({}) };
     const svc = new PlatformHealthReadService(asRegistry(registry), asState(state), asRepo(emptyChain));
     const snap = await svc.snapshot();

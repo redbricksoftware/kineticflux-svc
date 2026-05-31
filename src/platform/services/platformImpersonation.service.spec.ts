@@ -185,7 +185,8 @@ describe('getCurrent', () => {
     const svc = await build(deps);
 
     const out = await svc.getCurrent(ADMIN);
-    expect(out?.session.id).toBe('sess-y');
+    // P4: out.session is typed as unknown — narrow via typed cast at the assertion seam
+    expect((out?.session as { id: string } | undefined)?.id).toBe('sess-y');
     expect(out?.targetUser.emailOrUserName).toBe('t@t');
     expect(out?.targetOrg.name).toBe('Acme');
   });
@@ -259,7 +260,8 @@ describe('getSessionDetail', () => {
     deps.elevations.find = jest.fn().mockResolvedValue([{ id: 'e1', sessionId: 'sess-z', requestedAt: new Date('2026-05-18T10:00Z'), method: 'POST', route: '/x', routeParams: null, reason: 'why', outcome: 'allowed' }]);
     const svc = await build(deps);
     const out = await svc.getSessionDetail('sess-z');
-    expect(out.session.id).toBe('sess-z');
+    // P4: session field is typed as unknown — narrow via typed cast at the assertion seam
+    expect((out.session as { id: string }).id).toBe('sess-z');
     expect(out.elevations).toHaveLength(1);
     expect(out.elevations[0].outcome).toBe('allowed');
   });

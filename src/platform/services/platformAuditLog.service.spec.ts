@@ -3,6 +3,16 @@ import { PlatformAuditLog } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from './platformAuditLog.service.js';
 import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
+// Local type for the chainable QB mock used by listAuditLog tests.
+// jest.Mock (no generics) is used so jest.fn().mockReturnThis() assignments type-check cleanly.
+interface AuditQbMock {
+  where: jest.Mock;
+  andWhere: jest.Mock;
+  orderBy: jest.Mock;
+  limit: jest.Mock;
+  getMany: jest.Mock;
+}
+
 describe('PlatformAuditLogService', () => {
   let svc: PlatformAuditLogService;
   let writeRepo: jest.Mocked<Pick<Repository<PlatformAuditLog>, 'save'>>;
@@ -11,7 +21,8 @@ describe('PlatformAuditLogService', () => {
   beforeEach(() => {
     writeRepo = { save: jest.fn().mockImplementation((x: Partial<PlatformAuditLog>) => Promise.resolve({ ...x, id: 'gen' })) };
     readRepo = { createQueryBuilder: jest.fn() };
-    svc = new PlatformAuditLogService(writeRepo, readRepo);
+    // P1: cast Pick mocks to full Repository at the constructor seam
+    svc = new PlatformAuditLogService(writeRepo as unknown as Repository<PlatformAuditLog>, readRepo as unknown as Repository<PlatformAuditLog>);
   });
 
   describe('auditPlatformAction', () => {
@@ -54,14 +65,15 @@ describe('PlatformAuditLogService', () => {
 
   describe('listAuditLog', () => {
     it('builds a cursor-paginated query ordered by createdAt DESC', async () => {
-      const qb = {
+      const qb: AuditQbMock = {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([]),
       };
-      readRepo.createQueryBuilder.mockReturnValue(qb);
+      // P2: cast chainable QB mock to SelectQueryBuilder at the mock boundary
+      readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
       const result = await svc.listAuditLog({ limit: 20 });
       expect(qb.orderBy).toHaveBeenCalledWith(expect.stringContaining('createdAt'), 'DESC');
       expect(qb.limit).toHaveBeenCalledWith(21);
@@ -69,27 +81,27 @@ describe('PlatformAuditLogService', () => {
     });
 
     it('filters by impersonationSessionId when provided', async () => {
-      const qb = {
+      const qb: AuditQbMock = {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([]),
       };
-      readRepo.createQueryBuilder.mockReturnValue(qb);
+      readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
       await svc.listAuditLog({ limit: 20, impersonationSessionId: 'sess-abc' });
       expect(qb.andWhere).toHaveBeenCalledWith('a.impersonationSessionId = :sid', { sid: 'sess-abc' });
     });
 
     it('omits the impersonationSessionId predicate when not provided', async () => {
-      const qb = {
+      const qb: AuditQbMock = {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([]),
       };
-      readRepo.createQueryBuilder.mockReturnValue(qb);
+      readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
       await svc.listAuditLog({ limit: 20 });
       const sidCalls = qb.andWhere.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('impersonationSessionId'));
       expect(sidCalls).toHaveLength(0);
@@ -104,17 +116,21 @@ describe('PlatformAuditLogService', () => {
         action: 'platform.test',
         impersonationSessionId: 'sess-explicit',
       });
-      expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBe('sess-explicit');
+      // P4: narrow via typed cast on the captured call args tuple
+      const [savedRow] = writeRepo.save.mock.calls.pop() as [Partial<PlatformAuditLog>];
+      expect(savedRow.impersonationSessionId).toBe('sess-explicit');
     });
 
     it('falls back to ALS when not provided', async () => {
       await withImpersonationContext({ sessionId: 'sess-als', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => svc.auditPlatformAction({ actorUserId: 'a1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' }));
-      expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBe('sess-als');
+      const [savedRow] = writeRepo.save.mock.calls.pop() as [Partial<PlatformAuditLog>];
+      expect(savedRow.impersonationSessionId).toBe('sess-als');
     });
 
     it('persists null when neither explicit nor ALS', async () => {
       await svc.auditPlatformAction({ actorUserId: 'a1', actorRole: 'PLATFORM_ADMIN', action: 'platform.test' });
-      expect(writeRepo.save.mock.calls.pop()[0].impersonationSessionId).toBeNull();
+      const [savedRow] = writeRepo.save.mock.calls.pop() as [Partial<PlatformAuditLog>];
+      expect(savedRow.impersonationSessionId).toBeNull();
     });
   });
 });
