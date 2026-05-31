@@ -1,16 +1,18 @@
 import { CostEstimatorService } from './cost-estimator.service.js';
-import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { ComponentManifestDTO, InputDefinitionDTO, OutputDefinitionDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
+import { ComponentCategoryENUM, ComponentKindENUM } from '@kineticflux/shared-dto';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 import type { PricingCacheService } from './pricing-cache.service.js';
 
 function makeCache(): PricingCacheService {
   return {
-    lookup: (id: string) => (BOOTSTRAP_PRICING as Record<string, any>)[id] ?? null,
+    lookup: (id: string) => BOOTSTRAP_PRICING[id] ?? null,
   } as unknown as PricingCacheService;
 }
 
-function manifest(componentId: string, costContract: any, extra: Partial<ComponentManifestDTO> = {}): ComponentManifestDTO {
+function manifest(componentId: string, costContract: ComponentCostContractDTO, extra: Partial<ComponentManifestDTO> = {}): ComponentManifestDTO {
   const parts = componentId.split('.');
   const vendor = parts[0];
   const name = parts.slice(1).join('.');
@@ -21,8 +23,8 @@ function manifest(componentId: string, costContract: any, extra: Partial<Compone
     displayName: name,
     description: '',
     icon: '',
-    category: 'LOGIC' as any,
-    kind: 'ACTION' as any,
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
     version: 1,
     inputs: [],
     outputs: [],
@@ -35,8 +37,11 @@ const llmManifest = manifest(
   'kineticflux.llm',
   { kind: 'llmHandle', modelFrom: 'model' },
   {
-    inputs: [{ kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-4o-mini' } as any, { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 } as any],
-    outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' } as any],
+    inputs: [
+      { kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-4o-mini' },
+      { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 },
+    ] as unknown as InputDefinitionDTO[],
+    outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }] as unknown as OutputDefinitionDTO[],
   },
 );
 
@@ -51,13 +56,13 @@ const llmExtractManifest = manifest(
   },
   {
     inputs: [
-      { kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' } as any,
-      { kind: 'multilineString', name: 'data', displayName: 'Data' } as any,
-      { kind: 'multilineString', name: 'instructions', displayName: 'Instructions' } as any,
-      { kind: 'multilineString', name: 'systemPrompt', displayName: 'System Prompt' } as any,
-      { kind: 'json', name: 'schema', displayName: 'Schema' } as any,
-    ],
-    outputs: [{ type: 'DATA', name: 'result', displayName: 'Result' } as any],
+      { kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' },
+      { kind: 'multilineString', name: 'data', displayName: 'Data' },
+      { kind: 'multilineString', name: 'instructions', displayName: 'Instructions' },
+      { kind: 'multilineString', name: 'systemPrompt', displayName: 'System Prompt' },
+      { kind: 'json', name: 'schema', displayName: 'Schema' },
+    ] as unknown as InputDefinitionDTO[],
+    outputs: [{ type: 'DATA', name: 'result', displayName: 'Result' }] as unknown as OutputDefinitionDTO[],
   },
 );
 
