@@ -1782,10 +1782,11 @@ export class ConnectorInstanceService {
       }
       case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING: {
         // MongoDB credential — connectionString (Vault, password-typed) + optional database (metadata).
-        // Validates the shape via MongoDbConnectionStringCredentialsDTO. connectionString length is
-        // the primary server-side check; URI-format validation is deferred to the MongoDB driver.
-        // TODO(S7): add SSRF guard on the host embedded in connectionString.
-        // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+        // Validates the shape via MongoDbConnectionStringCredentialsDTO.
+        // NOTE: `mongodb` is schema-registered, so this switch-case is UNREACHABLE for it
+        // (the schema path early-returns above). The connectionString SSRF guard now lives in
+        // enforceSchemaRegisteredUrlSsrfGuard (case 'mongodb', DNS-resolving) + the runner's
+        // makeMongoClient. See docs/security-audit/2026-05-31-connector-ssrf-completeness-findings.md.
         const instance = plainToInstance(MongoDbConnectionStringCredentialsDTO, credsJson);
         const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
         if (errors.length > 0) {
