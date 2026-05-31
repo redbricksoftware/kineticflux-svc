@@ -9,6 +9,7 @@ import { AppModule } from '../src/app.module.js';
 import { CATEGORY_CREATED, CATEGORY_DELETED, CATEGORY_UPDATED } from '../src/categories/events/category.events.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { jsonBody, httpServer } from './helpers/http.js';
 import { Permission, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RolePermission } from '@kineticflux/shared-dto';
 
@@ -150,18 +151,19 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(catZ.categoryId, catA.categoryId);
 
-      const res = await request(app.getHttpServer()).get('/categories').set('Authorization', `Bearer ${regularUser.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/categories').set('Authorization', `Bearer ${regularUser.accessToken}`).expect(200);
 
-      expect(Array.isArray(res.body)).toBe(true);
+      const list = jsonBody<Array<{ name: string }>>(res);
+      expect(Array.isArray(list)).toBe(true);
       // Verify the list is alpha-sorted (compare adjacent items)
-      const names: string[] = res.body.map((r: { name: string }) => r.name);
+      const names: string[] = list.map((r) => r.name);
       for (let i = 0; i < names.length - 1; i++) {
         expect(names[i].toLowerCase() <= names[i + 1].toLowerCase()).toBe(true);
       }
     });
 
     it('GET 401 without auth', async () => {
-      await request(app.getHttpServer()).get('/categories').expect(401);
+      await request(httpServer(app)).get('/categories').expect(401);
     });
   });
 
@@ -170,15 +172,16 @@ describe('Categories (e2e)', () => {
   describe('POST /categories', () => {
     it('creates a category when caller has CATEGORY_MANAGE', async () => {
       const name = `create-test-${Date.now()}`;
-      const res = await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name, icon: 'star', color: 'INDIGO' }).expect(201);
+      const res = await request(httpServer(app)).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name, icon: 'star', color: 'INDIGO' }).expect(201);
 
-      expect(res.body.categoryId).toMatch(/^[0-9a-f-]{36}$/);
-      expect(res.body.name).toBe(name);
-      createdCategoryIds.push(res.body.categoryId);
+      const body = jsonBody<{ categoryId: string; name: string }>(res);
+      expect(body.categoryId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(body.name).toBe(name);
+      createdCategoryIds.push(body.categoryId);
     });
 
     it('returns 403 for a non-platform-admin (ADMIN) user', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/categories')
         .set('Authorization', `Bearer ${regularUser.accessToken}`)
         .send({ name: `should-fail-${Date.now()}`, icon: 'star', color: 'BLUE' })
@@ -186,7 +189,7 @@ describe('Categories (e2e)', () => {
     });
 
     it('returns 401 without auth', async () => {
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .post('/categories')
         .send({ name: `no-auth-${Date.now()}`, icon: 'star', color: 'BLUE' })
         .expect(401);
@@ -199,10 +202,10 @@ describe('Categories (e2e)', () => {
     it('returns 409 when posting the same name with different casing', async () => {
       const base = `networking-${Date.now()}`;
 
-      const first = await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: base, icon: 'wifi', color: 'VIOLET' }).expect(201);
-      createdCategoryIds.push(first.body.categoryId);
+      const first = await request(httpServer(app)).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: base, icon: 'wifi', color: 'VIOLET' }).expect(201);
+      createdCategoryIds.push(jsonBody<{ categoryId: string }>(first).categoryId);
 
-      await request(app.getHttpServer()).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: base.toUpperCase(), icon: 'wifi', color: 'VIOLET' }).expect(409);
+      await request(httpServer(app)).post('/categories').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: base.toUpperCase(), icon: 'wifi', color: 'VIOLET' }).expect(409);
     });
   });
 
@@ -220,20 +223,21 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(original.categoryId);
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .patch(`/categories/${original.categoryId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({ name: `patch-me-renamed-${Date.now()}` })
         .expect(200);
 
+      const body = jsonBody<{ name: string; icon: string; color: string; description: string }>(res);
       // name changed
-      expect(res.body.name).not.toBe(original.name);
+      expect(body.name).not.toBe(original.name);
       // icon untouched
-      expect(res.body.icon).toBe('folder');
+      expect(body.icon).toBe('folder');
       // color untouched
-      expect(res.body.color).toBe('AMBER');
+      expect(body.color).toBe('AMBER');
       // description untouched
-      expect(res.body.description).toBe('original-desc');
+      expect(body.description).toBe('original-desc');
     });
 
     it('returns 403 for non-platform-admin', async () => {
@@ -246,11 +250,11 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(cat.categoryId);
 
-      await request(app.getHttpServer()).patch(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${regularUser.accessToken}`).send({ name: 'hacked' }).expect(403);
+      await request(httpServer(app)).patch(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${regularUser.accessToken}`).send({ name: 'hacked' }).expect(403);
     });
 
     it('returns 404 for unknown categoryId', async () => {
-      await request(app.getHttpServer()).patch('/categories/00000000-0000-0000-0000-000000000000').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'irrelevant' }).expect(404);
+      await request(httpServer(app)).patch('/categories/00000000-0000-0000-0000-000000000000').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ name: 'irrelevant' }).expect(404);
     });
   });
 
@@ -290,7 +294,7 @@ describe('Categories (e2e)', () => {
       expect(beforeDelete?.categories.length).toBe(1);
 
       // Delete the category via the API
-      await request(app.getHttpServer()).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       // Template still exists
       const afterDelete = await ds.getRepository(Template).findOne({
@@ -308,7 +312,7 @@ describe('Categories (e2e)', () => {
     });
 
     it('returns 404 for unknown categoryId', async () => {
-      await request(app.getHttpServer()).delete('/categories/00000000-0000-0000-0000-000000000000').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+      await request(httpServer(app)).delete('/categories/00000000-0000-0000-0000-000000000000').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
     });
 
     it('returns 403 for non-platform-admin', async () => {
@@ -321,7 +325,7 @@ describe('Categories (e2e)', () => {
       );
       createdCategoryIds.push(cat.categoryId);
 
-      await request(app.getHttpServer()).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${regularUser.accessToken}`).expect(403);
+      await request(httpServer(app)).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${regularUser.accessToken}`).expect(403);
     });
   });
 
@@ -332,18 +336,19 @@ describe('Categories (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(CATEGORY_CREATED, (payload) => emitted.push(payload));
 
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post('/categories')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({ name: `evt-created-${Date.now()}`, icon: 'bell', color: 'SLATE' })
         .expect(201);
 
-      createdCategoryIds.push(res.body.categoryId);
+      const body = jsonBody<{ categoryId: string; name: string }>(res);
+      createdCategoryIds.push(body.categoryId);
 
       expect(emitted).toHaveLength(1);
       expect(emitted[0]).toMatchObject({
-        categoryId: res.body.categoryId,
-        name: res.body.name,
+        categoryId: body.categoryId,
+        name: body.name,
         actorUserId: platformAdmin.user.userId,
       });
     });
@@ -361,7 +366,7 @@ describe('Categories (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(CATEGORY_UPDATED, (payload) => emitted.push(payload));
 
-      await request(app.getHttpServer())
+      await request(httpServer(app))
         .patch(`/categories/${cat.categoryId}`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({ name: `evt-update-renamed-${Date.now()}` })
@@ -387,7 +392,7 @@ describe('Categories (e2e)', () => {
       const emitted: unknown[] = [];
       emitter.on(CATEGORY_DELETED, (payload) => emitted.push(payload));
 
-      await request(app.getHttpServer()).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      await request(httpServer(app)).delete(`/categories/${cat.categoryId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
 
       expect(emitted).toHaveLength(1);
       expect(emitted[0]).toMatchObject({
