@@ -8,7 +8,13 @@ import { AppModule } from '../../src/app.module.js';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
 import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
+
+/** DELETE /secret-refs/:id soft-delete result envelope. */
+interface DeleteResult {
+  hardDeleted: boolean;
+}
 
 describe('SecretRef CRUD (e2e)', () => {
   let app: INestApplication;
@@ -37,37 +43,36 @@ describe('SecretRef CRUD (e2e)', () => {
     auditLogSvc = module.get(SecretAccessLogService);
 
     // Get refs to the mocks so tests can control them
-    const vaultMock = module.get(VaultClient);
-    vaultWriteMock = vaultMock.write as jest.Mock;
-    vaultDeleteMock = vaultMock.delete as jest.Mock;
+    const vaultMock = module.get<VaultClient & { write: jest.Mock; delete: jest.Mock; read: jest.Mock }>(VaultClient);
+    vaultWriteMock = vaultMock.write;
+    vaultDeleteMock = vaultMock.delete;
 
     // Wire write mock to also fire audit records (simulates real VaultClient behavior).
     // Defer the record() 100ms so the SecretRef DB row is saved before the FK-constrained insert.
-    vaultWriteMock.mockImplementation(async (_path: string, _value: string, ctx?: AccessContext) => {
+    vaultWriteMock.mockImplementation((_path: string, _value: string, ctx?: AccessContext) => {
       if (ctx) {
-        setTimeout(
-          () =>
-            auditLogSvc.record({
-              organizationId: ctx.organizationId,
-              secretRefId: ctx.secretRefId,
-              actorType: ctx.actorType,
-              actorId: ctx.actorId,
-              action: SecretAccessActionENUM.WRITE,
-              source: ctx.source,
-              ipAddress: ctx.ipAddress,
-              succeeded: true,
-              ts: new Date(),
-            }),
-          100,
-        );
+        setTimeout(() => {
+          void auditLogSvc.record({
+            organizationId: ctx.organizationId,
+            secretRefId: ctx.secretRefId,
+            actorType: ctx.actorType,
+            actorId: ctx.actorId,
+            action: SecretAccessActionENUM.WRITE,
+            source: ctx.source,
+            ipAddress: ctx.ipAddress,
+            succeeded: true,
+            ts: new Date(),
+          });
+        }, 100);
       }
+      return Promise.resolve();
     });
 
-    vaultDeleteMock.mockImplementation(async (_path: string, ctx?: AccessContext) => {
+    vaultDeleteMock.mockImplementation((_path: string, ctx?: AccessContext) => {
       if (ctx) {
         // Omit secretRefId to avoid FK race: repo.remove() may delete the SecretRef
         // before the async audit insert completes.
-        auditLogSvc.record({
+        void auditLogSvc.record({
           organizationId: ctx.organizationId,
           secretRefId: undefined,
           actorType: ctx.actorType,
@@ -79,6 +84,7 @@ describe('SecretRef CRUD (e2e)', () => {
           ts: new Date(),
         });
       }
+      return Promise.resolve();
     });
 
     org = await seedOrgAndFlow(ds);
@@ -100,31 +106,30 @@ describe('SecretRef CRUD (e2e)', () => {
     vaultDeleteMock.mockClear();
     // Re-apply audit-record implementations. 100ms defer ensures the SecretRef
     // DB row is committed before the FK-constrained audit log insert fires.
-    vaultWriteMock.mockImplementation(async (_path: string, _value: string, ctx?: AccessContext) => {
+    vaultWriteMock.mockImplementation((_path: string, _value: string, ctx?: AccessContext) => {
       if (ctx) {
-        setTimeout(
-          () =>
-            auditLogSvc.record({
-              organizationId: ctx.organizationId,
-              secretRefId: ctx.secretRefId,
-              actorType: ctx.actorType,
-              actorId: ctx.actorId,
-              action: SecretAccessActionENUM.WRITE,
-              source: ctx.source,
-              ipAddress: ctx.ipAddress,
-              succeeded: true,
-              ts: new Date(),
-            }),
-          100,
-        );
+        setTimeout(() => {
+          void auditLogSvc.record({
+            organizationId: ctx.organizationId,
+            secretRefId: ctx.secretRefId,
+            actorType: ctx.actorType,
+            actorId: ctx.actorId,
+            action: SecretAccessActionENUM.WRITE,
+            source: ctx.source,
+            ipAddress: ctx.ipAddress,
+            succeeded: true,
+            ts: new Date(),
+          });
+        }, 100);
       }
+      return Promise.resolve();
     });
-    vaultDeleteMock.mockImplementation(async (_path: string, ctx?: AccessContext) => {
+    vaultDeleteMock.mockImplementation((_path: string, ctx?: AccessContext) => {
       if (ctx) {
         // Omit secretRefId to avoid FK race: repo.remove() may delete the SecretRef
         // before the async audit insert completes (ON DELETE SET NULL doesn't help
         // for new inserts that fire concurrently with the delete).
-        auditLogSvc.record({
+        void auditLogSvc.record({
           organizationId: ctx.organizationId,
           secretRefId: undefined,
           actorType: ctx.actorType,
@@ -136,28 +141,30 @@ describe('SecretRef CRUD (e2e)', () => {
           ts: new Date(),
         });
       }
+      return Promise.resolve();
     });
   });
 
   it('POST creates Vault entry then DB row', async () => {
     const name = `test-1-${Date.now()}`;
-    const res = await request(app.getHttpServer()).post(`/organizations/${org.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({
+    const res = await request(httpServer(app)).post(`/organizations/${org.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({
       name,
       kind: SecretKindENUM.API_KEY,
       value: 'plaintext',
     });
     expect(res.status).toBe(201);
-    expect(res.body.secretRefId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(res.body).not.toHaveProperty('value');
+    const created = jsonBody<SecretRef>(res);
+    expect(created.secretRefId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(created).not.toHaveProperty('value');
     // The service passes the suffix-only path to VaultClient.write(); the
     // client internally prepends `secret/data/` when calling the Vault HTTP API.
     // The mock sits at the VaultClient boundary, so it receives the suffix only.
-    expect(vaultWriteMock).toHaveBeenCalledWith(`orgs/${org.org.organizationId}/${res.body.secretRefId}`, 'plaintext', expect.any(Object));
+    expect(vaultWriteMock).toHaveBeenCalledWith(`orgs/${org.org.organizationId}/${created.secretRefId}`, 'plaintext', expect.any(Object));
   });
 
   it('POST creates a SecretRef and writes a SecretAccessLog WRITE row', async () => {
     const name = `audit-test-${Date.now()}`;
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${org.org.organizationId}/secret-refs`)
       .set('Authorization', `Bearer ${userEdit.accessToken}`)
       .send({
@@ -167,7 +174,7 @@ describe('SecretRef CRUD (e2e)', () => {
       })
       .expect(201);
 
-    const secretRefId = res.body.secretRefId as string;
+    const secretRefId = jsonBody<SecretRef>(res).secretRefId;
     expect(secretRefId).toEqual(expect.any(String));
 
     // Await fire-and-forget audit insert (DB I/O needs a moment after the request)
@@ -188,7 +195,7 @@ describe('SecretRef CRUD (e2e)', () => {
     // Override to throw without recording audit
     vaultWriteMock.mockRejectedValueOnce(new Error('vault down'));
     const before = await ds.getRepository(SecretRef).count({ where: { organizationId: org.org.organizationId } });
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${org.org.organizationId}/secret-refs`)
       .set('Authorization', `Bearer ${userEdit.accessToken}`)
       .send({ name: `bad-${Date.now()}`, kind: SecretKindENUM.API_KEY, value: 'x' });
@@ -205,9 +212,9 @@ describe('SecretRef CRUD (e2e)', () => {
       vaultPath: `secret/data/orgs/${org.org.organizationId}/inactive`,
       isActive: false,
     });
-    const res = await request(app.getHttpServer()).get(`/organizations/${org.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${userEdit.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${org.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${userEdit.accessToken}`);
     expect(res.status).toBe(200);
-    expect(res.body.find((x: { name: string }) => x.name === r.name)).toBeUndefined();
+    expect(jsonBody<SecretRef[]>(res).find((x) => x.name === r.name)).toBeUndefined();
     await ds.getRepository(SecretRef).delete({ secretRefId: r.secretRefId });
   });
 
@@ -220,9 +227,9 @@ describe('SecretRef CRUD (e2e)', () => {
       vaultPath: `secret/data/orgs/${org.org.organizationId}/unused`,
       isActive: true,
     });
-    const res1 = await request(app.getHttpServer()).delete(`/organizations/${org.org.organizationId}/secret-refs/${refUnused.secretRefId}`).set('Authorization', `Bearer ${userEdit.accessToken}`);
+    const res1 = await request(httpServer(app)).delete(`/organizations/${org.org.organizationId}/secret-refs/${refUnused.secretRefId}`).set('Authorization', `Bearer ${userEdit.accessToken}`);
     expect(res1.status).toBe(200);
-    expect(res1.body.hardDeleted).toBe(true);
+    expect(jsonBody<DeleteResult>(res1).hardDeleted).toBe(true);
     expect(await ds.getRepository(SecretRef).findOne({ where: { secretRefId: refUnused.secretRefId } })).toBeNull();
 
     // Await fire-and-forget audit insert and verify audit log for DELETE.
@@ -257,9 +264,9 @@ describe('SecretRef CRUD (e2e)', () => {
       secretRefId: refUsed.secretRefId,
       fieldPath: 'data.apiKey',
     });
-    const res2 = await request(app.getHttpServer()).delete(`/organizations/${org.org.organizationId}/secret-refs/${refUsed.secretRefId}`).set('Authorization', `Bearer ${userEdit.accessToken}`);
+    const res2 = await request(httpServer(app)).delete(`/organizations/${org.org.organizationId}/secret-refs/${refUsed.secretRefId}`).set('Authorization', `Bearer ${userEdit.accessToken}`);
     expect(res2.status).toBe(200);
-    expect(res2.body.hardDeleted).toBe(false);
+    expect(jsonBody<DeleteResult>(res2).hardDeleted).toBe(false);
     const stillThere = await ds.getRepository(SecretRef).findOneOrFail({
       where: { secretRefId: refUsed.secretRefId },
     });
