@@ -10,8 +10,13 @@ import type { Response } from 'express';
 // Helpers
 // ---------------------------------------------------------------------------
 
-const makeRes = (): jest.Mocked<Pick<Response, 'write' | 'end'>> => ({
-  write: jest.fn(),
+interface ResMock {
+  write: jest.Mock<boolean, [string]>;
+  end: jest.Mock;
+}
+
+const makeRes = (): ResMock => ({
+  write: jest.fn<boolean, [string]>(),
   end: jest.fn(),
 });
 
@@ -37,7 +42,7 @@ describe('AgentDispatcherService', () => {
   let svc: AgentDispatcherService;
   let flowRunsWrite: jest.Mocked<{ update: jest.Mock; createQueryBuilder: jest.Mock }>;
   let flowRunsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
-  let events: jest.Mocked<KFEventEmitterV2>;
+  let events: { emit: jest.Mock };
 
   // QueryBuilder chain mock for sweepOfflineRuns
   let qbMock: {
@@ -113,8 +118,8 @@ describe('AgentDispatcherService', () => {
 
   describe('registerConnection + hasConnection', () => {
     it('returns true after a connection is registered', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
       expect(svc.hasConnection('agent-1')).toBe(true);
     });
 
@@ -129,8 +134,8 @@ describe('AgentDispatcherService', () => {
 
   describe('unregisterConnection', () => {
     it('drops agent from map', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
       svc.unregisterConnection('agent-1');
       expect(svc.hasConnection('agent-1')).toBe(false);
     });
@@ -146,14 +151,14 @@ describe('AgentDispatcherService', () => {
 
   describe('dispatchToAgent', () => {
     it('writes run-assigned SSE event and returns true when connected', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       const result = svc.dispatchToAgent('agent-1', 'run-1');
 
       expect(result).toBe(true);
       expect(res.write).toHaveBeenCalledTimes(1);
-      const written = (res.write as jest.Mock).mock.calls[0][0] as string;
+      const written = res.write.mock.calls[0][0];
       expect(written).toContain('event: run-assigned');
       expect(written).toContain('"flowRunId":"run-1"');
     });
@@ -164,8 +169,8 @@ describe('AgentDispatcherService', () => {
     });
 
     it('respects slot limit — returns false when all slots are full', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 2, res); // max 2
+      const res = makeRes();
+      svc.registerConnection('agent-1', 2, res as unknown as Response); // max 2
 
       // Fill both slots
       svc.dispatchToAgent('agent-1', 'run-1');
@@ -175,12 +180,12 @@ describe('AgentDispatcherService', () => {
       const result = svc.dispatchToAgent('agent-1', 'run-3');
       expect(result).toBe(false);
       // SSE should only have been written twice
-      expect((res.write as jest.Mock).mock.calls).toHaveLength(2);
+      expect(res.write.mock.calls).toHaveLength(2);
     });
 
     it('increments inFlight on each successful dispatch', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       svc.dispatchToAgent('agent-1', 'run-1');
       svc.dispatchToAgent('agent-1', 'run-2');
@@ -196,8 +201,8 @@ describe('AgentDispatcherService', () => {
 
   describe('releaseSlot', () => {
     it('decrements inFlight and allows a new dispatch after release', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 1, res); // max 1
+      const res = makeRes();
+      svc.registerConnection('agent-1', 1, res as unknown as Response); // max 1
 
       // Fill the single slot
       expect(svc.dispatchToAgent('agent-1', 'run-1')).toBe(true);
@@ -216,8 +221,8 @@ describe('AgentDispatcherService', () => {
     });
 
     it('does not go below zero', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       // inFlight is 0, release should not go negative
       svc.releaseSlot('agent-1');
@@ -232,20 +237,20 @@ describe('AgentDispatcherService', () => {
 
   describe('revokeAgentConnection', () => {
     it('writes revoked SSE event and ends the response', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       svc.revokeAgentConnection('agent-1', 'agent revoked');
 
-      const written = (res.write as jest.Mock).mock.calls[0][0] as string;
+      const written = res.write.mock.calls[0][0];
       expect(written).toContain('event: revoked');
       expect(written).toContain('"reason":"agent revoked"');
       expect(res.end).toHaveBeenCalledTimes(1);
     });
 
     it('removes agent from connection map', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       svc.revokeAgentConnection('agent-1', 'test revoke');
 
@@ -263,8 +268,8 @@ describe('AgentDispatcherService', () => {
 
   describe('onAgentRevoked', () => {
     it('calls revokeAgentConnection for the given agentId', () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       svc.onAgentRevoked({ agentId: 'agent-1' });
 
@@ -289,14 +294,12 @@ describe('AgentDispatcherService', () => {
 
       await svc.sweep();
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith(
-        { flowRunId: 'run-offline', organizationId: 'org-1' },
-        expect.objectContaining({
-          status: RunStatusENUM.FAILED,
-          finishedAt: expect.any(Date),
-          error: { type: 'agent_offline', message: 'Agent was offline for too long' },
-        }),
-      );
+      expect(flowRunsWrite.update).toHaveBeenCalledTimes(1);
+      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
+      expect(criteria).toEqual({ flowRunId: 'run-offline', organizationId: 'org-1' });
+      expect(patch.status).toBe(RunStatusENUM.FAILED);
+      expect(patch.finishedAt).toBeInstanceOf(Date);
+      expect(patch.error).toEqual({ type: 'agent_offline', message: 'Agent was offline for too long' });
       expect(events.emit).toHaveBeenCalledWith(
         'run.failed',
         expect.objectContaining({
@@ -313,8 +316,8 @@ describe('AgentDispatcherService', () => {
 
   describe('sweepPendingRuns', () => {
     it('dispatches queued runs to connected agents', async () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 5, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
 
       const pendingRun = makeFlowRun({ flowRunId: 'run-pending', retryAvailableAt: null });
       flowRunsRead.find.mockResolvedValue([pendingRun]);
@@ -322,7 +325,7 @@ describe('AgentDispatcherService', () => {
 
       await svc.sweep();
 
-      const written = (res.write as jest.Mock).mock.calls[0]?.[0] as string | undefined;
+      const written: string | undefined = res.write.mock.calls[0]?.[0];
       expect(written).toContain('run-pending');
     });
   });
@@ -333,8 +336,8 @@ describe('AgentDispatcherService', () => {
 
   describe('onRunTerminal / onRunRetrying — slot release', () => {
     it('frees a slot on a terminal event so a previously-full agent can dispatch again', async () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 1, res); // max 1
+      const res = makeRes();
+      svc.registerConnection('agent-1', 1, res as unknown as Response); // max 1
 
       // Fill the single slot.
       expect(svc.dispatchToAgent('agent-1', 'run-a')).toBe(true);
@@ -350,8 +353,8 @@ describe('AgentDispatcherService', () => {
     });
 
     it('resolves the agent org-scoped via findOne', async () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 1, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a');
 
       flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
@@ -361,8 +364,8 @@ describe('AgentDispatcherService', () => {
     });
 
     it('does nothing for a non-agent run (executionTargetAgentId null)', async () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 1, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a'); // fill the slot
 
       flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: null });
@@ -378,8 +381,8 @@ describe('AgentDispatcherService', () => {
     });
 
     it('releases the slot on run.retrying so retries do not leak capacity', async () => {
-      const res = makeRes() as unknown as Response;
-      svc.registerConnection('agent-1', 1, res);
+      const res = makeRes();
+      svc.registerConnection('agent-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a'); // fill
       expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
 
