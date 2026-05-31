@@ -5,14 +5,16 @@ import { VaultEventBusService } from './vaultEventBus.service.js';
 // Helpers
 // ---------------------------------------------------------------------------
 
-function makeMockRes(): jest.Mocked<Pick<Response, 'write' | 'writableEnded'>> & { writableEnded: boolean } {
+// SSE writes are single-string chunks (`res.write('id: ...\n...\n\n')`), so the
+// write mock's call tuple is [string] — this makes `.mock.calls[i][0]` typed as
+// string without a per-access cast. The mock is passed `as unknown as Response`
+// at the subscribe boundary, so it need not be a full Response.
+function makeMockRes(): { write: jest.Mock<boolean, [string]>; writableEnded: boolean } {
   return {
-    write: jest.fn(),
+    write: jest.fn() as jest.Mock<boolean, [string]>,
     writableEnded: false,
   };
 }
-
-type MockRes = ReturnType<typeof makeMockRes>;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -84,7 +86,7 @@ describe('VaultEventBusService', () => {
 
       // subscribe replays nothing (no lastEventId, no prior events)
       // publish should skip the ended response
-      const writeCalls = (res.write as jest.Mock).mock.calls;
+      const writeCalls = res.write.mock.calls;
       expect(writeCalls.length).toBe(0);
     });
   });
@@ -136,7 +138,7 @@ describe('VaultEventBusService', () => {
       svc.subscribe('org-A', res as unknown as Response, 'org-vault-1');
 
       expect(res.write).toHaveBeenCalledTimes(2);
-      const calls = (res.write as jest.Mock).mock.calls.map((c: unknown[]) => c[0] as string);
+      const calls = res.write.mock.calls.map((c) => c[0]);
       expect(calls[0]).toContain('id: org-vault-2');
       expect(calls[1]).toContain('id: org-vault-3');
     });
@@ -193,7 +195,7 @@ describe('VaultEventBusService', () => {
       });
 
       expect(res.write).toHaveBeenCalledTimes(1);
-      const written = (res.write as jest.Mock).mock.calls[0][0] as string;
+      const written = res.write.mock.calls[0][0];
       expect(written).toContain('share-A');
     });
 
@@ -209,7 +211,6 @@ describe('VaultEventBusService', () => {
       // Publish a dummy first so we can use it as the replay anchor
       // Actually let's set up more cleanly: publish 2 events, replay after first
 
-      const res2 = makeMockRes();
       // org-vault-1 is the rotation.completed — subscribe with no lastEventId,
       // then publish a second event to confirm replay path
       // For the replay: subscribe after event 0 (not in buffer) — we need the
@@ -228,7 +229,7 @@ describe('VaultEventBusService', () => {
 
       // Should have replayed org-vault-2 (rotation.completed) without shares
       expect(lateRes.write).toHaveBeenCalledTimes(1);
-      const written = (lateRes.write as jest.Mock).mock.calls[0][0] as string;
+      const written = lateRes.write.mock.calls[0][0];
       expect(written).not.toContain('share-A');
       expect(written).not.toContain('shares');
       // But should still contain the other fields
@@ -255,7 +256,7 @@ describe('VaultEventBusService', () => {
       svc2.subscribe('org-A', lateRes as unknown as Response, 'org-vault-1');
 
       expect(lateRes.write).toHaveBeenCalledTimes(1);
-      const written = (lateRes.write as jest.Mock).mock.calls[0][0] as string;
+      const written = lateRes.write.mock.calls[0][0];
       expect(written).toContain('share-X');
     });
   });
@@ -350,7 +351,7 @@ describe('VaultEventBusService', () => {
 
       svc.publish('org-A', 'rotation.progress', { operationId: 'op-1', rewrapped: 150, total: 500 });
 
-      const written = (res.write as jest.Mock).mock.calls[0][0] as string;
+      const written = res.write.mock.calls[0][0];
       const lines = written.split('\n');
 
       expect(lines[0]).toBe('id: org-vault-1');
