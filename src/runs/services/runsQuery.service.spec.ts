@@ -46,20 +46,20 @@ describe('RunsQueryService', () => {
     runsReadRepo.findOne.mockResolvedValueOnce({
       flowRunId: 'fr-1',
       flowVersion: { versionNumber: 3 },
-    } as any);
+    } as unknown as FlowRun);
 
-    const out = await service.get('org-1', 'fr-1');
-    expect((out as any).flowVersionNumber).toBe(3);
+    const out = (await service.get('org-1', 'fr-1')) as FlowRun & { flowVersionNumber?: number };
+    expect(out.flowVersionNumber).toBe(3);
   });
 
   it('get() leaves flowVersionNumber undefined when flowVersion relation is null', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce({
       flowRunId: 'fr-1',
       flowVersion: null,
-    } as any);
+    } as unknown as FlowRun);
 
-    const out = await service.get('org-1', 'fr-1');
-    expect((out as any).flowVersionNumber).toBeUndefined();
+    const out = (await service.get('org-1', 'fr-1')) as FlowRun & { flowVersionNumber?: number };
+    expect(out.flowVersionNumber).toBeUndefined();
   });
 
   function makeListQb(): jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> {
@@ -102,7 +102,7 @@ describe('RunsQueryService', () => {
     await service.list('org-1', {});
 
     expect(qb.select).toHaveBeenCalledTimes(1);
-    const projected = (qb.select as jest.Mock).mock.calls[0][0] as string[];
+    const projected = (qb.select as jest.Mock<unknown, [string[]]>).mock.calls[0][0];
     // Scalars the Logs list renders are present.
     expect(projected).toContain('run.flowRunId');
     expect(projected).toContain('run.status');
@@ -201,7 +201,7 @@ describe('RunsQueryService', () => {
       await service.listFlowFilterOptions('org-1');
 
       // The first argument to innerJoin should be the Flow entity class
-      const innerJoinArgs = (qb.innerJoin as jest.Mock).mock.calls[0];
+      const innerJoinArgs = (qb.innerJoin as jest.Mock<unknown, [unknown, ...unknown[]]>).mock.calls[0];
       expect(innerJoinArgs[0]).toBe(Flow);
     });
 
