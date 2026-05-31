@@ -5,7 +5,7 @@ import { InternalServerErrorException, UnauthorizedException } from '@nestjs/com
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -51,7 +51,7 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     signingSecretRef: null,
     pollingSecretRef: null,
     ...overrides,
-  } as Trigger;
+  };
 }
 
 function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
@@ -81,12 +81,12 @@ describe('SlackEventsTriggerController', () => {
   let controller: SlackEventsTriggerController;
   let triggersRead: { findOne: jest.Mock };
   let secrets: { resolve: jest.Mock };
-  let runs: { enqueue: jest.Mock };
+  let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
     secrets = { resolve: jest.fn() };
-    runs = { enqueue: jest.fn() };
+    runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [SlackEventsTriggerController],
@@ -136,8 +136,9 @@ describe('SlackEventsTriggerController', () => {
       expect(call.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
 
       // Vertex inputs carry normalised payload as JSON string.
-      const vertexInput = call.inputs[VERTEX_ID];
-      const parsed = JSON.parse(vertexInput.data);
+      const inputs = call.inputs as Record<string, { data: string }>;
+      const vertexInput = inputs[VERTEX_ID];
+      const parsed = JSON.parse(vertexInput.data) as { event: { type: string; user: string }; teamId: string };
       expect(parsed.event.type).toBe('message');
       expect(parsed.event.user).toBe('U001');
       expect(parsed.teamId).toBe('T001');
