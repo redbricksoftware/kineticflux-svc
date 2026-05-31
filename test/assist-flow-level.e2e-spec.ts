@@ -11,8 +11,20 @@ import { AssistService } from '../src/assist/services/assist.service.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
 import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-mock.js';
+
+/** SSE `form-prompt` event data payload (subset asserted by this suite). */
+interface FormPromptData {
+  callId: string;
+  messageId: string;
+}
+
+/** POST /assist/secrets/from-form response. */
+interface FromFormResult {
+  variableName: string;
+}
 
 /**
  * End-to-end coverage for the flow-level Assist surface. Drives Anthropic
@@ -127,16 +139,16 @@ describe('Assist (e2e) — flow level', () => {
   it('greet succeeds, second greet returns 409, after reset greet succeeds again', async () => {
     const { orgId, flowId, token } = await seedScenario();
 
-    let res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${token}`);
+    let res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(201);
 
-    res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${token}`);
+    res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(409);
 
-    res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/reset`).set('Authorization', `Bearer ${token}`);
+    res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/reset`).set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(201);
 
-    res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${token}`);
+    res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(201);
   });
 
@@ -144,7 +156,7 @@ describe('Assist (e2e) — flow level', () => {
     const { orgId, flowId, token } = await seedScenario();
     anthropic.enqueue([textDelta('Hello world'), stop(100, 5)]);
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'hi' });
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'hi' });
 
     // NestJS @Post returns 201 by default; messages SSE controller doesn't
     // override it (the SSE channel is the actual payload).
@@ -164,7 +176,7 @@ describe('Assist (e2e) — flow level', () => {
       }),
       stop(),
     ]);
-    let res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'connect to slack' });
+    let res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'connect to slack' });
     expect(res.status).toBe(201);
     // Robust SSE parse: scan event-blocks separated by `\n\n` rather than a
     // brittle whole-stream regex.
@@ -174,14 +186,14 @@ describe('Assist (e2e) — flow level', () => {
       .find((blk) => blk.startsWith('event: form-prompt'));
     expect(formPromptEvent).toBeDefined();
     const dataLine = formPromptEvent!.split('\n').find((l) => l.startsWith('data: '))!;
-    const formPrompt = JSON.parse(dataLine.slice('data: '.length));
-    const callId: string = formPrompt.callId;
-    const messageId: string = formPrompt.messageId;
+    const formPrompt = JSON.parse(dataLine.slice('data: '.length)) as FormPromptData;
+    const callId = formPrompt.callId;
+    const messageId = formPrompt.messageId;
     expect(callId).toMatch(/^[0-9a-f-]{36}$/);
 
     // 2nd hop — frontend POSTs raw secret to /secrets/from-form.
     const rawSecret = 'xoxb-real-slack-token-12345-MUST-NOT-LEAK-TO-LLM';
-    res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${token}`).send({
+    res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${token}`).send({
       messageId,
       callId,
       fieldName: 'apiKey',
@@ -189,7 +201,7 @@ describe('Assist (e2e) — flow level', () => {
       displayName: 'slack',
     });
     expect(res.status).toBe(201);
-    const variableName: string = res.body.variableName;
+    const variableName = jsonBody<FromFormResult>(res).variableName;
     expect(variableName).toMatch(/^KF_VAR_/);
 
     // Drop the script the dispatch loop already consumed and queue the
@@ -198,7 +210,7 @@ describe('Assist (e2e) — flow level', () => {
     anthropic.enqueue([textDelta('Got it'), stop()]);
 
     // 3rd turn — submit form with variableName replacing the secret.
-    res = await request(app.getHttpServer())
+    res = await request(httpServer(app))
       .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
       .set('Authorization', `Bearer ${token}`)
       .send({
@@ -218,7 +230,7 @@ describe('Assist (e2e) — flow level', () => {
 
     // Actor in org A targets a flow that belongs to org B. greet flows through
     // flowsService.getById which throws NotFoundException for cross-org access.
-    const res = await request(app.getHttpServer()).post(`/organizations/${a.orgId}/flows/${b.flowId}/assist/greet`).set('Authorization', `Bearer ${a.token}`);
+    const res = await request(httpServer(app)).post(`/organizations/${a.orgId}/flows/${b.flowId}/assist/greet`).set('Authorization', `Bearer ${a.token}`);
     expect(res.status).toBe(404);
   });
 
@@ -226,7 +238,7 @@ describe('Assist (e2e) — flow level', () => {
     const a = await seedScenario();
     const b = await seedScenario();
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${a.orgId}/flows/${b.flowId}/assist/conversation`).set('Authorization', `Bearer ${a.token}`);
+    const res = await request(httpServer(app)).get(`/organizations/${a.orgId}/flows/${b.flowId}/assist/conversation`).set('Authorization', `Bearer ${a.token}`);
     expect(res.status).toBe(404);
   });
 
@@ -234,7 +246,7 @@ describe('Assist (e2e) — flow level', () => {
     const a = await seedScenario();
     const b = await seedScenario();
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${a.orgId}/flows/${b.flowId}/assist/reset`).set('Authorization', `Bearer ${a.token}`);
+    const res = await request(httpServer(app)).post(`/organizations/${a.orgId}/flows/${b.flowId}/assist/reset`).set('Authorization', `Bearer ${a.token}`);
     expect(res.status).toBe(404);
   });
 
@@ -242,7 +254,7 @@ describe('Assist (e2e) — flow level', () => {
     const { orgId, flowId, viewerToken } = await seedScenario({ withViewer: true });
     expect(viewerToken).toBeDefined();
 
-    const res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${viewerToken!}`);
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${viewerToken!}`);
     expect(res.status).toBe(403);
   });
 });
