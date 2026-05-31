@@ -35,10 +35,10 @@ const llmManifest: ComponentManifestDTO = {
 };
 
 class FakeLlmComponentClass {
-  static loadOptions = jest.fn(async (inputName: string, inputs: Record<string, unknown>) => {
-    if (inputName !== 'model') return [];
-    if (inputs.provider !== 'ollama') return [];
-    return [{ value: 'llama3.2:latest' }, { value: 'qwen2.5-coder:7b' }];
+  static loadOptions = jest.fn((inputName: string, inputs: Record<string, unknown>) => {
+    if (inputName !== 'model') return Promise.resolve([]);
+    if (inputs.provider !== 'ollama') return Promise.resolve([]);
+    return Promise.resolve([{ value: 'llama3.2:latest' }, { value: 'qwen2.5-coder:7b' }]);
   });
 }
 
@@ -73,7 +73,7 @@ function makeOllamaMockSvc(baseUrl: string): Partial<ConnectorInstanceInternalSe
       authType: 'OLLAMA_CONNECTION',
       creds: { baseUrl },
     }),
-  } as unknown as Partial<ConnectorInstanceInternalService>;
+  };
 }
 
 describe('LoadOptionsService', () => {
@@ -86,7 +86,7 @@ describe('LoadOptionsService', () => {
     const svc = new LoadOptionsService(opts);
     const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama', baseUrl: 'http://localhost:11434' });
     expect(out.options).toEqual([{ value: 'llama3.2:latest' }, { value: 'qwen2.5-coder:7b' }]);
-    expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama', baseUrl: 'http://localhost:11434' }, expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) }));
+    expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama', baseUrl: 'http://localhost:11434' }, expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) as () => unknown }));
   });
 
   it('throws ACTIVE_WHEN_MISMATCH when activeWhen does not match the snapshot', async () => {
@@ -106,8 +106,8 @@ describe('LoadOptionsService', () => {
 
   it('strips secret-keyed values from error messages', async () => {
     class ThrowingComponent {
-      static loadOptions = async (_n: string, inputs: Record<string, unknown>) => {
-        throw new Error(`bad inputs: ${JSON.stringify(inputs)}`);
+      static loadOptions = (_n: string, inputs: Record<string, unknown>): Promise<never> => {
+        return Promise.reject(new Error(`bad inputs: ${JSON.stringify(inputs)}`));
       };
     }
     const localOpts: LoadOptionsServiceOptions = {
@@ -151,7 +151,7 @@ describe('LoadOptionsService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValueOnce(mockResponse);
 
       const out = await svc.invoke('org-1', 'llm-ollama', 'model', { provider: 'ollama' });
-      expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama' }, expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) }));
+      expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama' }, expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) as () => unknown }));
       // The component got models from the mock Ollama response
       expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
 
@@ -161,9 +161,9 @@ describe('LoadOptionsService', () => {
     it('returns undefined fetchFromConnectorInstance when no connectorInstanceInternalService is injected', async () => {
       const capturedCtx: Record<string, unknown> = {};
       class CtxCapturingClass {
-        static loadOptions = jest.fn(async (_n: string, _i: Record<string, unknown>, ctx: Record<string, unknown>) => {
+        static loadOptions = jest.fn((_n: string, _i: Record<string, unknown>, ctx: Record<string, unknown>) => {
           Object.assign(capturedCtx, ctx);
-          return [{ value: 'dummy' }];
+          return Promise.resolve([{ value: 'dummy' }]);
         });
       }
       const localOpts: LoadOptionsServiceOptions = {
