@@ -58,9 +58,10 @@ describe('Assist suggest_pro_service_quote — runtime e2e (handler-direct)', ()
   });
 
   it('handler does NOT emit any SSE events (read-only tool — no DB writes)', async () => {
-    const ctx = buildCtx();
+    const emit: jest.Mock = jest.fn();
+    const ctx = buildCtx({ emit });
     await suggestProServiceQuoteTool.handler({ reason: 'Stuck on auth' }, ctx);
-    expect(ctx.emit).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('tool definition shape is correct', () => {

@@ -17,12 +17,23 @@ export class FakeAnthropic {
   private scripts: Step[][] = [];
 
   // Wrap stream in jest.fn so `mock.calls` is available for assertions.
+  // Returns an async iterable (the Anthropic SDK stream contract) backed by a
+  // synchronous script array — no awaits needed, so expose it via an explicit
+  // async iterator rather than an `async function*` (which would trip
+  // require-await with a no-await body).
   messages = {
-    stream: jest.fn((..._args: unknown[]) => {
+    stream: jest.fn((..._args: unknown[]): AsyncIterable<Step> => {
       const next = this.scripts.shift() ?? [];
-      return (async function* () {
-        for (const s of next) yield s;
-      })();
+      return {
+        [Symbol.asyncIterator](): AsyncIterator<Step> {
+          const inner = next[Symbol.iterator]();
+          return {
+            next(): Promise<IteratorResult<Step>> {
+              return Promise.resolve(inner.next());
+            },
+          };
+        },
+      };
     }),
   };
 

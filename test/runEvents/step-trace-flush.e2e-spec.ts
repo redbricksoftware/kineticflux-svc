@@ -19,7 +19,6 @@ import { AppModule } from '../../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service.js';
 import { RunEventsConsumerService } from '../../src/runEvents/services/runEventsConsumer.service.js';
-import { S3ArtifactStore } from '../../src/artifacts/services/s3-artifact-store.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 
 const S3_AVAILABLE = !!process.env.KF_S3_BUCKET;
@@ -30,7 +29,6 @@ describe('StepTraceFlushService e2e', () => {
   let redis: Redis;
   let consumer: RunEventsConsumerService;
   let artifactRepo: Repository<RunArtifact>;
-  let s3Store: S3ArtifactStore;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -43,7 +41,6 @@ describe('StepTraceFlushService e2e', () => {
     ds = app.get(DataSource);
     redis = moduleRef.get<Redis>(IB_REDIS_CLIENT, { strict: false });
     consumer = moduleRef.get(RunEventsConsumerService);
-    s3Store = moduleRef.get(S3ArtifactStore);
     artifactRepo = ds.getRepository(RunArtifact);
   });
 

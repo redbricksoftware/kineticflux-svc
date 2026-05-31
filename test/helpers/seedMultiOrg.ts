@@ -57,8 +57,6 @@ const EMPTY_GRAPH: FlowGraph = {
   viewport: { x: 0, y: 0, zoom: 1 },
 };
 
-const JWT_SECRET = process.env.JWT_ACCESS_SECRET ?? 'e2e-access-secret-with-enough-entropy-for-prod-check';
-
 // ---------------------------------------------------------------------------
 // Helper: seed a single org
 // ---------------------------------------------------------------------------
@@ -201,7 +199,9 @@ export async function seedMultiOrg(ds: DataSource, jwt: JwtService): Promise<See
   const platformMembership = await ds.getRepository(RoleMembership).save(
     ds.getRepository(RoleMembership).create({
       userId: platformBootstrap.user.userId,
-      organizationId: null,
+      // Platform-scoped membership — no org. The entity field is
+      // `organizationId?: string`; TypeORM persists undefined as NULL.
+      organizationId: undefined,
       roleId: platformRole.roleId,
       isActive: true,
     }),

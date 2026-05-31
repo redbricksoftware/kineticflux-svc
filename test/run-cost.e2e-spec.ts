@@ -18,7 +18,7 @@ import nock from 'nock';
 import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service.js';
-import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP } from '../src/runEvents/services/runEventsConsumer.service.js';
+import { RUN_EVENTS_STREAM_KEY } from '../src/runEvents/services/runEventsConsumer.service.js';
 import { FlowRunVertexResultService } from '../src/flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
