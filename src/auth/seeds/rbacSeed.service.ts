@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm';
 
 const ROLE_DEFS: Array<{
   roleENUM: RoleENUM;
@@ -206,6 +207,23 @@ const PERMISSION_DEFS: Array<{
     name: 'Delete On-Prem Agents',
     description: 'Delete on-prem agents',
   },
+  // Dependency graph — see spec 2026-05-22-org-knowledge-graph-design.md
+  {
+    permissionENUM: PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
+    name: 'Read Dependency Graph',
+    description: "View the org's dependency atlas and the inbound/outbound dependents of a connector instance or secret (powers the destructive-action impact pre-check).",
+  },
+  {
+    permissionENUM: PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
+    name: 'Administer Dependency Graph',
+    description: 'Trigger dependency-graph reconciliation and force-delete a connector instance or secret that still has active dependents (?force=true), bypassing the mutation guard.',
+  },
+  // Budget management — see spec 2026-05-23-budget-cap-enforcement-design.md
+  {
+    permissionENUM: PermissionENUM.ORG_BUDGET_MANAGE,
+    name: 'Manage Org Budget',
+    description: "Set the organization's token budget caps (per-period warning + cutoff thresholds) from the org settings page.",
+  },
 ];
 
 /**
@@ -262,6 +280,12 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_READ,
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
+    // Org-scoped administrative capabilities. Granted to ADMIN/OWNER per spec; intentionally
+    // NOT auto-granted to MEMBER (FLOW_EDIT) — see 2026-05-22-org-knowledge-graph §RBAC and
+    // 2026-05-23-budget-cap-enforcement §5.4. The platform-admin budget path is separately gated.
+    PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
+    PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
+    PermissionENUM.ORG_BUDGET_MANAGE,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -285,6 +309,10 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_READ,
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
+    // OWNER is a strict superset of ADMIN — mirror ADMIN's org-scoped admin grants.
+    PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
+    PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
+    PermissionENUM.ORG_BUDGET_MANAGE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -376,14 +404,14 @@ export class RbacSeedService implements OnApplicationBootstrap {
         // UQ_role_permissions_role_permission. DO NOTHING on conflict means
         // duplicate seeds are safe even if the findOne-guard is bypassed under
         // concurrent boot or test reruns.
-        // Cast is required because TypeORM's upsert() generic uses
-        // QueryDeepPartialEntity which doesn't allow populated Relation<T> objects;
-        // at runtime TypeORM serializes the relation to its FK column correctly.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await this.rolePermissionRepo.upsert(
-          { role, permission: perm } as any,
-          { conflictPaths: ['roleId', 'permissionId'], skipUpdateIfNoValuesChanged: true },
-        );
+        // The populated Relation<T> objects don't structurally satisfy
+        // QueryDeepPartialEntity<RolePermission> (the Relation<T> brand differs from the
+        // bare entity type), but at runtime TypeORM serializes each relation to its FK
+        // column — exactly what conflictPaths:['roleId','permissionId'] targets.
+        await this.rolePermissionRepo.upsert({ role, permission: perm } as unknown as QueryDeepPartialEntity<RolePermission>, {
+          conflictPaths: ['roleId', 'permissionId'],
+          skipUpdateIfNoValuesChanged: true,
+        });
       }
     }
   }

@@ -175,6 +175,45 @@ describe('template + category grants', () => {
   });
 });
 
+// ─── Dependency-graph + budget grants ────────────────────────────────────────
+// Both features intended these grants seeded onto org admins (knowledge-graph spec
+// §RBAC: "seeded onto ORG_ADMIN … no automatic grant to FLOW_EDIT"; budget spec §5.4:
+// "role_permissions rows for OWNER + ADMIN"). The intended migration never seeded
+// rows, so RbacSeedService is the source of truth; these tests lock the contract.
+describe('dependency-graph + budget grants', () => {
+  it('grants ORG_DEPENDENCY_GRAPH_READ and ORG_DEPENDENCY_GRAPH_ADMIN to ADMIN and OWNER', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [RoleENUM.ADMIN, RoleENUM.OWNER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)).toBe(true);
+      expect(hasGrant(rpRows, role, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN)).toBe(true);
+    }
+  });
+
+  it('does NOT grant dependency-graph permissions to MEMBER / OPERATOR / VIEWER (no FLOW_EDIT auto-grant)', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [RoleENUM.MEMBER, RoleENUM.OPERATOR, RoleENUM.VIEWER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.ORG_DEPENDENCY_GRAPH_READ)).toBe(false);
+      expect(hasGrant(rpRows, role, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN)).toBe(false);
+    }
+  });
+
+  it('grants ORG_BUDGET_MANAGE to OWNER and ADMIN only (not MEMBER / OPERATOR / VIEWER)', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.OWNER, PermissionENUM.ORG_BUDGET_MANAGE)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.ADMIN, PermissionENUM.ORG_BUDGET_MANAGE)).toBe(true);
+    for (const role of [RoleENUM.MEMBER, RoleENUM.OPERATOR, RoleENUM.VIEWER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.ORG_BUDGET_MANAGE)).toBe(false);
+    }
+  });
+
+  it('grants all 3 org-admin permissions to SUPER_ADMIN via the wildcard', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const p of [PermissionENUM.ORG_DEPENDENCY_GRAPH_READ, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN, PermissionENUM.ORG_BUDGET_MANAGE]) {
+      expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, p)).toBe(true);
+    }
+  });
+});
+
 describe('RbacSeedService', () => {
   it('seeds the expected permission, role, and grant counts', async () => {
     const roleRepo = buildRepoMock<Role>();
