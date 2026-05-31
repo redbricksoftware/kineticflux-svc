@@ -72,7 +72,7 @@ describe('RunArtifactsInternalController — guard wiring', () => {
       ],
     };
 
-    const result = await controller.batchCreate('run-001', body as never);
+    const result = await controller.batchCreate('run-001', body as unknown as { records: CreateRunArtifactDTO[] });
     expect(service.createBatch).toHaveBeenCalled();
     expect(result).toHaveProperty('artifacts');
   });

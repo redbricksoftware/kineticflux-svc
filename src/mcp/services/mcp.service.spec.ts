@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import type { Request } from 'express';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 import { ASSIST_TOOLS } from '../../assist/tools/registry.js';
+import type { AssistToolContext } from '../../assist/tools/types.js';
 import { McpService } from './mcp.service.js';
 import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -71,7 +72,7 @@ describe('McpService', () => {
         }
       })();
       try {
-        await t.handler(inputForTool, { ...ctx, flowId: t.name === AssistToolNameENUM.LIST_USER_VARIABLES ? '00000000-0000-4000-8000-000000000002' : '' } as never);
+        await t.handler(inputForTool, { ...ctx, flowId: t.name === AssistToolNameENUM.LIST_USER_VARIABLES ? '00000000-0000-4000-8000-000000000002' : '' } as unknown as AssistToolContext);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         expect(msg).not.toMatch(/conversationId|messageId|workingFlowData/);

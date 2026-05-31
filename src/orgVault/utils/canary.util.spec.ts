@@ -9,7 +9,7 @@ import { jest as jestEsm } from '@jest/globals';
 const timingSafeEqualMock = jest.fn();
 jestEsm.unstable_mockModule('crypto', () => {
   const actual = jestEsm.requireActual<typeof import('crypto')>('crypto');
-  timingSafeEqualMock.mockImplementation(actual.timingSafeEqual as never);
+  timingSafeEqualMock.mockImplementation((a: NodeJS.ArrayBufferView, b: NodeJS.ArrayBufferView) => actual.timingSafeEqual(a, b));
   return { ...actual, default: actual, timingSafeEqual: timingSafeEqualMock };
 });
 

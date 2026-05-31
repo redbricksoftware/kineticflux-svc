@@ -1,11 +1,12 @@
-import type { OrgProServiceConfig, ProServiceQuoteSettings } from '@kineticflux/shared-dto';
+import type { OrgProServiceConfig, ProServiceQuoteSettings, ComponentIntegrationMinutes } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service.js';
 
 const orgConfig = (init: Partial<OrgProServiceConfig>): OrgProServiceConfig => init as OrgProServiceConfig;
 const settings = (init: Partial<ProServiceQuoteSettings>): ProServiceQuoteSettings => init as ProServiceQuoteSettings;
 
 describe('resolveRateBand', () => {
-  const svc = new ProServiceQuoteSettingsService(null as never, null as never, null as never);
+  const svc = new ProServiceQuoteSettingsService(null as unknown as Repository<ProServiceQuoteSettings>, null as unknown as Repository<OrgProServiceConfig>, null as unknown as Repository<ComponentIntegrationMinutes>);
   it('uses org override when present', () => {
     const result = svc.resolveRateBand(orgConfig({ rateLowPerHour: '10.00', rateHighPerHour: '20.00' }), settings({ defaultRateLowPerHour: '5.00', defaultRateHighPerHour: '15.00' }));
     expect(result).toEqual({ low: '10.00', high: '20.00' });

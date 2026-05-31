@@ -1,5 +1,5 @@
-import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, User } from '@kineticflux/shared-dto';
+import { Repository, type Relation } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AlertService, ALERT_DEFAULT_DEBOUNCE_MS } from './alerts.service.js';
 
@@ -23,7 +23,7 @@ function makeAlert(overrides: Partial<Alert> = {}): Alert {
     resolvedAt: null,
     relatedAlertId: null,
     createdAt: new Date('2026-05-09T11:00:00.000Z'),
-    standardFields: {} as never,
+    standardFields: { modifiedByUser: null as unknown as Relation<User> },
     ...overrides,
   } as Alert;
 }

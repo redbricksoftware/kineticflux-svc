@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { NodeTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import type { Request } from 'express';
 import { SecretRefController } from './secretRef.controller.js';
 import { SecretRefService } from '../services/secretRef.service.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
@@ -9,7 +10,7 @@ const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const SECRET_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
-const MOCK_REQ = { ip: '127.0.0.1' } as never;
+const MOCK_REQ = { ip: '127.0.0.1' } as unknown as Request;
 
 function makeUser(overrides: Partial<RequestUser> = {}): RequestUser {
   return {

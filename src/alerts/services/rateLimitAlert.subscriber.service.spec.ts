@@ -15,6 +15,7 @@
 import { Logger } from '@nestjs/common';
 import { RateLimitAlertSubscriberService, RATE_LIMIT_ALERT_CHANNEL } from './rateLimitAlert.subscriber.service.js';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import { AlertService } from './alerts.service.js';
 
 // ---------------------------------------------------------------------------
 // Minimal AlertService mock
@@ -82,7 +83,7 @@ describe('RateLimitAlertSubscriberService — handleMessage', () => {
 
   beforeEach(() => {
     alertService = buildAlertServiceMock();
-    service = new RateLimitAlertSubscriberService(alertService as never);
+    service = new RateLimitAlertSubscriberService(alertService as unknown as AlertService);
   });
 
   const VALID_PAYLOAD = {
@@ -167,7 +168,7 @@ describe('RateLimitAlertSubscriberService — onModuleInit idempotency', () => {
     // onModuleInit twice on an instance where we control the internal started flag.
 
     // Access via type cast since `started` and `subscriber` are private.
-    const service = new RateLimitAlertSubscriberService(alertService as never);
+    const service = new RateLimitAlertSubscriberService(alertService as unknown as AlertService);
     const svcAny = service as unknown as { started: boolean; subscriber: FakeSubscriberRedis | null };
 
     // Manually pre-wire the fake redis so the first init call uses it.

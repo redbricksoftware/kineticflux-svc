@@ -6,6 +6,7 @@ import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kine
 import { AgentRuntimeService } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentContext } from './agentAuth.service.js';
+import { AgentStatusENUM } from '@kineticflux/shared-dto';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -14,7 +15,7 @@ import type { AgentContext } from './agentAuth.service.js';
 const agentCtx: AgentContext = {
   agentId: 'agent-1',
   organizationId: 'org-1',
-  status: 'ACTIVE' as never,
+  status: AgentStatusENUM.ACTIVE,
   runsMaxConcurrent: 5,
 };
 

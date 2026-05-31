@@ -1,3 +1,5 @@
+import { Alert } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
 import { ALERTS_RETENTION_ENABLED_ENV, AlertsRetentionService } from './alertsRetention.service.js';
 
 function build() {
@@ -14,7 +16,7 @@ function build() {
     find,
     createQueryBuilder: jest.fn().mockReturnValue(qb),
   };
-  const svc = new AlertsRetentionService(repo as never);
+  const svc = new AlertsRetentionService(repo as unknown as Repository<Alert>);
   return { svc, repo, qb, deleteExec };
 }
 

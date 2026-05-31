@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
-import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, User } from '@kineticflux/shared-dto';
+import { Repository, type Relation } from 'typeorm';
 import { AlertsQueryService } from './alertsQuery.service.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -20,7 +21,7 @@ function makeAlert(overrides: Partial<Alert> = {}): Alert {
     resolvedAt: null,
     relatedAlertId: null,
     createdAt: new Date('2026-05-09T11:00:00.000Z'),
-    standardFields: {} as never,
+    standardFields: { modifiedByUser: null as unknown as Relation<User> },
     ...overrides,
   } as Alert;
 }
@@ -52,7 +53,7 @@ function build() {
     createQueryBuilder: jest.fn().mockReturnValue(qb),
     findOne: jest.fn(),
   };
-  const svc = new AlertsQueryService(repo as never);
+  const svc = new AlertsQueryService(repo as unknown as Repository<Alert>);
   return { svc, repo, qb, qbState };
 }
 

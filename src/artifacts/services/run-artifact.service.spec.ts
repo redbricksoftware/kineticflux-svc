@@ -2,8 +2,9 @@ import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { type FindManyOptions, type Relation } from 'typeorm';
-import type { User } from '@kineticflux/shared-dto';
+import type { User, Organization, FlowRun as FlowRunEntity } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
@@ -59,8 +60,8 @@ function makeArtifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
       updatedDate: new Date(),
       modifiedByUser: null as unknown as Relation<User>,
     },
-    organization: null as never,
-    flowRun: null as never,
+    organization: null as unknown as Relation<Organization>,
+    flowRun: null as unknown as Relation<FlowRunEntity>,
     ...overrides,
   };
 }
@@ -164,7 +165,7 @@ describe('RunArtifactService', () => {
       const saved = [makeArtifact({ runArtifactId: 'id1' }), makeArtifact({ runArtifactId: 'id2' })];
       writeRepo.save.mockResolvedValue(saved);
 
-      await service.createBatch(ORG_A, RUN_ID, [dto as never, { ...dto } as never]);
+      await service.createBatch(ORG_A, RUN_ID, [dto as unknown as CreateRunArtifactDTO, { ...dto } as unknown as CreateRunArtifactDTO]);
       expect(events.emit).toHaveBeenCalledTimes(2);
     });
 
