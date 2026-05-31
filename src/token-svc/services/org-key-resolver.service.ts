@@ -21,4 +21,14 @@ export class OrgKeyResolverService {
       throw err;
     }
   }
+
+  /**
+   * Clear the org-known verification cache. Used by e2e tests to isolate
+   * cache state between cases (so a `verifyOrgKnown` result cached in one
+   * test does not skip the admin lookup in the next). Restored after it was
+   * over-eagerly removed in dca55ad — the `verifyCache` it resets is still live.
+   */
+  resetCache(): void {
+    this.verifyCache = new TtlCache<string, true>(ORG_VERIFY_TTL_MS);
+  }
 }
