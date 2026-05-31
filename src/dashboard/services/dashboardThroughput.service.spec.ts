@@ -6,7 +6,9 @@ const NOW = new Date('2026-05-09T12:00:00.000Z');
 
 describe('DashboardThroughputService', () => {
   it('scopes by org and passes the bucket interval to date_bin', async () => {
-    const repo = { query: jest.fn().mockResolvedValue([]) };
+    const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+    query.mockResolvedValue([]);
+    const repo = { query };
     const svc = new DashboardThroughputService(repo as never);
     await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
 
@@ -18,7 +20,9 @@ describe('DashboardThroughputService', () => {
   });
 
   it('zero-fills every bucket in the window via generate_series', async () => {
-    const repo = { query: jest.fn().mockResolvedValue([]) };
+    const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+    query.mockResolvedValue([]);
+    const repo = { query };
     const svc = new DashboardThroughputService(repo as never);
     await svc.get(ORG, TimeRangeENUM.LAST_30D, NOW);
 

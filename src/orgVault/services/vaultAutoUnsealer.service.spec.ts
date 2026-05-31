@@ -42,14 +42,14 @@ describe('VaultAutoUnsealerService', () => {
   });
 
   function mockFetchSealed(): void {
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (url.endsWith('/v1/sys/seal-status')) {
-        return new Response(JSON.stringify({ sealed: true, initialized: true }), { status: 200 });
+        return Promise.resolve(new Response(JSON.stringify({ sealed: true, initialized: true }), { status: 200 }));
       }
       if (url.endsWith('/v1/sys/unseal') && init?.method === 'POST') {
-        return new Response(JSON.stringify({ sealed: false }), { status: 200 });
+        return Promise.resolve(new Response(JSON.stringify({ sealed: false }), { status: 200 }));
       }
-      throw new Error(`unexpected fetch: ${url}`);
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
     });
   }
 
@@ -102,11 +102,11 @@ describe('VaultAutoUnsealerService', () => {
   it('skips POST when Vault is already unsealed (idempotent)', async () => {
     process.env.KF_VAULT_INIT_FILE = tmpFile;
     fs.writeFileSync(tmpFile, JSON.stringify({ keys: ['abc'] }));
-    fetchMock.mockImplementation(async (url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.endsWith('/v1/sys/seal-status')) {
-        return new Response(JSON.stringify({ sealed: false, initialized: true }), { status: 200 });
+        return Promise.resolve(new Response(JSON.stringify({ sealed: false, initialized: true }), { status: 200 }));
       }
-      throw new Error(`unexpected fetch: ${url}`);
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
     });
 
     await svc.onModuleInit();
@@ -125,11 +125,11 @@ describe('VaultAutoUnsealerService', () => {
   it('does not crash svc boot when the init file is malformed', async () => {
     process.env.KF_VAULT_INIT_FILE = tmpFile;
     fs.writeFileSync(tmpFile, 'not-json-at-all');
-    fetchMock.mockImplementation(async (url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.endsWith('/v1/sys/seal-status')) {
-        return new Response(JSON.stringify({ sealed: true, initialized: true }), { status: 200 });
+        return Promise.resolve(new Response(JSON.stringify({ sealed: true, initialized: true }), { status: 200 }));
       }
-      throw new Error(`unexpected fetch: ${url}`);
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
     });
 
     await expect(svc.onModuleInit()).resolves.toBeUndefined();
@@ -139,11 +139,11 @@ describe('VaultAutoUnsealerService', () => {
   it('does not crash svc boot when Vault is uninitialized', async () => {
     process.env.KF_VAULT_INIT_FILE = tmpFile;
     fs.writeFileSync(tmpFile, JSON.stringify({ keys: ['abc'] }));
-    fetchMock.mockImplementation(async (url: string) => {
+    fetchMock.mockImplementation((url: string) => {
       if (url.endsWith('/v1/sys/seal-status')) {
-        return new Response(JSON.stringify({ sealed: true, initialized: false }), { status: 200 });
+        return Promise.resolve(new Response(JSON.stringify({ sealed: true, initialized: false }), { status: 200 }));
       }
-      throw new Error(`unexpected fetch: ${url}`);
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
     });
 
     await expect(svc.onModuleInit()).resolves.toBeUndefined();

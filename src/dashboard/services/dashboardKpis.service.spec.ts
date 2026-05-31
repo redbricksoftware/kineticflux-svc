@@ -6,21 +6,21 @@ const NOW = new Date('2026-05-09T12:00:00.000Z');
 
 function build(runRows: unknown[][], flowRows: unknown[][] = [[]]) {
   let runCall = 0;
-  const runsRepo = {
-    query: jest.fn().mockImplementation(async () => {
-      const r = runRows[runCall] ?? [];
-      runCall += 1;
-      return r;
-    }),
-  };
+  const runQuery = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+  runQuery.mockImplementation(() => {
+    const r = runRows[runCall] ?? [];
+    runCall += 1;
+    return Promise.resolve(r);
+  });
+  const runsRepo = { query: runQuery };
   let flowCall = 0;
-  const flowsRepo = {
-    query: jest.fn().mockImplementation(async () => {
-      const r = flowRows[flowCall] ?? [];
-      flowCall += 1;
-      return r;
-    }),
-  };
+  const flowQuery = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+  flowQuery.mockImplementation(() => {
+    const r = flowRows[flowCall] ?? [];
+    flowCall += 1;
+    return Promise.resolve(r);
+  });
+  const flowsRepo = { query: flowQuery };
   const svc = new DashboardKpisService(runsRepo as never, flowsRepo as never);
   return { svc, runsRepo, flowsRepo };
 }
