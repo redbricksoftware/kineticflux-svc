@@ -9,6 +9,7 @@ jest.mock(
 );
 
 import { PlatformWebhookDeliverabilityController } from './platformWebhookDeliverability.controller.js';
+import type { WebhookDeliverabilitySnapshotService } from '../services/webhookDeliverabilitySnapshot.service.js';
 
 describe('PlatformWebhookDeliverabilityController', () => {
   it('delegates to snapshotSvc.build()', async () => {
@@ -19,9 +20,10 @@ describe('PlatformWebhookDeliverabilityController', () => {
       outboundDlq: [],
       snapshotAt: '2026-05-24T12:00:00.000Z',
     };
-    const svc = { build: jest.fn().mockResolvedValue(dto) } as any;
-    const ctrl = new PlatformWebhookDeliverabilityController(svc);
+    const build = jest.fn().mockResolvedValue(dto);
+    const svc = { build };
+    const ctrl = new PlatformWebhookDeliverabilityController(svc as unknown as WebhookDeliverabilitySnapshotService);
     expect(await ctrl.snapshot()).toBe(dto);
-    expect(svc.build).toHaveBeenCalledTimes(1);
+    expect(build).toHaveBeenCalledTimes(1);
   });
 });

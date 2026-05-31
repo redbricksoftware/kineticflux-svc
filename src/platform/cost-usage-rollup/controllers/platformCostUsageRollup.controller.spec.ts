@@ -1,5 +1,6 @@
 // svc/src/platform/cost-usage-rollup/controllers/platformCostUsageRollup.controller.spec.ts
 import { PlatformCostUsageRollupController } from './platformCostUsageRollup.controller.js';
+import type { CostUsageSnapshotService } from '../services/costUsageSnapshot.service.js';
 
 describe('PlatformCostUsageRollupController', () => {
   it('delegates to snapshotSvc.build()', async () => {
@@ -9,9 +10,10 @@ describe('PlatformCostUsageRollupController', () => {
       topSpenders: [],
       snapshotAt: '2026-05-24T12:00:00.000Z',
     };
-    const svc = { build: jest.fn().mockResolvedValue(dto) } as any;
-    const ctrl = new PlatformCostUsageRollupController(svc);
+    const build = jest.fn().mockResolvedValue(dto);
+    const svc = { build };
+    const ctrl = new PlatformCostUsageRollupController(svc as unknown as CostUsageSnapshotService);
     expect(await ctrl.snapshot()).toBe(dto);
-    expect(svc.build).toHaveBeenCalledTimes(1);
+    expect(build).toHaveBeenCalledTimes(1);
   });
 });
