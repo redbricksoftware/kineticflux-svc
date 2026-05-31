@@ -9,10 +9,25 @@
  *   forwardStream() sets validateStatus: () => true per-call so the controller
  *   can inspect upstream.status and emit a well-formed SSE error frame.
  */
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, type Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import nock from 'nock';
-import { AxiosError, AxiosResponse } from 'axios';
+import { AxiosError, type AxiosRequestConfig, AxiosResponse } from 'axios';
 import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
+
+/**
+ * The private surface of EvalSvcProxyService that these unit tests exercise
+ * directly (error-mapping branches that are awkward to drive end-to-end).
+ */
+interface ProxyInternals {
+  toHttp(err: unknown, path: string): HttpException;
+  fromUpstream(res: AxiosResponse, path: string): HttpException;
+  logger: Logger;
+}
+
+/** Reaches the private error-mapping members via one typed boundary cast. */
+function internals(svc: EvalSvcProxyService): ProxyInternals {
+  return svc as unknown as ProxyInternals;
+}
 
 /** Build a minimal AxiosError for use in toHttp branch tests. */
 function makeAxiosError(opts: { code?: string; status?: number; responseBody?: unknown }): AxiosError {
@@ -22,7 +37,7 @@ function makeAxiosError(opts: { code?: string; status?: number; responseBody?: u
       status: opts.status,
       data: opts.responseBody ?? {},
       headers: {},
-      config: err.config ?? ({} as any),
+      config: err.config ?? ({} as AxiosRequestConfig),
       statusText: String(opts.status),
     };
   }
@@ -61,14 +76,14 @@ describe('EvalSvcProxyService', () => {
 
   describe('toHttp — ECONNABORTED (timeout)', () => {
     it('returns GatewayTimeoutException', () => {
-      const result = (svc as any).toHttp(makeAxiosError({ code: 'ECONNABORTED' }), '/test');
+      const result = internals(svc).toHttp(makeAxiosError({ code: 'ECONNABORTED' }), '/test');
       expect(result).toBeInstanceOf(GatewayTimeoutException);
     });
   });
 
   describe('toHttp — ETIMEDOUT (timeout)', () => {
     it('returns GatewayTimeoutException', () => {
-      const result = (svc as any).toHttp(makeAxiosError({ code: 'ETIMEDOUT' }), '/test');
+      const result = internals(svc).toHttp(makeAxiosError({ code: 'ETIMEDOUT' }), '/test');
       expect(result).toBeInstanceOf(GatewayTimeoutException);
     });
   });
@@ -76,44 +91,44 @@ describe('EvalSvcProxyService', () => {
   describe('toHttp — AxiosError with response', () => {
     it('delegates to fromUpstream for 4xx', () => {
       const err = makeAxiosError({ status: 404, responseBody: { message: 'not found' } });
-      const result = (svc as any).toHttp(err, '/resource');
+      const result = internals(svc).toHttp(err, '/resource');
       expect(result).toBeInstanceOf(NotFoundException);
     });
 
     it('delegates to fromUpstream for 5xx', () => {
       const err = makeAxiosError({ status: 500, responseBody: { message: 'boom' } });
-      const result = (svc as any).toHttp(err, '/resource');
+      const result = internals(svc).toHttp(err, '/resource');
       expect(result).toBeInstanceOf(BadGatewayException);
     });
   });
 
   describe('toHttp — AxiosError without response (ECONNREFUSED)', () => {
     it('returns BadGatewayException', () => {
-      const result = (svc as any).toHttp(makeAxiosError({ code: 'ECONNREFUSED' }), '/test');
+      const result = internals(svc).toHttp(makeAxiosError({ code: 'ECONNREFUSED' }), '/test');
       expect(result).toBeInstanceOf(BadGatewayException);
     });
   });
 
   describe('toHttp — non-Axios errors', () => {
     it('returns BadGatewayException for a thrown string', () => {
-      const result = (svc as any).toHttp('something went wrong', '/test');
+      const result = internals(svc).toHttp('something went wrong', '/test');
       expect(result).toBeInstanceOf(BadGatewayException);
     });
 
     it('returns BadGatewayException for a thrown plain object', () => {
-      const result = (svc as any).toHttp({ weird: true }, '/test');
+      const result = internals(svc).toHttp({ weird: true }, '/test');
       expect(result).toBeInstanceOf(BadGatewayException);
     });
 
     it('returns BadGatewayException for a thrown generic Error', () => {
-      const result = (svc as any).toHttp(new Error('unexpected'), '/test');
+      const result = internals(svc).toHttp(new Error('unexpected'), '/test');
       expect(result).toBeInstanceOf(BadGatewayException);
     });
 
     it('logs the original error for non-Axios throws', () => {
       const original = new Error('unexpected');
-      const loggerError = jest.spyOn((svc as any).logger, 'error');
-      (svc as any).toHttp(original, '/test');
+      const loggerError = jest.spyOn(internals(svc).logger, 'error');
+      internals(svc).toHttp(original, '/test');
       expect(loggerError).toHaveBeenCalledWith(original);
     });
   });
@@ -141,7 +156,7 @@ describe('EvalSvcProxyService', () => {
           statusText: String(status),
         } as AxiosResponse;
 
-        const result = (svc as any).fromUpstream(fakeResponse, '/path');
+        const result = internals(svc).fromUpstream(fakeResponse, '/path');
         expect(result).toBeInstanceOf(ExceptionClass);
       });
     }
@@ -159,7 +174,7 @@ describe('EvalSvcProxyService', () => {
         statusText: '500',
       } as AxiosResponse;
 
-      const result = (svc as any).fromUpstream(fakeResponse, '/judge') as BadGatewayException;
+      const result = internals(svc).fromUpstream(fakeResponse, '/judge');
       const response = result.getResponse() as Record<string, unknown>;
       // detail should only contain upstreamStatus and upstreamPath
       expect(response['upstreamStatus']).toBe(500);
@@ -177,14 +192,14 @@ describe('EvalSvcProxyService', () => {
         statusText: '400',
       } as AxiosResponse;
 
-      const result = (svc as any).fromUpstream(fakeResponse, '/test-cases') as BadRequestException;
+      const result = internals(svc).fromUpstream(fakeResponse, '/test-cases');
       const response = result.getResponse() as Record<string, unknown>;
       expect(response['code']).toBe('VALIDATION_FAILED');
       expect(response['upstreamStatus']).toBe(400);
     });
 
     it('server-side logs the raw body on 5xx', () => {
-      const loggerError = jest.spyOn((svc as any).logger, 'error');
+      const loggerError = jest.spyOn(internals(svc).logger, 'error');
       const fakeResponse = {
         status: 502,
         data: { message: 'bad gateway', stack: 'secret stack' },
@@ -193,7 +208,7 @@ describe('EvalSvcProxyService', () => {
         statusText: '502',
       } as AxiosResponse;
 
-      (svc as any).fromUpstream(fakeResponse, '/path');
+      internals(svc).fromUpstream(fakeResponse, '/path');
       expect(loggerError).toHaveBeenCalledWith('eval-svc 5xx', expect.objectContaining({ upstreamStatus: 502 }));
     });
   });
