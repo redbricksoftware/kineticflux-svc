@@ -1,13 +1,15 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource } from 'typeorm';
+import { DataSource, IsNull } from 'typeorm';
 import request from 'supertest';
 import { Connector, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorRateLimit } from '@kineticflux/shared-dto/rateLimits/ConnectorRateLimit.entity';
+import { CurrentRateLimitDTO } from '@kineticflux/shared-dto/rateLimits/CurrentRateLimitDTO';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 
 /**
@@ -95,7 +97,7 @@ describe('RateLimits (e2e)', () => {
     const rlRepo = ds.getRepository(ConnectorRateLimit);
     // Only insert if not already present (idempotent).
     const existing = await rlRepo.findOne({
-      where: { connectorId: connector.connectorId, limitName: 'core', organizationId: null as any },
+      where: { connectorId: connector.connectorId, limitName: 'core', organizationId: IsNull() },
     });
     if (!existing) {
       const row = await rlRepo.save(
@@ -139,33 +141,34 @@ describe('RateLimits (e2e)', () => {
 
   describe('GET /organizations/:orgId/rate-limits', () => {
     it('returns 200 with CurrentRateLimitDTO[] for an admin user', async () => {
-      const { body, status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${adminA.accessToken}`);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${adminA.accessToken}`);
 
-      expect(status).toBe(200);
+      expect(res.status).toBe(200);
+      const body = jsonBody<CurrentRateLimitDTO[]>(res);
       expect(Array.isArray(body)).toBe(true);
 
       // The seeded global-default row must appear.
-      const e2eRow = (body as any[]).find((r) => r.vendor === 'e2e-test-vendor' && r.limitName === 'core');
+      const e2eRow = body.find((r) => r.vendor === 'e2e-test-vendor' && r.limitName === 'core');
       expect(e2eRow).toBeDefined();
-      expect(e2eRow.maxRequests).toBe(100);
-      expect(e2eRow.windowSeconds).toBe(60);
-      expect(e2eRow.alertThresholdPct).toBe(80);
+      expect(e2eRow!.maxRequests).toBe(100);
+      expect(e2eRow!.windowSeconds).toBe(60);
+      expect(e2eRow!.alertThresholdPct).toBe(80);
       // current = 0 (no consume() calls in this suite).
-      expect(e2eRow.current).toBe(0);
-      expect(typeof e2eRow.observedAt).toBe('string');
+      expect(e2eRow!.current).toBe(0);
+      expect(typeof e2eRow!.observedAt).toBe('string');
     });
 
     it('returns 200 with CurrentRateLimitDTO[] for a VIEWER user (FLOW_READ)', async () => {
-      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${viewerA.accessToken}`);
+      const { status } = await request(httpServer(app)).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${viewerA.accessToken}`);
 
       expect(status).toBe(200);
     });
 
     it('returns results sorted by utilizationPct DESC NULLS LAST', async () => {
-      const { body, status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${adminA.accessToken}`);
+      const res = await request(httpServer(app)).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${adminA.accessToken}`);
 
-      expect(status).toBe(200);
-      const rows = body as Array<{ utilizationPct: number | null }>;
+      expect(res.status).toBe(200);
+      const rows = jsonBody<CurrentRateLimitDTO[]>(res);
       // Verify descending order (nulls at end).
       for (let i = 0; i < rows.length - 1; i++) {
         const a = rows[i].utilizationPct;
@@ -187,18 +190,18 @@ describe('RateLimits (e2e)', () => {
 
   describe('auth and permission failures', () => {
     it('returns 401 for an unauthenticated request', async () => {
-      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`);
+      const { status } = await request(httpServer(app)).get(`/organizations/${orgAId}/rate-limits`);
       expect(status).toBe(401);
     });
 
     it('returns 403 for a user without any permissions', async () => {
-      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${noPermA.accessToken}`);
+      const { status } = await request(httpServer(app)).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${noPermA.accessToken}`);
 
       expect(status).toBe(403);
     });
 
     it('returns 403 when org B user tries to read org A rate limits', async () => {
-      const { status } = await request(app.getHttpServer()).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${adminB.accessToken}`);
+      const { status } = await request(httpServer(app)).get(`/organizations/${orgAId}/rate-limits`).set('Authorization', `Bearer ${adminB.accessToken}`);
 
       expect(status).toBe(403);
     });
