@@ -9,17 +9,21 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# HUSKY=0 disables husky during installs — a private @kineticflux/* dep (logger) runs
-# `husky install` in its `prepare` script, which fails in CI (no dev git-hooks context).
 env:
+  # HUSKY=0: a private dep's prepare runs `husky install` which is a no-op need in CI.
   HUSKY: '0'
+  # The private @kineticflux/* deps build-on-install (prepare → nested `npm install`),
+  # which is network-heavy and was hitting ECONNRESET. Make npm's registry fetches resilient.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '20000'
+  npm_config_fetch_retry_maxtimeout: '120000'
+  npm_config_fetch_timeout: '600000'
 
-# Scope note (2026-05-31): this gate runs typecheck + build — both green today, and
-# typecheck is what enforces the recent test-type-debt (525→0) and as-never (539→0) wins.
-# `lint` and a Postgres `test` job are deferred until two pre-existing svc-src issues are
-# fixed (tracked): (1) 2 trivial lint errors (prettier in src/migrations/index.ts +
-# one no-useless-assignment); (2) `migration:run` fails on a fresh Postgres 16 — the
-# squashed baseline's uuidv7() defaults need Postgres 18+ (or a uuidv7 function/extension).
+# Scope note (2026-05-31): gate = typecheck + build (both green; typecheck enforces the
+# recent test-type-debt 525→0 and as-never 539→0 wins). `lint` + a Postgres `test` job are
+# deferred until two pre-existing svc-src issues are fixed (tracked): (1) 2 trivial lint
+# errors (prettier in src/migrations/index.ts + a no-useless-assignment); (2) `migration:run`
+# fails on a fresh Postgres 16 — the squashed baseline's uuidv7() defaults need Postgres 18+.
 jobs:
   check:
     name: typecheck · build
@@ -38,6 +42,13 @@ jobs:
           for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
             git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
           done
-      - run: npm ci
+      - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        run: |
+          for i in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci attempt $i failed; retrying in 20s"
+            sleep 20
+          done
+          echo "::error::npm ci failed after 3 attempts"; exit 1
       - run: npm run typecheck
       - run: npm run build
