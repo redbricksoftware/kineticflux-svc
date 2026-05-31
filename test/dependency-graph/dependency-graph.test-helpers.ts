@@ -55,7 +55,7 @@ export async function seedFlowWithConnectorInstanceVertex(ds: DataSource): Promi
 
   // 3. Create a ConnectorInstance scoped to the seeded org.
   const instanceRepo = ds.getRepository(ConnectorInstance);
-  const connectorInstance = await instanceRepo.save(
+  const connectorInstance: ConnectorInstance = await instanceRepo.save(
     instanceRepo.create({
       organizationId: seeded.org.organizationId,
       connectorId: connector.connectorId,

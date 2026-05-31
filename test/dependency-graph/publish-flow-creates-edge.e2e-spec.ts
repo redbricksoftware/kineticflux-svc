@@ -3,9 +3,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { EdgeKindENUM, Flow, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { EdgesWithNamesDTO } from '@kineticflux/shared-dto/dependency-graph/dependencyGraph.dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
@@ -66,10 +68,11 @@ describe('Dependency Graph E2E — publish flow creates edge (I1)', () => {
     const flowId = fixture.seeded.flow.flowId;
     const connectorInstanceId = fixture.connectorInstance.connectorInstanceId;
 
-    const publishRes = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
+    const publishRes = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
-    expect(publishRes.body.flowId).toBe(flowId);
-    expect(publishRes.body.publishedVersionId).toBeDefined();
+    const publishBody = jsonBody<Flow>(publishRes);
+    expect(publishBody.flowId).toBe(flowId);
+    expect(publishBody.publishedVersionId).toBeDefined();
 
     // Poll for the edge row: the @OnEvent handler fires asynchronously after
     // the HTTP response, so up to ~2 seconds of polling is needed.
@@ -98,24 +101,21 @@ describe('Dependency Graph E2E — publish flow creates edge (I1)', () => {
     const orgId = fixture.seeded.org.organizationId;
     const connectorInstanceId = fixture.connectorInstance.connectorInstanceId;
 
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgId}/dependency-graph/inbound`)
-      .query({ targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: connectorInstanceId })
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/dependency-graph/inbound`).query({ targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: connectorInstanceId }).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
-    expect(res.body).toHaveProperty('edges');
-    expect(res.body).toHaveProperty('nodeNames');
-    expect(res.body.edges).toHaveLength(1);
+    const body = jsonBody<EdgesWithNamesDTO>(res);
+    expect(body).toHaveProperty('edges');
+    expect(body).toHaveProperty('nodeNames');
+    expect(body.edges).toHaveLength(1);
 
-    const edge = res.body.edges[0];
+    const edge = body.edges[0];
     expect(edge.sourceId).toBe(fixture.seeded.flow.flowId);
     expect(edge.targetId).toBe(connectorInstanceId);
     expect(edge.edgeKind).toBe(EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE);
     expect(edge.targetType).toBe(NodeTypeENUM.CONNECTOR_INSTANCE);
     expect(edge.organizationId).toBe(orgId);
     // nodeNames maps the connector instance id to its name
-    expect(typeof res.body.nodeNames).toBe('object');
-    expect(res.body.nodeNames[connectorInstanceId]).toBeDefined();
+    expect(typeof body.nodeNames).toBe('object');
+    expect(body.nodeNames[connectorInstanceId]).toBeDefined();
   });
 });

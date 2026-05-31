@@ -3,9 +3,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { EdgeKindENUM, Flow, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { EdgesWithNamesDTO } from '@kineticflux/shared-dto/dependency-graph/dependencyGraph.dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
@@ -70,10 +72,11 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
 
     // ── Publish #1 ──────────────────────────────────────────────────────────
-    const publish1Res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
+    const publish1Res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
-    expect(publish1Res.body.flowId).toBe(flowId);
-    expect(publish1Res.body.publishedVersionId).toBeDefined();
+    const publish1Body = jsonBody<Flow>(publish1Res);
+    expect(publish1Body.flowId).toBe(flowId);
+    expect(publish1Body.publishedVersionId).toBeDefined();
 
     // Poll until the edge row appears (handler fires asynchronously).
     let edges: FlowDependencyEdge[] = [];
@@ -105,7 +108,7 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
       viewport: { x: 0, y: 0, zoom: 1 },
     };
 
-    await request(app.getHttpServer()).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${owner.accessToken}`).send({ data: emptyGraph }).expect(200);
+    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${owner.accessToken}`).send({ data: emptyGraph }).expect(200);
 
     // Edge should still be present at this point (draft update does not sync).
     const edgesAfterPatch = await edgeRepo.find({
@@ -118,9 +121,9 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
     expect(edgesAfterPatch).toHaveLength(1);
 
     // ── Publish #2 ──────────────────────────────────────────────────────────
-    const publish2Res = await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
+    const publish2Res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
-    expect(publish2Res.body.publishedVersionId).toBeDefined();
+    expect(jsonBody<Flow>(publish2Res).publishedVersionId).toBeDefined();
 
     // Poll until the edge row disappears.
     let remaining: FlowDependencyEdge[] = [];
@@ -143,14 +146,11 @@ describe('Dependency Graph E2E — removing reference deletes edge (I2)', () => 
     const orgId = fixture.seeded.org.organizationId;
     const connectorInstanceId = fixture.connectorInstance.connectorInstanceId;
 
-    const res = await request(app.getHttpServer())
-      .get(`/organizations/${orgId}/dependency-graph/inbound`)
-      .query({ targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: connectorInstanceId })
-      .set('Authorization', `Bearer ${owner.accessToken}`)
-      .expect(200);
+    const res = await request(httpServer(app)).get(`/organizations/${orgId}/dependency-graph/inbound`).query({ targetType: NodeTypeENUM.CONNECTOR_INSTANCE, targetId: connectorInstanceId }).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
-    expect(res.body).toHaveProperty('edges');
-    expect(res.body).toHaveProperty('nodeNames');
-    expect(res.body.edges).toHaveLength(0);
+    const body = jsonBody<EdgesWithNamesDTO>(res);
+    expect(body).toHaveProperty('edges');
+    expect(body).toHaveProperty('nodeNames');
+    expect(body.edges).toHaveLength(0);
   });
 });

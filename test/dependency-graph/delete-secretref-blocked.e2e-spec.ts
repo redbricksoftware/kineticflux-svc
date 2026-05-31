@@ -4,11 +4,24 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
+import type { DependentFlowDTO } from '@kineticflux/shared-dto/dependency-graph/dependencyGraph.dto';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
+
+/** 409 ConflictException body spread for DEPENDENT_FLOWS_EXIST. */
+interface DependentFlowsConflict {
+  code: string;
+  dependentFlows: DependentFlowDTO[];
+}
+
+/** DELETE /secret-refs/:id soft-delete result envelope. */
+interface DeleteResult {
+  hardDeleted: boolean;
+}
 import { seedFlowWithSecretRefVertex, deleteSecretRefFixtureBindings, type SecretRefFixture } from './dependency-graph.test-helpers.js';
 
 /**
@@ -155,15 +168,16 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
     const orgId = blockedFixture.seeded.org.organizationId;
     const secretRefId = blockedFixture.secretRef.secretRefId;
 
-    const res = await request(app.getHttpServer()).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(409);
+    const res = await request(httpServer(app)).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(409);
 
     // NestJS ConflictException(obj) spreads the object directly into the
     // response body: { code, dependentFlows, statusCode }.
-    expect(res.body.code).toBe('DEPENDENT_FLOWS_EXIST');
-    expect(Array.isArray(res.body.dependentFlows)).toBe(true);
-    expect(res.body.dependentFlows).toHaveLength(1);
+    const body = jsonBody<DependentFlowsConflict>(res);
+    expect(body.code).toBe('DEPENDENT_FLOWS_EXIST');
+    expect(Array.isArray(body.dependentFlows)).toBe(true);
+    expect(body.dependentFlows).toHaveLength(1);
 
-    const dep = res.body.dependentFlows[0];
+    const dep = body.dependentFlows[0];
     expect(dep.flowId).toBe(blockedFixture.seeded.flow.flowId);
     expect(dep.vertexId).toBe(blockedFixture.vertexId);
     expect(typeof dep.componentName).toBe('string');
@@ -179,10 +193,10 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
     const orgId = forceFixture.seeded.org.organizationId;
     const secretRefId = forceFixture.secretRef.secretRefId;
 
-    const res = await request(app.getHttpServer()).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(200);
 
     // Bindings still exist → soft-delete branch → hardDeleted: false.
-    expect(res.body.hardDeleted).toBe(false);
+    expect(jsonBody<DeleteResult>(res).hardDeleted).toBe(false);
 
     // The SecretRef row persists but is marked inactive.
     const row = await ds.getRepository(SecretRef).findOne({ where: { secretRefId } });

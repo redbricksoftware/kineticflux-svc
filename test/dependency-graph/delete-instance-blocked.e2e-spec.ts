@@ -4,9 +4,17 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import type { DependentFlowDTO } from '@kineticflux/shared-dto/dependency-graph/dependencyGraph.dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
+
+/** 409 ConflictException body spread for DEPENDENT_FLOWS_EXIST. */
+interface DependentFlowsConflict {
+  code: string;
+  dependentFlows: DependentFlowDTO[];
+}
 import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 
 /**
@@ -60,7 +68,7 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     );
 
     // Publish the blocked-path flow so edges exist.
-    await request(app.getHttpServer()).post(`/organizations/${blockedFixture.seeded.org.organizationId}/flows/${blockedFixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(200);
+    await request(httpServer(app)).post(`/organizations/${blockedFixture.seeded.org.organizationId}/flows/${blockedFixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(200);
 
     // Poll until the edge row is present so the DELETE sees it.
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -89,7 +97,7 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     );
 
     // Publish the force-path flow so edges exist.
-    await request(app.getHttpServer()).post(`/organizations/${forceFixture.seeded.org.organizationId}/flows/${forceFixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(200);
+    await request(httpServer(app)).post(`/organizations/${forceFixture.seeded.org.organizationId}/flows/${forceFixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(200);
 
     // Poll until the force-path edge row is present.
     const forceEdgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -126,15 +134,16 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     const orgId = blockedFixture.seeded.org.organizationId;
     const connectorInstanceId = blockedFixture.connectorInstance.connectorInstanceId;
 
-    const res = await request(app.getHttpServer()).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(409);
+    const res = await request(httpServer(app)).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).set('Authorization', `Bearer ${blockedOwner.accessToken}`).expect(409);
 
     // NestJS ConflictException(obj) spreads the object directly into the
     // response body: { code, dependentFlows, statusCode }.
-    expect(res.body.code).toBe('DEPENDENT_FLOWS_EXIST');
-    expect(Array.isArray(res.body.dependentFlows)).toBe(true);
-    expect(res.body.dependentFlows).toHaveLength(1);
+    const body = jsonBody<DependentFlowsConflict>(res);
+    expect(body.code).toBe('DEPENDENT_FLOWS_EXIST');
+    expect(Array.isArray(body.dependentFlows)).toBe(true);
+    expect(body.dependentFlows).toHaveLength(1);
 
-    const dep = res.body.dependentFlows[0];
+    const dep = body.dependentFlows[0];
     expect(dep.flowId).toBe(blockedFixture.seeded.flow.flowId);
     expect(dep.vertexId).toBe(blockedFixture.vertexId);
     expect(typeof dep.componentName).toBe('string');
@@ -145,6 +154,6 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     const orgId = forceFixture.seeded.org.organizationId;
     const connectorInstanceId = forceFixture.connectorInstance.connectorInstanceId;
 
-    await request(app.getHttpServer()).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(204);
+    await request(httpServer(app)).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(204);
   });
 });

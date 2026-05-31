@@ -3,9 +3,10 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { ConnectorInstance, EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { EdgeKindENUM, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
+import { httpServer } from '../helpers/http.js';
 import { deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type DependencyGraphFixture } from './dependency-graph.test-helpers.js';
 import { DependencyGraphService } from '../../src/dependency-graph/services/dependencyGraph.service.js';
@@ -41,7 +42,6 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
   let fixture: DependencyGraphFixture;
   let owner: BootstrappedUser;
   let service: DependencyGraphService;
-  let secondConnectorInstance: ConnectorInstance;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -62,7 +62,7 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
 
     // Publish the flow once so the edge row is created and the service has done
     // at least one extract cycle before the concurrency test.
-    await request(app.getHttpServer()).post(`/organizations/${orgId}/flows/${fixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
+    await request(httpServer(app)).post(`/organizations/${orgId}/flows/${fixture.seeded.flow.flowId}/publish`).set('Authorization', `Bearer ${owner.accessToken}`).expect(200);
 
     // Poll until the edge row from the first publish is present.
     const edgeRepo = ds.getRepository(FlowDependencyEdge);
@@ -83,13 +83,9 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
 
   afterAll(async () => {
     // FK-safe cleanup order:
-    //   1. Second connector instance (if seeded) — ON DELETE NO ACTION on orgId.
-    //   2. Primary connector instance — same constraint.
-    //   3. deleteSeededOrg — cascades flow_dependency_edges via ON DELETE CASCADE.
-    //   4. bootstrapped user.
-    if (secondConnectorInstance) {
-      await deleteConnectorInstance(ds, secondConnectorInstance);
-    }
+    //   1. Connector instance — ON DELETE NO ACTION on orgId.
+    //   2. deleteSeededOrg — cascades flow_dependency_edges via ON DELETE CASCADE.
+    //   3. bootstrapped user.
     await deleteConnectorInstance(ds, fixture.connectorInstance);
     await deleteSeededOrg(ds, fixture.seeded.org.organizationId);
     await deleteBootstrappedUser(ds, owner);
@@ -109,7 +105,7 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
     const { flowId } = fixture.seeded.flow;
     const { organizationId } = fixture.seeded.org;
 
-    const rows = await ds.query('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2', [flowId, organizationId]);
+    const rows = await ds.query<FlowDependencyEdge[]>('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2', [flowId, organizationId]);
 
     // The flow graph has exactly 1 vertex referencing 1 connector instance.
     // A race without the advisory lock could produce 0 (DELETE won against both
@@ -122,7 +118,7 @@ describe('Dependency Graph E2E — concurrent extracts serialize via advisory lo
     const { organizationId } = fixture.seeded.org;
     const { connectorInstanceId } = fixture.connectorInstance;
 
-    const rows = await ds.query('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2', [flowId, organizationId]);
+    const rows = await ds.query<FlowDependencyEdge[]>('SELECT * FROM flow_dependency_edges WHERE "sourceId" = $1 AND "organizationId" = $2', [flowId, organizationId]);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].targetId).toBe(connectorInstanceId);
