@@ -159,7 +159,7 @@ describe('RingcentralOauthService — handleCallback — state verification', ()
 describe('RingcentralOauthService — handleCallback — token exchange failure', () => {
   beforeEach(() => {
     setEnv();
-    jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Code expired or already used.' }), { status: 400 }));
+    jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Code expired or already used.' }), { status: 400 })));
   });
 
   afterEach(() => {

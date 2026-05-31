@@ -56,7 +56,7 @@ describe('ConnectorInstanceInternalController', () => {
   });
 
   it('InternalRunnerGuard is applied via @UseGuards', () => {
-    const guards = Reflect.getMetadata('__guards__', ConnectorInstanceInternalController);
+    const guards: unknown = Reflect.getMetadata('__guards__', ConnectorInstanceInternalController);
     expect(guards).toBeDefined();
     expect(guards).toContain(InternalRunnerGuard);
   });

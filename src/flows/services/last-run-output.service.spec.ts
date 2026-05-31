@@ -8,9 +8,11 @@ const FLOW_ID = 'flow-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const VERTEX_ID = 'vertex-1';
 const RUN_ID = 'run-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
-const makeReadRunsRepo = (run: Partial<FlowRun> | null) => ({
-  findOne: jest.fn().mockResolvedValue(run),
-});
+const makeReadRunsRepo = (run: Partial<FlowRun> | null) => {
+  const findOne = jest.fn() as jest.Mock<Promise<Partial<FlowRun> | null>, [{ where?: Record<string, unknown> }]>;
+  findOne.mockResolvedValue(run);
+  return { findOne };
+};
 
 const makeReadResultsRepo = (result: Partial<FlowRunVertexResult> | null) => {
   const qb: Record<string, jest.Mock> = {
@@ -64,11 +66,8 @@ describe('LastRunOutputService', () => {
     expect(dto.runEndedAt).toBe('2026-05-24T12:00:00.000Z');
 
     // Verify org-scoping in the run query
-    expect(readRunsRepo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ organizationId: ORG, flowId: FLOW_ID, status: RunStatusENUM.SUCCEEDED }),
-      }),
-    );
+    const findOneArg = readRunsRepo.findOne.mock.calls[0][0];
+    expect(findOneArg.where).toMatchObject({ organizationId: ORG, flowId: FLOW_ID, status: RunStatusENUM.SUCCEEDED });
   });
 
   it('returns all-null when no SUCCEEDED run exists', async () => {

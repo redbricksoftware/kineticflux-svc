@@ -3,15 +3,16 @@ import { LogMailerService } from './logMailer.service.js';
 
 describe('LogMailerService', () => {
   let svc: LogMailerService;
-  let logSpy: jest.SpyInstance;
+  let logSpy: jest.Mock<void, [unknown, ...unknown[]]>;
 
   beforeEach(() => {
     svc = new LogMailerService();
-    logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    logSpy = jest.fn<void, [unknown, ...unknown[]]>();
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(logSpy);
   });
 
   afterEach(() => {
-    logSpy.mockRestore();
+    jest.restoreAllMocks();
   });
 
   it('logs to and subject but NEVER body', async () => {
@@ -21,7 +22,8 @@ describe('LogMailerService', () => {
       body: 'Click: https://app/reset?token=secret-token-here',
     });
     expect(logSpy).toHaveBeenCalledTimes(1);
-    const logged = logSpy.mock.calls[0][0] as string;
+    const logged = logSpy.mock.calls[0][0];
+    expect(typeof logged).toBe('string');
     expect(logged).toContain('alice@example.com');
     expect(logged).toContain('Reset your password');
     expect(logged).not.toContain('secret-token-here');
