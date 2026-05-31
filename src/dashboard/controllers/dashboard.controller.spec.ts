@@ -24,7 +24,7 @@ describe('DashboardController', () => {
   const heatmap = { get: jest.fn() };
 
   beforeEach(async () => {
-    [kpis, throughput, health, status, alerts, topFlows, heatmap].forEach((m) => Object.values(m).forEach((fn) => (fn as jest.Mock).mockReset()));
+    [kpis, throughput, health, status, alerts, topFlows, heatmap].forEach((m) => Object.values(m).forEach((fn) => fn.mockReset()));
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [DashboardController],
       providers: [

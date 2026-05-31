@@ -5,7 +5,7 @@ describe('FlowSecretRefExtractor', () => {
   const subject = new FlowSecretRefExtractor();
   const fakeRepo = {
     find: jest.fn(),
-  } as unknown as { find: jest.Mock };
+  };
 
   beforeEach(() => fakeRepo.find.mockReset());
 
