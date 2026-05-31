@@ -3,7 +3,9 @@ import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
-import { DataSource, Repository } from 'typeorm';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
@@ -45,7 +47,7 @@ function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
     data: SAMPLE_FLOW_DATA,
     publishedAt: new Date(),
     createdByUserId: 'user-1',
-    standardFields: {} as any,
+    standardFields: {} as unknown as StandardFields,
     ...overrides,
   } as FlowVersion;
 }
@@ -136,8 +138,15 @@ describe('RunsEnqueueService', () => {
   // Individual tests can override `mockTransactionEm` before calling enqueue().
   let mockTransactionEm: Partial<DataSource['manager']> = {};
   const mockDataSource = {
-    transaction: jest.fn(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm)),
+    transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm)),
   };
+
+  // Reads the entity passed as the 2nd arg to the transaction em's save() mock.
+  // save() is mocked as save(EntityClass, data) → data is the FlowRun being persisted.
+  function savedFlowRun(callIndex = 0): Partial<FlowRun> {
+    const saveMock = mockTransactionEm.save as unknown as jest.Mock<Promise<unknown>, [unknown, Partial<FlowRun>]>;
+    return saveMock.mock.calls[callIndex][1];
+  }
 
   beforeEach(async () => {
     queues['runs-default'].add.mockReset();
@@ -151,33 +160,32 @@ describe('RunsEnqueueService', () => {
     // Default transaction em — proxies save/create with flowRunId='fr-1'.
     // The kickoffWithinTransaction tests override this with their own em.
     mockTransactionEm = {
-      save: jest.fn(async (_entity: unknown, data: unknown) => ({ ...(data as object), flowRunId: 'fr-1' })),
+      save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-1' })),
       create: jest.fn((_entity: unknown, data: unknown) => data),
     };
     mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
     runsRepo = {
       create: jest.fn((x) => x as FlowRun),
-      save: jest.fn(async (x) => ({ ...x, flowRunId: 'fr-1' }) as FlowRun),
+      save: jest.fn((x) => Promise.resolve({ ...x, flowRunId: 'fr-1' }) as Promise<FlowRun>),
     };
     runsReadRepo = {
-      find: jest.fn(async () => [] as FlowRun[]),
+      find: jest.fn(() => Promise.resolve([] as FlowRun[])),
     };
     orgReadRepo = {
-      findOne: jest.fn(
-        async () =>
-          ({
-            organizationId: 'org-1',
-            runsPriorityTier: RunPriorityTierENUM.DEFAULT,
-            runsMaxConcurrent: 5,
-          }) as Organization,
+      findOne: jest.fn(() =>
+        Promise.resolve({
+          organizationId: 'org-1',
+          runsPriorityTier: RunPriorityTierENUM.DEFAULT,
+          runsMaxConcurrent: 5,
+        } as Organization),
       ),
     };
     flowReadRepo = {
-      findOne: jest.fn(async () => buildFlow()),
+      findOne: jest.fn(() => Promise.resolve(buildFlow())),
     };
     flowVersionReadRepo = {
-      findOne: jest.fn(async () => buildVersion()),
+      findOne: jest.fn(() => Promise.resolve(buildVersion())),
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -219,7 +227,7 @@ describe('RunsEnqueueService', () => {
       where: { flowVersionId: PUB_VERSION_ID, organizationId: 'org-1' },
     });
     // enqueue() now persists via em.save(FlowRun, data) inside a transaction
-    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    const saved = savedFlowRun();
     expect(saved.flowSnapshot).toEqual(SAMPLE_FLOW_DATA);
     expect(run.flowRunId).toBe('fr-1');
   });
@@ -231,7 +239,7 @@ describe('RunsEnqueueService', () => {
       triggeredBy: RunTriggerENUM.API,
     });
 
-    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    const saved = savedFlowRun();
     expect(saved.flowVersionId).toBe(PUB_VERSION_ID);
   });
 
@@ -251,12 +259,12 @@ describe('RunsEnqueueService', () => {
       mode: 'test',
     });
 
-    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    const saved = savedFlowRun();
     expect(saved.flowVersionId).toBe(DRAFT_VERSION_ID);
   });
 
   it('resolves flowSnapshot from draftVersion when mode=test', async () => {
-    const draftData = { nodes: [{ id: 'draft-node' } as any], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const draftData = { nodes: [{ id: 'draft-node' } as unknown as FlowNode], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     flowVersionReadRepo.findOne.mockResolvedValueOnce(
       buildVersion({
         flowVersionId: DRAFT_VERSION_ID,
@@ -274,7 +282,7 @@ describe('RunsEnqueueService', () => {
     expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowVersionId: DRAFT_VERSION_ID, organizationId: 'org-1' },
     });
-    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    const saved = savedFlowRun();
     expect(saved.flowSnapshot).toEqual(draftData);
   });
 
@@ -301,7 +309,7 @@ describe('RunsEnqueueService', () => {
       triggeredBy: RunTriggerENUM.API,
     });
 
-    const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+    const saved = savedFlowRun();
     expect(saved.priorityTier).toBe(RunPriorityTierENUM.DEFAULT);
     expect(saved.status).toBe(RunStatusENUM.QUEUED);
     expect(saved.attempt).toBe(1);
@@ -371,11 +379,9 @@ describe('RunsEnqueueService', () => {
   it('passes deletedAt: IsNull() predicate in the flow lookup for enqueue', async () => {
     await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
 
-    expect(flowReadRepo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ deletedAt: expect.anything() }),
-      }),
-    );
+    const opts = flowReadRepo.findOne.mock.calls[0][0];
+    const where = opts.where as { deletedAt?: unknown };
+    expect(where.deletedAt).toBeDefined();
   });
 
   describe('enqueuePartial', () => {
@@ -433,11 +439,9 @@ describe('RunsEnqueueService', () => {
 
       await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' });
 
-      expect(flowReadRepo.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ deletedAt: expect.anything() }),
-        }),
-      );
+      const opts = flowReadRepo.findOne.mock.calls[0][0];
+      const where = opts.where as { deletedAt?: unknown };
+      expect(where.deletedAt).toBeDefined();
     });
 
     it('writes flowVersionId (DRAFT_VERSION_ID) on enqueuePartial', async () => {
@@ -529,7 +533,7 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.WEBHOOK,
         triggerId,
       });
-      const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+      const saved = savedFlowRun();
       expect(saved.triggerId).toBe(triggerId);
       expect(run.flowRunId).toBe('fr-1');
     });
@@ -538,9 +542,9 @@ describe('RunsEnqueueService', () => {
       await service.enqueue({
         organizationId: 'org-1',
         flowId: 'flow-1',
-        triggeredBy: RunTriggerENUM.MANUAL,
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
       });
-      const saved = (mockTransactionEm.save as jest.Mock).mock.calls[0][1] as Partial<FlowRun>;
+      const saved = savedFlowRun();
       expect(saved.triggerId).toBeNull();
     });
   });
@@ -548,10 +552,11 @@ describe('RunsEnqueueService', () => {
   describe('kickoffWithinTransaction', () => {
     it('returns a run + queueDescriptor without touching any queue', async () => {
       // Arrange: em that proxies save() to our mock runsRepo
+      const saveMock = jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-tx-1' }));
       const mockEm = {
-        save: jest.fn(async (_entity: unknown, data: unknown) => ({ ...(data as object), flowRunId: 'fr-tx-1' })),
+        save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
-      } as unknown as import('typeorm').EntityManager;
+      } as unknown as EntityManager;
 
       // Act
       const result = await service.kickoffWithinTransaction(mockEm, {
@@ -564,7 +569,7 @@ describe('RunsEnqueueService', () => {
       });
 
       // Assert: run was persisted via em, not via runsRepo directly
-      expect(mockEm.save).toHaveBeenCalledTimes(1);
+      expect(saveMock).toHaveBeenCalledTimes(1);
       expect(runsRepo.save).not.toHaveBeenCalled();
       expect(result.run.flowRunId).toBe('fr-tx-1');
 
