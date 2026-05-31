@@ -3,6 +3,7 @@ import type { ExecutionContext } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { Trigger, SecretRef } from '@kineticflux/shared-dto';
 import { SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { WebhookPollApiKeyGuard } from './webhook-poll-api-key.guard.js';
 
 const FLOW_ID = '019e1711-ef2a-7935-9374-bb1d0389b913';
@@ -10,16 +11,24 @@ const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';
 const ORG_ID = '1c7ca961-89cc-4407-9945-a53d5cce15f4';
 const SECRET = '5df495f9fbd1afd9e17b720bd674051cf833b441c15e4db380f8837b19dcd2c7';
 
-function mockCtx(headers: Record<string, string>, params = { flowId: FLOW_ID, triggerId: TRIGGER_ID }): ExecutionContext {
-  const req: any = { headers, params };
-  return { switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
+// The request the guard reads from and writes organizationId/trigger onto.
+interface GuardRequest {
+  headers: Record<string, string>;
+  params: { flowId?: string; triggerId?: string };
+  organizationId?: string;
+  trigger?: Partial<Trigger>;
+}
+
+function mockCtx(headers: Record<string, string>, params: { flowId?: string; triggerId?: string } = { flowId: FLOW_ID, triggerId: TRIGGER_ID }): ExecutionContext {
+  const req: GuardRequest = { headers, params };
+  return { switchToHttp: () => ({ getRequest: (): GuardRequest => req }) } as unknown as ExecutionContext;
 }
 
 function buildGuard({ trigger, secretRef, vaultValue, vaultThrows }: { trigger: Partial<Trigger> | null; secretRef?: Partial<SecretRef> | null; vaultValue?: string; vaultThrows?: Error }) {
   const triggers = { findOne: jest.fn().mockResolvedValue(trigger) } as unknown as Repository<Trigger>;
   const secretRefs = { findOne: jest.fn().mockResolvedValue(secretRef ?? null) } as unknown as Repository<SecretRef>;
-  const vault = { read: jest.fn(vaultThrows ? () => Promise.reject(vaultThrows) : async () => vaultValue ?? '') };
-  return { guard: new WebhookPollApiKeyGuard(triggers, secretRefs, vault as any), triggers, secretRefs, vault };
+  const vault = { read: jest.fn(vaultThrows ? () => Promise.reject(vaultThrows) : () => Promise.resolve(vaultValue ?? '')) };
+  return { guard: new WebhookPollApiKeyGuard(triggers, secretRefs, vault as unknown as VaultClient), triggers, secretRefs, vault };
 }
 
 describe('WebhookPollApiKeyGuard', () => {
@@ -40,9 +49,9 @@ describe('WebhookPollApiKeyGuard', () => {
         source: SecretAccessSourceENUM.SVC,
       }),
     );
-    const req = ctx.switchToHttp().getRequest();
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
     expect(req.organizationId).toBe(ORG_ID);
-    expect(req.trigger.triggerId).toBe(TRIGGER_ID);
+    expect(req.trigger?.triggerId).toBe(TRIGGER_ID);
   });
 
   it('throws 404 not_found when trigger row is missing', async () => {
@@ -52,7 +61,7 @@ describe('WebhookPollApiKeyGuard', () => {
 
   it('throws 404 not_found when path params are not strings', async () => {
     const { guard } = buildGuard({ trigger: null });
-    const ctx = mockCtx({}, { flowId: undefined as any, triggerId: TRIGGER_ID });
+    const ctx = mockCtx({}, { flowId: undefined, triggerId: TRIGGER_ID });
     await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(NotFoundException);
   });
 
