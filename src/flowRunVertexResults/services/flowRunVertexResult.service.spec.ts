@@ -5,6 +5,28 @@ import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '
 import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
+interface WhereClauseRecord {
+  clause: string;
+  params?: Record<string, unknown>;
+}
+
+interface QbCalls {
+  whereClauses: WhereClauseRecord[];
+  setValue?: unknown;
+}
+
+interface MockQb {
+  calls: QbCalls;
+  delete: jest.Mock;
+  update: jest.Mock;
+  from: jest.Mock;
+  comment: jest.Mock;
+  set: jest.Mock;
+  where: jest.Mock;
+  andWhere: jest.Mock;
+  execute: jest.Mock;
+}
+
 function makeDataSourceMock() {
   return {
     transaction: jest.fn().mockImplementation((cb: (mgr: unknown) => Promise<unknown>) =>
@@ -22,9 +44,9 @@ function makeRepoMock() {
     query: jest.fn().mockResolvedValue([]),
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
-    createQueryBuilder: jest.fn(() => {
-      const calls: { whereClauses: Array<{ clause: string; params?: unknown }>; setValue?: unknown } = { whereClauses: [] };
-      const qb: any = {
+    createQueryBuilder: jest.fn((): MockQb => {
+      const calls: QbCalls = { whereClauses: [] };
+      const qb: MockQb = {
         calls,
         delete: jest.fn().mockReturnThis(),
         update: jest.fn().mockReturnThis(),
@@ -34,11 +56,11 @@ function makeRepoMock() {
           calls.setValue = v;
           return qb;
         }),
-        where: jest.fn((clause: string, params?: unknown) => {
+        where: jest.fn((clause: string, params?: Record<string, unknown>) => {
           calls.whereClauses.push({ clause, params });
           return qb;
         }),
-        andWhere: jest.fn((clause: string, params?: unknown) => {
+        andWhere: jest.fn((clause: string, params?: Record<string, unknown>) => {
           calls.whereClauses.push({ clause, params });
           return qb;
         }),
@@ -58,13 +80,22 @@ function makeRepoMock() {
  * The resolver is called per-where() with the bound `flowRunId` and decides
  * what `getOne()` will return for that lookup.
  */
-function makeSnapshotRunsMock(resolverOrValue: unknown | ((flowRunId: string) => unknown)): {
+// The snapshot row shape the cache's getOne() consumes (a partial FlowRun:
+// only flowRunId/organizationId/flowSnapshot are selected by loadRun).
+type SnapshotRow = {
+  flowRunId: string;
+  organizationId: string;
+  flowSnapshot: { nodes: Array<{ id: string; data: { componentId?: string } }> };
+} | null;
+type SnapshotResolver = SnapshotRow | ((flowRunId: string) => SnapshotRow);
+
+function makeSnapshotRunsMock(resolverOrValue: SnapshotResolver): {
   createQueryBuilder: jest.Mock;
-  setResolver: (next: unknown | ((flowRunId: string) => unknown)) => void;
+  setResolver: (next: SnapshotResolver) => void;
 } {
   let resolver = resolverOrValue;
   const where = jest.fn().mockImplementation((_clause: string, params: { flowRunId: string }) => {
-    const value = typeof resolver === 'function' ? (resolver as (id: string) => unknown)(params.flowRunId) : resolver;
+    const value = typeof resolver === 'function' ? resolver(params.flowRunId) : resolver;
     qb.getOne.mockResolvedValueOnce(value);
     return qb;
   });
@@ -222,7 +253,7 @@ describe('FlowRunVertexResultService', () => {
   let svc: FlowRunVertexResultService;
   let writeRepo: ReturnType<typeof makeRepoMock>;
   let readRepo: ReturnType<typeof makeRepoMock>;
-  let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: unknown | ((id: string) => unknown)) => void };
+  let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: SnapshotResolver) => void };
   let readRuns: { findOne: jest.Mock };
   let dataSourceMock: ReturnType<typeof makeDataSourceMock>;
 
@@ -280,7 +311,9 @@ describe('FlowRunVertexResultService', () => {
         eventSeq: '100',
       });
       expect(writeRepo.query).toHaveBeenCalledTimes(1);
-      const [sql, params] = writeRepo.query.mock.calls[0];
+      const queryCall = writeRepo.query.mock.calls[0] as [string, unknown[]];
+      const sql = queryCall[0];
+      const params = queryCall[1];
       expect(sql).toContain('INSERT INTO "flow_run_vertex_results"');
       expect(sql).toContain('ON CONFLICT ("flowRunId", "vertexId", "iterationIndex")');
       expect(sql).toContain('WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint');
@@ -294,27 +327,27 @@ describe('FlowRunVertexResultService', () => {
       await svc.setUsageEventId('org-1', 'r1', 'v1', 42, 'usage-evt-1');
 
       expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
-      const qb = writeRepo.createQueryBuilder.mock.results[0].value;
+      const qb = writeRepo.createQueryBuilder.mock.results[0].value as MockQb;
       expect(qb.update).toHaveBeenCalled();
       expect(qb.calls.setValue).toEqual({ usageEventId: 'usage-evt-1' });
       const clauses = qb.calls.whereClauses;
       // Must filter by flowRunId AND vertexId AND the eventSeq membership — NOT
       // a bare (flowRunId, vertexId) that would hit every loop iteration row.
-      expect(clauses.some((c: any) => c.clause.includes('flowRunId') && c.params.flowRunId === 'r1')).toBe(true);
-      expect(clauses.some((c: any) => c.clause.includes('vertexId') && c.params.vertexId === 'v1')).toBe(true);
-      expect(clauses.some((c: any) => c.clause.includes('appliedEventSeqs') && c.params.eventSeq === 42)).toBe(true);
+      expect(clauses.some((c) => c.clause.includes('flowRunId') && c.params?.flowRunId === 'r1')).toBe(true);
+      expect(clauses.some((c) => c.clause.includes('vertexId') && c.params?.vertexId === 'v1')).toBe(true);
+      expect(clauses.some((c) => c.clause.includes('appliedEventSeqs') && c.params?.eventSeq === 42)).toBe(true);
       expect(qb.execute).toHaveBeenCalled();
     });
 
     it('scopes the UPDATE by organizationId so it cannot write across orgs (raw QueryBuilder bypasses the org-filter guard)', async () => {
       await svc.setUsageEventId('org-1', 'r1', 'v1', 42, 'usage-evt-1');
 
-      const qb = writeRepo.createQueryBuilder.mock.results[0].value;
+      const qb = writeRepo.createQueryBuilder.mock.results[0].value as MockQb;
       const clauses = qb.calls.whereClauses;
       // The organizationId predicate is the DB-layer defense: a corrupted/replayed
       // retry-queue job carrying a cross-org flowRunId must NOT write onto another
       // org's vertex-result row.
-      expect(clauses.some((c: any) => c.clause.includes('organizationId') && c.params.orgId === 'org-1')).toBe(true);
+      expect(clauses.some((c) => c.clause.includes('organizationId') && c.params?.orgId === 'org-1')).toBe(true);
     });
   });
 
