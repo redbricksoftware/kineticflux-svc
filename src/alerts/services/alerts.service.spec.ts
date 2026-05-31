@@ -28,23 +28,34 @@ function makeAlert(overrides: Partial<Alert> = {}): Alert {
   } as Alert;
 }
 
+// Plain jest.Mock bags so `expect(repo.x)` / `expect(events.x)` don't trip
+// unbound-method; cast to the real types only at the AlertService boundary.
+type AlertWriteRepoMock = {
+  save: jest.Mock<Promise<Partial<Alert>>, [Partial<Alert>]>;
+  create: jest.Mock;
+  update: jest.Mock<Promise<unknown>, [unknown, Partial<Alert>]>;
+  findOne: jest.Mock<Promise<unknown>, [unknown]>;
+};
+type AlertReadRepoMock = { findOne: jest.Mock };
+type AlertEventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
+
 function build() {
-  const writeRepo = {
-    save: jest.fn().mockImplementation(async (e: Partial<Alert>) => ({ ...makeAlert(), ...e, alertId: e.alertId ?? 'new-alert-id', createdAt: new Date() })),
+  const writeRepo: AlertWriteRepoMock = {
+    save: jest.fn<Promise<Partial<Alert>>, [Partial<Alert>]>().mockImplementation((e: Partial<Alert>) => Promise.resolve({ ...makeAlert(), ...e, alertId: e.alertId ?? 'new-alert-id', createdAt: new Date() })),
     create: jest.fn().mockImplementation((e: Partial<Alert>) => ({ ...e })),
-    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    update: jest.fn<Promise<unknown>, [unknown, Partial<Alert>]>().mockResolvedValue({ affected: 1 }),
     // M25: debounce/recovery lookups now read from the writer so the
     // read-then-write decision sees just-committed rows under replica lag.
+    findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null),
+  };
+  const readRepo: AlertReadRepoMock = {
     findOne: jest.fn().mockResolvedValue(null),
-  } as unknown as jest.Mocked<Pick<Repository<Alert>, 'save' | 'create' | 'update' | 'findOne'>>;
-  const readRepo = {
-    findOne: jest.fn().mockResolvedValue(null),
-  } as unknown as jest.Mocked<Pick<Repository<Alert>, 'findOne'>>;
-  const events: jest.Mocked<KFEventEmitterV2> = {
+  };
+  const events: AlertEventsMock = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
   };
-  const svc = new AlertService(writeRepo as never, readRepo as never, events);
+  const svc = new AlertService(writeRepo as unknown as Repository<Alert>, readRepo as unknown as Repository<Alert>, events as unknown as KFEventEmitterV2);
   return { svc, writeRepo, readRepo, events };
 }
 
@@ -65,7 +76,7 @@ describe('AlertService.create', () => {
       });
 
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
-      const saveArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
+      const saveArg = writeRepo.save.mock.calls[0][0];
       expect(saveArg.organizationId).toBe(ORG_A);
       expect(saveArg.kind).toBe(AlertKindENUM.RUN_FAILED);
       expect((saveArg.impact as Record<string, unknown>).count).toBe(1);
@@ -189,10 +200,12 @@ describe('AlertService.create', () => {
       });
 
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
-      const recoveryArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
+      const recoveryArg = writeRepo.save.mock.calls[0][0];
       expect(recoveryArg.relatedAlertId).toBe('incident-1');
 
-      expect(writeRepo.update).toHaveBeenCalledWith({ alertId: 'incident-1' }, expect.objectContaining({ resolvedAt: expect.any(Date) }));
+      const [updateCriteria, updatePatch] = writeRepo.update.mock.calls[0];
+      expect(updateCriteria).toEqual({ alertId: 'incident-1' });
+      expect(updatePatch.resolvedAt).toBeInstanceOf(Date);
 
       expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.objectContaining({ relatedAlertId: 'incident-1' }));
       expect(events.sendMessage).toHaveBeenCalledWith('alert.resolved', expect.objectContaining({ alertId: 'incident-1', via: 'RECOVERY' }));
@@ -235,7 +248,7 @@ describe('AlertService.create', () => {
 
       // The repo's findOne uses ORDER BY createdAt DESC — verified by inspection of
       // findIncidentForRecovery; here we verify the link uses the returned incident.
-      const recoveryArg = writeRepo.save.mock.calls[0][0] as Partial<Alert>;
+      const recoveryArg = writeRepo.save.mock.calls[0][0];
       expect(recoveryArg.relatedAlertId).toBe('incident-newer');
       const findCall = writeRepo.findOne.mock.calls[0][0] as { order: { createdAt: 'ASC' | 'DESC' } };
       expect(findCall.order.createdAt).toBe('DESC');
