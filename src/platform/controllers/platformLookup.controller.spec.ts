@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -39,8 +40,8 @@ describe('PlatformLookupController', () => {
     ctrl = mod.get(PlatformLookupController);
   });
 
-  function fakeReq(extra?: Record<string, unknown>) {
-    return { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN', ...extra } as any;
+  function fakeReq(extra?: Record<string, unknown>): PlatformRequest {
+    return { user: { sub: 'admin-1' }, platformRole: 'PLATFORM_ADMIN', ...extra } as unknown as PlatformRequest;
   }
 
   it('forwards lookupUsers params and audits the call', async () => {
@@ -57,7 +58,7 @@ describe('PlatformLookupController', () => {
         actorUserId: 'admin-1',
         actorRole: 'PLATFORM_ADMIN',
         targetOrgId: null,
-        metadata: expect.objectContaining({ q: 'al', resultCount: 1 }),
+        metadata: expect.objectContaining({ q: 'al', resultCount: 1 }) as Record<string, unknown>,
       }),
     );
     expect(out.items).toHaveLength(1);
@@ -77,7 +78,7 @@ describe('PlatformLookupController', () => {
     expect(audit.auditPlatformAction).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'platform.impersonation.lookup.userMemberships',
-        metadata: expect.objectContaining({ userId: '00000000-0000-0000-0000-000000000001' }),
+        metadata: expect.objectContaining({ userId: '00000000-0000-0000-0000-000000000001' }) as Record<string, unknown>,
       }),
     );
   });
