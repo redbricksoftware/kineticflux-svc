@@ -9,6 +9,14 @@ const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 
+// Resolves the request URL from any fetch() input form without stringifying a
+// Request object (which would yield '[object Request]' — no-base-to-string).
+function fetchUrl(input: string | URL | Request): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
 const ENV_BACKUP: Record<string, string | undefined> = {};
 const ENV_KEYS = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH_STATE_SECRET', 'GOOGLE_OAUTH_REDIRECT_URI', 'WEB_ORIGIN'] as const;
 
@@ -33,25 +41,27 @@ function restoreEnv() {
 }
 
 function build() {
+  // Plain jest.Mock bags; cast to the real collaborator type only at the
+  // constructor boundary, so `expect(repo.create)` is not an unbound-method ref.
   const connectorRead = {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'google' }),
-  } as unknown as Repository<Connector>;
+  };
 
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
-  } as unknown as Repository<ConnectorInstance>;
+  };
 
-  const secretRefRead = {} as Repository<SecretRef>;
+  const secretRefRead = {};
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Google OAuth — user@example.com' }),
-  } as unknown as SecretRefService;
+  };
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
-  } as unknown as KFEventEmitterV2;
+  };
 
   // Default behavior: first nonce claim succeeds (returns 'OK').
   // Tests that exercise the replay path override this mock.
@@ -59,7 +69,14 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new GoogleOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  const svc = new GoogleOauthService(
+    connectorRead as unknown as Repository<Connector>,
+    instanceWrite as unknown as Repository<ConnectorInstance>,
+    secretRefRead as unknown as Repository<SecretRef>,
+    secretRefService as unknown as SecretRefService,
+    events as unknown as KFEventEmitterV2,
+    redis as never,
+  );
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -172,13 +189,13 @@ describe('GoogleOauthService', () => {
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       // Simulate Redis SET NX returning null on the second call (key already exists).
-      (redis.set as jest.Mock).mockResolvedValueOnce(null);
+      redis.set.mockResolvedValueOnce(null);
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_REPLAYED' } });
     });
 
     it('claims the nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
       const { svc, redis } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => '', json: async () => ({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) });
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       // We don't care about the outcome of the exchange — we only care that the
@@ -186,7 +203,7 @@ describe('GoogleOauthService', () => {
       // fired with NX semantics and a TTL >= 600s (10 min).
       await expect(svc.completeCallback('code', state)).rejects.toBeDefined();
       expect(redis.set).toHaveBeenCalledTimes(1);
-      const [key, value, ...opts] = (redis.set as jest.Mock).mock.calls[0];
+      const [key, value, ...opts] = redis.set.mock.calls[0] as [string, string, ...unknown[]];
       expect(typeof key).toBe('string');
       expect(key.startsWith('kf:oauth:google:state:')).toBe(true);
       expect(value).toBeDefined();
@@ -204,25 +221,26 @@ describe('GoogleOauthService', () => {
 
     it('exchanges the code, creates a SecretRef + ConnectorInstance, returns the new instance id + email', async () => {
       const { svc, secretRefService, instanceWrite, events } = build();
-      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input: string | URL | Request) => {
-        const url = typeof input === 'string' ? input : input.toString();
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((input: string | URL | Request) => {
+        const url = fetchUrl(input);
         if (url.includes('oauth2.googleapis.com/token')) {
-          return {
+          return Promise.resolve({
             ok: true,
             status: 200,
-            json: async () => ({
-              access_token: 'ya29.a0AbCd',
-              refresh_token: '1//04abcdEFGHijkl',
-              expires_in: 3600,
-              scope: 'openid email https://www.googleapis.com/auth/gmail.send',
-              token_type: 'Bearer',
-            }),
-          } as unknown as Response;
+            json: () =>
+              Promise.resolve({
+                access_token: 'ya29.a0AbCd',
+                refresh_token: '1//04abcdEFGHijkl',
+                expires_in: 3600,
+                scope: 'openid email https://www.googleapis.com/auth/gmail.send',
+                token_type: 'Bearer',
+              }),
+          } as unknown as Response);
         }
         if (url.includes('userinfo')) {
-          return { ok: true, status: 200, json: async () => ({ email: 'user@example.com', verified_email: true, sub: '1' }) } as unknown as Response;
+          return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ email: 'user@example.com', verified_email: true, sub: '1' }) } as unknown as Response);
         }
-        throw new Error(`unexpected fetch to ${url}`);
+        return Promise.reject(new Error(`unexpected fetch to ${url}`));
       });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
@@ -230,14 +248,18 @@ describe('GoogleOauthService', () => {
       const result = await svc.completeCallback('auth-code', state);
 
       expect(fetchSpy).toHaveBeenCalledWith('https://oauth2.googleapis.com/token', expect.objectContaining({ method: 'POST' }));
+      const valueMatcher: unknown = expect.stringContaining('1//04abcdEFGHijkl');
+      const nameMatcher: unknown = expect.stringContaining('Google OAuth — user@example.com');
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
-          value: expect.stringContaining('1//04abcdEFGHijkl'),
-          name: expect.stringContaining('Google OAuth — user@example.com'),
+          value: valueMatcher,
+          name: nameMatcher,
         }),
         USER,
       );
+      const grantedScopesMatcher: unknown = expect.arrayContaining(['openid', 'email']);
+      const metadataMatcher: unknown = expect.objectContaining({ googleAccountEmail: 'user@example.com', grantedScopes: grantedScopesMatcher });
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,
@@ -245,7 +267,7 @@ describe('GoogleOauthService', () => {
           authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
           secretRefId: 'new-secret-id',
           enabled: true,
-          metadata: expect.objectContaining({ googleAccountEmail: 'user@example.com', grantedScopes: expect.arrayContaining(['openid', 'email']) }),
+          metadata: metadataMatcher,
         }),
       );
       expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'google-oauth' }));
@@ -258,7 +280,7 @@ describe('GoogleOauthService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ access_token: 'ya29.a0', /* no refresh_token */ scope: 'openid' }),
+        json: () => Promise.resolve({ access_token: 'ya29.a0', /* no refresh_token */ scope: 'openid' }),
       });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
@@ -270,7 +292,7 @@ describe('GoogleOauthService', () => {
 
     it('throws GOOGLE_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: async () => 'bad gateway', json: async () => ({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve('bad gateway'), json: () => Promise.resolve({}) });
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
@@ -283,16 +305,16 @@ describe('GoogleOauthService', () => {
 
     it('returns refreshToken+accessToken+expiresAt+grantedScopes+email on success', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockImplementation(async (input: string | URL | Request) => {
-        const url = typeof input === 'string' ? input : input.toString();
+      jest.spyOn(global, 'fetch').mockImplementation((input: string | URL | Request) => {
+        const url = fetchUrl(input);
         if (url.includes('token')) {
-          return {
+          return Promise.resolve({
             ok: true,
             status: 200,
-            json: async () => ({ access_token: 'ya29.fresh', expires_in: 1800, scope: 'openid email https://www.googleapis.com/auth/drive.file' }),
-          } as unknown as Response;
+            json: () => Promise.resolve({ access_token: 'ya29.fresh', expires_in: 1800, scope: 'openid email https://www.googleapis.com/auth/drive.file' }),
+          } as unknown as Response);
         }
-        return { ok: true, status: 200, json: async () => ({ email: 'byo@example.com' }) } as unknown as Response;
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ email: 'byo@example.com' }) } as unknown as Response);
       });
 
       const fetchSpy = jest.spyOn(global, 'fetch');
@@ -313,16 +335,20 @@ describe('GoogleOauthService', () => {
       // token), it's just not surfaced on the return value. Verify by looking
       // at how Google was called — the grant_type=refresh_token request body
       // proves the exchange happened.
-      const tokenCall = fetchSpy.mock.calls.find(([url]) => String(url).includes('/token'));
+      const fetchCalls = fetchSpy.mock.calls as [string | URL | Request, RequestInit?][];
+      const tokenCall = fetchCalls.find(([url]) => fetchUrl(url).includes('/token'));
       expect(tokenCall).toBeDefined();
-      const body = String((tokenCall![1] as RequestInit).body);
+      // The service sends the token-exchange body as a URL-encoded string.
+      const rawBody = tokenCall![1]?.body;
+      expect(typeof rawBody).toBe('string');
+      const body = rawBody as string;
       expect(body).toContain('grant_type=refresh_token');
       expect(body).toContain('refresh_token=1%2F%2FabcRefresh');
     });
 
     it('throws GOOGLE_OAUTH_REFRESH_FAILED on non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 401, text: async () => '{"error":"invalid_grant"}', json: async () => ({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 401, text: () => Promise.resolve('{"error":"invalid_grant"}'), json: () => Promise.resolve({}) });
       await expect(svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' })).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_REFRESH_FAILED' } });
     });
 
@@ -331,7 +357,7 @@ describe('GoogleOauthService', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }),
+        json: () => Promise.resolve({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }),
       });
       await expect(svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' })).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_REFRESH_FAILED' } });
     });
