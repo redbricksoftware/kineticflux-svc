@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { GoneException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -348,6 +348,59 @@ describe('SlackEventsTriggerController', () => {
       const req = makeRawBodyRequest(body) as never;
       await controller.ingress(TRIGGER_ID, req, sig, ts);
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Disabled trigger → 410 (after signature verification)
+  // -------------------------------------------------------------------------
+
+  describe('disabled trigger', () => {
+    it('throws GoneException (410) when trigger.enabled is false and signature is valid', async () => {
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(GoneException);
+      // Enqueue must NOT be called for a disabled trigger.
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws UnauthorizedException (401) — not GoneException — when signature is invalid on a disabled trigger (no state leak)', async () => {
+      // SECURITY: the disabled check must happen AFTER signature verification.
+      // An unauthenticated caller with a bad sig must still get 401, not 410,
+      // even if the trigger happens to be disabled — otherwise we'd leak the
+      // enabled state to callers who don't hold the signing secret.
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const badSig = 'v0=' + 'b'.repeat(64);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, badSig, ts)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('does NOT echo url_verification challenge for a disabled trigger (410 before echo)', async () => {
+      // A disabled trigger must be fully non-functional — including blocking the
+      // Slack url_verification handshake. The disabled check runs before the
+      // url_verification branch.
+      const ts = freshTimestamp();
+      const body = JSON.stringify({ type: 'url_verification', challenge: 'abc123' });
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(GoneException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
     });
   });
 

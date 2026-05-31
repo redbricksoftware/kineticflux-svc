@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { UnauthorizedException } from '@nestjs/common';
+import { GoneException, UnauthorizedException } from '@nestjs/common';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -270,6 +270,51 @@ describe('ZendeskEventsTriggerController', () => {
       await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).resolves.toBeUndefined();
 
       // No run must be enqueued.
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Disabled trigger → 410 (after signature verification)
+  // -------------------------------------------------------------------------
+
+  describe('disabled trigger', () => {
+    it('throws GoneException (410) when trigger.enabled is false and signature is valid', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      const body = ticketCreatedBody();
+      const timestamp = NOW_ISO;
+      const signature = makeSignature(timestamp, body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).rejects.toThrow(GoneException);
+      // Enqueue must NOT be called for a disabled trigger.
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+
+    it('throws UnauthorizedException (401) — not GoneException — when signature is invalid on a disabled trigger (no state leak)', async () => {
+      // SECURITY: the disabled check must happen AFTER signature verification.
+      // An unauthenticated caller with a bad sig must still get 401, not 410,
+      // even if the trigger happens to be disabled.
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      const body = ticketCreatedBody();
+      const badSignature = createHmac('sha256', 'wrong-secret').update(`${NOW_ISO}:${body}`).digest('base64');
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body) as never;
+      await expect(controller.ingress(TRIGGER_ID, req, badSignature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
 
       jest.useRealTimers();

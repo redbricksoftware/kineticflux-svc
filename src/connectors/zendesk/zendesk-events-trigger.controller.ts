@@ -1,4 +1,4 @@
-import { Controller, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -151,6 +151,14 @@ export class ZendeskEventsTriggerController {
     const ok = verifyZendeskWebhook({ rawBody, timestamp, signature, signingSecret, now: new Date() });
     if (!ok) {
       throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // SECURITY (audit follow-up #9): check trigger.enabled AFTER signature
+    // verification so that an unauthenticated caller cannot learn whether a
+    // trigger is disabled vs unknown (both should appear identical to them).
+    // Legitimate Zendesk deliveries (proven by valid HMAC) receive 410 Gone.
+    if (!trigger.enabled) {
+      throw new GoneException({ error: 'trigger_disabled' });
     }
 
     // Parse payload (safe to do post-signature).
