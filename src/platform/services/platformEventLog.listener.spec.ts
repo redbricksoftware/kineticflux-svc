@@ -1,14 +1,17 @@
 import { Test } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PlatformEventLogListener } from './platformEventLog.listener.js';
-import { PlatformEventLogService } from './platformEventLog.service.js';
+import { PlatformEventLogService, type RecordInput } from './platformEventLog.service.js';
+
+// EventEmitter2 binds `this.event` (string or wildcard segments) on the raw listener.
+type RawListener = (this: { event: string | string[] }, payload: unknown) => void;
 
 describe('PlatformEventLogListener', () => {
   let listener: PlatformEventLogListener;
-  let svc: { record: jest.Mock };
+  let svc: { record: jest.Mock<Promise<void>, [RecordInput]> };
 
   beforeEach(async () => {
-    svc = { record: jest.fn().mockResolvedValue(undefined) };
+    svc = { record: (jest.fn() as jest.Mock<Promise<void>, [RecordInput]>).mockResolvedValue(undefined) };
     const mod = await Test.createTestingModule({
       providers: [
         PlatformEventLogListener,
@@ -46,7 +49,7 @@ describe('PlatformEventLogListener', () => {
     const before = Date.now();
     await listener.handlePayload({}, 'demo.event');
     const after = Date.now();
-    const occurredAt = svc.record.mock.calls[0][0].occurredAt as Date;
+    const occurredAt = svc.record.mock.calls[0][0].occurredAt;
     expect(occurredAt.getTime()).toBeGreaterThanOrEqual(before);
     expect(occurredAt.getTime()).toBeLessThanOrEqual(after);
   });
@@ -54,7 +57,7 @@ describe('PlatformEventLogListener', () => {
   it('_rawListener reads this.event from EventEmitter2 context and routes to handlePayload', async () => {
     // Simulate what EventEmitter2 does: call the raw listener with `this.event` set.
     const handlePayloadSpy = jest.spyOn(listener, 'handlePayload').mockResolvedValue(undefined);
-    const rawListener = (listener as any)._rawListener;
+    const rawListener = (listener as unknown as { _rawListener: RawListener })._rawListener;
     const ee2Context = { event: 'flow.created' };
     rawListener.call(ee2Context, { flow: { organizationId: 'o1' } });
     // Allow the async path to flush (handlePayload is called async in the listener).
@@ -65,7 +68,7 @@ describe('PlatformEventLogListener', () => {
 
   it('_rawListener joins array-form event name from EventEmitter2 wildcard context', async () => {
     const handlePayloadSpy = jest.spyOn(listener, 'handlePayload').mockResolvedValue(undefined);
-    const rawListener = (listener as any)._rawListener;
+    const rawListener = (listener as unknown as { _rawListener: RawListener })._rawListener;
     const ee2Context = { event: ['run', 'completed'] };
     rawListener.call(ee2Context, { x: 1 });
     await new Promise((r) => setImmediate(r));
