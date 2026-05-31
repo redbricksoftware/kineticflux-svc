@@ -2,21 +2,40 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
-import { Agent, AgentStatusENUM, Flow, CreateAgentDto } from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, Flow } from '@kineticflux/shared-dto';
+import { jest as jestEsm } from '@jest/globals';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
+import type { AgentsService as AgentsServiceType } from './agents.service.js';
 
-// Argon2 is slow — replace with a fast in-test stub
-jest.unstable_mockModule('argon2', () => ({
-  hash: jest.fn(async (plain: string) => `hashed:${plain}`),
-  verify: jest.fn(async (hash: string, plain: string) => hash === `hashed:${plain}`),
+// Argon2 is slow — replace with a fast in-test stub. `unstable_mockModule`
+// lives on the '@jest/globals' jest object (not the ambient @types/jest one).
+jestEsm.unstable_mockModule('argon2', () => ({
+  hash: jest.fn((plain: string) => Promise.resolve(`hashed:${plain}`)),
+  verify: jest.fn((hash: string, plain: string) => Promise.resolve(hash === `hashed:${plain}`)),
   argon2id: 2,
 }));
 
 const { AgentsService } = await import('./agents.service.js');
 const { AgentAuthService, deriveLookupKey } = await import('./agentAuth.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
+
+/**
+ * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
+ * typed as the caller-declared shape — avoids the `no-unsafe-member-access`
+ * cascade from reading `mock.calls[0][0].field` (calls is `any[][]`).
+ */
+function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
+  const call = fn.mock.calls[callIndex] as unknown[] | undefined;
+  if (!call) throw new Error(`callArg: mock has no call at index ${callIndex}`);
+  return call[argIndex] as T;
+}
+
+// `emit` / `invalidate` exposed as plain jest.Mock handles so
+// `expect(events.emit)` / `expect(auth.invalidate)` do not trip unbound-method
+// (the class-method shape under jest.Mocked<T> does).
+type EventsStub = KFEventEmitterV2 & { emit: jest.Mock };
+type AuthStub = AgentAuthServiceType & { invalidate: jest.Mock };
 
 const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
   ({
@@ -39,21 +58,21 @@ const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
   }) as Agent;
 
 describe('AgentsService', () => {
-  let svc: AgentsService;
+  let svc: AgentsServiceType;
   let agentsWrite: jest.Mocked<{ count: jest.Mock; save: jest.Mock; findOne: jest.Mock; update: jest.Mock; delete: jest.Mock; find: jest.Mock }>;
   let agentsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; count: jest.Mock }>;
   let flowsRead: jest.Mocked<{ count: jest.Mock }>;
   let dsManager: jest.Mocked<{ findOne: jest.Mock }>;
-  let events: jest.Mocked<KFEventEmitterV2>;
-  let auth: jest.Mocked<AgentAuthService>;
+  let events: EventsStub;
+  let auth: AuthStub;
 
   beforeEach(async () => {
     agentsWrite = { count: jest.fn(), save: jest.fn(), findOne: jest.fn(), update: jest.fn(), delete: jest.fn(), find: jest.fn() };
     agentsRead = { find: jest.fn(), findOne: jest.fn(), count: jest.fn() };
     flowsRead = { count: jest.fn() };
     dsManager = { findOne: jest.fn() };
-    events = { emit: jest.fn() } as unknown as jest.Mocked<KFEventEmitterV2>;
-    auth = { invalidate: jest.fn() } as unknown as jest.Mocked<AgentAuthService>;
+    events = { emit: jest.fn() } as unknown as EventsStub;
+    auth = { invalidate: jest.fn() } as unknown as AuthStub;
 
     const module = await Test.createTestingModule({
       providers: [
@@ -61,13 +80,13 @@ describe('AgentsService', () => {
         { provide: getRepositoryToken(Agent), useValue: agentsWrite },
         { provide: getRepositoryToken(Agent, 'read'), useValue: agentsRead },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowsRead },
-        { provide: getDataSourceToken(), useValue: { manager: dsManager } as unknown as DataSource },
+        { provide: getDataSourceToken(), useValue: { manager: dsManager } },
         { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: AgentAuthService, useValue: auth },
       ],
     }).compile();
 
-    svc = module.get(AgentsService);
+    svc = module.get<AgentsServiceType>(AgentsService);
   });
 
   // -----------------------------------------------------------------------
@@ -80,12 +99,12 @@ describe('AgentsService', () => {
       const saved = makeAgent({ agentId: 'new-id', status: AgentStatusENUM.PENDING_REGISTRATION });
       agentsWrite.save.mockResolvedValue(saved);
 
-      const result = await svc.create('org-1', { name: 'My Agent' } as CreateAgentDto, 'user-1');
+      const result = await svc.create('org-1', { name: 'My Agent' }, 'user-1');
 
       expect(result.agentId).toBe('new-id');
       expect(result.registrationToken).toHaveLength(64);
       // The hash stored is argon2-hashed, not plaintext
-      const saveArg = agentsWrite.save.mock.calls[0][0] as Partial<Agent>;
+      const saveArg = callArg<Partial<Agent>>(agentsWrite.save);
       expect(saveArg.registrationTokenHash).toMatch(/^hashed:/);
       expect(saveArg.registrationTokenHash).not.toBe(result.registrationToken);
     });
@@ -95,9 +114,9 @@ describe('AgentsService', () => {
       agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'a-1' }));
       const before = Date.now();
 
-      await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1');
+      await svc.create('org-1', { name: 'X' }, 'user-1');
 
-      const saveArg = agentsWrite.save.mock.calls[0][0] as Partial<Agent>;
+      const saveArg = callArg<Partial<Agent>>(agentsWrite.save);
       expect(saveArg.status).toBe(AgentStatusENUM.PENDING_REGISTRATION);
       const expiryMs = (saveArg.registrationTokenExpiresAt as Date).getTime();
       expect(expiryMs).toBeGreaterThanOrEqual(before + 59 * 60 * 1000);
@@ -108,7 +127,7 @@ describe('AgentsService', () => {
       agentsWrite.count.mockResolvedValue(0);
       agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'cli-agent' }));
 
-      const result = await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1');
+      const result = await svc.create('org-1', { name: 'X' }, 'user-1');
 
       expect(result.cliCommand).toContain('cli-agent');
       expect(result.cliCommand).toContain(result.registrationToken);
@@ -117,28 +136,28 @@ describe('AgentsService', () => {
     it('enforces one-per-org: throws ConflictException if ACTIVE agent exists', async () => {
       agentsWrite.count.mockResolvedValue(1);
 
-      await expect(svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+      await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toBeInstanceOf(ConflictException);
       expect(agentsWrite.save).not.toHaveBeenCalled();
     });
 
     it('enforces one-per-org: throws ConflictException if PENDING agent exists', async () => {
       agentsWrite.count.mockResolvedValue(1);
 
-      await expect(svc.create('org-1', { name: 'X' } as CreateAgentDto, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+      await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('emits agent.created event with correct payload', async () => {
       agentsWrite.count.mockResolvedValue(0);
       agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'evt-agent' }));
 
-      await svc.create('org-1', { name: 'X' } as CreateAgentDto, 'u-1');
+      await svc.create('org-1', { name: 'X' }, 'u-1');
 
       expect(events.emit).toHaveBeenCalledWith(
         'agent.created',
         expect.objectContaining({
           agentId: 'evt-agent',
           organizationId: 'org-1',
-          actor: expect.objectContaining({ userId: 'u-1' }),
+          actor: { userId: 'u-1' },
         }),
       );
     });
@@ -159,7 +178,7 @@ describe('AgentsService', () => {
     it('scopes by organizationId', async () => {
       agentsRead.find.mockResolvedValue([]);
       await svc.list('org-xyz');
-      const call = agentsRead.find.mock.calls[0][0] as { where: { organizationId: string } };
+      const call = callArg<{ where: { organizationId: string } }>(agentsRead.find);
       expect(call.where).toMatchObject({ organizationId: 'org-xyz' });
     });
 
@@ -189,7 +208,7 @@ describe('AgentsService', () => {
       await svc.findOne('org-1', 'agent-1');
       expect(agentsRead.findOne).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({ agentId: 'agent-1', organizationId: 'org-1' }),
+          where: { agentId: 'agent-1', organizationId: 'org-1' },
         }),
       );
     });
@@ -250,7 +269,7 @@ describe('AgentsService', () => {
 
       const result = await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
 
-      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.sessionTokenHash).toMatch(/^hashed:/);
       expect(updateArg.sessionTokenHash).not.toBe(result.sessionToken);
     });
@@ -266,7 +285,7 @@ describe('AgentsService', () => {
 
       const result = await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
 
-      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.tokenLookupKey).toEqual(deriveLookupKey(result.sessionToken));
       expect(updateArg.tokenLookupKey).not.toBe(result.sessionToken);
     });
@@ -282,7 +301,7 @@ describe('AgentsService', () => {
 
       await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1');
 
-      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.registrationTokenHash).toBeNull();
       expect(updateArg.registrationTokenExpiresAt).toBeNull();
       expect(updateArg.status).toBe(AgentStatusENUM.ACTIVE);
@@ -361,7 +380,7 @@ describe('AgentsService', () => {
       const expiryMs = result.registrationTokenExpiresAt.getTime();
       expect(expiryMs).toBeGreaterThanOrEqual(before + 59 * 60 * 1000);
 
-      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.registrationTokenHash).toMatch(/^hashed:/);
     });
 
@@ -392,7 +411,7 @@ describe('AgentsService', () => {
 
       await svc.revoke('org-1', 'agent-1', 'u-1');
 
-      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.status).toBe(AgentStatusENUM.REVOKED);
       expect(updateArg.sessionTokenHash).toBeNull();
       expect(updateArg.tokenLookupKey).toBeNull();
@@ -418,7 +437,7 @@ describe('AgentsService', () => {
         expect.objectContaining({
           agentId: 'agent-1',
           organizationId: 'org-1',
-          actor: expect.objectContaining({ userId: 'u-1' }),
+          actor: { userId: 'u-1' },
         }),
       );
     });
@@ -441,7 +460,7 @@ describe('AgentsService', () => {
       const result = await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
 
       expect(result.sessionToken).toHaveLength(64);
-      const updateArg = agentsWrite.update.mock.calls[0][1] as Partial<Agent>;
+      const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.sessionTokenHash).toMatch(/^hashed:/);
       expect(updateArg.sessionTokenHash).not.toBe(result.sessionToken);
       expect(updateArg.tokenLookupKey).toEqual(deriveLookupKey(result.sessionToken));
@@ -454,9 +473,9 @@ describe('AgentsService', () => {
       auth.invalidate.mockImplementation(() => {
         callOrder.push('invalidate');
       });
-      agentsWrite.update.mockImplementation(async () => {
+      agentsWrite.update.mockImplementation(() => {
         callOrder.push('update');
-        return {};
+        return Promise.resolve({});
       });
 
       await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
@@ -480,7 +499,7 @@ describe('AgentsService', () => {
         expect.objectContaining({
           agentId: 'agent-1',
           organizationId: 'org-1',
-          actor: expect.objectContaining({ userId: 'u-1' }),
+          actor: { userId: 'u-1' },
         }),
       );
     });
@@ -521,7 +540,7 @@ describe('AgentsService', () => {
         expect.objectContaining({
           agentId: 'agent-1',
           organizationId: 'org-1',
-          actor: expect.objectContaining({ userId: 'u-1' }),
+          actor: { userId: 'u-1' },
         }),
       );
     });
