@@ -7,7 +7,7 @@ import * as argon2 from 'argon2';
 
 describe('AgentAuthService', () => {
   let svc: AgentAuthService;
-  let mockManager: { findOne: jest.Mock; find: jest.Mock };
+  let mockManager: { findOne: jest.Mock<unknown, [unknown, unknown]>; find: jest.Mock };
 
   const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     ({
@@ -23,7 +23,7 @@ describe('AgentAuthService', () => {
     }) as Agent;
 
   beforeEach(async () => {
-    mockManager = { findOne: jest.fn(), find: jest.fn() };
+    mockManager = { findOne: jest.fn<unknown, [unknown, unknown]>(), find: jest.fn() };
     const module = await Test.createTestingModule({
       providers: [AgentAuthService, { provide: DataSource, useValue: { manager: mockManager } }],
     }).compile();
@@ -115,7 +115,10 @@ describe('AgentAuthService', () => {
     // Direct unit on checkIp — guards the ipaddr.js import surface (G5).
     // Under native ESM `import * as ipaddr` yields `ipaddr.parse === undefined`,
     // so this exercises the .parse / .parseCIDR / .match call chain end-to-end.
-    const check = (svc as unknown as { checkIp: (a: string[] | null, ip: string) => void }).checkIp.bind(svc);
+    const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
+    const check = (a: string[] | null, ip: string): void => {
+      svcWithCheckIp.checkIp(a, ip);
+    };
     expect(() => check(['10.0.0.0/8'], '10.1.2.3')).not.toThrow();
     expect(() => check(['10.0.0.0/8'], '8.8.8.8')).toThrow(/allowlist/i);
     // empty / null allowlist is a no-op (no parse call, no throw)
