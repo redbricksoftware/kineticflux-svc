@@ -1,5 +1,5 @@
 // svc/src/platform/services/platformEventLogRedaction.spec.ts
-import { defaultRedact, applySizeCap, redactEvent, EVENT_REDACTORS, SENSITIVE_KEY, PAYLOAD_MAX_BYTES } from './platformEventLogRedaction.js';
+import { defaultRedact, applySizeCap, redactEvent, SENSITIVE_KEY, PAYLOAD_MAX_BYTES } from './platformEventLogRedaction.js';
 
 describe('defaultRedact', () => {
   it('strips top-level sensitive keys', () => {
@@ -18,7 +18,11 @@ describe('defaultRedact', () => {
   });
 
   it('caps depth to prevent runaway cycles', () => {
-    const deep: any = {};
+    interface DeepNode {
+      next?: DeepNode;
+      value?: string;
+    }
+    const deep: DeepNode = {};
     let cur = deep;
     for (let i = 0; i < 12; i++) {
       cur.next = {};
