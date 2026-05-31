@@ -133,7 +133,7 @@ describe('TriggersAdminController', () => {
       const trigger = makeTrigger();
       crud.findByVertex.mockResolvedValueOnce(trigger);
 
-      await expect(controller.rotateByVertex(ORG, FLOW_ID, 'wh1', { target: 'banana' as any }, USER)).rejects.toMatchObject({ status: 400 });
+      await expect(controller.rotateByVertex(ORG, FLOW_ID, 'wh1', { target: 'banana' } as unknown as Parameters<typeof controller.rotateByVertex>[3], USER)).rejects.toMatchObject({ status: 400 });
     });
   });
 });

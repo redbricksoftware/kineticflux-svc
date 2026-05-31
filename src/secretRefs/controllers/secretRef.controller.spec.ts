@@ -33,13 +33,13 @@ function build() {
     list: jest.fn().mockResolvedValue([]),
     create: jest.fn(),
     softDelete: jest.fn(),
-  } as unknown as SecretRefService;
+  };
 
   const dependencyGraph = {
     findInboundEdgesFresh: jest.fn().mockResolvedValue([]),
-  } as unknown as DependencyGraphService;
+  };
 
-  const ctrl = new SecretRefController(service, dependencyGraph);
+  const ctrl = new SecretRefController(service as unknown as SecretRefService, dependencyGraph as unknown as DependencyGraphService);
   return { ctrl, service, dependencyGraph };
 }
 
@@ -48,7 +48,7 @@ describe('SecretRefController', () => {
   describe('DELETE /:secretRefId', () => {
     it('throws DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
       const { ctrl, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES as never);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES);
 
       const user = makeUser({
         userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.SECRET_MANAGE] }],
@@ -70,7 +70,7 @@ describe('SecretRefController', () => {
 
     it('bypasses the guard with ?force=true if user has ORG_DEPENDENCY_GRAPH_ADMIN (platform-level OR same-org)', async () => {
       const { ctrl, service, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES as never);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES);
       jest.spyOn(service, 'softDelete').mockResolvedValue({ hardDeleted: false });
 
       // Platform-level (organizationId: null)
@@ -88,7 +88,7 @@ describe('SecretRefController', () => {
 
     it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
       const { ctrl, dependencyGraph } = build();
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES as never);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES);
 
       const wrongOrgAdmin = makeUser({
         userPermissions: [{ organizationId: ORG_B, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
@@ -123,7 +123,7 @@ describe('SecretRefController', () => {
           sourceLocation: { vertexId: 'v1', inputName: 'secretRefId', componentName: 'HTTP Request', componentVersion: 1 },
         },
       ];
-      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(edges as never);
+      jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(edges);
 
       const out = await ctrl.dependents(ORG_A, SECRET_REF_ID);
 

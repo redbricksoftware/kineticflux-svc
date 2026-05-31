@@ -37,7 +37,7 @@ describe('SchedulePollerService', () => {
     }),
     andWhere: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
-    getRawMany: jest.fn().mockImplementation(async () => capturedRawResult),
+    getRawMany: jest.fn().mockImplementation(() => Promise.resolve(capturedRawResult)),
   };
 
   const triggersRead = {
@@ -58,7 +58,7 @@ describe('SchedulePollerService', () => {
       capturedWhereKind = params.kind;
       return mockQb;
     });
-    mockQb.getRawMany.mockImplementation(async () => capturedRawResult);
+    mockQb.getRawMany.mockImplementation(() => Promise.resolve(capturedRawResult));
 
     service = new SchedulePollerService(triggersRead);
   });
