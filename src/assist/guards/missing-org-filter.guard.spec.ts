@@ -10,11 +10,11 @@ interface FakeQueryRunner {
 
 function makeFakeDataSource(): { ds: DataSource; lastSql: string; lastRest: unknown[]; queryCalls: number } {
   const state = { lastSql: '', lastRest: [] as unknown[], queryCalls: 0 };
-  const innerQuery: QueryFn = async (sql, ...rest) => {
+  const innerQuery: QueryFn = (sql, ...rest) => {
     state.lastSql = sql;
     state.lastRest = rest;
     state.queryCalls += 1;
-    return [];
+    return Promise.resolve([]);
   };
   const ds = {
     createQueryRunner: () => {
