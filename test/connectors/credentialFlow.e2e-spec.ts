@@ -26,6 +26,7 @@ import { ConnectorRegistryService } from '../../src/connectors/services/connecto
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';
+import { httpServer, jsonBody } from '../helpers/http.js';
 
 const INTERNAL_TOKEN = 'e2e-credential-flow-internal-token';
 
@@ -54,8 +55,8 @@ const ADP_CREDS_A = {
  * on `getSchema('adp')` to derive the field locations.
  */
 class StubVerifiedConnectorRegistryService extends ConnectorRegistryService {
-  async validateAndRun(_vendor: string, _fields: Record<string, unknown>) {
-    return { status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 };
+  validateAndRun(_vendor: string, _fields: Record<string, unknown>) {
+    return Promise.resolve({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
   }
 }
 
@@ -107,7 +108,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     // Expose the internal endpoints over HTTP so the spawned worker can
     // resolve credentials. supertest doesn't need this; the worker child does.
     await app.listen(0);
-    const port = (app.getHttpServer().address() as AddressInfo).port;
+    const port = (httpServer(app).address() as AddressInfo).port;
     svcUrl = `http://127.0.0.1:${port}`;
     process.env.SVC_INTERNAL_URL = svcUrl;
 
@@ -149,14 +150,15 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   });
 
   it('step 2 — POST /credential-test returns VERIFIED', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/connectors/adp/credential-test`).set('Authorization', `Bearer ${admin.accessToken}`).send({ fields: ADP_CREDS_A }).expect(200);
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/connectors/adp/credential-test`).set('Authorization', `Bearer ${admin.accessToken}`).send({ fields: ADP_CREDS_A }).expect(200);
 
-    expect(res.body.status).toBe(CredentialTestStatusENUM.VERIFIED);
-    expect(typeof res.body.durationMs).toBe('number');
+    const body = jsonBody<{ status: CredentialTestStatusENUM; durationMs: number }>(res);
+    expect(body.status).toBe(CredentialTestStatusENUM.VERIFIED);
+    expect(typeof body.durationMs).toBe('number');
   });
 
   it('step 3 — POST /connectors creates the ConnectorInstance', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/connectors`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -169,17 +171,18 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       })
       .expect(201);
 
-    expect(res.body.connectorInstanceId).toBeDefined();
-    expect(res.body.connectorVendor).toBe('adp');
-    expect(res.body.secretRefId).toBeDefined();
-    expect(res.body.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
-    expect(res.body.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
-    instanceId = res.body.connectorInstanceId;
-    initialSecretRefId = res.body.secretRefId;
+    const body = jsonBody<{ connectorInstanceId: string; connectorVendor: string; secretRefId: string; environment: ConnectorEnvironmentENUM; lastTestStatus: CredentialTestStatusENUM }>(res);
+    expect(body.connectorInstanceId).toBeDefined();
+    expect(body.connectorVendor).toBe('adp');
+    expect(body.secretRefId).toBeDefined();
+    expect(body.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
+    expect(body.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
+    instanceId = body.connectorInstanceId;
+    initialSecretRefId = body.secretRefId;
   });
 
   it('step 4 — GET /connectors lists the saved instance with env + lastTestStatus', async () => {
-    const res = await request(app.getHttpServer()).get(`/organizations/${fixture.org.organizationId}/connectors`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/connectors`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     const row = (res.body as Array<Record<string, unknown>>).find((i) => i.connectorInstanceId === instanceId);
     expect(row).toBeDefined();
@@ -211,9 +214,9 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     };
     await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: adpGraph });
 
-    const enqueue = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/runs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ inputs: {} }).expect(201);
+    const enqueue = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/runs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ inputs: {} }).expect(201);
 
-    const flowRunId = enqueue.body.flowRunId as string;
+    const flowRunId = jsonBody<{ flowRunId: string }>(enqueue).flowRunId;
     expect(flowRunId).toMatch(/^[0-9a-f-]{36}$/);
 
     const repo = ds.getRepository(FlowRun);
@@ -233,37 +236,39 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   }, 90_000);
 
   it('step 7a — PATCH name renames the instance without rotating the secret', async () => {
-    const res = await request(app.getHttpServer()).patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'E2E ADP Production (renamed)' }).expect(200);
+    const res = await request(httpServer(app)).patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'E2E ADP Production (renamed)' }).expect(200);
 
-    expect(res.body.name).toBe('E2E ADP Production (renamed)');
-    expect(res.body.secretRefId).toBe(initialSecretRefId);
+    const body = jsonBody<{ name: string; secretRefId: string }>(res);
+    expect(body.name).toBe('E2E ADP Production (renamed)');
+    expect(body.secretRefId).toBe(initialSecretRefId);
   });
 
   it('step 7b — PATCH with non-secret credsJsonPatch leaves the SecretRef in place', async () => {
     // The ADP credential schema marks `clientId` as type=text (non-vault).
     // The fast-path dispatch should merge into ConnectorInstance.metadata and
     // NOT rotate the SecretRef.
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({ credsJsonPatch: { clientId: 'adp-client-id-A-edited' } })
       .expect(200);
 
-    expect(res.body.secretRefId).toBe(initialSecretRefId);
+    expect(jsonBody<{ secretRefId: string }>(res).secretRefId).toBe(initialSecretRefId);
 
     const stillActive = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: initialSecretRefId } });
     expect(stillActive.isActive).toBe(true);
   });
 
   it('step 7c — PATCH new certificatePem rotates the SecretRef and soft-deletes the old', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({ credsJsonPatch: { certificatePem: PEM_CERT_B } })
       .expect(200);
 
-    expect(res.body.secretRefId).toBeDefined();
-    expect(res.body.secretRefId).not.toBe(initialSecretRefId);
+    const body = jsonBody<{ secretRefId: string }>(res);
+    expect(body.secretRefId).toBeDefined();
+    expect(body.secretRefId).not.toBe(initialSecretRefId);
 
     const refRepo = ds.getRepository(SecretRef);
     // Old ref: either soft-deleted (isActive=false) OR hard-deleted by the
@@ -275,7 +280,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       expect(oldRef.isActive).toBe(false);
     }
 
-    const newRef = await refRepo.findOneOrFail({ where: { secretRefId: res.body.secretRefId } });
+    const newRef = await refRepo.findOneOrFail({ where: { secretRefId: body.secretRefId } });
     expect(newRef.isActive).toBe(true);
   });
 });
