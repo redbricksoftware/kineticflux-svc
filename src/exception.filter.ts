@@ -16,11 +16,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (isKFError(exception)) {
       const httpStatus = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
-      if (this.isDev) {
-        const where = `${request.method} ${request.originalUrl}`;
-        const line = `${httpStatus} ${where} [${exception.code}] ${exception.message}`;
-        if (httpStatus >= 500) this.logger.error(line);
-        else this.logger.warn(line);
+      const where = `${request.method} ${request.originalUrl}`;
+      const line = `${httpStatus} ${where} [${exception.code}] ${exception.message}`;
+      // 5xx: always log — production 500s must be visible for incident response.
+      // 4xx: dev-only — these are caller-facing and noisy in production logs.
+      if (httpStatus >= 500) {
+        this.logger.error(line);
+      } else if (this.isDev) {
+        this.logger.warn(line);
       }
       response.status(httpStatus).json({
         statusCode: httpStatus,
@@ -32,14 +35,15 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof HttpException) {
       const resp = exception.getResponse();
-      // Dev-only: surface 4xx/5xx in svc logs. Production stays quiet — these
-      // are caller-facing errors and the response body already carries detail.
-      if (this.isDev) {
-        const where = `${request.method} ${request.originalUrl}`;
-        const body = typeof resp === 'string' ? resp : JSON.stringify(resp);
-        const line = `${status} ${where} ${body}`;
-        if (status >= 500) this.logger.error(line);
-        else this.logger.warn(line);
+      const where = `${request.method} ${request.originalUrl}`;
+      const body = typeof resp === 'string' ? resp : JSON.stringify(resp);
+      const line = `${status} ${where} ${body}`;
+      // 5xx: always log — production 500s must be visible for incident response.
+      // 4xx: dev-only — these are caller-facing and noisy in production logs.
+      if (status >= 500) {
+        this.logger.error(line);
+      } else if (this.isDev) {
+        this.logger.warn(line);
       }
       if (typeof resp === 'string') {
         response.status(status).json({
@@ -49,13 +53,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         });
         return;
       }
-      const body = (resp ?? {}) as Record<string, unknown>;
+      const responseBody = (resp ?? {}) as Record<string, unknown>;
       // Spread the full HttpException response so callers see fields like
       // `errors` (validator), `details`, etc — not just `message`.
       response.status(status).json({
         statusCode: status,
         error: exception.constructor.name,
-        ...body,
+        ...responseBody,
       });
       return;
     }
