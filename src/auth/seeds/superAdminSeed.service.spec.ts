@@ -1,27 +1,56 @@
 import { Logger } from '@nestjs/common';
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { FindOneOptions, Repository } from 'typeorm';
 import { SuperAdminSeedService } from './superAdminSeed.service.js';
 
-function matches(rowVal: any, whereVal: any): boolean {
-  if (whereVal && typeof whereVal === 'object' && '_type' in whereVal) {
+// A FindOperator (e.g. IsNull()) is recognised by its `_type` discriminant.
+function isFindOperator(v: unknown): v is { _type: string } {
+  return typeof v === 'object' && v !== null && '_type' in v;
+}
+
+function matches(rowVal: unknown, whereVal: unknown): boolean {
+  if (isFindOperator(whereVal)) {
     if (whereVal._type === 'isNull') return rowVal === null || rowVal === undefined;
   }
   return rowVal === whereVal;
 }
 
-function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
-  const out: any = { rows };
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
-  out.find = jest.fn(async () => rows);
-  out.save = jest.fn(async (e: any) => {
-    rows.push(e);
-    return e;
+// Reads the first argument of a mocked repo method's first call, narrowed to T.
+function firstArg<T>(fn: jest.Mock): T {
+  const calls = fn.mock.calls as unknown[][];
+  return calls[0][0] as T;
+}
+
+// Stateful repo fake: methods are plain jest.Mock (so `expect(repo.save)` is not
+// an unbound method ref); cast to the real Repository<T> at the constructor.
+interface RepoStub<T> {
+  rows: T[];
+  findOne: jest.Mock;
+  find: jest.Mock;
+  save: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+}
+
+function repoStub<T extends object>(rows: T[]): RepoStub<T> {
+  const findOne = jest.fn((opts: FindOneOptions<T>) => {
+    const where = (opts.where ?? {}) as Record<string, unknown>;
+    const found = rows.find((r) => Object.entries(where).every(([k, v]) => matches((r as Record<string, unknown>)[k], v)));
+    return Promise.resolve(found ?? null);
   });
-  out.create = jest.fn((d: any) => ({ ...d }));
-  out.update = jest.fn(async () => ({ affected: 1 }));
-  return out;
+  const find = jest.fn(() => Promise.resolve(rows));
+  const save = jest.fn((e: T) => {
+    rows.push(e);
+    return Promise.resolve(e);
+  });
+  const create = jest.fn((d: Partial<T>): T => ({ ...d }) as T);
+  const update = jest.fn(() => Promise.resolve({ affected: 1 }));
+  return { rows, findOne, find, save, create, update };
+}
+
+function asRepo<T>(stub: RepoStub<T>): Repository<T> {
+  return stub as unknown as Repository<T>;
 }
 
 const SUPER_ROLE: Role = {
@@ -42,7 +71,7 @@ describe('SuperAdminSeedService', () => {
     const userRepo = repoStub<User>([]);
     const roleRepo = repoStub<Role>([SUPER_ROLE]);
     const membershipRepo = repoStub<RoleMembership>([]);
-    const sut = new SuperAdminSeedService(userRepo, roleRepo, membershipRepo);
+    const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
     await sut.onApplicationBootstrap();
 
@@ -67,7 +96,7 @@ describe('SuperAdminSeedService', () => {
     const userRepo = repoStub<User>([u]);
     const roleRepo = repoStub<Role>([SUPER_ROLE]);
     const membershipRepo = repoStub<RoleMembership>([m]);
-    const sut = new SuperAdminSeedService(userRepo, roleRepo, membershipRepo);
+    const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
     await sut.onApplicationBootstrap();
 
@@ -81,18 +110,18 @@ describe('SuperAdminSeedService', () => {
     const userRepo = repoStub<User>([]);
     const roleRepo = repoStub<Role>([SUPER_ROLE]);
     const membershipRepo = repoStub<RoleMembership>([]);
-    const sut = new SuperAdminSeedService(userRepo, roleRepo, membershipRepo);
+    const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
     await sut.onApplicationBootstrap();
 
     expect(userRepo.save).toHaveBeenCalled();
-    const savedUser = (userRepo.save as jest.Mock).mock.calls[0][0];
+    const savedUser = firstArg<User>(userRepo.save);
     expect(savedUser.emailOrUserName).toBe('admin@x');
     expect(savedUser.hashedPassword).toBe('$2b$10$hash');
     expect(savedUser.userVerified).toBe(true);
 
     expect(membershipRepo.save).toHaveBeenCalled();
-    const savedMembership = (membershipRepo.save as jest.Mock).mock.calls[0][0];
+    const savedMembership = firstArg<RoleMembership>(membershipRepo.save);
     expect(savedMembership.roleId).toBe('r-super');
     expect(savedMembership.organizationId).toBeNull();
     expect(savedMembership.isActive).toBe(true);
@@ -105,13 +134,13 @@ describe('SuperAdminSeedService', () => {
     const userRepo = repoStub<User>([u]);
     const roleRepo = repoStub<Role>([SUPER_ROLE]);
     const membershipRepo = repoStub<RoleMembership>([]);
-    const sut = new SuperAdminSeedService(userRepo, roleRepo, membershipRepo);
+    const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
     await sut.onApplicationBootstrap();
 
     expect(userRepo.save).not.toHaveBeenCalled(); // existing user is reused
     expect(membershipRepo.save).toHaveBeenCalled();
-    const saved = (membershipRepo.save as jest.Mock).mock.calls[0][0];
+    const saved = firstArg<RoleMembership>(membershipRepo.save);
     expect(saved.userId).toBe('u1');
   });
 });
