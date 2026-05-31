@@ -1,3 +1,4 @@
+import type { ProServiceQuote } from '@kineticflux/shared-dto';
 import { WebhookService } from './webhook.service.js';
 
 describe('WebhookService.buildPayload', () => {
@@ -19,7 +20,9 @@ describe('WebhookService.buildPayload', () => {
         conversationSummary: 'c',
         orgNotes: 'SECRET ORG NOTE',
         adminNotes: 'SECRET ADMIN NOTE',
-      } as any,
+        // Superset fixture — buildPayload accepts only a Pick<ProServiceQuote>;
+        // orgNotes/adminNotes are present to prove they are stripped from the payload.
+      } as unknown as ProServiceQuote,
       orgName: 'Org',
       requesterEmail: 'e@x.com',
       baseUrl: 'https://app.example',
@@ -45,7 +48,7 @@ describe('WebhookService.buildPayload', () => {
         headlineSummary: '',
         narrative: '',
         conversationSummary: null,
-      } as any,
+      },
       orgName: 'O',
       requesterEmail: null,
       baseUrl: 'https://app.example',
@@ -69,7 +72,7 @@ describe('WebhookService.deliver SSRF guard', () => {
       headlineSummary: '',
       narrative: '',
       conversationSummary: null,
-    } as any,
+    },
     orgName: 'O',
     requesterEmail: null,
     baseUrl: 'https://app.example',
