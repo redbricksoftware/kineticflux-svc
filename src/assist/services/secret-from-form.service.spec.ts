@@ -1,4 +1,8 @@
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import type { Repository } from 'typeorm';
+import type { AssistConversation } from '../entities/assist-conversation.entity.js';
+import type { AssistMessage } from '../entities/assist-message.entity.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretFromFormService } from './secret-from-form.service.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -53,7 +57,7 @@ function defaultConversation() {
 
 function makeService(message: unknown, conversation: unknown, secretRefs = makeSecretRefs()) {
   const events = makeEvents();
-  const svc = new SecretFromFormService(secretRefs, events as never, makeMsgRepoRead(message) as never, makeConvRepoRead(conversation) as never);
+  const svc = new SecretFromFormService(secretRefs, events as unknown as KFEventEmitterV2, makeMsgRepoRead(message) as unknown as Repository<AssistMessage>, makeConvRepoRead(conversation) as unknown as Repository<AssistConversation>);
   return { svc, events, secretRefs };
 }
 

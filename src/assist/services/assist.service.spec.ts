@@ -3,13 +3,17 @@ import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavai
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
+import type { Repository } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
-import { AssistStreamService } from './assist-stream.service.js';
+import { AssistStreamService, type SseSink } from './assist-stream.service.js';
 import { CostCalculatorService } from './cost-calculator.service.js';
 import { CanvasSummaryService } from './canvas-summary.service.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { AssistConversation } from '../entities/assist-conversation.entity.js';
+import type { AssistMessage } from '../entities/assist-message.entity.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -71,10 +75,20 @@ jestEsm.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).hre
 // SUT imported dynamically after the mock so it picks up the intercepted registry.
 const { AssistService } = await import('./assist.service.js');
 
+// Convenience type aliases for the private-interface constructor params that
+// are not exported from assist.service.ts. Using ConstructorParameters lets us
+// extract the exact expected type without duplicating interface declarations.
+type P = ConstructorParameters<typeof AssistService>;
+type SecretRefsServiceP = P[11];
+type ComponentsServiceP = P[12];
+type ComponentAIMetadataServiceP = P[13];
+type ConnectorInstanceServiceP = P[14];
+type ConnectorRegistryServiceP = P[16];
+
 // Constructs a fully-stubbed AssistService (all 17 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 17 }, () => null as never) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 17 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -237,23 +251,23 @@ describe('AssistService — greet/load/reset', () => {
     repos = fakeRepoFactory();
     events.length = 0;
     svc = new AssistService(
-      repos.conv as never, // convRepo (default)
-      repos.conv as never, // convRepoRead
-      repos.msg as never, // msgRepo (default)
-      repos.msg as never, // msgRepoRead
-      eventEmitter as never, // KFEventEmitterV2
-      {} as never, // CostCalculatorService — unused by greet/load/reset
-      {} as never, // CanvasSummaryService — unused
-      fakeFlowTemplateContext(), // FlowTemplateContextService
-      {} as never, // AssistStreamService — unused
-      fakeFlowsService(), // FlowsService
-      fakeTemplatesService(), // TemplatesService
-      {} as never, // SecretRefsService — unused
-      {} as never, // ComponentsService — unused
-      {} as never, // ComponentAIMetadataService — unused
-      {} as never, // ConnectorInstanceService — unused
-      defaultOkResolver, // AssistConfigService
-      {} as never, // ConnectorRegistryService — unused
+      repos.conv as unknown as Repository<AssistConversation>, // convRepo (default)
+      repos.conv as unknown as Repository<AssistConversation>, // convRepoRead
+      repos.msg as unknown as Repository<AssistMessage>, // msgRepo (default)
+      repos.msg as unknown as Repository<AssistMessage>, // msgRepoRead
+      eventEmitter as unknown as KFEventEmitterV2,
+      {} as unknown as CostCalculatorService, // unused by greet/load/reset
+      {} as unknown as CanvasSummaryService, // unused
+      fakeFlowTemplateContext(),
+      {} as unknown as AssistStreamService, // unused
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP, // unused
+      {} as unknown as ComponentsServiceP, // unused
+      {} as unknown as ComponentAIMetadataServiceP, // unused
+      {} as unknown as ConnectorInstanceServiceP, // unused
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP, // unused
     );
   });
 
@@ -296,23 +310,23 @@ describe('AssistService — greet/load/reset', () => {
       const notFound = new NotFoundException('flow not found');
       const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
       const svcWithReject = new AssistService(
-        repos.conv as never,
-        repos.conv as never,
-        repos.msg as never,
-        repos.msg as never,
-        eventEmitter as never,
-        {} as never,
-        {} as never,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        {} as unknown as CostCalculatorService,
+        {} as unknown as CanvasSummaryService,
         fakeFlowTemplateContext(),
-        {} as never,
+        {} as unknown as AssistStreamService,
         rejectingFlows,
         fakeTemplatesService(),
-        {} as never,
-        {} as never,
-        {} as never,
-        {} as never, // ConnectorInstanceService — unused
-        {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
-        {} as never, // ConnectorRegistryService — unused
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        {} as unknown as AssistConfigService,
+        {} as unknown as ConnectorRegistryServiceP,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -322,23 +336,23 @@ describe('AssistService — greet/load/reset', () => {
       const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
       const localRepos = fakeRepoFactory();
       const svcWithReject = new AssistService(
-        localRepos.conv as never,
-        localRepos.conv as never,
-        localRepos.msg as never,
-        localRepos.msg as never,
-        eventEmitter as never,
-        {} as never,
-        {} as never,
+        localRepos.conv as unknown as Repository<AssistConversation>,
+        localRepos.conv as unknown as Repository<AssistConversation>,
+        localRepos.msg as unknown as Repository<AssistMessage>,
+        localRepos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        {} as unknown as CostCalculatorService,
+        {} as unknown as CanvasSummaryService,
         fakeFlowTemplateContext(),
-        {} as never,
+        {} as unknown as AssistStreamService,
         rejectingFlows,
         fakeTemplatesService(),
-        {} as never,
-        {} as never,
-        {} as never,
-        {} as never, // ConnectorInstanceService — unused
-        {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
-        {} as never, // ConnectorRegistryService — unused
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        {} as unknown as AssistConfigService,
+        {} as unknown as ConnectorRegistryServiceP,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -356,23 +370,23 @@ describe('AssistService — greet/load/reset', () => {
       const notFound = new NotFoundException('flow not found');
       const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
       const svcWithReject = new AssistService(
-        repos.conv as never,
-        repos.conv as never,
-        repos.msg as never,
-        repos.msg as never,
-        eventEmitter as never,
-        {} as never,
-        {} as never,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        {} as unknown as CostCalculatorService,
+        {} as unknown as CanvasSummaryService,
         fakeFlowTemplateContext(),
-        {} as never,
+        {} as unknown as AssistStreamService,
         rejectingFlows,
         fakeTemplatesService(),
-        {} as never,
-        {} as never,
-        {} as never,
-        {} as never, // ConnectorInstanceService — unused
-        {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
-        {} as never, // ConnectorRegistryService — unused
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        {} as unknown as AssistConfigService,
+        {} as unknown as ConnectorRegistryServiceP,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -382,23 +396,23 @@ describe('AssistService — greet/load/reset', () => {
       const rejectingFlows = fakeFlowsServiceThatThrows(notFound);
       const localRepos = fakeRepoFactory();
       const svcWithReject = new AssistService(
-        localRepos.conv as never,
-        localRepos.conv as never,
-        localRepos.msg as never,
-        localRepos.msg as never,
-        eventEmitter as never,
-        {} as never,
-        {} as never,
+        localRepos.conv as unknown as Repository<AssistConversation>,
+        localRepos.conv as unknown as Repository<AssistConversation>,
+        localRepos.msg as unknown as Repository<AssistMessage>,
+        localRepos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        {} as unknown as CostCalculatorService,
+        {} as unknown as CanvasSummaryService,
         fakeFlowTemplateContext(),
-        {} as never,
+        {} as unknown as AssistStreamService,
         rejectingFlows,
         fakeTemplatesService(),
-        {} as never,
-        {} as never,
-        {} as never,
-        {} as never, // ConnectorInstanceService — unused
-        {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
-        {} as never, // ConnectorRegistryService — unused
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        {} as unknown as AssistConfigService,
+        {} as unknown as ConnectorRegistryServiceP,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -466,23 +480,23 @@ describe('AssistService — sendUserMessage', () => {
     };
 
     svc = new AssistService(
-      repos.conv as never,
-      repos.conv as never,
-      repos.msg as never,
-      repos.msg as never,
-      eventEmitter as never,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
       new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
       fakeFlowsService(),
       fakeTemplatesService(),
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never, // ConnectorInstanceService — unused
-      defaultOkResolver, // AssistConfigService
-      {} as never, // ConnectorRegistryService — unused
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -563,23 +577,23 @@ describe('AssistService — sendUserMessage', () => {
       updateData: jest.fn().mockResolvedValue(undefined),
     };
     const svc2 = new AssistService(
-      repos.conv as never,
-      repos.conv as never,
-      repos.msg as never,
-      repos.msg as never,
-      eventEmitter as never,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
       new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
       flowsService,
       fakeTemplatesService(),
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never, // ConnectorInstanceService — unused
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
-      {} as never, // ConnectorRegistryService — unused
+      {} as unknown as ConnectorRegistryServiceP,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -886,23 +900,23 @@ describe('AssistService — outputSchema dispatch validation', () => {
       return Promise.resolve({ affected: row ? 1 : 0 });
     };
     const localSvc = new LocalAssistService(
-      repos.conv as never,
-      repos.conv as never,
-      repos.msg as never,
-      repos.msg as never,
-      eventEmitter as never,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
       new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
       fakeFlowsService(),
       fakeTemplatesService(),
-      {} as never,
+      {} as unknown as SecretRefsServiceP,
       { listManifests: () => [] },
-      {} as never,
-      {} as never, // ConnectorInstanceService — unused
-      defaultOkResolver, // AssistConfigService
-      {} as never, // ConnectorRegistryService — unused
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
     );
 
     const anthropicMock2 = {
@@ -977,23 +991,23 @@ describe('AssistService — config resolver gates', () => {
       return Promise.resolve({ affected: row ? 1 : 0 });
     };
     service = new AssistService(
-      repos.conv as never,
-      repos.conv as never,
-      repos.msg as never,
-      repos.msg as never,
-      eventEmitter2 as never,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter2 as unknown as KFEventEmitterV2,
       new CostCalculatorService(makeCache()),
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
       fakeFlowsService(),
       fakeTemplatesService(),
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never, // ConnectorInstanceService — unused
-      defaultOkResolver, // AssistConfigService (will be overridden per test)
-      {} as never, // ConnectorRegistryService — unused
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
     );
   });
 
@@ -1004,7 +1018,7 @@ describe('AssistService — config resolver gates', () => {
 
   it('sendUserMessage throws 503 when platform key not set', async () => {
     service.setAssistConfigForTest(fakeResolver({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }));
-    const sink = { emit: jest.fn(), close: jest.fn() } as never;
+    const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
     await expect(service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
@@ -1013,7 +1027,7 @@ describe('AssistService — config resolver gates', () => {
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
     const mockAnthropicInstance = { messages: { stream: streamSpy } };
     spyBuildClient(service, mockAnthropicInstance);
-    const sink = { emit: jest.fn(), close: jest.fn() } as never;
+    const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
     expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
   });
@@ -1024,7 +1038,7 @@ describe('AssistService — config resolver gates', () => {
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
     spyBuildClient(service, { messages: { stream: streamSpy } });
     const logSpy = jest.spyOn((service as unknown as { logger: { log: jest.Mock } }).logger, 'log');
-    const sink = { emit: jest.fn(), close: jest.fn() } as never;
+    const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
     const logged = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
     expect(logged).not.toMatch(/apiKeyLen/);

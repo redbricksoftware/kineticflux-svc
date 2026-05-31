@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
+import type { Request, Response } from 'express';
 import { AssistController } from './assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Throttle metadata — sec H1 (unbounded LLM spend gate)
@@ -71,11 +73,11 @@ describe('AssistController — messages client-disconnect', () => {
 
     const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
-    const user = { sub: 'user-1', organizationId: 'org-1' } as never;
+    const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
     // Don't await — the promise never resolves; we just want to check the
     // close side-effect of the req 'close' event.
-    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as never, fakeRes as never);
+    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
 
     // Simulate client disconnect
     fakeReq.emit('close');
@@ -96,9 +98,9 @@ describe('AssistController — messages client-disconnect', () => {
 
     const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
-    const user = { sub: 'user-1', organizationId: 'org-1' } as never;
+    const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as never, fakeRes as never);
+    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
 
     // Fire client-close after the dispatch already ran
     fakeReq.emit('close');

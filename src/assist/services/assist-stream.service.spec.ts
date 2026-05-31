@@ -1,4 +1,5 @@
 import { AssistStreamService, SseSink, createSseSink } from './assist-stream.service.js';
+import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 class FakeSink implements SseSink {
   events: string[] = [];
@@ -24,7 +25,7 @@ describe('AssistStreamService', () => {
 
   it('emits tool-call and tool-result with matching callIds', () => {
     const sink = new FakeSink();
-    svc.emitToolCall(sink, 'msg-1', 'cid-1', 'search_components' as never, { query: 'slack' });
+    svc.emitToolCall(sink, 'msg-1', 'cid-1', AssistToolNameENUM.SEARCH_COMPONENTS, { query: 'slack' });
     svc.emitToolResult(sink, 'msg-1', 'cid-1', { results: [] });
     expect(sink.events[0]).toContain('cid-1');
     expect(sink.events[1]).toContain('cid-1');
@@ -62,7 +63,7 @@ describe('createSseSink', () => {
     const res = fakeRes();
     const sink = createSseSink(res);
     sink.close();
-    sink.emit({ type: 'text-delta', messageId: 'msg-1', delta: 'hi' } as never);
+    sink.emit({ type: 'text-delta', messageId: 'msg-1', delta: 'hi' });
     expect(res.written).toHaveLength(0);
   });
 
@@ -77,7 +78,7 @@ describe('createSseSink', () => {
   it('emit() works before close()', () => {
     const res = fakeRes();
     const sink = createSseSink(res);
-    sink.emit({ type: 'done', messageId: 'msg-1' } as never);
+    sink.emit({ type: 'done', messageId: 'msg-1' });
     expect(res.written.length).toBeGreaterThan(0);
     expect(res.written.join('')).toContain('done');
   });
