@@ -1,4 +1,4 @@
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRunsController } from './webhook-runs.controller.js';
 import type { WebhookRunsService } from '../services/webhook-runs.service.js';
@@ -8,15 +8,24 @@ const TRIGGER_ID = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';
 const RUN_ID = '019e1c2e-5df4-7677-9bac-bed2516120a5';
 const ORG_ID = '1c7ca961-89cc-4407-9945-a53d5cce15f4';
 
-function makeRes(): Response & { setHeader: jest.Mock } {
-  return { setHeader: jest.fn() } as unknown as Response & { setHeader: jest.Mock };
+// Mirrors the controller-local AuthedPollRequest (Request + organizationId).
+type AuthedPollRequest = Request & { organizationId?: string };
+
+interface WebhookRunsServiceMock {
+  getRunStatus: jest.Mock;
 }
 
-function makeReq(): any {
-  return { organizationId: ORG_ID };
+type SetHeaderMock = jest.Mock<Response, [string, string | number | readonly string[]]>;
+
+function makeRes(): Response & { setHeader: SetHeaderMock } {
+  return { setHeader: jest.fn<Response, [string, string | number | readonly string[]]>() } as unknown as Response & { setHeader: SetHeaderMock };
 }
 
-function makeSvc(status: RunStatusENUM): jest.Mocked<WebhookRunsService> {
+function makeReq(): AuthedPollRequest {
+  return { organizationId: ORG_ID } as unknown as AuthedPollRequest;
+}
+
+function makeSvc(status: RunStatusENUM): WebhookRunsServiceMock {
   return {
     getRunStatus: jest.fn().mockResolvedValue({
       flowRunId: RUN_ID,
@@ -34,24 +43,28 @@ function makeSvc(status: RunStatusENUM): jest.Mocked<WebhookRunsService> {
   };
 }
 
+function makeCtrl(svc: WebhookRunsServiceMock): WebhookRunsController {
+  return new WebhookRunsController(svc as unknown as WebhookRunsService);
+}
+
 describe('WebhookRunsController', () => {
   it('always sets Cache-Control: no-store', async () => {
     const svc = makeSvc(RunStatusENUM.RUNNING);
-    const ctrl = new WebhookRunsController(svc);
+    const ctrl = makeCtrl(svc);
     const res = makeRes();
     await ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), res);
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
   });
 
   it('sets Retry-After: 2 when status is QUEUED', async () => {
-    const ctrl = new WebhookRunsController(makeSvc(RunStatusENUM.QUEUED));
+    const ctrl = makeCtrl(makeSvc(RunStatusENUM.QUEUED));
     const res = makeRes();
     await ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), res);
     expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '2');
   });
 
   it('sets Retry-After: 2 when status is RUNNING', async () => {
-    const ctrl = new WebhookRunsController(makeSvc(RunStatusENUM.RUNNING));
+    const ctrl = makeCtrl(makeSvc(RunStatusENUM.RUNNING));
     const res = makeRes();
     await ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), res);
     expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '2');
@@ -59,7 +72,7 @@ describe('WebhookRunsController', () => {
 
   it('omits Retry-After when status is terminal', async () => {
     for (const terminal of [RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]) {
-      const ctrl = new WebhookRunsController(makeSvc(terminal));
+      const ctrl = makeCtrl(makeSvc(terminal));
       const res = makeRes();
       await ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), res);
       const retryAfter = res.setHeader.mock.calls.find((c) => c[0] === 'Retry-After');
@@ -69,7 +82,7 @@ describe('WebhookRunsController', () => {
 
   it('delegates to the service with organizationId from req', async () => {
     const svc = makeSvc(RunStatusENUM.RUNNING);
-    const ctrl = new WebhookRunsController(svc);
+    const ctrl = makeCtrl(svc);
     await ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), makeRes());
     expect(svc.getRunStatus).toHaveBeenCalledWith({
       flowRunId: RUN_ID,
