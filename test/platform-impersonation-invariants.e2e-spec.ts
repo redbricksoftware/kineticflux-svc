@@ -8,7 +8,19 @@ import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticfl
 import { AppModule } from '../src/app.module.js';
 import { PlatformImpersonationService } from '../src/platform/services/platformImpersonation.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+
+/** Error envelope shape from the global exception filter. */
+interface ErrorEnvelope {
+  code?: string;
+  message?: { code?: string };
+}
+
+/** Row shape for the impersonation_sessions endReason probe. */
+interface SessionEndReasonRow {
+  endReason: string | null;
+}
 
 describe('Platform impersonation — start invariants (e2e)', () => {
   let app: INestApplication;
@@ -37,13 +49,13 @@ describe('Platform impersonation — start invariants (e2e)', () => {
     const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
 
     admin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
+    const m1 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: admin.user.userId, organizationId: undefined, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m1.roleMembershipId);
     usersToClean.push(admin.user.userId);
 
     // peerAdmin is also a platform admin — must NOT be impersonatable.
     peerAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
-    const m2 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: peerAdmin.user.userId, organizationId: null, roleId: platformRole.roleId, isActive: true }));
+    const m2 = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: peerAdmin.user.userId, organizationId: undefined, roleId: platformRole.roleId, isActive: true }));
     membershipsToClean.push(m2.roleMembershipId);
     usersToClean.push(peerAdmin.user.userId);
 
@@ -68,7 +80,7 @@ describe('Platform impersonation — start invariants (e2e)', () => {
   });
 
   it('rejects target = platform admin (403 TARGET_IS_PLATFORM_ADMIN)', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -77,11 +89,12 @@ describe('Platform impersonation — start invariants (e2e)', () => {
         reason: 'should never happen — peer is also platform admin',
       })
       .expect(403);
-    expect(res.body?.code ?? res.body?.message?.code).toBe('TARGET_IS_PLATFORM_ADMIN');
+    const err = jsonBody<ErrorEnvelope>(res);
+    expect(err.code ?? err.message?.code).toBe('TARGET_IS_PLATFORM_ADMIN');
   });
 
   it('rejects target not in target org (400 TARGET_NOT_IN_ORG)', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -90,7 +103,8 @@ describe('Platform impersonation — start invariants (e2e)', () => {
         reason: 'should fail org membership check',
       })
       .expect(400);
-    expect(res.body?.code ?? res.body?.message?.code).toBe('TARGET_NOT_IN_ORG');
+    const err = jsonBody<ErrorEnvelope>(res);
+    expect(err.code ?? err.message?.code).toBe('TARGET_NOT_IN_ORG');
   });
 
   it('starting a new session revokes any prior active session (service-layer invariant)', async () => {
@@ -118,10 +132,10 @@ describe('Platform impersonation — start invariants (e2e)', () => {
       reason: 'second session for ticket SUP-9004B',
     });
 
-    const rowA = await ds.query(`SELECT "endReason" FROM impersonation_sessions WHERE id = $1`, [sessionA.id]);
+    const rowA = await ds.query<SessionEndReasonRow[]>(`SELECT "endReason" FROM impersonation_sessions WHERE id = $1`, [sessionA.id]);
     expect(rowA[0].endReason).toBe('revoked');
 
     // End the active second session via HTTP for cleanliness.
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 });

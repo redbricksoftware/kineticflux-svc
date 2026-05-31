@@ -21,9 +21,10 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Agent, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Agent, AgentRegisterResponseDto, AgentRegistrationResponseDto, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { AgentDispatcherService } from '../src/agents/services/agentDispatcher.service.js';
 
@@ -63,13 +64,14 @@ beforeAll(async () => {
   // Create and register one agent to get a valid agentId + sessionToken.
   // We intentionally do NOT call GET /agent/stream, so the agent is never
   // added to AgentDispatcherService.connections — it remains "offline".
-  const createRes = await request(app.getHttpServer()).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'offline-retry-test-agent' }).expect(201);
+  const createRes = await request(httpServer(app)).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'offline-retry-test-agent' }).expect(201);
 
-  agentId = createRes.body.agentId;
+  const createBody = jsonBody<AgentRegistrationResponseDto>(createRes);
+  agentId = createBody.agentId;
 
-  const regRes = await request(app.getHttpServer()).post('/agent/register').send({ agentId, registrationToken: createRes.body.registrationToken }).expect(201);
+  const regRes = await request(httpServer(app)).post('/agent/register').send({ agentId, registrationToken: createBody.registrationToken }).expect(201);
 
-  sessionToken = regRes.body.sessionToken;
+  sessionToken = jsonBody<AgentRegisterResponseDto>(regRes).sessionToken;
 });
 
 afterAll(async () => {
@@ -173,7 +175,7 @@ describe('auto-retry', () => {
   });
 
   it('POST /agent/runs/:flowRunId/start → 204 (claims run to RUNNING)', async () => {
-    await request(app.getHttpServer()).post(`/agent/runs/${retryRunId}/start`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
+    await request(httpServer(app)).post(`/agent/runs/${retryRunId}/start`).set('Authorization', `Bearer ${sessionToken}`).expect(204);
   });
 
   it('FlowRun is RUNNING after /start', async () => {
@@ -183,7 +185,7 @@ describe('auto-retry', () => {
   });
 
   it('POST /agent/runs/:flowRunId/terminal { status: FAILED } → 204', async () => {
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post(`/agent/runs/${retryRunId}/terminal`)
       .set('Authorization', `Bearer ${sessionToken}`)
       .send({ status: 'FAILED', error: { message: 'component failed' } })

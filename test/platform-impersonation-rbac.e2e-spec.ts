@@ -19,7 +19,13 @@ import request from 'supertest';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+
+/** GET /platform/impersonate/current response (subset asserted here). */
+interface ImpersonationCurrent {
+  session?: { targetUserId?: string; targetOrgId?: string };
+}
 
 describe('Platform impersonation — RBAC propagation (e2e)', () => {
   let app: INestApplication;
@@ -49,7 +55,9 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
     const m1 = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: admin.user.userId,
-        organizationId: null,
+        // Platform-scoped membership — no org. Pass undefined (the entity field
+        // is `organizationId?: string`); TypeORM persists it as NULL.
+        organizationId: undefined,
         roleId: platformRole.roleId,
         isActive: true,
       }),
@@ -76,7 +84,7 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
 
   it('admin → impersonated → restored: full RBAC propagation', async () => {
     // 1. Start impersonation.
-    await request(app.getHttpServer())
+    await request(httpServer(app))
       .post('/platform/impersonate')
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -87,23 +95,24 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
       .expect(201);
 
     // 2. /platform/impersonate/current returns the session (exempt route runs as admin).
-    const current = await request(app.getHttpServer()).get('/platform/impersonate/current').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-    expect(current.body?.session?.targetUserId).toBe(target.user.userId);
-    expect(current.body?.session?.targetOrgId).toBe(seeded.orgs[0].organizationId);
+    const current = await request(httpServer(app)).get('/platform/impersonate/current').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    const currentBody = jsonBody<ImpersonationCurrent>(current);
+    expect(currentBody.session?.targetUserId).toBe(target.user.userId);
+    expect(currentBody.session?.targetOrgId).toBe(seeded.orgs[0].organizationId);
 
     // 3. Effective user CAN read effective org's flows.
-    await request(app.getHttpServer()).get(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    await request(httpServer(app)).get(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     // 4. Effective user CANNOT read other org's flows.
-    await request(app.getHttpServer()).get(`/organizations/${seeded.orgs[1].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(403);
+    await request(httpServer(app)).get(`/organizations/${seeded.orgs[1].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(403);
 
     // 5. /platform/dashboard is suppressed (effective user lacks PLATFORM_ADMIN).
-    await request(app.getHttpServer()).get('/platform/dashboard').set('Authorization', `Bearer ${admin.accessToken}`).expect(403);
+    await request(httpServer(app)).get('/platform/dashboard').set('Authorization', `Bearer ${admin.accessToken}`).expect(403);
 
     // 6. End impersonation.
-    await request(app.getHttpServer()).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+    await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
 
     // 7. /platform/dashboard works again.
-    await request(app.getHttpServer()).get('/platform/dashboard').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    await request(httpServer(app)).get('/platform/dashboard').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
   });
 });
