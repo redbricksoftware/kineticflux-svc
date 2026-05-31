@@ -13,7 +13,7 @@ describe('ssrfGuard', () => {
       await ssrfFetch('https://api.example.com/x', {
         allowedHosts: ['api.example.com'],
         fetchImpl: fakeFetch,
-        resolveFn: async () => '203.0.113.10', // TEST-NET-3, RFC 5737 — documentation range
+        resolveFn: () => Promise.resolve('203.0.113.10'), // TEST-NET-3, RFC 5737 — documentation range
       });
       expect(fakeFetch).toHaveBeenCalled();
     });
@@ -28,7 +28,7 @@ describe('ssrfGuard', () => {
       await ssrfFetch('https://api.example.com/x', {
         allowedHosts: ['*.example.com'],
         fetchImpl: fakeFetch,
-        resolveFn: async () => '203.0.113.10',
+        resolveFn: () => Promise.resolve('203.0.113.10'),
       });
       expect(fakeFetch).toHaveBeenCalled();
     });
@@ -136,7 +136,7 @@ describe('ssrfGuard', () => {
       const res = await ssrfFetch('https://api.example.com/', {
         allowedHosts: ['api.example.com'],
         fetchImpl: redirectFetch,
-        resolveFn: async () => '203.0.113.10',
+        resolveFn: () => Promise.resolve('203.0.113.10'),
       });
       expect(res.status).toBe(302);
       expect(redirectFetch).toHaveBeenCalledTimes(1);

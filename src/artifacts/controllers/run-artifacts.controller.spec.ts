@@ -30,17 +30,20 @@ describe('RunArtifactsController — permission metadata', () => {
   });
 
   it('listForRun requires FLOW_READ', () => {
-    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.listForRun);
+    const proto = RunArtifactsController.prototype as unknown as Record<string, object>;
+    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.listForRun);
     expect(meta).toContain(PermissionENUM.FLOW_READ);
   });
 
   it('getOne requires FLOW_READ', () => {
-    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.getOne);
+    const proto = RunArtifactsController.prototype as unknown as Record<string, object>;
+    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getOne);
     expect(meta).toContain(PermissionENUM.FLOW_READ);
   });
 
   it('deleteOne requires FLOW_EDIT', () => {
-    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, controller.deleteOne);
+    const proto = RunArtifactsController.prototype as unknown as Record<string, object>;
+    const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.deleteOne);
     expect(meta).toContain(PermissionENUM.FLOW_EDIT);
   });
 

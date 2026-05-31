@@ -7,7 +7,7 @@ function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> &
   const rows = [...initialRows];
   return {
     rows,
-    findOne: jest.fn(async (opts: { where: Partial<T> }) => {
+    findOne: jest.fn((opts: { where: Partial<T> }) => {
       const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
         Object.entries(where).every(([k, v]) => {
           const rv = row[k];
@@ -17,11 +17,11 @@ function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> &
           }
           return rv === v;
         });
-      return rows.find((r) => matches(r as Record<string, unknown>, opts.where as Record<string, unknown>)) ?? null;
+      return Promise.resolve(rows.find((r) => matches(r as Record<string, unknown>, opts.where as Record<string, unknown>)) ?? null);
     }),
-    find: jest.fn(async () => [...rows]),
+    find: jest.fn(() => Promise.resolve([...rows])),
     create: jest.fn((dto: Partial<T>) => ({ ...dto }) as T),
-    save: jest.fn(async (dto: T) => {
+    save: jest.fn((dto: T) => {
       // Assign a fake id if missing.
       const out = { ...dto } as Record<string, unknown>;
       if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
@@ -31,7 +31,7 @@ function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> &
       if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
       if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
       rows.push(out as T);
-      return out as T;
+      return Promise.resolve(out as T);
     }),
   } as unknown as Repository<T> & { rows: T[] };
 }
