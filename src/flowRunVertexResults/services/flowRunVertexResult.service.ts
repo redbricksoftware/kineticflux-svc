@@ -803,7 +803,6 @@ export class FlowRunVertexResultService {
     const BATCH_SIZE = 1000;
     let totalPurged = 0;
 
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       const result = await this.repo
         .createQueryBuilder()
