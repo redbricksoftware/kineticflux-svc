@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -166,7 +167,7 @@ describe('Webhook run-status polling (e2e)', () => {
     app.use(
       express.json({
         limit: '2mb',
-        verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
+        verify: (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer) => {
           req.rawBody = Buffer.from(buf);
         },
       }),

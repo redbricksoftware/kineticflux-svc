@@ -43,7 +43,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
         maxRetries: 3,
         autoRetry: false,
         inputs: {},
-        flowSnapshot: flow as FlowRun['flowSnapshot'] & object,
+        flowSnapshot: flow as unknown as FlowRun['flowSnapshot'],
       }),
     );
     flowRunId = run.flowRunId;

@@ -1,7 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource } from 'typeorm';
+import { DataSource, type QueryDeepPartialEntity } from 'typeorm';
 import request from 'supertest';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
@@ -212,7 +212,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: adpGraph });
+    await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: adpGraph } as unknown as QueryDeepPartialEntity<FlowVersion>);
 
     const enqueue = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/runs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ inputs: {} }).expect(201);
 

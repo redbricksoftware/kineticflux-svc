@@ -32,6 +32,8 @@ function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
       templates: {},
       secretRefs: {},
       componentAiMetadata: {},
+      connectorInstances: undefined,
+      connectorRegistry: undefined,
     },
     ...overrides,
   };
@@ -78,7 +80,7 @@ describe('Assist suggest_pro_service_quote — runtime e2e (handler-direct)', ()
   });
 
   it('outputSchema accepts { shown: true, reason }', () => {
-    const result = suggestProServiceQuoteTool.outputSchema.safeParse({ shown: true, reason: 'Stuck on auth' });
+    const result = suggestProServiceQuoteTool.outputSchema!.safeParse({ shown: true, reason: 'Stuck on auth' });
     expect(result.success).toBe(true);
   });
 });

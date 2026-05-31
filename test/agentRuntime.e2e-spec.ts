@@ -115,18 +115,22 @@ describe('Agent Runtime (e2e)', () => {
         .set('Authorization', `Bearer ${sessionToken}`)
         .set('Accept', 'text/event-stream')
         .buffer(true)
-        .parse((res: IncomingMessage, callback) => {
+        .parse((res, callback) => {
+          // superagent's parse callback receives the raw IncomingMessage at
+          // runtime; the @types/superagent ResponseBase type is incomplete
+          // (missing destroy). Cast to access the underlying stream.
+          const stream = res as unknown as IncomingMessage;
           let data = '';
-          res.on('data', (chunk: Buffer) => {
+          stream.on('data', (chunk: Buffer) => {
             data += chunk.toString();
             if (data.includes('event: connected')) {
               clearTimeout(timer);
-              res.destroy();
+              stream.destroy();
               resolve(data);
             }
           });
-          res.on('end', () => callback(null, data));
-          res.on('error', (err: Error) => {
+          stream.on('end', () => callback(null, data));
+          stream.on('error', (err: Error) => {
             clearTimeout(timer);
             reject(err);
           });

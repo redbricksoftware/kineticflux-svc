@@ -62,7 +62,6 @@ export async function seedFlowWithConnectorInstanceVertex(ds: DataSource): Promi
       name: 'E2E Dep-Graph Instance',
       environment: ConnectorEnvironmentENUM.PRODUCTION,
       enabled: true,
-      config: {},
     }),
   );
 

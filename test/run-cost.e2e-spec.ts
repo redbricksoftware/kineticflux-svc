@@ -169,7 +169,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     it('row.costMicros > 0n after the consumer processes the entry', async () => {
       const row = await pollUntil(
         () => getVertexRow(),
-        (r) => r !== null && r.costMicros !== null && BigInt(String(r.costMicros)) > 0n,
+        (r) => r != null && r.costMicros !== null && BigInt(String(r.costMicros)) > 0n,
       );
 
       expect(row).not.toBeNull();
@@ -179,7 +179,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     it('row.usageEventId is set to the token-svc response id', async () => {
       const row = await pollUntil(
         () => getVertexRow(),
-        (r) => r !== null && r.usageEventId !== null,
+        (r) => r != null && r.usageEventId !== null,
       );
       expect(row!.usageEventId).toBe(EVT_HAPPY_01);
     });
@@ -187,7 +187,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     it('run.totalCostMicros equals row.costMicros', async () => {
       const run = await pollUntil(
         () => getFlowRun(),
-        (r) => r !== null && BigInt(String(r.totalCostMicros ?? 0)) >= EXPECTED_COST_MICROS,
+        (r) => r != null && BigInt(String(r.totalCostMicros ?? 0)) >= EXPECTED_COST_MICROS,
       );
       expect(BigInt(String(run!.totalCostMicros ?? 0))).toBe(EXPECTED_COST_MICROS);
     });
@@ -267,6 +267,9 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         organizationId: orgId,
         flowRunId: replayRunId,
         vertexId: 'v-idempotent',
+        loopVertexId: null,
+        iterationIndex: null,
+        iterationTotal: null,
         componentId: COMPONENT_ID,
         vendor: null,
         status: VertexResultStatusENUM.BUILT,
@@ -297,7 +300,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       // Poll for the run to have totalCostMicros settled before asserting.
       const run = await pollUntil(
         () => ds.getRepository(FlowRun).findOne({ where: { flowRunId: replayRunId } }),
-        (r) => r !== null && BigInt(String(r.totalCostMicros ?? 0)) > 0n,
+        (r) => r != null && BigInt(String(r.totalCostMicros ?? 0)) > 0n,
       );
       expect(run).not.toBeNull();
       // totalCostMicros must equal exactly one application of EXPECTED_COST_MICROS

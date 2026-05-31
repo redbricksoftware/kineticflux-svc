@@ -1,5 +1,5 @@
 import { Flow, type FlowGraph, FlowRun, FlowSecretBinding, FlowVersion, Organization, RoleMembership, RunPriorityTierENUM, SecretRef, User } from '@kineticflux/shared-dto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, type QueryDeepPartialEntity, Repository } from 'typeorm';
 
 export const EMPTY_FLOW_GRAPH: FlowGraph = {
   nodes: [],
@@ -104,7 +104,7 @@ export async function addVertexToPublishedVersion(ds: DataSource, flowId: string
       },
     ] as FlowGraph['nodes'],
   };
-  await versionRepo.update({ flowVersionId: version.flowVersionId }, { data: newGraph });
+  await versionRepo.update({ flowVersionId: version.flowVersionId }, { data: newGraph } as unknown as QueryDeepPartialEntity<FlowVersion>);
 }
 
 export async function deleteSeededOrg(ds: DataSource, organizationId: string): Promise<void> {

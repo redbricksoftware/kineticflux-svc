@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import { Category, Flow, type FlowGraph, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
+import { Category, Flow, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -477,13 +477,12 @@ describe('Templates (e2e)', () => {
       const templateId: string = jsonBody<TemplateBody>(createRes).templateId;
       createdTemplateIds.push(templateId);
 
-      // Insert a flow directly via DataSource pointing at this template
-      const emptyGraph: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+      // Insert a flow directly via DataSource pointing at this template.
+      // Flow has no `data` column — graph lives on FlowVersion.
       const refFlow: Flow = await ds.getRepository(Flow).save(
         ds.getRepository(Flow).create({
           organizationId: orgA.org.organizationId,
           name: `ref-flow-fk-${Date.now()}`,
-          data: emptyGraph,
           isActive: true,
           basedOnTemplateId: templateId,
         }),

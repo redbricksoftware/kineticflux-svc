@@ -57,7 +57,6 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
     platformMembership = await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: platformAdmin.user.userId,
-        organizationId: null,
         roleId: platformRole.roleId,
         isActive: true,
       }),
