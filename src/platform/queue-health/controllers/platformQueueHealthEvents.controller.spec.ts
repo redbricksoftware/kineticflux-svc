@@ -9,7 +9,7 @@ describe('PlatformQueueHealthEventsController', () => {
     const collect = firstValueFrom(c.events().pipe(take(1), toArray()));
     sse.push({ type: 'workerOnline', at: '2026', worker: { workerId: 'a' } as never });
     const [msg] = await collect;
-    const parsed = JSON.parse(msg.data);
+    const parsed = JSON.parse(msg.data) as { type: string; worker: { workerId: string } };
     expect(parsed.type).toBe('workerOnline');
     expect(parsed.worker.workerId).toBe('a');
   });

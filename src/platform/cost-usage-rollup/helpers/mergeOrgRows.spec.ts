@@ -1,11 +1,11 @@
 // svc/src/platform/cost-usage-rollup/helpers/mergeOrgRows.spec.ts
-import { mergeOrgRows } from './mergeOrgRows.js';
+import { mergeOrgRows, type RunnerComputeRow } from './mergeOrgRows.js';
 
 describe('mergeOrgRows', () => {
   it('merges left-only org row with zero compute', () => {
     const tokenRows = [{ orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: '2026-05-24T11:00:00.000Z' }];
-    const computeRows = [];
-    const out = mergeOrgRows(tokenRows, computeRows as any);
+    const computeRows: RunnerComputeRow[] = [];
+    const out = mergeOrgRows(tokenRows, computeRows);
     expect(out).toEqual([
       expect.objectContaining({
         organizationId: 'a',
