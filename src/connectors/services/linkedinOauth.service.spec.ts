@@ -30,9 +30,11 @@ function restoreEnv() {
 }
 
 function build() {
+  // Plain jest.Mock bags; cast to the real collaborator type only at the
+  // constructor boundary, so `expect(repo.create)` is not an unbound-method ref.
   const connectorRead = {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'linkedin' }),
-  } as unknown as Repository<Connector>;
+  };
 
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
@@ -40,24 +42,31 @@ function build() {
       connectorInstanceId: 'new-instance-id',
     })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
-  } as unknown as Repository<ConnectorInstance>;
+  };
 
-  const secretRefRead = {} as Repository<SecretRef>;
+  const secretRefRead = {};
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `LinkedIn OAuth — ${PERSON_ID}` }),
-  } as unknown as SecretRefService;
+  };
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
-  } as unknown as KFEventEmitterV2;
+  };
 
   const redis = {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new LinkedinOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  const svc = new LinkedinOauthService(
+    connectorRead as unknown as Repository<Connector>,
+    instanceWrite as unknown as Repository<ConnectorInstance>,
+    secretRefRead as unknown as Repository<SecretRef>,
+    secretRefService as unknown as SecretRefService,
+    events as unknown as KFEventEmitterV2,
+    redis as never,
+  );
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 
@@ -151,14 +160,14 @@ describe('LinkedinOauthService', () => {
 
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ access_token: 'at', scope: 'openid profile email w_member_social' }),
-      }) as jest.Mock;
+        json: () => Promise.resolve({ access_token: 'at', scope: 'openid profile email w_member_social' }),
+      });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'OAUTH_STATE_REPLAYED' },
       });
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
   });
 
@@ -174,19 +183,19 @@ describe('LinkedinOauthService', () => {
         .mockResolvedValueOnce({
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at', scope: 'openid profile' }),
+          json: () => Promise.resolve({ access_token: 'at', scope: 'openid profile' }),
         })
         .mockResolvedValueOnce({
           // fetchPersonId — missing sub
           ok: true,
-          json: async () => ({ name: 'Test User', email: 'test@example.com' }),
-        }) as jest.Mock;
+          json: () => Promise.resolve({ name: 'Test User', email: 'test@example.com' }),
+        });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'LINKEDIN_OAUTH_NO_PERSON_ID' },
       });
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
 
     it('throws LINKEDIN_OAUTH_USERINFO_FAILED when /v2/userinfo returns 401', async () => {
@@ -198,19 +207,19 @@ describe('LinkedinOauthService', () => {
         .mockResolvedValueOnce({
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at', scope: 'openid' }),
+          json: () => Promise.resolve({ access_token: 'at', scope: 'openid' }),
         })
         .mockResolvedValueOnce({
           // fetchPersonId — 401
           ok: false,
           status: 401,
-        }) as jest.Mock;
+        });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'LINKEDIN_OAUTH_USERINFO_FAILED' },
       });
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
 
     it('happy path: extracts personId from urn:li:person: prefix and creates instance', async () => {
@@ -222,34 +231,36 @@ describe('LinkedinOauthService', () => {
         .mockResolvedValueOnce({
           // exchangeCode
           ok: true,
-          json: async () => ({ access_token: 'at-value', scope: 'openid profile email w_member_social' }),
+          json: () => Promise.resolve({ access_token: 'at-value', scope: 'openid profile email w_member_social' }),
         })
         .mockResolvedValueOnce({
           // fetchPersonId
           ok: true,
-          json: async () => ({ sub: `urn:li:person:${PERSON_ID}`, name: 'Test User', email: 'test@example.com' }),
-        }) as jest.Mock;
+          json: () => Promise.resolve({ sub: `urn:li:person:${PERSON_ID}`, name: 'Test User', email: 'test@example.com' }),
+        });
 
       const result = await svc.completeCallback('code', validState);
       expect(result.connectorInstanceId).toBeTruthy();
 
       // Verify secretRefService received the accessToken in the value JSON
+      const valueMatcher: unknown = expect.stringContaining('at-value');
       expect(secretRefService.create).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
-          value: expect.stringContaining('at-value'),
+          value: valueMatcher,
         }),
         USER,
       );
 
       // Verify instance metadata has personId
+      const metadataMatcher: unknown = expect.objectContaining({ personId: PERSON_ID });
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          metadata: expect.objectContaining({ personId: PERSON_ID }),
+          metadata: metadataMatcher,
         }),
       );
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
 
     it('strips urn:li:person: prefix from sub correctly', async () => {
@@ -261,22 +272,23 @@ describe('LinkedinOauthService', () => {
         .fn()
         .mockResolvedValueOnce({
           ok: true,
-          json: async () => ({ access_token: 'at', scope: 'openid' }),
+          json: () => Promise.resolve({ access_token: 'at', scope: 'openid' }),
         })
         .mockResolvedValueOnce({
           ok: true,
-          json: async () => ({ sub: rawSub }),
-        }) as jest.Mock;
+          json: () => Promise.resolve({ sub: rawSub }),
+        });
 
       await svc.completeCallback('code', validState);
 
+      const strippedMetadataMatcher: unknown = expect.objectContaining({ personId: 'somePersonId123' });
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          metadata: expect.objectContaining({ personId: 'somePersonId123' }),
+          metadata: strippedMetadataMatcher,
         }),
       );
 
-      delete (global as any).fetch;
+      delete (global as { fetch?: unknown }).fetch;
     });
   });
 });
