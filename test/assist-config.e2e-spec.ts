@@ -3,11 +3,13 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, SecretRef, User } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, SecretRef, User } from '@kineticflux/shared-dto';
+import type { AssistOrgConfigViewDTO, AssistPlatformConfigViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 /**
  * E2E coverage for the Assist Config endpoints.
@@ -179,11 +181,12 @@ describe('Assist Config (e2e)', () => {
 
   describe('GET /admin/assist-config', () => {
     it('returns 200 with hasApiKey: false when no platform config exists yet', async () => {
-      const res = await request(app.getHttpServer()).get('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(res.body.hasApiKey).toBe(false);
-      expect(res.body.provider).toBeNull();
-      expect(res.body.modelId).toBeNull();
+      const body = jsonBody<AssistPlatformConfigViewDTO>(res);
+      expect(body.hasApiKey).toBe(false);
+      expect(body.provider).toBeNull();
+      expect(body.modelId).toBeNull();
     });
   });
 
@@ -191,7 +194,7 @@ describe('Assist Config (e2e)', () => {
 
   describe('PATCH /admin/assist-config (initial setup)', () => {
     it('returns 200 and subsequent GET shows hasApiKey: true', async () => {
-      const patchRes = await request(app.getHttpServer())
+      const patchRes = await request(httpServer(app))
         .patch('/admin/assist-config')
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
@@ -201,16 +204,17 @@ describe('Assist Config (e2e)', () => {
         })
         .expect(200);
 
-      expect(patchRes.body.hasApiKey).toBe(true);
-      expect(patchRes.body.provider).toBe(AssistProviderENUM.ANTHROPIC);
-      expect(patchRes.body.modelId).toBe('claude-sonnet-4-6');
+      const patchBody = jsonBody<AssistPlatformConfigViewDTO>(patchRes);
+      expect(patchBody.hasApiKey).toBe(true);
+      expect(patchBody.provider).toBe(AssistProviderENUM.ANTHROPIC);
+      expect(patchBody.modelId).toBe('claude-sonnet-4-6');
 
       // vault.write should have been called once to store the key
       expect(vaultMock.write).toHaveBeenCalledTimes(1);
 
-      const getRes = await request(app.getHttpServer()).get('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const getRes = await request(httpServer(app)).get('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(getRes.body.hasApiKey).toBe(true);
+      expect(jsonBody<AssistPlatformConfigViewDTO>(getRes).hasApiKey).toBe(true);
     });
   });
 
@@ -226,15 +230,16 @@ describe('Assist Config (e2e)', () => {
 
       vaultMock.write.mockClear();
 
-      const rotateRes = await request(app.getHttpServer()).patch('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ apiKey: 'sk-ant-e2e-rotated' }).expect(200);
+      const rotateRes = await request(httpServer(app)).patch('/admin/assist-config').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ apiKey: 'sk-ant-e2e-rotated' }).expect(200);
 
-      expect(rotateRes.body.hasApiKey).toBe(true);
+      expect(jsonBody<AssistPlatformConfigViewDTO>(rotateRes).hasApiKey).toBe(true);
 
       // vault.write called exactly once for the rotation
       expect(vaultMock.write).toHaveBeenCalledTimes(1);
 
       // The path must be the same vault path (rotation, not a new secret)
-      const rotationPath: string = vaultMock.write.mock.calls[0]?.[0] as string;
+      const firstCallArgs = vaultMock.write.mock.calls[0] as [string, ...unknown[]] | undefined;
+      const rotationPath = firstCallArgs?.[0];
       expect(rotationPath).toBe(firstWritePath);
 
       // Confirm DB also has the same apiKeyVaultPath
@@ -248,31 +253,33 @@ describe('Assist Config (e2e)', () => {
 
   describe('Org OWNER mode transitions (downward)', () => {
     it('PLATFORM_KEY → ORG_KEY: mode transition succeeds (200)', async () => {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .patch(`/organizations/${orgAId}/assist-config`)
         .set('Authorization', `Bearer ${ownerA.accessToken}`)
         .send({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-org-a' })
         .expect(200);
 
-      expect(res.body.mode).toBe(AssistModeENUM.ORG_KEY);
-      expect(res.body.hasApiKey).toBe(true);
+      const body = jsonBody<AssistOrgConfigViewDTO>(res);
+      expect(body.mode).toBe(AssistModeENUM.ORG_KEY);
+      expect(body.hasApiKey).toBe(true);
     });
 
     it('can update provider/modelId/apiKey while already in ORG_KEY mode (200)', async () => {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .patch(`/organizations/${orgAId}/assist-config`)
         .set('Authorization', `Bearer ${ownerA.accessToken}`)
         .send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-5', apiKey: 'sk-ant-org-a-v2' })
         .expect(200);
 
-      expect(res.body.mode).toBe(AssistModeENUM.ORG_KEY);
-      expect(res.body.modelId).toBe('claude-opus-4-5');
+      const body = jsonBody<AssistOrgConfigViewDTO>(res);
+      expect(body.mode).toBe(AssistModeENUM.ORG_KEY);
+      expect(body.modelId).toBe('claude-opus-4-5');
     });
 
     it('ORG_KEY → DISABLED: downward transition succeeds (200)', async () => {
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.DISABLED }).expect(200);
+      const res = await request(httpServer(app)).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.DISABLED }).expect(200);
 
-      expect(res.body.mode).toBe(AssistModeENUM.DISABLED);
+      expect(jsonBody<AssistOrgConfigViewDTO>(res).mode).toBe(AssistModeENUM.DISABLED);
     });
   });
 
@@ -282,11 +289,11 @@ describe('Assist Config (e2e)', () => {
     // At this point orgA is in DISABLED mode (from test 4).
 
     it('DISABLED → ORG_KEY returns 403 for org OWNER', async () => {
-      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.ORG_KEY }).expect(403);
+      await request(httpServer(app)).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.ORG_KEY }).expect(403);
     });
 
     it('DISABLED → PLATFORM_KEY returns 403 for org OWNER', async () => {
-      await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.PLATFORM_KEY }).expect(403);
+      await request(httpServer(app)).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).send({ mode: AssistModeENUM.PLATFORM_KEY }).expect(403);
     });
   });
 
@@ -300,9 +307,9 @@ describe('Assist Config (e2e)', () => {
       // Platform admin needs org-scoped token entry to pass PermissionsRESTGuard
       // (guard filters by organizationId === null OR === orgId). The platform
       // admin token has organizationId: null so it applies globally.
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ mode: AssistModeENUM.PLATFORM_KEY }).expect(200);
+      const res = await request(httpServer(app)).patch(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ mode: AssistModeENUM.PLATFORM_KEY }).expect(200);
 
-      expect(res.body.mode).toBe(AssistModeENUM.PLATFORM_KEY);
+      expect(jsonBody<AssistOrgConfigViewDTO>(res).mode).toBe(AssistModeENUM.PLATFORM_KEY);
     });
   });
 
@@ -314,7 +321,7 @@ describe('Assist Config (e2e)', () => {
       // organizationId === null || === orgIdFromPath. Org A owner's perms
       // are scoped to orgA, so against orgB's path the effective set is
       // empty → guard returns 403 before the service can inspect the row.
-      await request(app.getHttpServer()).get(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).expect(403);
+      await request(httpServer(app)).get(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerA.accessToken}`).expect(403);
     });
   });
 
@@ -322,7 +329,7 @@ describe('Assist Config (e2e)', () => {
 
   describe('permission gating', () => {
     it('org MEMBER gets 403 reading own org assist-config', async () => {
-      await request(app.getHttpServer()).get(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
+      await request(httpServer(app)).get(`/organizations/${orgAId}/assist-config`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
     });
   });
 
@@ -331,9 +338,9 @@ describe('Assist Config (e2e)', () => {
   describe('DTO validation: apiKey rejected when mode is not ORG_KEY', () => {
     it('returns 400 when apiKey sent alongside mode: DISABLED', async () => {
       // First ensure orgB is in PLATFORM_KEY (its default) so ownerB can PATCH
-      const res = await request(app.getHttpServer()).patch(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerB.accessToken}`).send({ mode: AssistModeENUM.DISABLED, apiKey: 'should-be-rejected' }).expect(400);
+      const res = await request(httpServer(app)).patch(`/organizations/${orgBId}/assist-config`).set('Authorization', `Bearer ${ownerB.accessToken}`).send({ mode: AssistModeENUM.DISABLED, apiKey: 'should-be-rejected' }).expect(400);
 
-      expect(res.body.message).toContain('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
+      expect(jsonBody<{ message: string }>(res).message).toContain('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
     });
   });
 });

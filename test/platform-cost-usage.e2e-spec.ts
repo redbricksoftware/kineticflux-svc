@@ -25,11 +25,13 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import { FlowRunVertexResult, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, User, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRunVertexResult, PermissionENUM, Role, RoleENUM, RoleMembership, User, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import type { PlatformCostUsageSnapshotDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import { AppModule } from '../src/app.module.js';
 import { TokenSvcClientService } from '../src/token-svc/services/token-svc-client.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('GET /platform/cost-usage (e2e)', () => {
   let app: INestApplication;
@@ -49,14 +51,14 @@ describe('GET /platform/cost-usage (e2e)', () => {
   const orgCDeleted = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 
   // Mock the upstream so we test composition, not the cross-service HTTP boundary.
-  const mockedTokenSvc = {
+  const mockedTokenSvc: { adminGetCrossOrgCostSummary: jest.Mock } = {
     adminGetCrossOrgCostSummary: jest.fn(),
   };
 
   beforeAll(async () => {
     module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(TokenSvcClientService)
-      .useValue(mockedTokenSvc as any)
+      .useValue(mockedTokenSvc)
       .compile();
 
     app = module.createNestApplication();
@@ -118,17 +120,17 @@ describe('GET /platform/cost-usage (e2e)', () => {
       error: null,
       skipReason: null,
       reusedFromRunId: null,
-      inputTokens: '0' as unknown as string,
-      outputTokens: '0' as unknown as string,
-      cacheCreationTokens: '0' as unknown as string,
-      cacheReadTokens: '0' as unknown as string,
-      costMicros: '0' as unknown as string,
+      inputTokens: '0',
+      outputTokens: '0',
+      cacheCreationTokens: '0',
+      cacheReadTokens: '0',
+      costMicros: '0',
       usageEventId: null,
       modelSlug: null,
       providerSlug: null,
       usageOccurredAt: null,
-      appliedEventSeqs: [] as unknown as string[],
-      eventSeq: String(seq++) as unknown as string,
+      appliedEventSeqs: [],
+      eventSeq: String(seq++),
       updatedAt: null,
       ...overrides,
     });
@@ -209,46 +211,47 @@ describe('GET /platform/cost-usage (e2e)', () => {
   it('returns the snapshot for a platform admin', async () => {
     const orgAId = seeded.orgs[0].organizationId;
 
-    const res = await request(app.getHttpServer()).get('/platform/cost-usage').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get('/platform/cost-usage').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    const body = jsonBody<PlatformCostUsageSnapshotDTO>(res);
 
     // ---- KPI ----------------------------------------------------------------
     // totalSpend24hCents = 100 (orgA) + 50 (orgB) + 0 (orgCDeleted) = 150
-    expect(res.body.kpi.totalSpend24hCents).toBe('150');
+    expect(body.kpi.totalSpend24hCents).toBe('150');
     // totalComputeMs24h = 5000 (orgA -1h) + 3000 (orgA -2h) + 12000 (orgB -1h) = 20000
-    expect(res.body.kpi.totalComputeMs24h).toBe('20000');
+    expect(body.kpi.totalComputeMs24h).toBe('20000');
     // activeOrgs24h: orgA (spend=100) + orgB (spend=50) → 2 orgs with spend24h > 0
-    expect(res.body.kpi.activeOrgs24h).toBe(2);
+    expect(body.kpi.activeOrgs24h).toBe(2);
 
     // ---- Per-org rows -------------------------------------------------------
-    expect(res.body.orgs).toHaveLength(3);
+    expect(body.orgs).toHaveLength(3);
 
     // OrgA should have the correct compute figures
-    const orgARow = res.body.orgs.find((r: any) => r.organizationId === orgAId);
+    const orgARow = body.orgs.find((r) => r.organizationId === orgAId);
     expect(orgARow).toBeDefined();
-    expect(orgARow.organizationName).toBe(seeded.orgs[0].name);
+    expect(orgARow?.organizationName).toBe(seeded.orgs[0].name);
     // computeMs24h = 5000 + 3000 = 8000
-    expect(orgARow.computeMs24h).toBe('8000');
+    expect(orgARow?.computeMs24h).toBe('8000');
     // computeMs7d = 5000 + 3000 + 7000 = 15000
-    expect(orgARow.computeMs7d).toBe('15000');
+    expect(orgARow?.computeMs7d).toBe('15000');
 
     // OrgC is a deleted org — its name should be null
-    const deleted = res.body.orgs.find((r: any) => r.organizationId === orgCDeleted);
+    const deleted = body.orgs.find((r) => r.organizationId === orgCDeleted);
     expect(deleted).toBeDefined();
-    expect(deleted.organizationName).toBeNull();
-    expect(deleted.computeMs24h).toBe('0');
+    expect(deleted?.organizationName).toBeNull();
+    expect(deleted?.computeMs24h).toBe('0');
 
     // ---- Top spenders -------------------------------------------------------
-    expect(res.body.topSpenders).toHaveLength(3);
+    expect(body.topSpenders).toHaveLength(3);
 
     // ---- Envelope -----------------------------------------------------------
-    expect(typeof res.body.snapshotAt).toBe('string');
+    expect(typeof body.snapshotAt).toBe('string');
   });
 
   it('returns 403 for a non-platform-admin user', async () => {
     const orgId = seeded.orgs[0].organizationId;
     const orgUser = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ]);
 
-    await request(app.getHttpServer()).get('/platform/cost-usage').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
+    await request(httpServer(app)).get('/platform/cost-usage').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
 
     await deleteBootstrappedUser(ds, orgUser);
   });

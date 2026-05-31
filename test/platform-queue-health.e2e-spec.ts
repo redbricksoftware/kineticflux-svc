@@ -41,12 +41,14 @@ import type { Queue } from 'bullmq';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
 import { Redis } from 'ioredis';
-import { Flow, FlowRun, Organization, Permission, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, PermissionENUM } from '@kineticflux/shared-dto';
+import { FlowRun, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, PermissionENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider.js';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 import type { FlowGraph } from '@kineticflux/shared-dto';
+import type { QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -79,7 +81,6 @@ describe('GET /platform/queue-health (e2e)', () => {
   let platformMembership: RoleMembership;
 
   // IDs of rows created by this suite (for cleanup).
-  let runningRunId: string | undefined;
   let failedRunId: string | undefined;
 
   beforeAll(async () => {
@@ -139,7 +140,7 @@ describe('GET /platform/queue-health (e2e)', () => {
     const org1Id = seeded.orgs[0].organizationId;
     const flowId1 = seeded.flowsByOrg[org1Id][0];
 
-    const runningRun = await runsRepo.save(
+    await runsRepo.save(
       runsRepo.create({
         organizationId: org1Id,
         flowId: flowId1,
@@ -167,7 +168,6 @@ describe('GET /platform/queue-health (e2e)', () => {
         targetVertexId: null,
       }),
     );
-    runningRunId = runningRun.flowRunId;
 
     // 4. Seed a FAILED FlowRun with error.class so recentFailures picks it up.
     const failedRun = await runsRepo.save(
@@ -231,7 +231,7 @@ describe('GET /platform/queue-health (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('returns 401 with no Authorization header', async () => {
-    await request(app.getHttpServer()).get('/platform/queue-health').expect(401);
+    await request(httpServer(app)).get('/platform/queue-health').expect(401);
   });
 
   // ---------------------------------------------------------------------------
@@ -240,50 +240,53 @@ describe('GET /platform/queue-health (e2e)', () => {
 
   describe('GET /platform/queue-health — snapshot content', () => {
     it('returns 200 with a valid platform-admin JWT', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(res.body).toHaveProperty('queues');
-      expect(res.body).toHaveProperty('workers');
-      expect(res.body).toHaveProperty('wedgedCount');
-      expect(res.body).toHaveProperty('recentFailures');
-      expect(res.body).toHaveProperty('generatedAt');
+      const body = jsonBody<QueueHealthSnapshotDTO>(res);
+      expect(body).toHaveProperty('queues');
+      expect(body).toHaveProperty('workers');
+      expect(body).toHaveProperty('wedgedCount');
+      expect(body).toHaveProperty('recentFailures');
+      expect(body).toHaveProperty('generatedAt');
     });
 
     it('runs-default queue has wait >= 3 after enqueueing 3 jobs', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      const defaultQueue = res.body.queues.find((q: { name: string }) => q.name === 'runs-default');
+      const defaultQueue = jsonBody<QueueHealthSnapshotDTO>(res).queues.find((q) => q.name === 'runs-default');
       expect(defaultQueue).toBeDefined();
-      expect(defaultQueue.wait).toBeGreaterThanOrEqual(3);
+      expect(defaultQueue?.wait).toBeGreaterThanOrEqual(3);
     });
 
     it('workers array contains both seeded heartbeat IDs', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      const workerIds: string[] = res.body.workers.map((w: { workerId: string }) => w.workerId).sort();
+      const workerIds: string[] = jsonBody<QueueHealthSnapshotDTO>(res)
+        .workers.map((w) => w.workerId)
+        .sort();
       expect(workerIds).toContain(WORKER_A_ID);
       expect(workerIds).toContain(WORKER_B_ID);
     });
 
     it('host-A worker has state "wedged" due to stale heartbeatAt', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      const workerA = res.body.workers.find((w: { workerId: string }) => w.workerId === WORKER_A_ID);
+      const workerA = jsonBody<QueueHealthSnapshotDTO>(res).workers.find((w) => w.workerId === WORKER_A_ID);
       expect(workerA).toBeDefined();
-      expect(workerA.state).toBe('wedged');
+      expect(workerA?.state).toBe('wedged');
     });
 
     it('wedgedCount equals 1 (only host-A is wedged)', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
-      expect(res.body.wedgedCount).toBe(1);
+      expect(jsonBody<QueueHealthSnapshotDTO>(res).wedgedCount).toBe(1);
     });
 
     it('recentFailures contains the seeded FAILED run', async () => {
-      const res = await request(app.getHttpServer()).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       expect(failedRunId).toBeDefined();
-      const match = res.body.recentFailures.find((f: { flowRunId: string }) => f.flowRunId === failedRunId);
+      const match = jsonBody<QueueHealthSnapshotDTO>(res).recentFailures.find((f) => f.flowRunId === failedRunId);
       expect(match).toBeDefined();
     });
   });
