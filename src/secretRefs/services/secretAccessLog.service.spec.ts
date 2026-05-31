@@ -12,18 +12,29 @@ describe('SecretAccessLogService', () => {
   };
   let svc: SecretAccessLogService;
 
+  interface DeleteQbMock {
+    comment: jest.Mock;
+    from: jest.Mock;
+    where: jest.Mock;
+    execute: jest.Mock;
+  }
+  interface QbMock {
+    delete: jest.Mock;
+    comment: jest.Mock;
+  }
+
   beforeEach(async () => {
     repo.lastComments = [];
-    const dqb: any = {
+    const dqb: DeleteQbMock = {
       comment: jest.fn((c: string) => {
         repo.lastComments.push(c);
         return dqb;
       }),
       from: jest.fn(() => dqb),
       where: jest.fn(() => dqb),
-      execute: jest.fn(async () => ({ affected: 5, raw: [] })),
+      execute: jest.fn(() => Promise.resolve({ affected: 5, raw: [] })),
     };
-    const qb: any = {
+    const qb: QbMock = {
       delete: jest.fn(() => dqb),
       comment: jest.fn((c: string) => {
         repo.lastComments.push(c);
