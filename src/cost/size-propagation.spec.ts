@@ -1,8 +1,11 @@
 import { propagateSizes } from './size-propagation.js';
-import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import type { FlowGraph, FlowNode, FlowNodeData } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import { ComponentCategoryENUM } from '@kineticflux/shared-dto/enums/componentCategory.enum';
+import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
+import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
 
-function node(id: string, componentId: string, data: any = {}): FlowNode {
+function node(id: string, componentId: string, data: FlowNodeData = {}): FlowNode {
   return { id, position: { x: 0, y: 0 }, data: { componentId, ...data } };
 }
 
@@ -14,10 +17,10 @@ const fakeManifests: Record<string, ComponentManifestDTO> = {
     displayName: 'Filter',
     description: '',
     icon: '',
-    category: 'LOGIC' as any,
-    kind: 'ACTION' as any,
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
     version: 1,
-    inputs: [{ kind: 'data', name: 'items', displayName: 'Items', accepts: 'array' } as any],
+    inputs: [{ type: InputTypeENUM.DATA, name: 'items', displayName: 'Items' }],
     outputs: [],
     costContract: { kind: 'passthrough', outputSize: { kind: 'echoInput' } },
   },
@@ -28,11 +31,11 @@ const fakeManifests: Record<string, ComponentManifestDTO> = {
     displayName: 'Llm',
     description: '',
     icon: '',
-    category: 'AGENT' as any,
-    kind: 'ACTION' as any,
+    category: ComponentCategoryENUM.AGENT,
+    kind: ComponentKindENUM.ACTION,
     version: 1,
     inputs: [],
-    outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'Language Model', handleType: 'LlmClient' } as any],
+    outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'Language Model', handleType: 'LlmClient' }],
     costContract: { kind: 'llmHandle', modelFrom: 'model' },
   },
 };
