@@ -1,4 +1,18 @@
+import type { Repository } from 'typeorm';
+import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
+import type { PostAdminUsageDTO } from '../../token-svc/dto/index.js';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { UsageEventRetrySchedule } from './usage-event-retry.schedule.js';
+
+interface RepoMock {
+  query: jest.Mock;
+  update: jest.Mock<Promise<{ affected: number }>, [Record<string, unknown>, Record<string, unknown>]>;
+}
+interface TokenSvcMock {
+  recordUsageAdmin: jest.Mock<Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string }>, [PostAdminUsageDTO]>;
+}
+const asRepo = (m: RepoMock): Repository<FlowRunVertexResult> => m as unknown as Repository<FlowRunVertexResult>;
+const asTokenSvc = (m: TokenSvcMock): TokenSvcClientService => m as unknown as TokenSvcClientService;
 
 /** Build a minimal row as the raw query would return it. */
 function makeRow(overrides: Partial<ReturnType<typeof baseRow>> = {}) {
@@ -25,14 +39,14 @@ function baseRow() {
 
 describe('UsageEventRetrySchedule', () => {
   function makeSchedule(rows: ReturnType<typeof baseRow>[] = []) {
-    const repo = {
+    const repo: RepoMock = {
       query: jest.fn().mockResolvedValue(rows),
-      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const tokenSvc = {
-      recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
+    const tokenSvc: TokenSvcMock = {
+      recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
     };
-    const sched = new UsageEventRetrySchedule(repo as never, tokenSvc as never);
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
     return { sched, repo, tokenSvc };
   }
 
@@ -79,17 +93,17 @@ describe('UsageEventRetrySchedule', () => {
   it('writes back usageEventId from the most recent successful response', async () => {
     let callCount = 0;
     const row = makeRow({ appliedEventSeqs: ['seq-a', 'seq-b', 'seq-c'] });
-    const tokenSvc = {
-      recordUsageAdmin: jest.fn().mockImplementation(() => {
+    const tokenSvc: TokenSvcMock = {
+      recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockImplementation(() => {
         callCount++;
         return Promise.resolve({ id: `event-id-${callCount}`, replayed: false, costCents: '10', costUsd: '0.001' });
       }),
     };
-    const repo = {
+    const repo: RepoMock = {
       query: jest.fn().mockResolvedValue([row]),
-      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const sched = new UsageEventRetrySchedule(repo as never, tokenSvc as never);
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
     await sched.sweep();
 
     expect(repo.update).toHaveBeenCalledTimes(1);
@@ -123,14 +137,14 @@ describe('UsageEventRetrySchedule', () => {
 
   it('does not write back usageEventId when all recordUsageAdmin calls fail', async () => {
     const row = makeRow({ appliedEventSeqs: ['seq-1'] });
-    const tokenSvc = {
-      recordUsageAdmin: jest.fn().mockRejectedValue(new Error('token-svc down')),
+    const tokenSvc: TokenSvcMock = {
+      recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockRejectedValue(new Error('token-svc down')),
     };
-    const repo = {
+    const repo: RepoMock = {
       query: jest.fn().mockResolvedValue([row]),
-      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const sched = new UsageEventRetrySchedule(repo as never, tokenSvc as never);
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
     await sched.sweep();
     expect(repo.update).not.toHaveBeenCalled();
   });
