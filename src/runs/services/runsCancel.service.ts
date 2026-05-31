@@ -43,10 +43,11 @@ export class RunsCancelService {
     // splits; today all tiers share one instance but the semantics are
     // correct either way).
     try {
-      // bullmq's Queue.client getter returns its internal RedisClient type,
-      // which does not resolve under svc's nodenext ESM — annotate as the
-      // ioredis Redis it actually is so `.publish` is typed (not unsafe-call).
-      const client: Redis = await this.queueForTier(run.priorityTier).client;
+      // bullmq's Queue.client getter resolves to bullmq's own IRedisClient,
+      // not the ioredis Redis it is at runtime, so a plain `: Redis`
+      // annotation fails to compile (IRedisClient is the narrower type).
+      // Assert through unknown so `.publish` is typed (not unsafe-call).
+      const client = (await this.queueForTier(run.priorityTier).client) as unknown as Redis;
       await client.publish(`run:${flowRunId}:cancel`, '1');
     } catch (err) {
       this.log.warn(`failed to publish cancel for run=${flowRunId}: ${(err as Error).message}`);

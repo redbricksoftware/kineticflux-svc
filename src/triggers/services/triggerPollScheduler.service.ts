@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Queue } from 'bullmq';
+import type { Redis } from 'ioredis';
 import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -314,7 +315,10 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     // A Redis SET NX marker makes re-fetching the same message idempotent:
     // overlapping polls, a crash between enqueue and cursor advance, or a
     // vendor that re-delivers a message will not spawn duplicate FlowRuns.
-    const redis = await this.pollQueue.client;
+    // bullmq's Queue.client getter resolves to bullmq's own IRedisClient,
+    // whose narrower `.set` overload rejects the EX/NX form; assert through
+    // unknown to the ioredis Redis it is at runtime.
+    const redis = (await this.pollQueue.client) as unknown as Redis;
     let anyEnqueueFailed = false;
     for (const message of result.messages) {
       const dedupKey = `${POLL_DEDUP_KEY_PREFIX}${trigger.triggerId}:${message.id}`;
