@@ -9,6 +9,7 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
+import type { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
 import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 
@@ -42,14 +43,14 @@ describe('VertexPayloadsInternalController', () => {
   it('calls upsertPayload with flowRunId and full DTO', async () => {
     svc.upsertPayload.mockResolvedValue({ organizationId: ORG_ID });
 
-    const dto = {
+    const dto: CreateVertexPayloadDTO = {
       vertexId: 'slack-post-1',
       iterationIndex: 0,
       inputPayload: { channel: '#general', text: 'hello' },
       outputPayload: { messageId: 'msg-123' },
     };
 
-    await controller.create(FLOW_RUN_ID, dto as any);
+    await controller.create(FLOW_RUN_ID, dto);
 
     expect(svc.upsertPayload).toHaveBeenCalledTimes(1);
     expect(svc.upsertPayload).toHaveBeenCalledWith(FLOW_RUN_ID, dto);
@@ -64,7 +65,7 @@ describe('VertexPayloadsInternalController', () => {
     const result = await controller.create(FLOW_RUN_ID, {
       vertexId: 'http-request-1',
       iterationIndex: 0,
-    } as any);
+    });
 
     expect(result).toBeUndefined();
   });
@@ -75,14 +76,14 @@ describe('VertexPayloadsInternalController', () => {
   it('passes null inputPayload and outputPayload to service', async () => {
     svc.upsertPayload.mockResolvedValue({ organizationId: ORG_ID });
 
-    const dto = {
+    const dto: CreateVertexPayloadDTO = {
       vertexId: 'transform-1',
       iterationIndex: 2,
       inputPayload: null,
       outputPayload: null,
     };
 
-    await controller.create(FLOW_RUN_ID, dto as any);
+    await controller.create(FLOW_RUN_ID, dto);
 
     expect(svc.upsertPayload).toHaveBeenCalledWith(FLOW_RUN_ID, dto);
   });
@@ -93,6 +94,6 @@ describe('VertexPayloadsInternalController', () => {
   it('propagates NotFoundException when service cannot find the flow run', async () => {
     svc.upsertPayload.mockRejectedValue(new NotFoundException('flow run not found'));
 
-    await expect(controller.create('non-existent-run-id', { vertexId: 'v1', iterationIndex: 0 } as any)).rejects.toMatchObject({ status: 404, message: 'flow run not found' });
+    await expect(controller.create('non-existent-run-id', { vertexId: 'v1', iterationIndex: 0 })).rejects.toMatchObject({ status: 404, message: 'flow run not found' });
   });
 });
