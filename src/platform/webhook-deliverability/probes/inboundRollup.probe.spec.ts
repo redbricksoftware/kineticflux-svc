@@ -1,10 +1,12 @@
+import type { Repository } from 'typeorm';
+import type { WebhookDelivery } from '@kineticflux/shared-dto';
 import { InboundRollupProbe } from './inboundRollup.probe.js';
 
 describe('InboundRollupProbe', () => {
-  function makeRepo(rows: Array<{ hour: Date; isAccepted: boolean; n: string }>) {
+  function makeRepo(rows: Array<{ hour: Date; isAccepted: boolean; n: string }>): Repository<WebhookDelivery> {
     return {
       query: jest.fn().mockResolvedValue(rows),
-    } as any;
+    } as unknown as Repository<WebhookDelivery>;
   }
 
   it('zero-fills 24 buckets and aggregates KPI', async () => {

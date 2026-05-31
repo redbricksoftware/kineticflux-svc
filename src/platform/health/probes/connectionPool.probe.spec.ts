@@ -73,7 +73,7 @@ describe('ConnectionPoolProbe', () => {
     const probe = new ConnectionPoolProbe(writerDs, readDs);
     const result = await probe.probe();
     expect(result.status).toBe('up');
-    const detail = result.detail as any;
+    const detail = result.detail as { writer: { total: number; waiting: number }; read: { total: number } };
     expect(detail.writer.total).toBe(20);
     expect(detail.read.total).toBe(5);
     expect(detail.writer.waiting).toBe(1);

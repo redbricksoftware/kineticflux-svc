@@ -1,9 +1,10 @@
-import { WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { WebhookDeliveryResultENUM, type WebhookDelivery } from '@kineticflux/shared-dto';
+import type { Repository } from 'typeorm';
 import { VendorBreakdownProbe } from './vendorBreakdown.probe.js';
 
 describe('VendorBreakdownProbe', () => {
-  function makeRepo(rows: Array<{ userAgent: string | null; result: string; n: string }>) {
-    return { query: jest.fn().mockResolvedValue(rows) } as any;
+  function makeRepo(rows: Array<{ userAgent: string | null; result: string; n: string }>): Repository<WebhookDelivery> {
+    return { query: jest.fn().mockResolvedValue(rows) } as unknown as Repository<WebhookDelivery>;
   }
 
   it('folds UA into vendor buckets with topRejectReason and Unknown last', async () => {
