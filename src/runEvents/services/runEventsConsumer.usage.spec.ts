@@ -9,11 +9,9 @@
  */
 import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
-import { PricingCacheService } from '../../cost/pricing-cache.service.js';
-import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
-import { TokenSvcClientService, RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import type { RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { RunEventsConsumerService } from './runEventsConsumer.service.js';
-import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers / mocks
@@ -33,9 +31,10 @@ function makeResultsServiceMock() {
     getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
     getOrganizationId: jest.fn().mockResolvedValue('org-123'),
   };
+  const upsertFromEvent = jest.fn<Promise<boolean>, [RunEvent, string, UsageResultInput | undefined]>().mockResolvedValue(true);
   return {
     getSnapshotCache: jest.fn().mockReturnValue(snapshotCache),
-    upsertFromEvent: jest.fn().mockResolvedValue(true),
+    upsertFromEvent,
     _snapshotCache: snapshotCache,
   };
 }
