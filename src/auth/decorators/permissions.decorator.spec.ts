@@ -12,7 +12,7 @@ describe('@RequirePermissions', () => {
         /* noop */
       }
     }
-    const proto = C.prototype as unknown as Record<string, object>;
+    const proto = C.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.handler);
     expect(meta).toEqual([PermissionENUM.FLOW_READ]);
   });
@@ -24,7 +24,7 @@ describe('@RequirePermissions', () => {
         /* noop */
       }
     }
-    const proto = C.prototype as unknown as Record<string, object>;
+    const proto = C.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     const meta = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.handler);
     expect(meta).toEqual([PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]);
   });

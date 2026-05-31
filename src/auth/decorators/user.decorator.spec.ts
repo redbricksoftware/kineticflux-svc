@@ -1,6 +1,10 @@
 import { ExecutionContext } from '@nestjs/common';
-import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { CurrentUser, RequestUser } from './user.decorator.js';
+
+// NestJS stores param-decorator factories under this metadata key.
+// The constant lives in @nestjs/common/constants but that file is not in
+// the package's exports map (nodenext). Use the well-known literal directly.
+const ROUTE_ARGS_METADATA = '__routeArguments__';
 
 function buildCtx(user: unknown): ExecutionContext {
   return {

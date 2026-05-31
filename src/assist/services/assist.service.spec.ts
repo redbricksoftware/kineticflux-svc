@@ -74,7 +74,7 @@ const { AssistService } = await import('./assist.service.js');
 // Constructs a fully-stubbed AssistService (all 17 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 17 }, () => null as never) as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 17 }, () => null as never) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -129,7 +129,7 @@ function fakeRepoFactory() {
   }
 
   const conv = {
-    findOne: (opts: { where: Record<string, unknown> }) => Promise.resolve(conversations.find((c) => matchWhere(c, opts.where))),
+    findOne: (opts: { where: Record<string, unknown> }) => Promise.resolve(conversations.find((c) => matchWhere(c as unknown as Record<string, unknown>, opts.where))),
     save: (row: Partial<ConvRow>) => {
       const existing = row.id ? conversations.find((c) => c.id === row.id) : null;
       if (existing) {
@@ -149,11 +149,11 @@ function fakeRepoFactory() {
       conversations.push(created);
       return Promise.resolve(created);
     },
-    find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(conversations.filter((c) => matchWhere(c, opts.where))),
+    find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(conversations.filter((c) => matchWhere(c as unknown as Record<string, unknown>, opts.where))),
   };
 
   const msg = {
-    find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(messages.filter((m) => matchWhere(m, opts.where)).sort((a, b) => +a.createdAt - +b.createdAt)),
+    find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(messages.filter((m) => matchWhere(m as unknown as Record<string, unknown>, opts.where)).sort((a, b) => +a.createdAt - +b.createdAt)),
     save: (row: Partial<MsgRow>) => {
       const id = row.id ?? `msg-${++n}`;
       const created: MsgRow = {
@@ -253,6 +253,7 @@ describe('AssistService — greet/load/reset', () => {
       {} as never, // ComponentAIMetadataService — unused
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService
+      {} as never, // ConnectorRegistryService — unused
     );
   });
 
@@ -311,6 +312,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
+        {} as never, // ConnectorRegistryService — unused
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -336,6 +338,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — loadConversation doesn't call resolveOrThrow
+        {} as never, // ConnectorRegistryService — unused
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -369,6 +372,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
+        {} as never, // ConnectorRegistryService — unused
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -394,6 +398,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as never,
         {} as never, // ConnectorInstanceService — unused
         {} as never, // AssistConfigService — reset doesn't call resolveOrThrow
+        {} as never, // ConnectorRegistryService — unused
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -477,6 +482,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as never,
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService
+      {} as never, // ConnectorRegistryService — unused
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -573,6 +579,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as never,
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver,
+      {} as never, // ConnectorRegistryService — unused
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -895,6 +902,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as never,
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService
+      {} as never, // ConnectorRegistryService — unused
     );
 
     const anthropicMock2 = {
@@ -934,7 +942,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
 
     await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
 
-    const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as { code: string }).code === 'tool_output_invalid');
+    const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as unknown as { code: string }).code === 'tool_output_invalid');
     expect(errorEvent).toBeDefined();
     expect(sinkEvents.at(-1)?.type).toBe('done');
   });
@@ -985,6 +993,7 @@ describe('AssistService — config resolver gates', () => {
       {} as never,
       {} as never, // ConnectorInstanceService — unused
       defaultOkResolver, // AssistConfigService (will be overridden per test)
+      {} as never, // ConnectorRegistryService — unused
     );
   });
 

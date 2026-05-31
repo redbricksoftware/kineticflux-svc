@@ -26,6 +26,8 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       templates: { listForOrg: jest.fn().mockResolvedValue([{ id: 't-1', name: 'Greeter', aiSummary: 'Sends a hi', aiUsageNotes: 'Use this for greeting' }]) },
       secretRefs: {},
       componentAiMetadata: { resolveForComponent: jest.fn().mockResolvedValue({ aiSummary: null, aiSystemPromptNotes: null }) },
+      connectorInstances: {},
+      connectorRegistry: {},
     },
     ...overrides,
   };

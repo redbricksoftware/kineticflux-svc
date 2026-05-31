@@ -436,13 +436,13 @@ describe('AdminUserService', () => {
 
   it('revokePlatformRole sets isActive=false and stamps deactivatedAt', async () => {
     const u: User = { userId: 'u1' } as User;
-    const m: RoleMembership = {
+    const m = {
       roleMembershipId: 'rm1',
       userId: 'u1',
       roleId: 'r-platform',
       organizationId: undefined,
       isActive: true,
-    };
+    } as unknown as RoleMembership;
     const { sut, membershipRepo } = build([u], [m]);
 
     await sut.revokePlatformRole('u1', 'rm1');
@@ -454,13 +454,13 @@ describe('AdminUserService', () => {
 
   it('revokePlatformRole bumps the target user tokenVersion (H1)', async () => {
     const u: User = { userId: 'u1', tokenVersion: 5 } as User;
-    const m: RoleMembership = {
+    const m = {
       roleMembershipId: 'rm1',
       userId: 'u1',
       roleId: 'r-platform',
       organizationId: undefined,
       isActive: true,
-    };
+    } as unknown as RoleMembership;
     const { sut, userRepo } = build([u], [m]);
 
     await sut.revokePlatformRole('u1', 'rm1');
@@ -469,13 +469,13 @@ describe('AdminUserService', () => {
   });
 
   it('revokePlatformRole 404 when membership not found or org-scoped', async () => {
-    const orgMembership: RoleMembership = {
+    const orgMembership = {
       roleMembershipId: 'rm-org',
       userId: 'u1',
       roleId: 'r-member',
       organizationId: 'org-A',
       isActive: true,
-    };
+    } as unknown as RoleMembership;
     const { sut } = build([{ userId: 'u1' } as User], [orgMembership]);
     await expect(sut.revokePlatformRole('u1', 'rm-org')).rejects.toBeInstanceOf(NotFoundException);
     await expect(sut.revokePlatformRole('u1', 'rm-missing')).rejects.toBeInstanceOf(NotFoundException);
@@ -483,31 +483,32 @@ describe('AdminUserService', () => {
 
   it('revokePlatformRole findOne where-clause includes organizationId IsNull so the MissingOrgFilter guard allows it', async () => {
     const u: User = { userId: 'u1' } as User;
-    const m: RoleMembership = {
+    const m = {
       roleMembershipId: 'rm1',
       userId: 'u1',
       roleId: 'r-platform',
       organizationId: undefined,
       isActive: true,
-    };
+    } as unknown as RoleMembership;
     const { sut, membershipReadRepo } = build([u], [m]);
 
     await sut.revokePlatformRole('u1', 'rm1');
 
     const findOneCall = callArg<{ where?: Record<string, unknown> }>(membershipReadRepo.findOne);
     expect(findOneCall?.where).toBeDefined();
-    expect(findOneCall.where.roleMembershipId).toBe('rm1');
-    expect(findOneCall.where.userId).toBe('u1');
-    expect(findOneCall.where.organizationId).toBeDefined();
+    const where = findOneCall.where!;
+    expect(where.roleMembershipId).toBe('rm1');
+    expect(where.userId).toBe('u1');
+    expect(where.organizationId).toBeDefined();
     // IsNull() → an Object whose @instanceof tag classifies it as a FindOperator.
-    expect(typeof findOneCall.where.organizationId).toBe('object');
+    expect(typeof where.organizationId).toBe('object');
   });
 
   // ── M4: admin user mutations emit domain events ────────────────────────────
 
   it('create emits user.created', async () => {
     const { sut, userRepo, events } = build();
-    userRepo.save = jest.fn((e: Partial<User>) => Promise.resolve({ ...e, userId: 'u-new' }));
+    (userRepo as { save: jest.Mock }).save = jest.fn((e: Partial<User>) => Promise.resolve({ ...e, userId: 'u-new' }));
 
     await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'correct-horse-battery-staple-92' });
 
@@ -526,7 +527,7 @@ describe('AdminUserService', () => {
   it('grantPlatformRole emits user.platformRole.granted', async () => {
     const u: User = { userId: 'u1' } as User;
     const { sut, membershipRepo, events } = build([u], []);
-    membershipRepo.save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
+    (membershipRepo as { save: jest.Mock }).save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
 
     await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
 
@@ -535,7 +536,7 @@ describe('AdminUserService', () => {
 
   it('revokePlatformRole emits user.platformRole.revoked', async () => {
     const u: User = { userId: 'u1' } as User;
-    const m: RoleMembership = { roleMembershipId: 'rm1', userId: 'u1', roleId: 'r-platform', organizationId: undefined, isActive: true };
+    const m = { roleMembershipId: 'rm1', userId: 'u1', roleId: 'r-platform', organizationId: undefined, isActive: true } as unknown as RoleMembership;
     const { sut, events } = build([u], [m]);
 
     await sut.revokePlatformRole('u1', 'rm1');

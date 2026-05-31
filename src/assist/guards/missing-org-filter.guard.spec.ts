@@ -110,7 +110,7 @@ describe('installMissingOrgFilterGuard', () => {
       const qr = ds.createQueryRunner();
       const loader = new SubjectDatabaseEntityLoader();
       const sql = 'SELECT "Flow"."flowId" FROM "flows" "Flow" WHERE "Flow"."flowId" IN ($1)';
-      await expect(loader.load(qr, sql, ['f1'])).resolves.toEqual([]);
+      await expect(loader.load(qr as unknown as { query: QueryFn }, sql, ['f1'])).resolves.toEqual([]);
     });
 
     it('exempts SELECTs originating from EntityPersistExecutor', async () => {
@@ -119,7 +119,7 @@ describe('installMissingOrgFilterGuard', () => {
       const qr = ds.createQueryRunner();
       const executor = new EntityPersistExecutor();
       const sql = 'SELECT "SecretRef"."secretRefId" FROM "secret_refs" "SecretRef" WHERE "SecretRef"."secretRefId" IN ($1)';
-      await expect(executor.execute(qr, sql, ['s1'])).resolves.toEqual([]);
+      await expect(executor.execute(qr as unknown as { query: QueryFn }, sql, ['s1'])).resolves.toEqual([]);
     });
 
     it('still throws for application-code calls that match the same SQL shape', async () => {

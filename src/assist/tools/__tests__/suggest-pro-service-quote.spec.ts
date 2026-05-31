@@ -18,6 +18,8 @@ function buildCtx(): { ctx: AssistToolContext; emit: jest.Mock } {
       templates: {},
       secretRefs: {},
       componentAiMetadata: {},
+      connectorInstances: {},
+      connectorRegistry: {},
     },
   };
   return { ctx, emit };

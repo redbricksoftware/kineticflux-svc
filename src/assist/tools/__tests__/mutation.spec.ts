@@ -37,6 +37,8 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       templates: { applyTo: jest.fn().mockResolvedValue({ vertices: [{ id: 'v-new', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }) },
       secretRefs: {},
       componentAiMetadata: {},
+      connectorInstances: {},
+      connectorRegistry: {},
     },
     ...overrides,
   };

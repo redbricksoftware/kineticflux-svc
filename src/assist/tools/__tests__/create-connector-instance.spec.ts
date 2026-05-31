@@ -21,6 +21,7 @@ function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
       connectorInstances: {
         create: createMock,
       },
+      connectorRegistry: {},
     },
   };
 }

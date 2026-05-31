@@ -42,6 +42,7 @@ function buildCtx(instances: ReturnType<typeof makeInstance>[], orgId = 'org-abc
       connectorInstances: {
         listForOrg: jest.fn().mockResolvedValue(instances),
       },
+      connectorRegistry: {},
     },
   };
 }

@@ -16,6 +16,8 @@ function buildCtx(orgId: string, flowId: string, listFn: jest.Mock): AssistToolC
       templates: {},
       componentAiMetadata: {},
       secretRefs: { listVariableNamesForFlow: listFn },
+      connectorInstances: {},
+      connectorRegistry: {},
     },
   };
 }

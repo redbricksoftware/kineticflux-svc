@@ -16,6 +16,8 @@ function buildCtx(emit: jest.Mock): AssistToolContext {
       templates: {},
       secretRefs: {},
       componentAiMetadata: {},
+      connectorInstances: {},
+      connectorRegistry: {},
     },
   };
 }
@@ -63,10 +65,7 @@ describe('request_user_input', () => {
     await expect(
       requestUserInputTool.inputSchema.parseAsync({
         title: 'Pick',
-        fields: [
-          // @ts-expect-error — intentionally invalid for the test
-          { name: 'cId', label: 'Conn', kind: 'connectorInstance', required: true },
-        ],
+        fields: [{ name: 'cId', label: 'Conn', kind: 'connectorInstance', required: true } as unknown as Record<string, unknown>],
       }),
     ).rejects.toThrow();
     expect(emit).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
-import { FindOneOptions, Repository } from 'typeorm';
+import { FindOneOptions, ObjectLiteral, Repository } from 'typeorm';
 import { SuperAdminSeedService } from './superAdminSeed.service.js';
 
 // A FindOperator (e.g. IsNull()) is recognised by its `_type` discriminant.
@@ -33,7 +33,7 @@ interface RepoStub<T> {
   update: jest.Mock;
 }
 
-function repoStub<T extends object>(rows: T[]): RepoStub<T> {
+function repoStub<T extends ObjectLiteral>(rows: T[]): RepoStub<T> {
   const findOne = jest.fn((opts: FindOneOptions<T>) => {
     const where = (opts.where ?? {}) as Record<string, unknown>;
     const found = rows.find((r) => Object.entries(where).every(([k, v]) => matches((r as Record<string, unknown>)[k], v)));
@@ -49,7 +49,7 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
   return { rows, findOne, find, save, create, update };
 }
 
-function asRepo<T>(stub: RepoStub<T>): Repository<T> {
+function asRepo<T extends ObjectLiteral>(stub: RepoStub<T>): Repository<T> {
   return stub as unknown as Repository<T>;
 }
 
@@ -86,13 +86,13 @@ describe('SuperAdminSeedService', () => {
       userId: 'u-existing',
       emailOrUserName: 'existing@x',
     } as User;
-    const m: RoleMembership = {
+    const m = {
       roleMembershipId: 'rm-existing',
       userId: 'u-existing',
       roleId: 'r-super',
       organizationId: undefined,
       isActive: true,
-    };
+    } as unknown as RoleMembership;
     const userRepo = repoStub<User>([u]);
     const roleRepo = repoStub<Role>([SUPER_ROLE]);
     const membershipRepo = repoStub<RoleMembership>([m]);

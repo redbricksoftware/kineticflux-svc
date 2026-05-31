@@ -220,7 +220,7 @@ describe('RbacSeedService', () => {
     await sut.onApplicationBootstrap();
 
     // All grant rows must be unique by (roleId, permissionId)
-    const rows = rpRepo.rows as Array<Record<string, unknown>>;
+    const rows = rpRepo.rows as unknown as Array<Record<string, unknown>>;
     const seen = new Set<string>();
     for (const row of rows) {
       const key = `${String(row['roleId'])}:${String(row['permissionId'])}`;

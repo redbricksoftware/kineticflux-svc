@@ -1,9 +1,10 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
+import { PermissionENUM, RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
+import type { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import type { UserService } from './user.service.js';
 
 // Mirror auth.service.ts's hashJti — sha256 hex of the JTI used as the
@@ -758,7 +759,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     // exactly one userRepo.update with the four expected fields
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const where = callArg<Record<string, unknown>>(userRepo.update, 0);
-    const payload = callArg<{ hashedPassword: string; tokenVersion: number }>(userRepo.update, 1);
+    const payload = callArg<{ hashedPassword: string; tokenVersion: number; passwordResetCodeHash: null; passwordResetCodeExpiresAt: null }>(userRepo.update, 1);
     expect(where).toEqual({ userId: 'u1' });
     expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
@@ -855,7 +856,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   it('getUserAccess returns the userPermissions shape', async () => {
     const { sut, userSvc } = build();
     userSvc.user = u;
-    (userSvc as unknown as UserService).computeUserPermissions = jest.fn(() => Promise.resolve([{ organizationId: 'org-A', permissions: ['FLOW_READ'] }]));
+    (userSvc as unknown as UserService).computeUserPermissions = jest.fn((): Promise<UserPermissionEntryDTO[]> => Promise.resolve([{ organizationId: 'org-A', permissions: [PermissionENUM.FLOW_READ] }]));
 
     const out = await sut.getUserAccess('u1');
 

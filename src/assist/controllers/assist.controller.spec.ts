@@ -11,7 +11,7 @@ describe('AssistController — throttle metadata', () => {
   it('declares a 20/min/IP throttle on the messages (SSE stream) handler', () => {
     // @nestjs/throttler stores per-named-throttler metadata under
     // `THROTTLER:LIMIT${name}` and `THROTTLER:TTL${name}` keys on the handler.
-    const handler = (AssistController.prototype as Record<string, unknown>)['messages'] as object;
+    const handler = (AssistController.prototype as unknown as Record<string, unknown>)['messages'] as object;
     const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', handler) as number;
     const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', handler) as number;
     expect(limit).toBe(20);
