@@ -15,13 +15,15 @@ const OTHER_ORG = '22222222-2222-2222-2222-222222222222';
 // cross-org refs are filtered out at the DB layer (not the application layer).
 const buildEntityManager = (refs: Partial<SecretRef>[]): EntityManager =>
   ({
-    find: async (_entity: unknown, opts: { where: { secretRefId: FindOperator<string[]>; organizationId?: string } }) => {
+    find: (_entity: unknown, opts: { where: { secretRefId: FindOperator<string[]>; organizationId?: string } }) => {
       const ids: string[] = opts.where.secretRefId.value;
-      return refs.filter((r) => {
-        if (r.secretRefId === undefined || !ids.includes(r.secretRefId)) return false;
-        if (opts.where.organizationId !== undefined && r.organizationId !== opts.where.organizationId) return false;
-        return true;
-      });
+      return Promise.resolve(
+        refs.filter((r) => {
+          if (r.secretRefId === undefined || !ids.includes(r.secretRefId)) return false;
+          if (opts.where.organizationId !== undefined && r.organizationId !== opts.where.organizationId) return false;
+          return true;
+        }),
+      );
     },
   }) as unknown as EntityManager;
 
@@ -184,7 +186,9 @@ describe('FlowGraphValidator — structural primitives', () => {
       { id: 'e2', source: 'b', target: 'a', sourceHandle: 'out', targetHandle: 'inp' },
     ];
     const errs = await v2.validate(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual({ code: 'CYCLE_DETECTED', nodeIds: expect.arrayContaining(['a', 'b']) });
+    const cycle = errs.find((e) => e.code === 'CYCLE_DETECTED');
+    expect(cycle).toBeDefined();
+    expect(cycle?.nodeIds).toEqual(expect.arrayContaining(['a', 'b']));
   });
 });
 
@@ -750,7 +754,7 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
     displayName: componentId,
     description: '',
     icon: 'Plug',
-    category: ComponentCategoryENUM.UTILITY,
+    category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
     inputs: opts.inputs,
@@ -880,7 +884,7 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
 describe('FlowGraphValidator — split passes', () => {
   const v = new FlowGraphValidator(MANIFESTS);
 
-  it('validateStructure returns only structural codes for a mixed-error graph', async () => {
+  it('validateStructure returns only structural codes for a mixed-error graph', () => {
     const g: FlowGraph = {
       nodes: [node('n1', 'test.full', {})],
       edges: [{ id: 'e1', source: 'missing', target: 'n1', sourceHandle: 'out', targetHandle: 'hand' }],

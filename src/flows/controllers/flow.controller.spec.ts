@@ -65,7 +65,7 @@ describe('FlowController', () => {
 
   describe('GET / (list)', () => {
     it('returns FlowRowDTO[] for the org via FlowService.listForOrg', async () => {
-      const rows = [{ flowId: FLOW_ID, name: 'Test Flow', organizationId: ORG }] as any;
+      const rows = [{ flowId: FLOW_ID, name: 'Test Flow', organizationId: ORG }];
       service.listForOrg.mockResolvedValueOnce(rows);
 
       const result = await controller.list(ORG);
@@ -149,7 +149,7 @@ describe('FlowController', () => {
         ],
       });
 
-      const result = (await controller.patch(ORG, FLOW_ID, { data: {} as any }, USER)) as Flow & { triggerSecrets?: Record<string, { signingSecret?: string; pollingSecret?: string }> };
+      const result = (await controller.patch(ORG, FLOW_ID, { data: {} } as unknown as Parameters<typeof controller.patch>[2], USER)) as Flow & { triggerSecrets?: Record<string, { signingSecret?: string; pollingSecret?: string }> };
 
       expect(result.triggerSecrets).toEqual({
         wh1: { signingSecret: sec1, pollingSecret: poll1 },
