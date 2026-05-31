@@ -1,6 +1,10 @@
 import { CostEstimatorService } from './cost-estimator.service.js';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
+import { ComponentCategoryENUM } from '@kineticflux/shared-dto/enums/componentCategory.enum';
+import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
+import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 import type { PricingCacheService } from './pricing-cache.service.js';
 
@@ -10,7 +14,7 @@ function makeCache(): PricingCacheService {
   } as unknown as PricingCacheService;
 }
 
-function manifest(componentId: string, costContract: any, extra: Partial<ComponentManifestDTO> = {}): ComponentManifestDTO {
+function manifest(componentId: string, costContract: ComponentCostContractDTO, extra: Partial<ComponentManifestDTO> = {}): ComponentManifestDTO {
   const [vendor, name] = componentId.split('.');
   return {
     componentId,
@@ -19,8 +23,8 @@ function manifest(componentId: string, costContract: any, extra: Partial<Compone
     displayName: name,
     description: '',
     icon: '',
-    category: 'LOGIC' as any,
-    kind: 'ACTION' as any,
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
     version: 1,
     inputs: [],
     outputs: [],
@@ -42,19 +46,22 @@ const baseManifests: Record<string, ComponentManifestDTO> = {
     },
     {
       inputs: [
-        { kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' } as any,
-        { kind: 'multilineString', name: 'input', displayName: 'Input' } as any,
-        { kind: 'integer', name: 'maxIterations', displayName: 'Max Iterations', value: 5 } as any,
+        { type: InputTypeENUM.HANDLE, name: 'llm', displayName: 'LLM', accepts: 'LlmClient' },
+        { type: InputTypeENUM.MULTILINE_STRING, name: 'input', displayName: 'Input' },
+        { type: InputTypeENUM.INTEGER, name: 'maxIterations', displayName: 'Max Iterations', value: 5 },
       ],
-      outputs: [{ type: 'DATA', name: 'response', displayName: 'Response' } as any],
+      outputs: [{ type: 'DATA', name: 'response', displayName: 'Response' }],
     },
   ),
   'kineticflux.llm': manifest(
     'kineticflux.llm',
     { kind: 'llmHandle', modelFrom: 'model' },
     {
-      inputs: [{ kind: 'dropdown', name: 'model', displayName: 'Model', value: 'claude-haiku-4-5' } as any, { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 } as any],
-      outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' } as any],
+      inputs: [
+        { type: InputTypeENUM.DROPDOWN, name: 'model', displayName: 'Model', value: 'claude-haiku-4-5' },
+        { type: InputTypeENUM.INTEGER, name: 'maxTokens', displayName: 'Max Tokens', value: 1024 },
+      ],
+      outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }],
     },
   ),
 };
