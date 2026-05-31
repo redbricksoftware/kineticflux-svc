@@ -1,5 +1,11 @@
+import type { Redis } from 'ioredis';
+import type { Repository } from 'typeorm';
+import type { FlowRun } from '@kineticflux/shared-dto';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service.js';
+import type { S3ArtifactStore, S3UploadInput, S3UploadResult } from '../../artifacts/services/s3-artifact-store.service.js';
+import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 
 function makeContentEvent(runId: string, vertexId: string, ts: string, block: Record<string, unknown>): string {
   return JSON.stringify({
@@ -18,11 +24,7 @@ describe('StepTraceFlushService', () => {
     xdel: jest.fn().mockResolvedValue(1),
   };
   const artifactStore = {
-    upload: jest.fn().mockResolvedValue({
-      bucket: 'kf-artifacts',
-      key: 'step-traces/org1/run1/steps.jsonl',
-      region: 'us-east-1',
-    }),
+    upload: jest.fn() as jest.Mock<Promise<S3UploadResult>, [S3UploadInput]>,
   };
   const runArtifactService = {
     createInternal: jest.fn().mockResolvedValue({ runArtifactId: 'art-1' }),
@@ -32,7 +34,7 @@ describe('StepTraceFlushService', () => {
 
   let service: StepTraceFlushService;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     jest.clearAllMocks();
     // Reset implementations to defaults after each test
     redis.xrange.mockResolvedValue([]);
@@ -48,7 +50,7 @@ describe('StepTraceFlushService', () => {
     const flowRunRead = {
       findOne: jest.fn().mockResolvedValue({ flowId: 'flow1' }),
     };
-    service = new StepTraceFlushService(redis as never, artifactStore as never, runArtifactService as never, kfEvents as never, flowRunRead as never);
+    service = new StepTraceFlushService(redis as unknown as Redis, artifactStore as unknown as S3ArtifactStore, runArtifactService as unknown as RunArtifactService, kfEvents as unknown as KFEventEmitterV2, flowRunRead as unknown as Repository<FlowRun>);
   });
 
   it('no-ops on zero content events for the given runId', async () => {
@@ -86,9 +88,9 @@ describe('StepTraceFlushService', () => {
     const lines = uploadCall.body
       .toString('utf8')
       .split('\n')
-      .filter((l: string) => l.length > 0);
+      .filter((l) => l.length > 0);
     expect(lines).toHaveLength(2);
-    const parsed0 = JSON.parse(lines[0]);
+    const parsed0 = JSON.parse(lines[0]) as { vertexId: string; block: { type: string } };
     expect(parsed0.vertexId).toBe('agent-1');
     expect(parsed0.block.type).toBe('text-delta');
 
