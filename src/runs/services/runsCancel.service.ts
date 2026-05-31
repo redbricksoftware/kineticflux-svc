@@ -3,6 +3,7 @@ import { ConflictException, ForbiddenException, Injectable, Logger } from '@nest
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
+import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -38,7 +39,10 @@ export class RunsCancelService {
 
     // Cover the RUNNING case: worker subscribes to this channel and aborts.
     try {
-      const client = await this.defaultQueue.client;
+      // bullmq's Queue.client getter returns its internal RedisClient type,
+      // which does not resolve under svc's nodenext ESM — annotate as the
+      // ioredis Redis it actually is so `.publish` is typed (not unsafe-call).
+      const client: Redis = await this.defaultQueue.client;
       await client.publish(`run:${flowRunId}:cancel`, '1');
     } catch (err) {
       this.log.warn(`failed to publish cancel for run=${flowRunId}: ${(err as Error).message}`);
