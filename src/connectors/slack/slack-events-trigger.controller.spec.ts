@@ -2,7 +2,10 @@ import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { GoneException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
-import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
+import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
+import type { Relation } from 'typeorm';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
@@ -36,7 +39,7 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     organizationId: ORG_ID,
     flowId: FLOW_ID,
     vertexId: VERTEX_ID,
-    kind: 'WEBHOOK' as never,
+    kind: TriggerKindENUM.WEBHOOK,
     name: null,
     enabled: true,
     config: {
@@ -45,17 +48,17 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     signingSecretRefId: SECRET_REF_ID,
     pollingSecretRefId: null,
     lastTriggeredAt: null,
-    standardFields: {} as never,
-    organization: {} as never,
-    flow: {} as never,
+    standardFields: {} as unknown as StandardFields,
+    organization: {} as unknown as Relation<Organization>,
+    flow: {} as unknown as Relation<Flow>,
     signingSecretRef: null,
     pollingSecretRef: null,
     ...overrides,
   };
 }
 
-function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
-  return { rawBody: Buffer.from(body, 'utf8'), headers: {} };
+function makeRawBodyRequest(body: string): RawBodyRequest<Request> {
+  return { rawBody: Buffer.from(body, 'utf8'), headers: {} } as unknown as RawBodyRequest<Request>;
 }
 
 function messageEventBody(overrides: Record<string, unknown> = {}): string {
@@ -123,7 +126,7 @@ describe('SlackEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-001', status: 'QUEUED', enqueuedAt: new Date() });
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
 
       expect(result).toBeUndefined();
@@ -158,7 +161,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
 
       expect(result).toEqual({ challenge: 'deadbeef1234' });
@@ -174,7 +177,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, badSig, ts)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -193,7 +196,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, badSig, ts)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -207,7 +210,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(tamperedBody) as never;
+      const req = makeRawBodyRequest(tamperedBody);
       await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -227,7 +230,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, staleTs)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -239,13 +242,13 @@ describe('SlackEventsTriggerController', () => {
 
   describe('missing auth headers', () => {
     it('throws 401 when signature header is absent', async () => {
-      const req = makeRawBodyRequest('{}') as never;
+      const req = makeRawBodyRequest('{}');
       await expect(controller.ingress(TRIGGER_ID, req, '', freshTimestamp())).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
     it('throws 401 when timestamp header is absent', async () => {
-      const req = makeRawBodyRequest('{}') as never;
+      const req = makeRawBodyRequest('{}');
       await expect(controller.ingress(TRIGGER_ID, req, 'v0=' + 'a'.repeat(64), '')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -263,7 +266,7 @@ describe('SlackEventsTriggerController', () => {
       const body = messageEventBody();
       const sig = makeSlackSignature(ts, body);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -275,7 +278,7 @@ describe('SlackEventsTriggerController', () => {
       const body = messageEventBody();
       const sig = makeSlackSignature(ts, body);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -293,7 +296,7 @@ describe('SlackEventsTriggerController', () => {
       const body = messageEventBody();
       const sig = makeSlackSignature(ts, body);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(InternalServerErrorException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -313,7 +316,7 @@ describe('SlackEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({});
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await controller.ingress(TRIGGER_ID, req, sig, ts);
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
@@ -327,7 +330,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: ['app_mention'] } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
 
       // Slack expects a 2xx — not an error; just no enqueue.
@@ -345,7 +348,7 @@ describe('SlackEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({});
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await controller.ingress(TRIGGER_ID, req, sig, ts);
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
@@ -364,7 +367,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(GoneException);
       // Enqueue must NOT be called for a disabled trigger.
       expect(runs.enqueue).not.toHaveBeenCalled();
@@ -382,7 +385,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, badSig, ts)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -398,7 +401,7 @@ describe('SlackEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(GoneException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });

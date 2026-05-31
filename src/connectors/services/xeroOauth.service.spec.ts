@@ -2,6 +2,7 @@ import { BadRequestException, ServiceUnavailableException } from '@nestjs/common
 import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
+import type { Redis } from 'ioredis';
 import { XeroOauthService } from './xeroOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -70,7 +71,7 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new XeroOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as never);
+  const svc = new XeroOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
 }
 

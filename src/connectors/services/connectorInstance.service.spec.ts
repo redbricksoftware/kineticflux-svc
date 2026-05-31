@@ -1649,7 +1649,7 @@ describe('ConnectorInstanceService', () => {
 
     it('clears lastTestStatus + lastTestedAt when caller passes null', async () => {
       const { svc, instanceWrite } = build([buildInstance({ lastTestStatus: CredentialTestStatusENUM.VERIFIED, lastTestedAt: new Date('2026-05-17T20:00:00.000Z') })]);
-      await svc.update(ORG_A, INSTANCE_ID, { lastTestStatus: null, lastTestedAt: null } as never, ACTOR);
+      await svc.update(ORG_A, INSTANCE_ID, { lastTestStatus: null, lastTestedAt: null } as unknown as UpdateConnectorInstanceDTO, ACTOR);
       const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.lastTestStatus).toBeNull();
       expect(saved.lastTestedAt).toBeNull();

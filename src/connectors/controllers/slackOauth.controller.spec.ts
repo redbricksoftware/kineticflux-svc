@@ -1,6 +1,7 @@
 import type { Response } from 'express';
 import { SlackOauthController } from './slackOauth.controller.js';
 import { SlackOauthService } from '../services/slackOauth.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -57,13 +58,13 @@ describe('SlackOauthController', () => {
   describe('start', () => {
     it('delegates to slackOauth.buildAuthorizeUrl with orgId + actor id', () => {
       const { ctrl, svc } = build();
-      const result = ctrl.start(ORG, { sub: USER } as never);
+      const result = ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
       expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER);
       expect(result.authorizeUrl).toContain('slack.com/oauth/v2/authorize');
     });
 
     it('declares a 5/min/IP throttle so OAuth-start cannot be flooded', () => {
-      const proto = Object.getPrototypeOf(new SlackOauthController({} as never)) as Record<string, unknown>;
+      const proto = Object.getPrototypeOf(new SlackOauthController({} as unknown as SlackOauthService)) as Record<string, unknown>;
       const startHandler = proto.start;
       const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', startHandler as object) as number;
       const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', startHandler as object) as number;

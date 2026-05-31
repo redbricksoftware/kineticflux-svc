@@ -4,6 +4,7 @@ import type { Response } from 'express';
 import { ZendeskOauthController } from './zendeskOauth.controller.js';
 import { ZendeskOauthService } from '../services/zendeskOauth.service.js';
 import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -61,7 +62,7 @@ describe('ZendeskOauthController', () => {
     it('delegates to zendeskOauth.buildAuthorizeUrl with orgId, user.sub, and subdomain', () => {
       const { ctrl, svc } = build();
       const dto = Object.assign(new ZendeskOauthStartDTO(), { subdomain: 'acmedev' });
-      const result = ctrl.start(ORG, dto, { sub: USER } as never);
+      const result = ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser);
       expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'acmedev');
       expect(result.authorizeUrl).toContain('zendesk.com/oauth/authorizations/new');
     });
@@ -72,11 +73,11 @@ describe('ZendeskOauthController', () => {
         throw new ServiceUnavailableException('not configured');
       });
       const dto = Object.assign(new ZendeskOauthStartDTO(), { subdomain: 'acmedev' });
-      expect(() => ctrl.start(ORG, dto, { sub: USER } as never)).toThrow(ServiceUnavailableException);
+      expect(() => ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser)).toThrow(ServiceUnavailableException);
     });
 
     it('declares a 5/min/IP throttle so OAuth-start cannot be flooded', () => {
-      const proto = Object.getPrototypeOf(new ZendeskOauthController({} as never)) as Record<string, unknown>;
+      const proto = Object.getPrototypeOf(new ZendeskOauthController({} as unknown as ZendeskOauthService)) as Record<string, unknown>;
       const startHandler = proto.start;
       const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', startHandler as object) as number;
       const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', startHandler as object) as number;

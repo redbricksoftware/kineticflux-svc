@@ -2,7 +2,10 @@ import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { GoneException, UnauthorizedException } from '@nestjs/common';
-import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
+import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
+import type { Relation } from 'typeorm';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
@@ -30,7 +33,7 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     organizationId: ORG_ID,
     flowId: FLOW_ID,
     vertexId: VERTEX_ID,
-    kind: 'WEBHOOK' as never,
+    kind: TriggerKindENUM.WEBHOOK,
     name: null,
     enabled: true,
     config: {
@@ -39,17 +42,17 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     signingSecretRefId: SECRET_REF_ID,
     pollingSecretRefId: null,
     lastTriggeredAt: null,
-    standardFields: {} as never,
-    organization: {} as never,
-    flow: {} as never,
+    standardFields: {} as unknown as StandardFields,
+    organization: {} as unknown as Relation<Organization>,
+    flow: {} as unknown as Relation<Flow>,
     signingSecretRef: null,
     pollingSecretRef: null,
     ...overrides,
   };
 }
 
-function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
-  return { rawBody: Buffer.from(body, 'utf8'), headers: {} };
+function makeRawBodyRequest(body: string): RawBodyRequest<Request> {
+  return { rawBody: Buffer.from(body, 'utf8'), headers: {} } as unknown as RawBodyRequest<Request>;
 }
 
 function ticketCreatedBody(ticketId = 42): string {
@@ -123,7 +126,7 @@ describe('ZendeskEventsTriggerController', () => {
         enqueuedAt: new Date(),
       });
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       // Controller returns void; 204 is set by @HttpCode.
       await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).resolves.toBeUndefined();
 
@@ -153,13 +156,13 @@ describe('ZendeskEventsTriggerController', () => {
 
   describe('missing auth headers', () => {
     it('throws UnauthorizedException when signature header is absent', async () => {
-      const req = makeRawBodyRequest('{}') as never;
+      const req = makeRawBodyRequest('{}');
       await expect(controller.ingress(TRIGGER_ID, req, '', NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
     it('throws UnauthorizedException when timestamp header is absent', async () => {
-      const req = makeRawBodyRequest('{}') as never;
+      const req = makeRawBodyRequest('{}');
       await expect(controller.ingress(TRIGGER_ID, req, 'somesig', '')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -177,7 +180,7 @@ describe('ZendeskEventsTriggerController', () => {
 
       const body = ticketCreatedBody();
       const signature = makeSignature(NOW_ISO, body);
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
 
       await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
@@ -189,7 +192,7 @@ describe('ZendeskEventsTriggerController', () => {
 
       const body = ticketCreatedBody();
       const signature = makeSignature(NOW_ISO, body);
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
 
       await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
@@ -214,7 +217,7 @@ describe('ZendeskEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(tamperedBody) as never;
+      const req = makeRawBodyRequest(tamperedBody);
       await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
 
@@ -237,7 +240,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, signature, oldTimestamp)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
 
@@ -266,7 +269,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).resolves.toBeUndefined();
 
       // No run must be enqueued.
@@ -292,7 +295,7 @@ describe('ZendeskEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, signature, timestamp)).rejects.toThrow(GoneException);
       // Enqueue must NOT be called for a disabled trigger.
       expect(runs.enqueue).not.toHaveBeenCalled();
@@ -313,7 +316,7 @@ describe('ZendeskEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, badSignature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
 

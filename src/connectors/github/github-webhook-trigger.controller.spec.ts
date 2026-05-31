@@ -2,7 +2,10 @@ import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { GoneException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
-import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
+import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
+import type { Relation } from 'typeorm';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
@@ -30,7 +33,7 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     organizationId: ORG_ID,
     flowId: FLOW_ID,
     vertexId: VERTEX_ID,
-    kind: 'WEBHOOK' as never,
+    kind: TriggerKindENUM.WEBHOOK,
     name: null,
     enabled: true,
     config: {
@@ -39,17 +42,17 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     signingSecretRefId: SECRET_REF_ID,
     pollingSecretRefId: null,
     lastTriggeredAt: null,
-    standardFields: {} as never,
-    organization: {} as never,
-    flow: {} as never,
+    standardFields: {} as unknown as StandardFields,
+    organization: {} as unknown as Relation<Organization>,
+    flow: {} as unknown as Relation<Flow>,
     signingSecretRef: null,
     pollingSecretRef: null,
     ...overrides,
   };
 }
 
-function makeRawBodyRequest(body: string): { rawBody: Buffer; headers: Record<string, string> } {
-  return { rawBody: Buffer.from(body, 'utf8'), headers: {} };
+function makeRawBodyRequest(body: string): RawBodyRequest<Request> {
+  return { rawBody: Buffer.from(body, 'utf8'), headers: {} } as unknown as RawBodyRequest<Request>;
 }
 
 function pushPayload(repo = 'acme/my-repo'): string {
@@ -109,7 +112,7 @@ describe('GitHubWebhookTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-001', status: 'QUEUED', enqueuedAt: new Date() });
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).resolves.toBeUndefined();
 
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
@@ -140,7 +143,7 @@ describe('GitHubWebhookTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).rejects.toThrow(GoneException);
       // Enqueue must NOT be called for a disabled trigger.
       expect(runs.enqueue).not.toHaveBeenCalled();
@@ -157,7 +160,7 @@ describe('GitHubWebhookTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, badSig, 'push')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -175,7 +178,7 @@ describe('GitHubWebhookTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, badSig, 'push')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -188,7 +191,7 @@ describe('GitHubWebhookTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(tamperedBody) as never;
+      const req = makeRawBodyRequest(tamperedBody);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -200,13 +203,13 @@ describe('GitHubWebhookTriggerController', () => {
 
   describe('missing auth headers', () => {
     it('throws UnauthorizedException when signature header is absent', async () => {
-      const req = makeRawBodyRequest('{}') as never;
+      const req = makeRawBodyRequest('{}');
       await expect(controller.ingress(TRIGGER_ID, req, '', 'push')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
     it('throws UnauthorizedException when github-event header is absent', async () => {
-      const req = makeRawBodyRequest('{}') as never;
+      const req = makeRawBodyRequest('{}');
       await expect(controller.ingress(TRIGGER_ID, req, 'sha256=' + 'a'.repeat(64), '')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -222,7 +225,7 @@ describe('GitHubWebhookTriggerController', () => {
 
       const body = pushPayload();
       const sig = makeGitHubSignature(body);
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -232,7 +235,7 @@ describe('GitHubWebhookTriggerController', () => {
 
       const body = pushPayload();
       const sig = makeGitHubSignature(body);
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -248,7 +251,7 @@ describe('GitHubWebhookTriggerController', () => {
 
       const body = pushPayload();
       const sig = makeGitHubSignature(body);
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).rejects.toThrow(InternalServerErrorException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
@@ -267,7 +270,7 @@ describe('GitHubWebhookTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventType: 'push' } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const req = makeRawBodyRequest(body) as never;
+      const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'pull_request')).resolves.toBeUndefined();
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
