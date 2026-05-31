@@ -1,8 +1,13 @@
+import type { Repository } from 'typeorm';
 import { ComponentDriftService } from './component-drift.service.js';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
-import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO } from '@kineticflux/shared-dto';
+import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type Flow, type FlowVersion } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { NotFoundException } from '@nestjs/common';
+
+interface RepoMocks {
+  flowRepo: { findOne: jest.Mock<Promise<Flow | null>, unknown[]> };
+  flowVersionRepo: { findOne: jest.Mock<Promise<FlowVersion | null>, unknown[]> };
+}
 
 const ORG = '00000000-0000-0000-0000-000000000001';
 const FLOW = '00000000-0000-0000-0000-000000000010';
@@ -17,7 +22,7 @@ function manifest(componentId: string, version: number, changelog: ComponentMani
     displayName: name,
     description: '',
     icon: '',
-    category: ComponentCategoryENUM.UTIL,
+    category: ComponentCategoryENUM.DEVELOPER_TOOLS,
     kind: ComponentKindENUM.ACTION,
     version,
     changelog,
@@ -26,12 +31,15 @@ function manifest(componentId: string, version: number, changelog: ComponentMani
   };
 }
 
-function makeRepos(flow: any, flowVersion: any) {
+function makeRepos(flow: Partial<Flow> | null, flowVersion: Partial<FlowVersion> | null): RepoMocks {
   return {
-    flowRepo: { findOne: jest.fn().mockResolvedValue(flow) },
-    flowVersionRepo: { findOne: jest.fn().mockResolvedValue(flowVersion) },
+    flowRepo: { findOne: jest.fn().mockResolvedValue(flow) as RepoMocks['flowRepo']['findOne'] },
+    flowVersionRepo: { findOne: jest.fn().mockResolvedValue(flowVersion) as RepoMocks['flowVersionRepo']['findOne'] },
   };
 }
+
+const asFlowRepo = (m: RepoMocks['flowRepo']): Repository<Flow> => m as unknown as Repository<Flow>;
+const asFlowVersionRepo = (m: RepoMocks['flowVersionRepo']): Repository<FlowVersion> => m as unknown as Repository<FlowVersion>;
 
 describe('ComponentDriftService', () => {
   it('returns empty drift for an up-to-date flow', async () => {
@@ -47,7 +55,7 @@ describe('ComponentDriftService', () => {
         },
       },
     );
-    const svc = new ComponentDriftService(flowRepo as any, flowVersionRepo as any, manifests);
+    const svc = new ComponentDriftService(asFlowRepo(flowRepo), asFlowVersionRepo(flowVersionRepo), manifests);
 
     const out = await svc.computeDrift(ORG, FLOW);
 
@@ -73,7 +81,7 @@ describe('ComponentDriftService', () => {
         },
       },
     );
-    const svc = new ComponentDriftService(flowRepo as any, flowVersionRepo as any, manifests);
+    const svc = new ComponentDriftService(asFlowRepo(flowRepo), asFlowVersionRepo(flowVersionRepo), manifests);
 
     const out = await svc.computeDrift(ORG, FLOW);
 
@@ -101,7 +109,7 @@ describe('ComponentDriftService', () => {
         },
       },
     );
-    const svc = new ComponentDriftService(flowRepo as any, flowVersionRepo as any, manifests);
+    const svc = new ComponentDriftService(asFlowRepo(flowRepo), asFlowVersionRepo(flowVersionRepo), manifests);
 
     const out = await svc.computeDrift(ORG, FLOW);
     expect(out.drift).toHaveLength(1);
@@ -122,7 +130,7 @@ describe('ComponentDriftService', () => {
         },
       },
     );
-    const svc = new ComponentDriftService(flowRepo as any, flowVersionRepo as any, manifests);
+    const svc = new ComponentDriftService(asFlowRepo(flowRepo), asFlowVersionRepo(flowVersionRepo), manifests);
 
     const out = await svc.computeDrift(ORG, FLOW);
     expect(out.drift).toEqual([]);
@@ -130,7 +138,7 @@ describe('ComponentDriftService', () => {
 
   it('throws NotFound when the flow does not exist', async () => {
     const { flowRepo, flowVersionRepo } = makeRepos(null, null);
-    const svc = new ComponentDriftService(flowRepo as any, flowVersionRepo as any, []);
+    const svc = new ComponentDriftService(asFlowRepo(flowRepo), asFlowVersionRepo(flowVersionRepo), []);
     await expect(svc.computeDrift(ORG, FLOW)).rejects.toBeInstanceOf(NotFoundException);
   });
 });
