@@ -19,6 +19,7 @@ import { RunsBulkRerunService } from './services/runsBulkRerun.service.js';
 import { RunsCancelService } from './services/runsCancel.service.js';
 import { RunsEnqueueService } from './services/runsEnqueue.service.js';
 import { RunsQueryService } from './services/runsQuery.service.js';
+import { RunsReconcilerService } from './services/runsReconciler.service.js';
 import { RunsRerunService } from './services/runsRerun.service.js';
 import { VertexRunService } from './services/vertexRun.service.js';
 
@@ -26,7 +27,7 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
 
 @Module({
   imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
-  providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
+  providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, RunsReconcilerService, VertexRunService, RunInspectorService],
   exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
   controllers: [FlowExecutionController, FlowPartialRunController, InternalRunOwnerController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
 })
