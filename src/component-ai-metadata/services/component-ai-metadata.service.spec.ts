@@ -1,6 +1,5 @@
 import { Test } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
-import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ComponentAIMetadataSourceENUM, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ComponentAIMetadata } from '../entities/component-ai-metadata.entity.js';
@@ -28,11 +27,20 @@ function makeManifest(componentId: string, overrides: Partial<ComponentManifestD
   };
 }
 
+interface RepoMock {
+  save: jest.Mock;
+  delete: jest.Mock;
+}
+interface ReadRepoMock {
+  find: jest.Mock;
+  findOne: jest.Mock;
+}
+
 describe('ComponentAIMetadataService', () => {
   let service: ComponentAIMetadataService;
-  let repo: jest.Mocked<Repository<ComponentAIMetadata>>;
-  let readRepo: jest.Mocked<Repository<ComponentAIMetadata>>;
-  let events: jest.Mocked<KFEventEmitterV2>;
+  let repo: RepoMock;
+  let readRepo: ReadRepoMock;
+  let events: { sendMessage: jest.Mock };
 
   const manifests: ComponentManifestDTO[] = [makeManifest('test.with_default', { displayName: 'With Default', aiSummary: 'manifest-default-summary' }), makeManifest('test.without_default', { displayName: 'Without Default' })];
 
