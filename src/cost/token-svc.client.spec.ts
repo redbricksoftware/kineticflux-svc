@@ -11,14 +11,14 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
   });
 
   function mockFetch(responses: Record<string, unknown>) {
-    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       for (const [suffix, body] of Object.entries(responses)) {
         if (url.endsWith(suffix)) {
-          return new Response(JSON.stringify(body), { status: 200 });
+          return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
         }
       }
-      throw new Error(`unexpected fetch: ${url}`);
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
     });
   }
 
@@ -142,7 +142,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
   });
 
   it('throws when token-svc returns non-2xx', async () => {
-    globalThis.fetch = jest.fn(async () => new Response('forbidden', { status: 403 }));
+    globalThis.fetch = jest.fn(() => Promise.resolve(new Response('forbidden', { status: 403 })));
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', timeoutMs: 5000 });
     await expect(client.fetchCatalogSnapshot()).rejects.toThrow('returned 403');
   });

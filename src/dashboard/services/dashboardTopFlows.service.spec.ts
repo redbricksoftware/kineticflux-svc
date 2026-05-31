@@ -6,7 +6,9 @@ const NOW = new Date('2026-05-09T12:00:00.000Z');
 
 describe('DashboardTopFlowsService', () => {
   function build(rows: unknown[]) {
-    const repo = { query: jest.fn().mockResolvedValue(rows) };
+    const query = jest.fn() as jest.Mock<Promise<unknown[]>, [string, unknown[]]>;
+    query.mockResolvedValue(rows);
+    const repo = { query };
     const svc = new DashboardTopFlowsService(repo as never);
     return { svc, repo };
   }

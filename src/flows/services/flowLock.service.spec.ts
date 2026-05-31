@@ -1,5 +1,5 @@
-import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { Flow } from '@kineticflux/shared-dto';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Flow, type StandardFields } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { FlowLockService } from './flowLock.service.js';
@@ -24,7 +24,7 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
     icon: null,
     gradient: null,
     basedOnTemplateId: null,
-    standardFields: {} as any,
+    standardFields: {} as unknown as StandardFields,
     ...overrides,
   } as unknown as Flow;
 }

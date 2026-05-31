@@ -21,11 +21,13 @@ import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/
 // ---------------------------------------------------------------------------
 
 interface AlertServiceMock {
-  create: jest.Mock;
+  create: jest.Mock<Promise<{ alertId: string }>, [Record<string, unknown>]>;
 }
 
 function buildAlertServiceMock(): AlertServiceMock {
-  return { create: jest.fn().mockResolvedValue({ alertId: 'alert-uuid' }) };
+  const create = jest.fn<Promise<{ alertId: string }>, [Record<string, unknown>]>();
+  create.mockResolvedValue({ alertId: 'alert-uuid' });
+  return { create };
 }
 
 // ---------------------------------------------------------------------------
@@ -41,12 +43,14 @@ class FakeSubscriberRedis {
     if (event === 'message') this.messageHandlers.push(handler);
   }
 
-  async subscribe(channel: string): Promise<void> {
+  subscribe(channel: string): Promise<void> {
     this.subscribedChannels.push(channel);
+    return Promise.resolve();
   }
 
-  async quit(): Promise<void> {
+  quit(): Promise<void> {
     this.quitted = true;
+    return Promise.resolve();
   }
 
   /** Test helper — fire a message as if Redis published it. */
@@ -95,7 +99,7 @@ describe('RateLimitAlertSubscriberService — handleMessage', () => {
     await service.handleMessage(JSON.stringify(VALID_PAYLOAD));
 
     expect(alertService.create).toHaveBeenCalledTimes(1);
-    const call = alertService.create.mock.calls[0][0] as Record<string, unknown>;
+    const call = alertService.create.mock.calls[0][0];
     expect(call['organizationId']).toBe('org-abc');
     expect(call['kind']).toBe(AlertKindENUM.RATE_LIMIT_HIGH);
     expect(call['severity']).toBe(AlertSeverityENUM.WARNING);
