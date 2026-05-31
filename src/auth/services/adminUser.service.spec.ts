@@ -2,14 +2,32 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
+import { jest as jestEsm } from '@jest/globals';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { AdminUserService as AdminUserServiceType } from './adminUser.service.js';
 
-const bcryptHashMock = jest.fn(async (plain: string) => `bc(${plain})`);
-jest.unstable_mockModule('bcrypt', () => ({
+const bcryptHashMock = jest.fn((plain: string) => Promise.resolve(`bc(${plain})`));
+jestEsm.unstable_mockModule('bcrypt', () => ({
   hash: bcryptHashMock,
 }));
 
 const { AdminUserService } = await import('./adminUser.service.js');
+
+/**
+ * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
+ * typed as the caller-declared shape — avoids the `no-unsafe-member-access`
+ * cascade from reading `mock.calls[0][0].field` (calls is `any[][]`).
+ */
+function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
+  const call = fn.mock.calls[callIndex] as unknown[] | undefined;
+  if (!call) throw new Error(`callArg: mock has no call at index ${callIndex}`);
+  return call[argIndex] as T;
+}
+
+// `emit`/`sendMessage` exposed as plain jest.Mock handles so assertions on them
+// do not trip unbound-method (the class-method shape under the service type does).
+type EventsStub = KFEventEmitterV2 & { emit: jest.Mock; sendMessage: jest.Mock };
 
 function matches(rowVal: unknown, expected: unknown): boolean {
   // Treat any FindOperator (e.g. IsNull()) as a null/undefined match.
@@ -36,6 +54,7 @@ interface RecordingQb<T> {
   leftJoin: jest.Mock;
   groupBy: jest.Mock;
   setParameters: jest.Mock;
+  comment: jest.Mock;
   getQuery: jest.Mock;
   getParameters: jest.Mock;
   getManyAndCount: jest.Mock;
@@ -43,58 +62,101 @@ interface RecordingQb<T> {
 }
 
 function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
-  const self: any = { whereClauses: [], result };
-  const recordWhere = (sql: string, params?: Record<string, unknown>) => {
+  const self: RecordingQb<T> = {
+    whereClauses: [],
+    result,
+    where: jest.fn(),
+    andWhere: jest.fn(),
+    orderBy: jest.fn(),
+    addOrderBy: jest.fn(),
+    skip: jest.fn(),
+    take: jest.fn(),
+    select: jest.fn(),
+    addSelect: jest.fn(),
+    innerJoin: jest.fn(),
+    leftJoin: jest.fn(),
+    groupBy: jest.fn(),
+    setParameters: jest.fn(),
+    comment: jest.fn(),
+    getQuery: jest.fn(),
+    getParameters: jest.fn(),
+    getManyAndCount: jest.fn(),
+    getRawMany: jest.fn(),
+  };
+  const recordWhere = (sql: string, params?: Record<string, unknown>): RecordingQb<T> => {
     self.whereClauses.push({ sql, params });
     return self;
   };
-  self.where = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
-  self.andWhere = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
-  self.orderBy = jest.fn(() => self);
-  self.addOrderBy = jest.fn(() => self);
-  self.skip = jest.fn(() => self);
-  self.take = jest.fn(() => self);
-  self.select = jest.fn(() => self);
-  self.addSelect = jest.fn(() => self);
-  self.innerJoin = jest.fn(() => self);
-  self.leftJoin = jest.fn(() => self);
-  self.groupBy = jest.fn(() => self);
-  self.setParameters = jest.fn(() => self);
-  self.comment = jest.fn(() => self);
-  self.getQuery = jest.fn(() => '(SUBQUERY)');
-  self.getParameters = jest.fn(() => ({}));
-  self.getManyAndCount = jest.fn(async () => [self.result.rows, self.result.total] as const);
-  self.getRawMany = jest.fn(async () => self.result.raw ?? []);
+  self.where.mockImplementation((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.andWhere.mockImplementation((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.orderBy.mockImplementation(() => self);
+  self.addOrderBy.mockImplementation(() => self);
+  self.skip.mockImplementation(() => self);
+  self.take.mockImplementation(() => self);
+  self.select.mockImplementation(() => self);
+  self.addSelect.mockImplementation(() => self);
+  self.innerJoin.mockImplementation(() => self);
+  self.leftJoin.mockImplementation(() => self);
+  self.groupBy.mockImplementation(() => self);
+  self.setParameters.mockImplementation(() => self);
+  self.comment.mockImplementation(() => self);
+  self.getQuery.mockImplementation(() => '(SUBQUERY)');
+  self.getParameters.mockImplementation(() => ({}));
+  self.getManyAndCount.mockImplementation(() => Promise.resolve([self.result.rows, self.result.total] as const));
+  self.getRawMany.mockImplementation(() => Promise.resolve(self.result.raw ?? []));
   return self;
 }
 
-function repoStub<T>(rows: T[], qbResults: Array<QbResult<T>> = []): Repository<T> & { rows: T[]; qbCalls: Array<RecordingQb<T>> } {
+type RepoStub<T extends object> = Repository<T> & {
+  rows: T[];
+  qbCalls: Array<RecordingQb<T>>;
+  find: jest.Mock;
+  findOne: jest.Mock;
+  save: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+  increment: jest.Mock;
+  createQueryBuilder: jest.Mock;
+};
+
+interface WhereOpts {
+  where: Record<string, unknown>;
+}
+
+function repoStub<T extends object>(rows: T[], qbResults: Array<QbResult<T>> = []): RepoStub<T> {
   const qbCalls: Array<RecordingQb<T>> = [];
-  const out: any = { rows, qbCalls };
-  out.find = jest.fn(async () => rows);
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => Object.entries(opts.where).every(([k, v]) => matches(r[k], v))) ?? null);
-  out.save = jest.fn(async (entity: any) => {
-    rows.push(entity);
-    return entity;
-  });
-  out.create = jest.fn((dto: any) => ({ ...dto }));
-  out.update = jest.fn(async (where: any, patch: any) => {
-    const r: any = rows.find((row: any) => Object.entries(where).every(([k, v]) => row[k] === v));
-    if (r) Object.assign(r, patch);
-    return { affected: r ? 1 : 0 };
-  });
-  out.increment = jest.fn(async (where: any, column: string, by: number) => {
-    const r: any = rows.find((row: any) => Object.entries(where).every(([k, v]) => row[k] === v));
-    if (r) r[column] = (r[column] ?? 0) + by;
-    return { affected: r ? 1 : 0 };
-  });
-  out.createQueryBuilder = jest.fn(() => {
-    const next = qbResults.shift() ?? { rows, total: rows.length };
-    const qb = makeQb<T>(next);
-    qbCalls.push(qb);
-    return qb;
-  });
-  return out;
+  const asRow = (r: T): Record<string, unknown> => r as Record<string, unknown>;
+  const out = {
+    rows,
+    qbCalls,
+    find: jest.fn(() => Promise.resolve(rows)),
+    findOne: jest.fn((opts: WhereOpts) => Promise.resolve(rows.find((r) => Object.entries(opts.where).every(([k, v]) => matches(asRow(r)[k], v))) ?? null)),
+    save: jest.fn((entity: T) => {
+      rows.push(entity);
+      return Promise.resolve(entity);
+    }),
+    create: jest.fn((dto: Partial<T>) => ({ ...dto })),
+    update: jest.fn((where: Record<string, unknown>, patch: Partial<T>) => {
+      const r = rows.find((row) => Object.entries(where).every(([k, v]) => asRow(row)[k] === v));
+      if (r) Object.assign(r, patch);
+      return Promise.resolve({ affected: r ? 1 : 0 });
+    }),
+    increment: jest.fn((where: Record<string, unknown>, column: string, by: number) => {
+      const r = rows.find((row) => Object.entries(where).every(([k, v]) => asRow(row)[k] === v));
+      if (r) {
+        const rec = asRow(r);
+        rec[column] = ((rec[column] as number | undefined) ?? 0) + by;
+      }
+      return Promise.resolve({ affected: r ? 1 : 0 });
+    }),
+    createQueryBuilder: jest.fn(() => {
+      const next = qbResults.shift() ?? { rows, total: rows.length };
+      const qb = makeQb<T>(next);
+      qbCalls.push(qb);
+      return qb;
+    }),
+  };
+  return out as unknown as RepoStub<T>;
 }
 
 describe('AdminUserService', () => {
@@ -118,8 +180,8 @@ describe('AdminUserService', () => {
     const roleReadRepo = repoStub<Role>(adminRoles);
     const membershipRepo = repoStub<RoleMembership>([]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, membershipQbResults);
-    const events = { emit: jest.fn(() => true), sendMessage: jest.fn(async () => undefined) } as unknown as KFEventEmitterV2;
-    const sut = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, events);
+    const events = { emit: jest.fn(() => true), sendMessage: jest.fn(() => Promise.resolve(undefined)) } as unknown as EventsStub;
+    const sut: AdminUserServiceType = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, events);
     return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo, events };
   }
 
@@ -129,7 +191,7 @@ describe('AdminUserService', () => {
       emailOrUserName: 'a@b',
       name: 'A',
       isAccountActive: true,
-      standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as any,
+      standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as unknown as StandardFields,
     } as User;
     const { sut } = build([u], [], [{ rows: [u], total: 1 }], [{ rows: [], total: 0, raw: [] }]);
 
@@ -174,8 +236,8 @@ describe('AdminUserService', () => {
   });
 
   it('list hydrates platformRole, preferring SUPER_ADMIN over PLATFORM_ADMIN', async () => {
-    const u1: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true, standardFields: { createdDate: new Date(0) } as any } as User;
-    const u2: User = { userId: 'u2', emailOrUserName: 'b@b', name: 'B', isAccountActive: true, standardFields: { createdDate: new Date(0) } as any } as User;
+    const u1: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true, standardFields: { createdDate: new Date(0) } as unknown as StandardFields } as User;
+    const u2: User = { userId: 'u2', emailOrUserName: 'b@b', name: 'B', isAccountActive: true, standardFields: { createdDate: new Date(0) } as unknown as StandardFields } as User;
     const { sut } = build(
       [u1, u2],
       [],
@@ -202,7 +264,7 @@ describe('AdminUserService', () => {
 
   it('create hashes password, sets userVerified=true, saves, returns user', async () => {
     const { sut, userRepo, userReadRepo } = build();
-    userReadRepo.findOne = jest.fn(async () => null) as any; // no email collision
+    userReadRepo.findOne = jest.fn(() => Promise.resolve(null)); // no email collision
 
     const out = await sut.create({
       emailOrUserName: 'new@b',
@@ -211,7 +273,7 @@ describe('AdminUserService', () => {
     });
 
     expect(userRepo.save).toHaveBeenCalled();
-    const saved = (userRepo.save as jest.Mock).mock.calls[0][0];
+    const saved = callArg<Partial<User>>(userRepo.save);
     expect(saved.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(saved.userVerified).toBe(true);
     expect(saved.emailOrUserName).toBe('new@b');
@@ -244,7 +306,7 @@ describe('AdminUserService', () => {
       emailOrUserName: 'a@b',
       name: 'A',
       isAccountActive: true,
-      standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as any,
+      standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as unknown as StandardFields,
     } as User;
     const created = new Date('2026-02-01T00:00:00Z');
     const { sut } = build(
@@ -283,7 +345,7 @@ describe('AdminUserService', () => {
       emailOrUserName: 'a@b',
       name: 'A',
       isAccountActive: true,
-      standardFields: { createdDate: new Date(0) } as any,
+      standardFields: { createdDate: new Date(0) } as unknown as StandardFields,
     } as User;
     const { sut } = build([u], [], [], [{ rows: [], total: 0, raw: [] }]);
 
@@ -352,7 +414,7 @@ describe('AdminUserService', () => {
     await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
 
     expect(membershipRepo.save).toHaveBeenCalled();
-    const saved = (membershipRepo.save as jest.Mock).mock.calls[0][0];
+    const saved = callArg<Partial<RoleMembership>>(membershipRepo.save);
     expect(saved.userId).toBe('u1');
     expect(saved.roleId).toBe('r-platform');
     expect(saved.organizationId).toBeNull();
@@ -385,13 +447,9 @@ describe('AdminUserService', () => {
 
     await sut.revokePlatformRole('u1', 'rm1');
 
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { roleMembershipId: 'rm1', userId: 'u1', organizationId: IsNull() },
-      expect.objectContaining({
-        isActive: false,
-        deactivatedAt: expect.any(Date),
-      }),
-    );
+    expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'rm1', userId: 'u1', organizationId: IsNull() }, expect.objectContaining({ isActive: false }));
+    const patch = callArg<{ isActive: boolean; deactivatedAt: Date }>(membershipRepo.update, 1);
+    expect(patch.deactivatedAt).toBeInstanceOf(Date);
   });
 
   it('revokePlatformRole bumps the target user tokenVersion (H1)', async () => {
@@ -436,7 +494,7 @@ describe('AdminUserService', () => {
 
     await sut.revokePlatformRole('u1', 'rm1');
 
-    const findOneCall = (membershipReadRepo.findOne as jest.Mock).mock.calls[0]?.[0];
+    const findOneCall = callArg<{ where?: Record<string, unknown> }>(membershipReadRepo.findOne);
     expect(findOneCall?.where).toBeDefined();
     expect(findOneCall.where.roleMembershipId).toBe('rm1');
     expect(findOneCall.where.userId).toBe('u1');
@@ -449,7 +507,7 @@ describe('AdminUserService', () => {
 
   it('create emits user.created', async () => {
     const { sut, userRepo, events } = build();
-    userRepo.save = jest.fn(async (e: any) => ({ ...e, userId: 'u-new' })) as any;
+    userRepo.save = jest.fn((e: Partial<User>) => Promise.resolve({ ...e, userId: 'u-new' }));
 
     await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'correct-horse-battery-staple-92' });
 
@@ -468,7 +526,7 @@ describe('AdminUserService', () => {
   it('grantPlatformRole emits user.platformRole.granted', async () => {
     const u: User = { userId: 'u1' } as User;
     const { sut, membershipRepo, events } = build([u], []);
-    membershipRepo.save = jest.fn(async (e: any) => ({ ...e, roleMembershipId: 'rm-new' })) as any;
+    membershipRepo.save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
 
     await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
 
