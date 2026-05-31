@@ -20,9 +20,11 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
 import { FlowRunVertexResult, PermissionENUM, Role, RoleENUM, RoleMembership, User, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import type { ConnectorVendorHealthSnapshotDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
+import { httpServer, jsonBody } from './helpers/http.js';
 
 describe('GET /platform/connector-vendor-health (e2e)', () => {
   let app: INestApplication;
@@ -95,17 +97,17 @@ describe('GET /platform/connector-vendor-health (e2e)', () => {
       error: null,
       skipReason: null,
       reusedFromRunId: null,
-      inputTokens: '0' as unknown as string,
-      outputTokens: '0' as unknown as string,
-      cacheCreationTokens: '0' as unknown as string,
-      cacheReadTokens: '0' as unknown as string,
-      costMicros: '0' as unknown as string,
+      inputTokens: '0',
+      outputTokens: '0',
+      cacheCreationTokens: '0',
+      cacheReadTokens: '0',
+      costMicros: '0',
       usageEventId: null,
       modelSlug: null,
       providerSlug: null,
       usageOccurredAt: null,
-      appliedEventSeqs: [] as unknown as string[],
-      eventSeq: String(seq++) as unknown as string,
+      appliedEventSeqs: [],
+      eventSeq: String(seq++),
       updatedAt: null,
       ...overrides,
     });
@@ -252,62 +254,63 @@ describe('GET /platform/connector-vendor-health (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('returns 401 with no Authorization header', async () => {
-    await request(app.getHttpServer()).get('/platform/connector-vendor-health').expect(401);
+    await request(httpServer(app)).get('/platform/connector-vendor-health').expect(401);
   });
 
   it('returns the snapshot for a platform admin', async () => {
-    const res = await request(app.getHttpServer()).get('/platform/connector-vendor-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    const res = await request(httpServer(app)).get('/platform/connector-vendor-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    const body = jsonBody<ConnectorVendorHealthSnapshotDTO>(res);
 
     // ---- KPI ----------------------------------------------------------------
     // 24h window rows: 8 slack BUILT + 3 slack FAILED + 1 slack FAILED_HANDLED
     //                + 5 stripe BUILT + 1 stripe FAILED + 1 stripe TIMED_OUT = 19
     // Errors: 3 FAILED + 1 FAILED_HANDLED + 1 FAILED + 1 TIMED_OUT = 6
-    expect(res.body.kpi.totalCalls).toBeGreaterThanOrEqual(19);
-    expect(res.body.kpi.totalErrors).toBeGreaterThanOrEqual(6);
-    expect(res.body.kpi.errorRate).toBeGreaterThan(0);
+    expect(body.kpi.totalCalls).toBeGreaterThanOrEqual(19);
+    expect(body.kpi.totalErrors).toBeGreaterThanOrEqual(6);
+    expect(body.kpi.errorRate).toBeGreaterThan(0);
 
     // ---- Vendor breakdown (24h) --------------------------------------------
-    const slack = res.body.vendors.find((v: { vendor: string }) => v.vendor === 'slack');
+    const slack = body.vendors.find((v) => v.vendor === 'slack');
     expect(slack).toBeDefined();
-    expect(slack.total).toBeGreaterThanOrEqual(12); // 8 + 3 + 1
-    expect(slack.succeeded).toBeGreaterThanOrEqual(8);
-    expect(slack.failed).toBeGreaterThanOrEqual(3);
-    expect(slack.failedHandled).toBeGreaterThanOrEqual(1);
-    expect(slack.timedOut).toBe(0);
-    expect(slack.topErrorCode).toBe('RATE_LIMIT');
+    expect(slack?.total).toBeGreaterThanOrEqual(12); // 8 + 3 + 1
+    expect(slack?.succeeded).toBeGreaterThanOrEqual(8);
+    expect(slack?.failed).toBeGreaterThanOrEqual(3);
+    expect(slack?.failedHandled).toBeGreaterThanOrEqual(1);
+    expect(slack?.timedOut).toBe(0);
+    expect(slack?.topErrorCode).toBe('RATE_LIMIT');
 
-    const stripe = res.body.vendors.find((v: { vendor: string }) => v.vendor === 'stripe');
+    const stripe = body.vendors.find((v) => v.vendor === 'stripe');
     expect(stripe).toBeDefined();
-    expect(stripe.total).toBeGreaterThanOrEqual(7); // 5 + 1 + 1
-    expect(stripe.succeeded).toBeGreaterThanOrEqual(5);
-    expect(stripe.failed).toBeGreaterThanOrEqual(1);
-    expect(stripe.timedOut).toBeGreaterThanOrEqual(1);
+    expect(stripe?.total).toBeGreaterThanOrEqual(7); // 5 + 1 + 1
+    expect(stripe?.succeeded).toBeGreaterThanOrEqual(5);
+    expect(stripe?.failed).toBeGreaterThanOrEqual(1);
+    expect(stripe?.timedOut).toBeGreaterThanOrEqual(1);
     // CARD_DECLINED appears once, TimeoutError appears once — topErrorReason
     // returns the alphabetically-earlier key on a tie.
-    expect(stripe.topErrorCode).toBe('CARD_DECLINED');
+    expect(stripe?.topErrorCode).toBe('CARD_DECLINED');
 
     // slack has higher total than stripe → appears first
-    expect(res.body.vendors[0].vendor).toBe('slack');
+    expect(body.vendors[0].vendor).toBe('slack');
 
     // ---- Recent failures (7d) ----------------------------------------------
     // 3 slack FAILED (-2h) + 1 slack FAILED_HANDLED (-3h) +
     // 1 stripe FAILED (-4h) + 1 stripe TIMED_OUT (-5h) +
     // 1 slack FAILED (-6d) = 7 rows
-    expect(res.body.recentFailures.length).toBeGreaterThanOrEqual(7);
+    expect(body.recentFailures.length).toBeGreaterThanOrEqual(7);
     // Most recent rows come first; the -2h slack rows should be at the top
-    expect(res.body.recentFailures[0].status).toBe(VertexResultStatusENUM.FAILED);
+    expect(body.recentFailures[0].status).toBe(VertexResultStatusENUM.FAILED);
     // Every row must have a vendor (null-vendor row is excluded)
-    expect(res.body.recentFailures.every((r: { vendor: string | null }) => r.vendor !== null)).toBe(true);
+    expect(body.recentFailures.every((r) => r.vendor !== null)).toBe(true);
 
     // ---- Envelope ----------------------------------------------------------
-    expect(typeof res.body.snapshotAt).toBe('string');
+    expect(typeof body.snapshotAt).toBe('string');
   });
 
   it('returns 403 for a non-platform-admin user', async () => {
     const orgId = seeded.orgs[0].organizationId;
     const orgUser = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ]);
 
-    await request(app.getHttpServer()).get('/platform/connector-vendor-health').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
+    await request(httpServer(app)).get('/platform/connector-vendor-health').set('Authorization', `Bearer ${orgUser.accessToken}`).expect(403);
 
     await deleteBootstrappedUser(ds, orgUser);
   });
