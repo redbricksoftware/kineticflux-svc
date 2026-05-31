@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
-import { FindManyOptions, FindOneOptions, Repository } from 'typeorm';
+import { FindManyOptions, FindOneOptions, ObjectLiteral, Repository } from 'typeorm';
 import { MembershipService } from './membership.service.js';
 
 // A FindOperator (e.g. In([...])) is recognised by its `_type`/`_value` shape.
@@ -20,7 +20,7 @@ function matchWhere(row: Record<string, unknown>, where: Record<string, unknown>
 
 // Stateful repo fake: methods are plain jest.Mock (so `expect(repo.save)` is
 // not an unbound method ref); cast to the real Repository<T> at the constructor.
-interface RepoStub<T> {
+interface RepoStub<T extends ObjectLiteral> {
   rows: T[];
   find: jest.Mock;
   findOne: jest.Mock;
@@ -30,7 +30,7 @@ interface RepoStub<T> {
   delete: jest.Mock;
 }
 
-function repoStub<T extends object>(rows: T[]): RepoStub<T> {
+function repoStub<T extends ObjectLiteral>(rows: T[]): RepoStub<T> {
   const find = jest.fn((opts?: FindManyOptions<T>) => {
     const where = opts?.where as Record<string, unknown> | undefined;
     if (!where) return Promise.resolve(rows);
@@ -50,7 +50,7 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
   return { rows, find, findOne, save, create, update, delete: del };
 }
 
-function asRepo<T>(stub: RepoStub<T>): Repository<T> {
+function asRepo<T extends ObjectLiteral>(stub: RepoStub<T>): Repository<T> {
   return stub as unknown as Repository<T>;
 }
 

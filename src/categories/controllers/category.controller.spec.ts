@@ -63,7 +63,7 @@ describe('CategoryController (write routes)', () => {
   describe('permissions metadata', () => {
     // Route handlers are read off the prototype as plain values so the
     // reflector-metadata read is not treated as an unbound-method reference.
-    const handlers = CategoryController.prototype as unknown as Record<string, object>;
+    const handlers = CategoryController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 
     it('POST /categories requires CATEGORY_MANAGE', () => {
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, handlers.create);

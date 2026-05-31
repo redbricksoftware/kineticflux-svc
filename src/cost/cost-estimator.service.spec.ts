@@ -26,6 +26,7 @@ function manifest(componentId: string, costContract: ComponentCostContractDTO, e
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [],
     outputs: [],
     costContract,
@@ -58,7 +59,7 @@ const baseManifests: Record<string, ComponentManifestDTO> = {
     { kind: 'llmHandle', modelFrom: 'model' },
     {
       inputs: [
-        { type: InputTypeENUM.DROPDOWN, name: 'model', displayName: 'Model', value: 'claude-haiku-4-5' },
+        { type: InputTypeENUM.DROPDOWN, name: 'model', displayName: 'Model', options: [], value: 'claude-haiku-4-5' },
         { type: InputTypeENUM.INTEGER, name: 'maxTokens', displayName: 'Max Tokens', value: 1024 },
       ],
       outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }],

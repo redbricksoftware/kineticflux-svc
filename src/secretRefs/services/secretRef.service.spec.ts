@@ -37,12 +37,13 @@ const UNSET_ORG_RELATION = undefined as unknown as Relation<Organization>;
 const UNSET_STANDARD_FIELDS = undefined as unknown as StandardFields;
 
 /**
- * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
- * typed as the caller-declared shape. `jest.Mock.mock.calls` is `any[][]`, so
- * reading `mock.calls[0][0].field` is a `no-unsafe-member-access` cascade;
+ * Return the `argIndex`-th argument of the `callIndex`-th call to a mock
+ * function (jest.Mock or jest.MockedFunction), typed as the caller-declared
+ * shape. `jest.Mock.mock.calls` is `any[][]`, so reading
+ * `mock.calls[0][0].field` is a `no-unsafe-member-access` cascade;
  * funnel those reads through this one typed accessor instead.
  */
-function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
+function callArg<T>(fn: { mock: { calls: ReadonlyArray<ReadonlyArray<unknown>> } }, argIndex = 0, callIndex = 0): T {
   const call = fn.mock.calls[callIndex] as unknown[] | undefined;
   if (!call) throw new Error(`callArg: mock has no call at index ${callIndex}`);
   return call[argIndex] as T;
@@ -230,12 +231,7 @@ describe('SecretRefService', () => {
     it('writes plaintext to Vault KV, saves SecretRef with migrationState=PHASE1, no wrappedDek', async () => {
       // No orgVault row → Phase 1 path.
       h.repos.orgVaultRead.findOne.mockResolvedValue(null);
-      h.repos.secretRefWrite.save.mockImplementation((entity: DeepPartial<SecretRef>) =>
-        Promise.resolve({
-          ...entity,
-          secretRefId: 'ref-phase1-id',
-        }),
-      );
+      h.repos.secretRefWrite.save.mockImplementation((entity: DeepPartial<SecretRef>) => Promise.resolve({ ...entity, secretRefId: 'ref-phase1-id' } as unknown as SecretRef));
 
       const ref = await h.service.create(ORG_ID, BASE_DTO, USER_ID);
 
@@ -285,12 +281,7 @@ describe('SecretRefService', () => {
 
       h.vault.transitEncrypt.mockResolvedValue('vault:v1:abc');
       h.vault.kvWriteVersion.mockResolvedValue({ version: 1 });
-      h.repos.secretRefWrite.save.mockImplementation((entity: DeepPartial<SecretRef>) =>
-        Promise.resolve({
-          ...entity,
-          secretRefId: 'ref-phase2-id',
-        }),
-      );
+      h.repos.secretRefWrite.save.mockImplementation((entity: DeepPartial<SecretRef>) => Promise.resolve({ ...entity, secretRefId: 'ref-phase2-id' } as unknown as SecretRef));
 
       const ref = await h.service.create(ORG_ID, BASE_DTO, USER_ID);
 
@@ -380,7 +371,7 @@ describe('SecretRefService', () => {
       });
       h.repos.secretRefWrite.save.mockImplementation((entity: DeepPartial<SecretRef>) => {
         order.push('rowSave');
-        return Promise.resolve({ ...entity, secretRefId: 'ref-locked' });
+        return Promise.resolve({ ...entity, secretRefId: 'ref-locked' } as unknown as SecretRef);
       });
 
       await h.service.create(ORG_ID, BASE_DTO, USER_ID);

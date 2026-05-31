@@ -20,6 +20,7 @@ const fakeManifests: Record<string, ComponentManifestDTO> = {
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [{ type: InputTypeENUM.DATA, name: 'items', displayName: 'Items' }],
     outputs: [],
     costContract: { kind: 'passthrough', outputSize: { kind: 'echoInput' } },
@@ -34,6 +35,7 @@ const fakeManifests: Record<string, ComponentManifestDTO> = {
     category: ComponentCategoryENUM.AGENT,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [],
     outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'Language Model', handleType: 'LlmClient' }],
     costContract: { kind: 'llmHandle', modelFrom: 'model' },
@@ -47,7 +49,7 @@ describe('propagateSizes', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const manifests = {
+    const manifests: Record<string, ComponentManifestDTO> = {
       'core.fixed_emitter': {
         ...fakeManifests['core.filter'],
         componentId: 'core.fixed_emitter',
@@ -65,7 +67,7 @@ describe('propagateSizes', () => {
       edges: [{ id: 'e1', source: 'upstream', target: 'filter', targetHandle: 'items' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const manifests = {
+    const manifests: Record<string, ComponentManifestDTO> = {
       'core.fixed_emitter': {
         ...fakeManifests['core.filter'],
         componentId: 'core.fixed_emitter',
@@ -83,7 +85,7 @@ describe('propagateSizes', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const manifests = {
+    const manifests: Record<string, ComponentManifestDTO> = {
       'webhook.trigger': {
         ...fakeManifests['core.filter'],
         componentId: 'webhook.trigger',
@@ -101,7 +103,7 @@ describe('propagateSizes', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const manifests = {
+    const manifests: Record<string, ComponentManifestDTO> = {
       'webhook.trigger': {
         ...fakeManifests['core.filter'],
         componentId: 'webhook.trigger',

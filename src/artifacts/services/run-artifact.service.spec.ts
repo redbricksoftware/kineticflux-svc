@@ -1,7 +1,8 @@
 import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
-import { type FindManyOptions } from 'typeorm';
+import { type FindManyOptions, type Relation } from 'typeorm';
+import type { User } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -56,7 +57,7 @@ function makeArtifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
     standardFields: {
       createdDate: new Date(),
       updatedDate: new Date(),
-      modifiedByUser: null,
+      modifiedByUser: null as unknown as Relation<User>,
     },
     organization: null as never,
     flowRun: null as never,

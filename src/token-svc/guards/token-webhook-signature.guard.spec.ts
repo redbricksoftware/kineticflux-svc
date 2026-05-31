@@ -45,7 +45,7 @@ describe('TokenWebhookSignatureGuard', () => {
   beforeEach(() => {
     readRepo = { findOne: jest.fn() };
     reflector = { get: jest.fn() };
-    guard = new TokenWebhookSignatureGuard(readRepo, reflector);
+    guard = new TokenWebhookSignatureGuard(readRepo as unknown as Repository<TokenWebhookConfig>, reflector as unknown as Reflector);
   });
 
   it('passes for a valid alert signature', async () => {

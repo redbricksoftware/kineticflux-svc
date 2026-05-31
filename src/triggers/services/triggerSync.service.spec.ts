@@ -78,8 +78,8 @@ describe('TriggerSyncService', () => {
     };
 
     emMock = {
-      find: jest.fn(() => Promise.resolve(existingRows.slice())),
-      save: jest.fn((_cls, row: Trigger) => {
+      find: jest.fn((_cls: unknown, _opts: { where: { organizationId: string; flowId: string } }) => Promise.resolve(existingRows.slice())),
+      save: jest.fn((_cls: unknown, row: Trigger) => {
         savedRows.push(row);
         // mutate the existingRows in-place to reflect save
         const idx = existingRows.findIndex((r) => r.vertexId === row.vertexId);

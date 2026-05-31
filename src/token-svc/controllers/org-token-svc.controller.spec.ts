@@ -86,7 +86,7 @@ describe('OrgTokenSvcController', () => {
 
     it('is decorated with FLOW_READ permission', () => {
       const reflector = new Reflector();
-      const proto = OrgTokenSvcController.prototype as unknown as Record<string, object>;
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getBudgetConfig);
       expect(perms).toEqual([PermissionENUM.FLOW_READ]);
     });
@@ -96,7 +96,7 @@ describe('OrgTokenSvcController', () => {
 
   describe('PUT budget-config', () => {
     it('forwards body and returns updated config', async () => {
-      const body: UpdateOrgBudgetConfigDTO = { dailyCutoffCents: '500', monthlyCutoffCents: '50000' };
+      const body: UpdateOrgBudgetConfigDTO = { yearlyWarningCents: '900000', yearlyCutoffCents: '1000000', dailyCutoffCents: '500', monthlyCutoffCents: '50000' };
       const updated = {
         dailyCutoffCents: '500',
         weeklyCutoffCents: null,
@@ -113,7 +113,7 @@ describe('OrgTokenSvcController', () => {
 
     it('is decorated with ORG_BUDGET_MANAGE permission (required for 403 enforcement)', () => {
       const reflector = new Reflector();
-      const proto = OrgTokenSvcController.prototype as unknown as Record<string, object>;
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateBudgetConfig);
       expect(perms).toEqual([PermissionENUM.ORG_BUDGET_MANAGE]);
     });

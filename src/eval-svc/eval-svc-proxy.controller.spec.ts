@@ -366,10 +366,11 @@ describe('EvalSvcProxyController', () => {
       }),
     });
     // Override fakeStream.on so we can fire listeners.
-    const origOn = fakeStream.on.bind(fakeStream);
-    jest.spyOn(fakeStream, 'on').mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
-      streamHandlers[event] = cb as (err?: Error) => void;
-      return origOn(event, cb as () => void);
+    jest.spyOn(fakeStream, 'on').mockImplementation((event: string | symbol, cb: (...args: unknown[]) => void) => {
+      // Record the handler so the test can fire it manually; return the stream
+      // itself (what EventEmitter.on returns) so call sites stay chainable.
+      if (typeof event === 'string') streamHandlers[event] = cb;
+      return fakeStream;
     });
 
     const res = makeRes();
@@ -409,10 +410,11 @@ describe('EvalSvcProxyController', () => {
         reqHandlers[event] = cb;
       }),
     });
-    const origOn = fakeStream.on.bind(fakeStream);
-    jest.spyOn(fakeStream, 'on').mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
-      streamHandlers[event] = cb as (err?: Error) => void;
-      return origOn(event, cb as () => void);
+    jest.spyOn(fakeStream, 'on').mockImplementation((event: string | symbol, cb: (...args: unknown[]) => void) => {
+      // Record the handler so the test can fire it manually; return the stream
+      // itself (what EventEmitter.on returns) so call sites stay chainable.
+      if (typeof event === 'string') streamHandlers[event] = cb;
+      return fakeStream;
     });
 
     const res = makeRes();

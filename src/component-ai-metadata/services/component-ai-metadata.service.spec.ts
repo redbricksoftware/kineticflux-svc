@@ -21,6 +21,7 @@ function makeManifest(componentId: string, overrides: Partial<ComponentManifestD
     category: ComponentCategoryENUM.CONNECTOR,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [],
     outputs: [],
     ...overrides,

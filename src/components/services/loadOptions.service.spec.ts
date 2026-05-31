@@ -12,6 +12,7 @@ const llmManifest: ComponentManifestDTO = {
   category: 'AGENT' as never,
   kind: 'ACTION' as never,
   version: 1,
+  changelog: [],
   inputs: [
     {
       type: 'DROPDOWN' as never,

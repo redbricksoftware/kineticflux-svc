@@ -88,7 +88,7 @@ describe('PlatformTemplateController (write routes)', () => {
   describe('permissions metadata', () => {
     // Read route-decorator metadata off the prototype via an index-typed view so
     // the method reference doesn't carry `this` (avoids unbound-method).
-    const proto = PlatformTemplateController.prototype as unknown as Record<string, object>;
+    const proto = PlatformTemplateController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 
     it('POST /templates requires TEMPLATE_CREATE_PLATFORM', () => {
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createPlatform);
@@ -157,7 +157,7 @@ describe('PlatformTemplateController (write routes)', () => {
   // ─── update() ─────────────────────────────────────────────────────────────
 
   describe('update()', () => {
-    const dto = { sourceFlowId: FLOW_ID, name: 'Updated' };
+    const dto = { sourceFlowId: FLOW_ID, name: 'Updated', lockVersion: 1 };
 
     it('delegates to service.update with templateId, body, and caller', async () => {
       const saved = makeTemplate({ name: 'Updated' });

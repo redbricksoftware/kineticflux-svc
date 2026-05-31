@@ -49,7 +49,7 @@ describe('ComponentDriftService', () => {
       {
         flowVersionId: FV,
         data: {
-          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, data: { componentId: 'test.x', componentVersion: 1 } }],
+          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.x', componentVersion: 1 } }],
           edges: [],
           viewport: { x: 0, y: 0, zoom: 1 },
         },
@@ -75,7 +75,7 @@ describe('ComponentDriftService', () => {
       {
         flowVersionId: FV,
         data: {
-          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, data: { componentId: 'test.x', componentVersion: 1 } }],
+          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.x', componentVersion: 1 } }],
           edges: [],
           viewport: { x: 0, y: 0, zoom: 1 },
         },
@@ -103,7 +103,7 @@ describe('ComponentDriftService', () => {
       {
         flowVersionId: FV,
         data: {
-          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, data: { componentId: 'test.x' } }],
+          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.x' } }],
           edges: [],
           viewport: { x: 0, y: 0, zoom: 1 },
         },
@@ -124,7 +124,7 @@ describe('ComponentDriftService', () => {
       {
         flowVersionId: FV,
         data: {
-          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, data: { componentId: 'unknown.thing' } }],
+          nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'unknown.thing' } }],
           edges: [],
           viewport: { x: 0, y: 0, zoom: 1 },
         },

@@ -60,13 +60,13 @@ describe('TriggerCrudService', () => {
 
   beforeEach(() => {
     em = {
-      save: jest.fn((_cls: unknown, data: Partial<Trigger>) => Promise.resolve({ ...makeRow(), ...data })),
+      save: jest.fn<Promise<Trigger>, unknown[]>((_cls: unknown, data: unknown) => Promise.resolve({ ...makeRow(), ...(data as Partial<Trigger>) })),
     };
 
     triggers = {
       findOne: jest.fn<Promise<Trigger | null>, unknown[]>().mockResolvedValue(existingRow),
       find: jest.fn<Promise<Trigger[]>, unknown[]>().mockResolvedValue([]),
-      save: jest.fn((row: Trigger) => Promise.resolve(row)),
+      save: jest.fn<Promise<Trigger>, unknown[]>((row: unknown) => Promise.resolve(row as Trigger)),
     };
 
     triggersRead = {

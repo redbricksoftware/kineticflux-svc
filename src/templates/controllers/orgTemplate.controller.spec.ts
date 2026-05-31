@@ -93,7 +93,7 @@ describe('OrgTemplateController', () => {
 
   describe('permissions metadata', () => {
     it('POST /organizations/:orgId/templates requires TEMPLATE_CREATE_ORG', () => {
-      const proto = OrgTemplateController.prototype as unknown as Record<string, object>;
+      const proto = OrgTemplateController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createOrg);
       expect(perms).toContain(PermissionENUM.TEMPLATE_CREATE_ORG);
     });

@@ -16,6 +16,7 @@ describe('ComponentService', () => {
       category: ComponentCategoryENUM.CONNECTOR,
       kind: ComponentKindENUM.ACTION,
       version: 1,
+      changelog: [],
       inputs: [],
       outputs: [],
     },

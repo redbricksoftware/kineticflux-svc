@@ -11,12 +11,10 @@ const ACTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 
 function makeTrigger(overrides: Partial<Trigger> & { triggerId: string; vertexId: string; vendor?: string; kind?: TriggerKindENUM }): Trigger {
   return {
-    triggerId: overrides.triggerId,
     organizationId: ORG_ID,
     flowId: FLOW_ID,
-    vertexId: overrides.vertexId,
-    kind: overrides.kind ?? TriggerKindENUM.WEBHOOK,
-    name: overrides.name ?? null,
+    kind: TriggerKindENUM.WEBHOOK,
+    name: null,
     enabled: true,
     config: {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,

@@ -109,7 +109,7 @@ describe('TriggerPollScheduler', () => {
       del: jest.fn().mockResolvedValue(1),
     };
     pollQueue = {
-      add: jest.fn<unknown, [string, Record<string, unknown>, AddOpts]>().mockResolvedValue({}),
+      add: jest.fn<Promise<unknown>, [string, Record<string, unknown>, AddOpts]>().mockResolvedValue({}),
       getRepeatableJobs: jest.fn().mockResolvedValue([]),
       removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
       client: Promise.resolve(redisClient),

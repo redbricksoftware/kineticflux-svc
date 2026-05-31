@@ -11,7 +11,7 @@
  */
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, type Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import nock from 'nock';
-import { AxiosError, type AxiosRequestConfig, AxiosResponse } from 'axios';
+import { AxiosError, type InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
 
 /**
@@ -37,7 +37,7 @@ function makeAxiosError(opts: { code?: string; status?: number; responseBody?: u
       status: opts.status,
       data: opts.responseBody ?? {},
       headers: {},
-      config: err.config ?? ({} as AxiosRequestConfig),
+      config: err.config ?? ({} as InternalAxiosRequestConfig),
       statusText: String(opts.status),
     };
   }
@@ -136,7 +136,7 @@ describe('EvalSvcProxyService', () => {
   // ─── fromUpstream — full status routing matrix ────────────────────────
 
   describe('fromUpstream status routing', () => {
-    const cases: Array<[number, new (...args: unknown[]) => HttpException]> = [
+    const cases: Array<[number, new (...args: never[]) => HttpException]> = [
       [400, BadRequestException],
       [401, UnauthorizedException],
       [403, ForbiddenException],

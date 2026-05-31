@@ -26,6 +26,7 @@ function manifest(componentId: string, costContract: ComponentCostContractDTO, e
     category: ComponentCategoryENUM.LOGIC,
     kind: ComponentKindENUM.ACTION,
     version: 1,
+    changelog: [],
     inputs: [],
     outputs: [],
     costContract,

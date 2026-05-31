@@ -9,7 +9,7 @@ describe('ComponentAssistController — throttle metadata', () => {
   it('declares a 20/min/IP throttle on the stream handler', () => {
     // @nestjs/throttler stores per-named-throttler metadata under
     // `THROTTLER:LIMIT${name}` and `THROTTLER:TTL${name}` keys on the handler.
-    const handler = (ComponentAssistController.prototype as Record<string, unknown>)['stream'] as object;
+    const handler = (ComponentAssistController.prototype as unknown as Record<string, unknown>)['stream'] as object;
     const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', handler) as number;
     const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', handler) as number;
     expect(limit).toBe(20);

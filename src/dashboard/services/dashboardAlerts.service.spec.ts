@@ -43,7 +43,7 @@ describe('DashboardAlertsService', () => {
     expect(q.resolved).toBe('all');
     expect(q.limit).toBe(10);
     // since should be roughly 1h ago
-    const sinceMs = new Date(q.since).getTime();
+    const sinceMs = new Date(q.since!).getTime();
     expect(Date.now() - sinceMs).toBeGreaterThanOrEqual(60 * 60 * 1000 - 5_000);
     expect(Date.now() - sinceMs).toBeLessThanOrEqual(60 * 60 * 1000 + 5_000);
   });

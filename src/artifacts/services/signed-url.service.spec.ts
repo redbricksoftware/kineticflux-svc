@@ -1,6 +1,8 @@
 import { jest as jestEsm } from '@jest/globals';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { type Relation } from 'typeorm';
+import type { User } from '@kineticflux/shared-dto';
 import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
@@ -49,7 +51,7 @@ function makeS3Artifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
     createdAt: new Date(),
     expiresAt: new Date(Date.now() + 86_400_000), // 24h from now
     metadataJson: null,
-    standardFields: { createdDate: new Date(), updatedDate: new Date(), modifiedByUser: null },
+    standardFields: { createdDate: new Date(), updatedDate: new Date(), modifiedByUser: null as unknown as Relation<User> },
     organization: null as never,
     flowRun: null as never,
     ...overrides,

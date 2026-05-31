@@ -36,7 +36,7 @@ describe('TokenSvcClientService', () => {
 
   it('creates axios instance with http keep-alive agent', () => {
     const axiosInstance = (svc as unknown as WithClient).client;
-    const httpAgent = axiosInstance.defaults.httpAgent as http.Agent;
+    const httpAgent = axiosInstance.defaults.httpAgent as http.Agent & { keepAlive: boolean };
     expect(httpAgent).toBeInstanceOf(http.Agent);
     expect(httpAgent.keepAlive).toBe(true);
   });

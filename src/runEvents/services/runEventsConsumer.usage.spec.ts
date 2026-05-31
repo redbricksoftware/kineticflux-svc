@@ -97,6 +97,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       vertexId: 'v-abc',
       ts: '2026-05-21T00:00:00Z',
       usage: { inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' },
+      category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
@@ -139,6 +140,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       vertexId: 'v-abc',
       ts: '2026-05-21T00:00:00Z',
       usage: { inputTokens: 100, outputTokens: 0, provider: 'anthropic', model: 'claude-sonnet-4-6' },
+      category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
@@ -155,6 +157,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       runId: 'fr-1',
       vertexId: 'v-abc',
       ts: '2026-05-21T00:00:00Z',
+      category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
@@ -175,8 +178,9 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       runId: 'fr-2',
       vertexId: 'v-xyz',
       ts: '2026-05-21T00:00:00Z',
-      error: { errorType: 'EngineError', message: 'timeout' },
+      error: { errorType: 'EngineError', code: null, message: 'timeout', retryable: false, userMessage: null },
       usage: { inputTokens: 50, outputTokens: 10, provider: 'openai', model: 'gpt-unknown' },
+      category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);

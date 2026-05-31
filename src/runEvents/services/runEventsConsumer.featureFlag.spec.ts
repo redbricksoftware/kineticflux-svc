@@ -52,6 +52,7 @@ function makeVertexBuiltEventWithUsage(): RunEvent {
     vertexId: 'v-flag-test',
     ts: '2026-05-21T10:00:00Z',
     usage: { inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' },
+    category: 'terminal',
   };
 }
 

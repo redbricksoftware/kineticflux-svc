@@ -42,7 +42,7 @@ describe('TokenSvcProvisioningService', () => {
     orgReadRepo = {
       findOne: jest.fn().mockResolvedValue(makeOrg()),
     };
-    service = new TokenSvcProvisioningService(configRepo, orgReadRepo);
+    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>);
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
     process.env.TOKEN_SVC_BASE_URL = 'http://token-svc:3001';
     process.env.TOKEN_SVC_ADMIN_KEY = 'tok_admin_testkey';

@@ -46,6 +46,8 @@ function makeWithSecret(plaintext: string, overrides: Partial<Trigger> = {}): Tr
     config: row.config,
     signingSecretRefId: row.signingSecretRefId,
     signingSecret: plaintext,
+    pollingSecret: null,
+    pollingSecretRefId: null,
   };
 }
 

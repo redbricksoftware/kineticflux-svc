@@ -65,7 +65,7 @@ describe('TemplateTestRunController', () => {
   describe('permissions metadata', () => {
     // Read route-decorator metadata off the prototype via an index-typed view so
     // the method reference doesn't carry `this` (avoids unbound-method).
-    const proto = TemplateTestRunController.prototype as unknown as Record<string, object>;
+    const proto = TemplateTestRunController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 
     it('POST test-run requires TEMPLATE_EDIT AND FLOW_EXECUTE (all)', () => {
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_ALL_KEY, proto.kickoff);
