@@ -84,7 +84,16 @@ const CREATE_SCHEMA_SQL = `
 let container: StartedTestContainer;
 let ds: DataSource;
 let svc: FlowRunVertexResultService;
-let mockEvents: jest.Mocked<Pick<KFEventEmitterV2, 'emit'>>;
+type EmitMock = jest.Mock<boolean, [string, unknown]>;
+let mockEvents: { emit: EmitMock };
+
+/** Narrowing accessor for emit() payloads captured by the mock. */
+function emitPayload(emit: EmitMock, eventName: string): Record<string, unknown> | undefined {
+  const call = emit.mock.calls.find(([name]) => name === eventName);
+  if (!call) return undefined;
+  const payload = call[1];
+  return typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+}
 
 let organizationId: string;
 let flowRunId: string;
@@ -123,11 +132,11 @@ beforeAll(async () => {
   // like the one fixed in 1d8d7ec (rollup UPDATE without organizationId).
   installMissingOrgFilterGuard(ds);
 
-  mockEvents = { emit: jest.fn() } as jest.Mocked<Pick<KFEventEmitterV2, 'emit'>>;
+  mockEvents = { emit: jest.fn<boolean, [string, unknown]>() };
 
   const stubRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() } as unknown as Repository<never>;
 
-  svc = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, ds, mockEvents);
+  svc = new FlowRunVertexResultService(stubRepo, stubRepo, stubRepo, stubRepo, ds, mockEvents as unknown as KFEventEmitterV2);
 }, 120_000);
 
 afterAll(async () => {
@@ -199,16 +208,13 @@ describe('upsertWithCost event emission', () => {
 
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
-    expect(mockEvents.emit).toHaveBeenCalledWith(
-      'run.vertex.usage_recorded',
-      expect.objectContaining({
-        organizationId: expect.any(String),
-        flowRunId: expect.any(String),
-        vertexId: expect.any(String),
-        costMicros: '1000',
-        usageEventId,
-      }),
-    );
+    const payload = emitPayload(mockEvents.emit, 'run.vertex.usage_recorded');
+    expect(payload).toBeDefined();
+    expect(typeof payload?.organizationId).toBe('string');
+    expect(typeof payload?.flowRunId).toBe('string');
+    expect(typeof payload?.vertexId).toBe('string');
+    expect(payload?.costMicros).toBe('1000');
+    expect(payload?.usageEventId).toBe(usageEventId);
   });
 
   it('emits run.cost_rolled_up when costDelta > 0', async () => {
@@ -217,18 +223,14 @@ describe('upsertWithCost event emission', () => {
 
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
-    expect(mockEvents.emit).toHaveBeenCalledWith(
-      'run.cost_rolled_up',
-      expect.objectContaining({
-        organizationId,
-        flowRunId,
-        deltaMicros: '2500',
-        newTotalMicros: expect.any(String),
-      }),
-    );
+    const payload = emitPayload(mockEvents.emit, 'run.cost_rolled_up');
+    expect(payload).toBeDefined();
+    expect(payload?.organizationId).toBe(organizationId);
+    expect(payload?.flowRunId).toBe(flowRunId);
+    expect(payload?.deltaMicros).toBe('2500');
+    expect(typeof payload?.newTotalMicros).toBe('string');
     // newTotalMicros must be the post-update value
-    const call = (mockEvents.emit as jest.Mock).mock.calls.find(([name]) => name === 'run.cost_rolled_up');
-    expect(BigInt(call![1].newTotalMicros)).toBe(2500n);
+    expect(BigInt(String(payload?.newTotalMicros))).toBe(2500n);
   });
 
   it('does NOT emit run.cost_rolled_up on same-seq replay (costDelta = 0)', async () => {
@@ -242,7 +244,7 @@ describe('upsertWithCost event emission', () => {
     // Second call with same seq — should be a no-op for cost rollup
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
-    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.cost_rolled_up');
+    const costRolledUpCalls = mockEvents.emit.mock.calls.filter(([name]) => name === 'run.cost_rolled_up');
     expect(costRolledUpCalls).toHaveLength(0);
   });
 
@@ -251,7 +253,7 @@ describe('upsertWithCost event emission', () => {
 
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: undefined });
 
-    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usage_recorded');
+    const usageCalls = mockEvents.emit.mock.calls.filter(([name]) => name === 'run.vertex.usage_recorded');
     expect(usageCalls).toHaveLength(0);
   });
 
@@ -268,9 +270,9 @@ describe('upsertWithCost event emission', () => {
     // Replay: same seq, same usage — usageRecorded fires, costRolledUp does not
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
 
-    const usageCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.vertex.usage_recorded');
+    const usageCalls = mockEvents.emit.mock.calls.filter(([name]) => name === 'run.vertex.usage_recorded');
     expect(usageCalls).toHaveLength(1);
-    const costRolledUpCalls = (mockEvents.emit as jest.Mock).mock.calls.filter(([name]) => name === 'run.cost_rolled_up');
+    const costRolledUpCalls = mockEvents.emit.mock.calls.filter(([name]) => name === 'run.cost_rolled_up');
     expect(costRolledUpCalls).toHaveLength(0);
   });
 
@@ -291,13 +293,13 @@ describe('upsertWithCost event emission', () => {
         // on the second query (the upsert INSERT) to trigger a rollback.
         let callCount = 0;
         const failingMgr = {
-          query: async () => {
+          query: (): Promise<unknown[]> => {
             callCount += 1;
             if (callCount >= 2) {
-              throw new Error('simulated DB failure mid-transaction');
+              return Promise.reject(new Error('simulated DB failure mid-transaction'));
             }
             // First call (FOR UPDATE pre-flight) returns empty (no row yet)
-            return [];
+            return Promise.resolve([]);
           },
         };
         await cb(failingMgr);
