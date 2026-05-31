@@ -1,17 +1,26 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import { EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { OrganizationService } from './organization.service.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
-function matchWhere(row: any, where: any): boolean {
-  return Object.entries(where).every(([k, v]: [string, any]) => {
-    if (v && typeof v === 'object' && '_type' in v && v._type === 'in') {
-      return Array.isArray(v._value) && v._value.includes(row[k]);
+/** TypeORM's `In([...])` operator serialises to `{ _type: 'in', _value: [...] }`. */
+interface FindOperatorLike {
+  _type: string;
+  _value: unknown[];
+}
+function isInOperator(v: unknown): v is FindOperatorLike {
+  return typeof v === 'object' && v !== null && '_type' in v && (v as FindOperatorLike)._type === 'in';
+}
+
+function matchWhere(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([k, v]) => {
+    if (isInOperator(v)) {
+      return v._value.includes(row[k]);
     }
     return row[k] === v;
   });
@@ -46,83 +55,154 @@ interface RecordingQb<T> {
 }
 
 function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
-  const self: any = {
+  const self: RecordingQb<T> = {
     whereClauses: [],
     result,
+    where: jest.fn(),
+    andWhere: jest.fn(),
+    orderBy: jest.fn(),
+    addOrderBy: jest.fn(),
+    skip: jest.fn(),
+    take: jest.fn(),
+    select: jest.fn(),
+    addSelect: jest.fn(),
+    innerJoin: jest.fn(),
+    leftJoin: jest.fn(),
+    groupBy: jest.fn(),
+    setParameters: jest.fn(),
+    comment: jest.fn(),
+    getQuery: jest.fn(),
+    getParameters: jest.fn(),
+    getMany: jest.fn(),
+    getManyAndCount: jest.fn(),
+    getRawMany: jest.fn(),
   };
-  const recordWhere = (sql: string, params?: Record<string, unknown>) => {
+  const recordWhere = (sql: string, params?: Record<string, unknown>): RecordingQb<T> => {
     self.whereClauses.push({ sql, params });
     return self;
   };
-  self.where = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
-  self.andWhere = jest.fn((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
-  self.orderBy = jest.fn(() => self);
-  self.addOrderBy = jest.fn(() => self);
-  self.skip = jest.fn((n: number) => {
+  self.where.mockImplementation((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.andWhere.mockImplementation((sql: string, params?: Record<string, unknown>) => recordWhere(sql, params));
+  self.orderBy.mockImplementation(() => self);
+  self.addOrderBy.mockImplementation(() => self);
+  self.skip.mockImplementation((n: number) => {
     self.skipValue = n;
     return self;
   });
-  self.take = jest.fn((n: number) => {
+  self.take.mockImplementation((n: number) => {
     self.takeValue = n;
     return self;
   });
-  self.select = jest.fn(() => self);
-  self.addSelect = jest.fn(() => self);
-  self.innerJoin = jest.fn(() => self);
-  self.leftJoin = jest.fn(() => self);
-  self.groupBy = jest.fn(() => self);
-  self.setParameters = jest.fn(() => self);
-  self.comment = jest.fn(() => self);
-  self.getQuery = jest.fn(() => '(SUBQUERY)');
-  self.getParameters = jest.fn(() => ({}));
-  self.getMany = jest.fn(async () => self.result.rows);
-  self.getManyAndCount = jest.fn(async () => [self.result.rows, self.result.total] as const);
-  self.getRawMany = jest.fn(async () => self.result.raw ?? []);
+  self.select.mockImplementation(() => self);
+  self.addSelect.mockImplementation(() => self);
+  self.innerJoin.mockImplementation(() => self);
+  self.leftJoin.mockImplementation(() => self);
+  self.groupBy.mockImplementation(() => self);
+  self.setParameters.mockImplementation(() => self);
+  self.comment.mockImplementation(() => self);
+  self.getQuery.mockImplementation(() => '(SUBQUERY)');
+  self.getParameters.mockImplementation(() => ({}));
+  self.getMany.mockImplementation(() => Promise.resolve(self.result.rows));
+  self.getManyAndCount.mockImplementation(() => Promise.resolve([self.result.rows, self.result.total] as const));
+  self.getRawMany.mockImplementation(() => Promise.resolve(self.result.raw ?? []));
   return self;
 }
 
-function repoStub<T>(rows: T[], qbResults: Array<QbResult<T>> = []): Repository<T> & { rows: T[]; qbCalls: Array<RecordingQb<T>> } {
+type RepoStub<T extends object> = Repository<T> & {
+  rows: T[];
+  qbCalls: Array<RecordingQb<T>>;
+  find: jest.Mock;
+  findOne: jest.Mock;
+  save: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+  softDelete: jest.Mock;
+  createQueryBuilder: jest.Mock;
+};
+
+interface WhereOpts<T> {
+  where?: Partial<Record<keyof T, unknown>>;
+}
+
+function repoStub<T extends object>(rows: T[], qbResults: Array<QbResult<T>> = []): RepoStub<T> {
   const qbCalls: Array<RecordingQb<T>> = [];
-  const out: any = { rows, qbCalls };
-  out.find = jest.fn(async (opts?: any) => {
-    if (!opts?.where) return rows;
-    return rows.filter((r: any) => matchWhere(r, opts.where));
-  });
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matchWhere(r, opts.where)) ?? null);
-  out.save = jest.fn(async (e: any) => {
-    rows.push(e);
-    return e;
-  });
-  out.create = jest.fn((d: any) => ({ ...d }));
-  out.update = jest.fn(async () => ({ affected: 1 }));
-  out.softDelete = jest.fn(async () => ({ affected: 1 }));
-  out.createQueryBuilder = jest.fn((_alias?: string) => {
-    const next = qbResults.shift() ?? { rows, total: rows.length };
-    const qb = makeQb<T>(next);
-    qbCalls.push(qb);
-    return qb;
-  });
-  return out;
-}
-
-/** Build a fake DataSource whose transaction() calls the callback with a mock EntityManager */
-function makeDataSourceStub() {
-  const mgr: Partial<EntityManager> = {
-    update: jest.fn().mockResolvedValue({ affected: 1 }),
-    save: jest.fn().mockResolvedValue({}),
+  const asRows = (r: T): Record<string, unknown> => r as Record<string, unknown>;
+  const out = {
+    rows,
+    qbCalls,
+    find: jest.fn((opts?: WhereOpts<T>) => {
+      if (!opts?.where) return Promise.resolve(rows);
+      return Promise.resolve(rows.filter((r) => matchWhere(asRows(r), opts.where as Record<string, unknown>)));
+    }),
+    findOne: jest.fn((opts: WhereOpts<T>) => Promise.resolve(rows.find((r) => matchWhere(asRows(r), (opts.where ?? {}) as Record<string, unknown>)) ?? null)),
+    save: jest.fn((e: T) => {
+      rows.push(e);
+      return Promise.resolve(e);
+    }),
+    create: jest.fn((d: Partial<T>) => ({ ...d })),
+    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    softDelete: jest.fn(() => Promise.resolve({ affected: 1 })),
+    createQueryBuilder: jest.fn((_alias?: string) => {
+      const next = qbResults.shift() ?? { rows, total: rows.length };
+      const qb = makeQb<T>(next);
+      qbCalls.push(qb);
+      return qb;
+    }),
   };
-  const dataSource = {
-    transaction: jest.fn(async (cb: (m: EntityManager) => Promise<any>) => cb(mgr as EntityManager)),
+  return out as unknown as RepoStub<T>;
+}
+
+/**
+ * Build a fake DataSource whose `transaction()` invokes the callback with a
+ * mock EntityManager. The EntityManager's `update`/`save` are exposed as
+ * standalone `jest.Mock` handles on the returned `mgr` so assertions reference
+ * the handle directly (`mgr.update`) without tripping `unbound-method`.
+ */
+/**
+ * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
+ * typed as the caller-declared shape — avoids the `no-unsafe-member-access`
+ * cascade from reading `mock.calls[0][0].field` (calls is `any[][]`).
+ */
+function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
+  const call = fn.mock.calls[callIndex] as unknown[] | undefined;
+  if (!call) throw new Error(`callArg: mock has no call at index ${callIndex}`);
+  return call[argIndex] as T;
+}
+
+type TxCallback = (m: EntityManager) => Promise<unknown>;
+interface DataSourceStub {
+  dataSource: DataSource;
+  mgr: { update: jest.Mock; save: jest.Mock };
+  // `transaction` exposed as a standalone handle so assertions reference it
+  // directly without tripping `unbound-method` on the DataSource method.
+  transaction: jest.Mock;
+}
+function makeDataSourceStub(): DataSourceStub {
+  const mgr: { update: jest.Mock; save: jest.Mock } = {
+    update: jest.fn(),
+    save: jest.fn(),
   };
-  return { dataSource, mgr: mgr as jest.Mocked<Pick<EntityManager, 'update' | 'save'>> & EntityManager };
+  mgr.update.mockResolvedValue({ affected: 1 });
+  mgr.save.mockResolvedValue({});
+  const transaction: jest.Mock = jest.fn();
+  transaction.mockImplementation((cb: TxCallback) => cb(mgr as unknown as EntityManager));
+  const dataSource: DataSource = { transaction } as unknown as DataSource;
+  return { dataSource, mgr, transaction };
 }
 
-function makePlatformAuditLogStub(): PlatformAuditLogService {
-  return { auditPlatformAction: jest.fn().mockResolvedValue(undefined) } as unknown as PlatformAuditLogService;
+// Stub types expose the asserted methods as plain `jest.Mock` handles (rather
+// than the class's method type) so `expect(stub.method)` does not trip
+// `unbound-method`, while still being injectable as the real service type.
+type PlatformAuditLogStub = PlatformAuditLogService & { auditPlatformAction: jest.Mock };
+type EventsStub = KFEventEmitterV2 & { emit: jest.Mock; sendMessage: jest.Mock };
+type ProvisioningStub = TokenSvcProvisioningService & { provisionOrg: jest.Mock };
+
+function makePlatformAuditLogStub(): PlatformAuditLogStub {
+  return { auditPlatformAction: jest.fn().mockResolvedValue(undefined) } as unknown as PlatformAuditLogStub;
 }
 
-function makeEventsStub(): KFEventEmitterV2 {
-  return { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2;
+function makeEventsStub(): EventsStub {
+  return { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as EventsStub;
 }
 
 describe('OrganizationService', () => {
@@ -141,8 +221,8 @@ describe('OrganizationService', () => {
     } as Organization,
   ];
 
-  function makeProvisioningStub(): TokenSvcProvisioningService {
-    return { provisionOrg: jest.fn().mockResolvedValue(undefined) } as unknown as TokenSvcProvisioningService;
+  function makeProvisioningStub(): ProvisioningStub {
+    return { provisionOrg: jest.fn().mockResolvedValue(undefined) } as unknown as ProvisioningStub;
   }
 
   function build(orgsArg = orgs, memberships: RoleMembership[] = [], orgQbResults: Array<QbResult<Organization>> = [], memberQbResults: Array<QbResult<RoleMembership>> = []) {
@@ -150,11 +230,11 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>(orgsArg, orgQbResults);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, memberQbResults);
     const tokenSvcProvisioning = makeProvisioningStub();
-    const { dataSource, mgr } = makeDataSourceStub();
+    const { dataSource, mgr, transaction } = makeDataSourceStub();
     const platformAuditLog = makePlatformAuditLogStub();
     const events = makeEventsStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource as any, platformAuditLog, events);
-    return { sut, orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, mgr, platformAuditLog, events };
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, platformAuditLog, events);
+    return { sut, orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, mgr, transaction, platformAuditLog, events };
   }
 
   /** A platform admin actor (PLATFORM_ADMIN) */
@@ -284,11 +364,11 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
 
     await sut.create({ name: 'Acme  Co' });
 
-    const saved = (orgRepo.save as jest.Mock).mock.calls[0][0];
+    const saved = callArg<Organization>(orgRepo.save);
     expect(saved.slug).toBe('acme-co');
     expect(saved.name).toBe('Acme  Co');
   });
@@ -303,7 +383,7 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A' } as Organization]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
     await sut.softDelete('org-A');
     expect(orgRepo.softDelete).toHaveBeenCalledWith({
       organizationId: 'org-A',
@@ -316,7 +396,7 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([org]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource, mgr } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
 
     await sut.update(regularActor, 'org-A', { flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] });
 
@@ -329,23 +409,23 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([org]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource, mgr } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource as any, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
 
     await sut.update(regularActor, 'org-A', { name: 'Renamed' });
 
-    const patchArg = (mgr.update as jest.Mock).mock.calls[0][2];
+    const patchArg = callArg<Record<string, unknown>>(mgr.update, 2);
     expect(patchArg).not.toHaveProperty('flowFailureContacts');
   });
 
   describe('update() — externalOrgId', () => {
     it('happy path: PLATFORM_ADMIN sets externalOrgId, audit log written', async () => {
       const org: Organization = { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true, externalOrgId: null } as unknown as Organization;
-      const { sut, dataSource, mgr, platformAuditLog, events } = build([org]);
+      const { sut, transaction, mgr, platformAuditLog, events } = build([org]);
 
       await sut.update(platformAdminActor, 'org-A', { externalOrgId: 'ACME-001' });
 
       // transaction was invoked
-      expect(dataSource.transaction).toHaveBeenCalled();
+      expect(transaction).toHaveBeenCalled();
 
       // mgr.update called with patch including externalOrgId
       expect(mgr.update).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' }, expect.objectContaining({ externalOrgId: 'ACME-001' }));
@@ -357,7 +437,7 @@ describe('OrganizationService', () => {
           actorUserId: 'u-admin',
           actorRole: 'PLATFORM_ADMIN',
           action: 'organization.updated',
-          metadata: expect.objectContaining({ fields: ['externalOrgId'], organizationId: 'org-A' }),
+          metadata: { fields: ['externalOrgId'], organizationId: 'org-A' },
         }),
         mgr,
       );
@@ -440,7 +520,7 @@ describe('OrganizationService', () => {
           actorUserId: 'u-regular',
           actorRole: 'ORG_ADMIN',
           action: 'organization.updated',
-          metadata: expect.objectContaining({ fields: ['name'] }),
+          metadata: { fields: ['name'], organizationId: 'org-A' },
         }),
         mgr,
       );
