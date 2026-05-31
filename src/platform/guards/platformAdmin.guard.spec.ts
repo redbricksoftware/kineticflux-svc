@@ -62,11 +62,8 @@ describe('PlatformAdminGuard', () => {
     // isActive:false) is never returned by the query in the first place.
     repo.findOne.mockResolvedValue({ role: { roleENUM: 'PLATFORM_ADMIN' }, organizationId: null });
     await guard.canActivate(ctxFor({ sub: 'u1' }));
-    expect(repo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ userId: 'u1', organizationId: IsNull(), isActive: true }),
-      }),
-    );
+    const findOneArg = repo.findOne.mock.calls[0][0];
+    expect(findOneArg?.where).toMatchObject({ userId: 'u1', organizationId: IsNull(), isActive: true });
   });
 
   it('attaches platformRole to the request when it accepts', async () => {

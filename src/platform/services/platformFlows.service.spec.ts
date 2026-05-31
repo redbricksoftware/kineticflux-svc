@@ -7,7 +7,7 @@ describe('PlatformFlowsService', () => {
   let flows: jest.Mocked<Pick<Repository<Flow>, 'createQueryBuilder' | 'findOne'>>;
   let versions: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
-  function makeListQb(rawRows: any[]) {
+  function makeListQb(rawRows: unknown[]) {
     return {
       innerJoin: jest.fn().mockReturnThis(),
       leftJoin: jest.fn().mockReturnThis(),
