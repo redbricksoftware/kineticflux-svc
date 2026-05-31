@@ -1,11 +1,20 @@
 import { Test } from '@nestjs/testing';
 import { NodeTypeENUM } from '@kineticflux/shared-dto';
+import type { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
 import { DependencyGraphService } from '../services/dependencyGraph.service.js';
 import { DependencyGraphRESTController } from './dependencyGraphREST.controller.js';
 
+interface DependencyGraphServiceMock {
+  buildOrgAtlas: jest.Mock;
+  findInboundEdges: jest.Mock;
+  findOutboundEdges: jest.Mock;
+  resolveNodeNames: jest.Mock;
+  reconcileOrg: jest.Mock;
+}
+
 describe('DependencyGraphRESTController', () => {
   let controller: DependencyGraphRESTController;
-  let service: jest.Mocked<DependencyGraphService>;
+  let service: DependencyGraphServiceMock;
 
   beforeEach(async () => {
     service = {
@@ -14,7 +23,7 @@ describe('DependencyGraphRESTController', () => {
       findOutboundEdges: jest.fn(),
       resolveNodeNames: jest.fn(),
       reconcileOrg: jest.fn(),
-    } as never;
+    };
     const moduleRef = await Test.createTestingModule({
       controllers: [DependencyGraphRESTController],
       providers: [{ provide: DependencyGraphService, useValue: service }],
@@ -51,7 +60,8 @@ describe('DependencyGraphRESTController', () => {
 
   describe('GET /inbound', () => {
     it('calls findInboundEdges and resolveNodeNames, returns EdgesWithNamesDTO', async () => {
-      const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as never;
+      // Partial fixture — controller only echoes the edge back through result.edges.
+      const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as unknown as FlowDependencyEdge;
       service.findInboundEdges.mockResolvedValue([edge]);
       service.resolveNodeNames.mockResolvedValue(
         new Map([
@@ -69,7 +79,8 @@ describe('DependencyGraphRESTController', () => {
 
   describe('GET /outbound', () => {
     it('calls findOutboundEdges and resolveNodeNames, returns EdgesWithNamesDTO', async () => {
-      const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as never;
+      // Partial fixture — controller only echoes the edge back through result.edges.
+      const edge = { flowDependencyEdgeId: 'e1', sourceId: 'flow-1', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE } as unknown as FlowDependencyEdge;
       service.findOutboundEdges.mockResolvedValue([edge]);
       service.resolveNodeNames.mockResolvedValue(
         new Map([
