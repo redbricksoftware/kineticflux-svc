@@ -4,9 +4,11 @@
 // 'crypto' module (jest.unstable_mockModule) spreading the real module and
 // wrapping timingSafeEqual in a call-through jest.fn, then dynamic-import the
 // SUT after the mock is registered. The `jest` global comes from the shim.
+import { jest as jestEsm } from '@jest/globals';
+
 const timingSafeEqualMock = jest.fn();
-jest.unstable_mockModule('crypto', async () => {
-  const actual = await jest.requireActual<typeof import('crypto')>('crypto');
+jestEsm.unstable_mockModule('crypto', () => {
+  const actual = jestEsm.requireActual<typeof import('crypto')>('crypto');
   timingSafeEqualMock.mockImplementation(actual.timingSafeEqual as never);
   return { ...actual, default: actual, timingSafeEqual: timingSafeEqualMock };
 });

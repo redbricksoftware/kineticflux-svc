@@ -55,7 +55,8 @@ describe('LastRunOutputController', () => {
 
   it('has FLOW_EDIT permission requirement declared on the handler', () => {
     // Verify via Reflect metadata that RequirePermissions(FLOW_EDIT) is applied
-    const metadata = Reflect.getMetadata('permissions', controller.getLastRunOutput);
+    const proto = LastRunOutputController.prototype as unknown as Record<string, object>;
+    const metadata: unknown = Reflect.getMetadata('permissions', proto.getLastRunOutput);
     expect(metadata).toBeDefined();
     expect(metadata).toContain('FLOW_EDIT');
   });
