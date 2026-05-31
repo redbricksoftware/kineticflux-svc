@@ -60,7 +60,11 @@ export class PlatformFlowsService {
       qb.andWhere('f.isActive = :ia', { ia: input.isActive });
     }
     if (input.search) {
-      qb.andWhere('LOWER(f.name) LIKE :s', { s: `%${input.search.toLowerCase()}%` });
+      // SECURITY (audit svc-platform-proxies HIGH-2): escape LIKE metacharacters so
+      // a `%` or `_` in the search term can't broaden the match beyond intent.
+      // Mirror the same `~` ESCAPE pattern used by OrganizationService.list.
+      const escaped = input.search.toLowerCase().replace(/[~%_]/g, '~$&');
+      qb.andWhere("LOWER(f.name) LIKE :s ESCAPE '~'", { s: `%${escaped}%` });
     }
 
     const rows = await qb.getRawMany<RawFlowRow>();

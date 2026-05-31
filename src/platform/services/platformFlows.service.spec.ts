@@ -68,6 +68,54 @@ describe('PlatformFlowsService', () => {
       expect(calls.some((c) => c.includes('organizationId'))).toBe(true);
     });
 
+    // ─── HIGH 2: LIKE metacharacter escaping ──────────────────────────
+
+    it('escapes % in search term so it does not wildcard-broaden the match', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(qb);
+      await svc.listFlows({ limit: 20, search: '%' });
+
+      // The andWhere call for search must use ESCAPE '~' and escape the % char.
+      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(
+        ([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'),
+      );
+      expect(searchCall).toBeDefined();
+      const [sql, params] = searchCall!;
+      // SQL must include ESCAPE clause.
+      expect(sql.toLowerCase()).toContain("escape '~'");
+      // The bound parameter must have the % escaped as ~%.
+      expect(params['s']).toBe('%~%%');
+    });
+
+    it('escapes _ in search term so it does not act as single-char wildcard', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(qb);
+      await svc.listFlows({ limit: 20, search: 'test_flow' });
+
+      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(
+        ([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'),
+      );
+      expect(searchCall).toBeDefined();
+      const [sql, params] = searchCall!;
+      expect(sql.toLowerCase()).toContain("escape '~'");
+      // _ must be escaped as ~_
+      expect(params['s']).toBe('%test~_flow%');
+    });
+
+    it('escapes ~ in search term (the escape character itself)', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(qb);
+      await svc.listFlows({ limit: 20, search: 'a~b' });
+
+      const searchCall = (qb.andWhere.mock.calls as Array<[string, Record<string, string>]>).find(
+        ([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('like'),
+      );
+      expect(searchCall).toBeDefined();
+      const [, params] = searchCall!;
+      // ~ must be escaped as ~~
+      expect(params['s']).toBe('%a~~b%');
+    });
+
     it('returns nextCursor null when fewer than limit rows', async () => {
       const qb = makeListQb([
         {
