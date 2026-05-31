@@ -1,33 +1,63 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { FindManyOptions, FindOneOptions, Repository } from 'typeorm';
 import { MembershipService } from './membership.service.js';
 
-function matchWhere(row: any, where: any): boolean {
-  return Object.entries(where).every(([k, v]: [string, any]) => {
-    if (v && typeof v === 'object' && '_type' in v && v._type === 'in') {
-      return Array.isArray(v._value) && v._value.includes(row[k]);
+// A FindOperator (e.g. In([...])) is recognised by its `_type`/`_value` shape.
+function isInOperator(v: unknown): v is { _type: string; _value: unknown } {
+  return typeof v === 'object' && v !== null && '_type' in v;
+}
+
+function matchWhere(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([k, v]) => {
+    if (isInOperator(v) && v._type === 'in') {
+      return Array.isArray(v._value) && (v._value as unknown[]).includes(row[k]);
     }
     return row[k] === v;
   });
 }
 
-function repoStub<T>(rows: T[]): Repository<T> & { rows: T[] } {
-  const out: any = { rows };
-  out.find = jest.fn(async (opts?: any) => {
-    if (!opts?.where) return rows;
-    return rows.filter((r: any) => matchWhere(r, opts.where));
+// Stateful repo fake: methods are plain jest.Mock (so `expect(repo.save)` is
+// not an unbound method ref); cast to the real Repository<T> at the constructor.
+interface RepoStub<T> {
+  rows: T[];
+  find: jest.Mock;
+  findOne: jest.Mock;
+  save: jest.Mock;
+  create: jest.Mock;
+  update: jest.Mock;
+  delete: jest.Mock;
+}
+
+function repoStub<T extends object>(rows: T[]): RepoStub<T> {
+  const find = jest.fn((opts?: FindManyOptions<T>) => {
+    const where = opts?.where as Record<string, unknown> | undefined;
+    if (!where) return Promise.resolve(rows);
+    return Promise.resolve(rows.filter((r) => matchWhere(r as Record<string, unknown>, where)));
   });
-  out.findOne = jest.fn(async (opts: any) => rows.find((r: any) => matchWhere(r, opts.where)) ?? null);
-  out.save = jest.fn(async (e: any) => {
+  const findOne = jest.fn((opts: FindOneOptions<T>) => {
+    const where = (opts.where ?? {}) as Record<string, unknown>;
+    return Promise.resolve(rows.find((r) => matchWhere(r as Record<string, unknown>, where)) ?? null);
+  });
+  const save = jest.fn((e: T) => {
     rows.push(e);
-    return e;
+    return Promise.resolve(e);
   });
-  out.create = jest.fn((d: any) => ({ ...d }));
-  out.update = jest.fn(async () => ({ affected: 1 }));
-  out.delete = jest.fn(async () => ({ affected: 1 }));
-  return out;
+  const create = jest.fn((d: Partial<T>): T => ({ ...d }) as T);
+  const update = jest.fn(() => Promise.resolve({ affected: 1 }));
+  const del = jest.fn(() => Promise.resolve({ affected: 1 }));
+  return { rows, find, findOne, save, create, update, delete: del };
+}
+
+function asRepo<T>(stub: RepoStub<T>): Repository<T> {
+  return stub as unknown as Repository<T>;
+}
+
+// Reads the first argument of a mocked repo method's first call, narrowed to T.
+function firstArg<T>(fn: jest.Mock): T {
+  const calls = fn.mock.calls as unknown[][];
+  return calls[0][0] as T;
 }
 
 describe('MembershipService', () => {
@@ -55,7 +85,7 @@ describe('MembershipService', () => {
     const orgReadRepo = repoStub<Organization>(orgs);
     const userReadRepo = repoStub<User>(users);
     const roleReadRepo = repoStub<Role>(roles);
-    const sut = new MembershipService(membershipRepo, membershipReadRepo, orgReadRepo, userReadRepo, roleReadRepo);
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userReadRepo), asRepo(roleReadRepo));
     return { sut, membershipRepo };
   }
 
@@ -130,7 +160,7 @@ describe('MembershipService', () => {
   it('create succeeds and saves', async () => {
     const { sut, membershipRepo } = build();
     await sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER });
-    const saved = (membershipRepo.save as jest.Mock).mock.calls[0][0];
+    const saved = firstArg<RoleMembership>(membershipRepo.save);
     expect(saved.userId).toBe('u1');
     expect(saved.organizationId).toBe('org-A');
     expect(saved.roleId).toBe('r-member');
@@ -149,13 +179,12 @@ describe('MembershipService', () => {
 
     await sut.update('org-A', 'm1', { isActive: false });
 
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { roleMembershipId: 'm1' },
-      expect.objectContaining({
-        isActive: false,
-        deactivatedAt: expect.any(Date),
-      }),
-    );
+    const anyDate: unknown = expect.any(Date);
+    const updateMatcher: unknown = expect.objectContaining({
+      isActive: false,
+      deactivatedAt: anyDate,
+    });
+    expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'm1' }, updateMatcher);
   });
 
   it('update 404s when membership not in this org', async () => {
