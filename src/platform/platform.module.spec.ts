@@ -1,5 +1,5 @@
-import { readFileSync } from 'fs';
-import { dirname, join } from 'path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Native ESM has no __dirname; derive it from import.meta.url.

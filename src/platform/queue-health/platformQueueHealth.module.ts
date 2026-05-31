@@ -1,5 +1,5 @@
 // svc/src/platform/queue-health/platformQueueHealth.module.ts
-import { hostname } from 'os';
+import { hostname } from 'node:os';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';

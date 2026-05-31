@@ -20,7 +20,7 @@ export class StaticTokenProvider implements VaultTokenProvider {
   }
 }
 
-import { readFile } from 'fs/promises';
+import { readFile } from 'node:fs/promises';
 
 export interface AppRoleTokenProviderConfig {
   baseUrl: string;

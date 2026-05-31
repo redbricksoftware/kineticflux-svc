@@ -10,7 +10,7 @@
  * edges automatically.
  */
 
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
 import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowSecretBinding, FlowVersion, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import { seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';

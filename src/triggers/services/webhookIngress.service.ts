@@ -15,7 +15,7 @@ import {
   WebhookDeliveryResultENUM,
   type WebhookTriggerConfig,
 } from '@kineticflux/shared-dto';
-import { createHash } from 'crypto';
+import { createHash } from 'node:crypto';
 import { MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';

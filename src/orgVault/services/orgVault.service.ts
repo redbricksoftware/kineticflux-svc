@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, HttpException, HttpStatus, Injec
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
-import * as crypto from 'crypto';
+import * as crypto from 'node:crypto';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, RunStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';

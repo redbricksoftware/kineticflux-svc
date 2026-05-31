@@ -1,4 +1,4 @@
-import * as crypto from 'crypto';
+import * as crypto from 'node:crypto';
 
 /**
  * Derives a 32-byte K_derived from an org token and organization ID using HKDF-SHA256.

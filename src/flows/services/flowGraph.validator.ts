@@ -599,7 +599,17 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
           });
         }
         break;
-      // HANDLE handled above; TABLE is intentionally absent (dropped in C.5).
+      // HANDLE is filtered out earlier (continue at the top of the loop), so
+      // it's already excluded from `input.type` here. The remaining members are
+      // intentionally not value-validated (TABLE dropped in C.5; the others
+      // carry their own structural shape) — keep in sync with the runtime
+      // mirror in runner. Explicit arms keep the switch exhaustive so a future
+      // new InputType re-triggers the lint; do NOT add type checks here.
+      case InputTypeENUM.TABLE:
+      case InputTypeENUM.DATA_MAPPER_CONFIG:
+      case InputTypeENUM.JSON_SCHEMA:
+      case InputTypeENUM.CONNECTOR_INSTANCE:
+        break;
     }
   }
 

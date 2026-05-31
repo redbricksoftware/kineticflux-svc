@@ -1,6 +1,6 @@
 // svc/src/artifacts/guards/hmac-verifier.spec.ts
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
-import { createHmac } from 'crypto';
+import { createHmac } from 'node:crypto';
 
 function sign(secret: string, method: string, path: string, ts: string): string {
   return createHmac('sha256', secret).update(`${method}\n${path}\n${ts}`).digest('hex');

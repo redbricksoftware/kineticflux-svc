@@ -1,7 +1,7 @@
 import { InternalRunnerGuard } from './internal-runner.guard.js';
 import { Logger, UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
-import { createHmac } from 'crypto';
+import { createHmac } from 'node:crypto';
 
 const REAL_TOKEN = 'test-internal-token-abc123';
 const DEFAULT_PATH = '/internal/runs/abc/resolve-secrets';

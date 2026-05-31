@@ -1,5 +1,5 @@
 import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
-import { timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { StringUtil } from '../../utils/string.util.js';
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 

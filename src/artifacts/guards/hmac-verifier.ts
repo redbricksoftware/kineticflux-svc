@@ -1,5 +1,5 @@
 // svc/src/artifacts/guards/hmac-verifier.ts
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export enum HmacVerifyResult {
   VALID = 'VALID',

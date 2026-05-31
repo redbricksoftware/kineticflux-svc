@@ -1,7 +1,7 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
-import { createHash } from 'crypto';
+import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
 import type { UserService } from './user.service.js';

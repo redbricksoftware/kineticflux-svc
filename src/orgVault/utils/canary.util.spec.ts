@@ -14,7 +14,7 @@ jestEsm.unstable_mockModule('crypto', () => {
 });
 
 const { buildCanary, verifyCanary } = await import('./canary.util.js');
-const crypto = await import('crypto');
+const crypto = await import('node:crypto');
 
 const makeKDerived = () => crypto.randomBytes(32);
 

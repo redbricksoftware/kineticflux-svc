@@ -28,4 +28,16 @@ export default [
       ],
     },
   },
+  {
+    // Package-LOCAL override (not part of the shared preset).
+    // `no-console` (nest preset) is correct for app code, but these surfaces run
+    // pre-/around-DI where the NestJS logger isn't available yet, or are
+    // never-shipped test harness diagnostics:
+    //   - src/main.ts: bootstrap warn + FATAL boot error before the DI Logger exists.
+    //   - *StartupAssertions.ts: vault-readiness banner emitted during early boot.
+    //   - test/**: e2e setup/teardown + diagnostic logging (testcontainer boot,
+    //     trigram-threshold tuning) — not production code.
+    files: ['src/main.ts', 'src/**/*StartupAssertions.ts', 'test/**'],
+    rules: { 'no-console': 'off' },
+  },
 ];

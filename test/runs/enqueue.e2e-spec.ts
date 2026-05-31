@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { resolve } from 'path';
+import { resolve } from 'node:path';
 import { AppModule } from '../../src/app.module.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';

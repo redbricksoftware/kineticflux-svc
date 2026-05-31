@@ -5,8 +5,8 @@ import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAc
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import * as crypto from 'crypto';
-import { randomUUID } from 'crypto';
+import * as crypto from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from './vault.client.js';

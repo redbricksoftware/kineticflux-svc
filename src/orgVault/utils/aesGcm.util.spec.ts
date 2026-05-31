@@ -1,4 +1,4 @@
-import * as crypto from 'crypto';
+import * as crypto from 'node:crypto';
 import { aesGcmEncrypt, aesGcmDecrypt, packAesGcm, unpackAesGcm } from './aesGcm.util.js';
 
 const makeKey = () => crypto.randomBytes(32);

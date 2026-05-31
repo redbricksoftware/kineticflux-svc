@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
 import { ProServiceQuote } from '@kineticflux/shared-dto';
 import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
 

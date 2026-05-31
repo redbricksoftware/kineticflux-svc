@@ -1,4 +1,4 @@
-import * as crypto from 'crypto';
+import * as crypto from 'node:crypto';
 // bs58 is an ESM package; its default export is the base58 encoder/decoder.
 import bs58Encoder from 'bs58';
 

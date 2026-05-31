@@ -1,5 +1,5 @@
 // svc/src/platform/health/platformHealth.module.ts
-import { hostname } from 'os';
+import { hostname } from 'node:os';
 import { Module } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { ScheduleModule } from '@nestjs/schedule';

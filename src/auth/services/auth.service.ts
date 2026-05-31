@@ -16,7 +16,7 @@ import {
   UserSummaryDTO,
 } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';

@@ -1,5 +1,5 @@
-import { spawn, type ChildProcess } from 'child_process';
-import { resolve } from 'path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { resolve } from 'node:path';
 
 export interface SpawnedWorker {
   proc: ChildProcess;

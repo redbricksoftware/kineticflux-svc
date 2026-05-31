@@ -1,4 +1,4 @@
-import type {} from 'fs/promises';
+import type {} from 'node:fs/promises';
 import { jest as jestEsm } from '@jest/globals';
 
 // Mock fs/promises at the module level so jest can intercept the named import

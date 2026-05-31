@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
 import { AssistMessageRoleENUM, Flow, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';

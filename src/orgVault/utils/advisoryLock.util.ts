@@ -1,4 +1,4 @@
-import * as crypto from 'crypto';
+import * as crypto from 'node:crypto';
 
 /**
  * Computes a stable 64-bit advisory lock key for Postgres pg_try_advisory_lock.

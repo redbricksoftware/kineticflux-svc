@@ -16,7 +16,7 @@
  * aesGcm.util.ts and hkdf.util.ts directly.
  */
 
-import * as crypto from 'crypto';
+import * as crypto from 'node:crypto';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from './aesGcm.util.js';
 import { deriveKDerived } from './hkdf.util.js';
 

@@ -3,8 +3,8 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import type { AddressInfo } from 'net';
-import { resolve } from 'path';
+import type { AddressInfo } from 'node:net';
+import { resolve } from 'node:path';
 import {
   Connector,
   ConnectorEnvironmentENUM,
