@@ -15,6 +15,7 @@
     "start:prod": "node --import ./dist/instrument.js dist/main.js",
     "lint": "eslint \"{src,test}/**/*.ts\"",
     "lint:fix": "eslint \"{src,test}/**/*.ts\" --fix",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "NODE_OPTIONS=--experimental-vm-modules jest",
     "audit:gate": "node scripts/audit-gate.mjs",
     "test:watch": "NODE_OPTIONS=--experimental-vm-modules jest --watch",
