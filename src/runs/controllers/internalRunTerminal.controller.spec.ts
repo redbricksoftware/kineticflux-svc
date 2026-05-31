@@ -1,5 +1,4 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { InternalRunTerminalController } from './internalRunTerminal.controller.js';
@@ -9,11 +8,11 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;
   let emitter: { sendMessage: jest.Mock };
-  let runsRepo: { findOne: jest.Mock };
+  let runsRepo: { findOne: jest.Mock<Promise<unknown>, [{ where?: Record<string, unknown>; relations?: Record<string, unknown> }]> };
 
   beforeEach(async () => {
     emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    runsRepo = { findOne: jest.fn() };
+    runsRepo = { findOne: jest.fn<Promise<unknown>, [{ where?: Record<string, unknown>; relations?: Record<string, unknown> }]>() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [InternalRunTerminalController],
@@ -31,7 +30,7 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('InternalRunnerGuard is applied via @UseGuards', () => {
-    const guards = Reflect.getMetadata('__guards__', InternalRunTerminalController) ?? [];
+    const guards: unknown = Reflect.getMetadata('__guards__', InternalRunTerminalController) ?? [];
     expect(guards).toContain(InternalRunnerGuard);
   });
 
@@ -161,12 +160,9 @@ describe('InternalRunTerminalController', () => {
   it('uses relations: { flow: true } so flowName joins from Flow.name (audit svc-Vuln-3)', async () => {
     runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
-    expect(runsRepo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ flowRunId, organizationId }),
-        relations: expect.objectContaining({ flow: true }),
-      }),
-    );
+    const findOneArg = runsRepo.findOne.mock.calls[0][0];
+    expect(findOneArg.where).toMatchObject({ flowRunId, organizationId });
+    expect(findOneArg.relations).toMatchObject({ flow: true });
   });
 
   it('reads the terminal row from the PRIMARY writer so a lagging replica does not 404 (M10)', async () => {
