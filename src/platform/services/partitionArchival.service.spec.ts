@@ -66,24 +66,24 @@ describe('PartitionArchivalService', () => {
     await service.archiveOldPartitions();
 
     // Three parent tables × 1 old partition each → 6 DROP calls total
-    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => (sql as string).startsWith('DROP TABLE'));
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     expect(dropCalls.length).toBe(3); // one per table
 
     // Confirm DETACH precedes DROP
-    const detachCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => (sql as string).startsWith('ALTER TABLE'));
+    const detachCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('ALTER TABLE'));
     expect(detachCalls.length).toBe(3);
 
     // Each DETACH call mentions the partition name
     detachCalls.forEach(([sql]) => {
-      expect(sql as string).toContain(oldName);
+      expect(sql).toContain(oldName);
     });
 
     // R-0.5: the partition identifier is double-quoted in both DETACH and DROP.
     detachCalls.forEach(([sql]) => {
-      expect(sql as string).toContain(`DETACH PARTITION "${oldName}"`);
+      expect(sql).toContain(`DETACH PARTITION "${oldName}"`);
     });
     dropCalls.forEach(([sql]) => {
-      expect(sql as string).toContain(`DROP TABLE "${oldName}"`);
+      expect(sql).toContain(`DROP TABLE "${oldName}"`);
     });
   });
 
@@ -98,7 +98,7 @@ describe('PartitionArchivalService', () => {
 
     await service.archiveOldPartitions();
 
-    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => (sql as string).startsWith('DROP TABLE'));
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     expect(dropCalls.length).toBe(0);
   });
 
@@ -110,7 +110,7 @@ describe('PartitionArchivalService', () => {
 
     await service.archiveOldPartitions();
 
-    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => (sql as string).startsWith('DROP TABLE'));
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     expect(dropCalls.length).toBe(0);
   });
 
@@ -122,7 +122,7 @@ describe('PartitionArchivalService', () => {
 
     await service.archiveOldPartitions();
 
-    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => (sql as string).startsWith('DROP TABLE'));
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     expect(dropCalls.length).toBe(0);
   });
 
@@ -133,7 +133,7 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
       }
-      if ((sql as string).startsWith('ALTER TABLE')) {
+      if (sql.startsWith('ALTER TABLE')) {
         return Promise.reject(new Error('detach failed'));
       }
       return Promise.resolve([]);
@@ -174,12 +174,12 @@ describe('PartitionArchivalService', () => {
 
     await svcWith1Month.archiveOldPartitions();
 
-    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => (sql as string).startsWith('DROP TABLE'));
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     // 3 tables × 1 old partition each
     expect(dropCalls.length).toBe(3);
     dropCalls.forEach(([sql]) => {
-      expect(sql as string).toContain(oldName);
-      expect(sql as string).not.toContain(keptName);
+      expect(sql).toContain(oldName);
+      expect(sql).not.toContain(keptName);
     });
   });
 });
