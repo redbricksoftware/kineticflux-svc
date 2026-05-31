@@ -3,6 +3,7 @@ import type { Repository } from 'typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, FlowRun, RunStatusENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import type { Queue } from 'bullmq';
 import { FlowDeletedTriggerConsumer, type FlowDeletedPayload } from './flow-deleted.consumer.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -28,23 +29,39 @@ function makeTrigger(overrides: Partial<Trigger> & { triggerId: string; vertexId
   } as unknown as Trigger;
 }
 
-function makeQueueMock(): jest.Mocked<Pick<Queue, 'remove' | 'name'>> & { name: string } {
+interface QueueMock {
+  name: string;
+  remove: jest.Mock;
+}
+
+function makeQueueMock(): QueueMock {
   return {
     name: 'runs-default',
     remove: jest.fn().mockResolvedValue(1),
   };
 }
 
+interface TriggerRepoMock {
+  createQueryBuilder: jest.Mock;
+}
+interface TriggerReadRepoMock {
+  find: jest.Mock;
+}
+interface FlowRunReadRepoMock {
+  find: jest.Mock;
+}
+
 describe('FlowDeletedTriggerConsumer', () => {
   let consumer: FlowDeletedTriggerConsumer;
-  let triggers: jest.Mocked<Repository<Trigger>>;
-  let triggersRead: jest.Mocked<Repository<Trigger>>;
-  let flowRunsRead: jest.Mocked<Repository<FlowRun>>;
-  let defaultQueue: ReturnType<typeof makeQueueMock>;
-  let highQueue: ReturnType<typeof makeQueueMock>;
-  let lowQueue: ReturnType<typeof makeQueueMock>;
+  let triggers: TriggerRepoMock;
+  let triggersRead: TriggerReadRepoMock;
+  let flowRunsRead: FlowRunReadRepoMock;
+  let defaultQueue: QueueMock;
+  let highQueue: QueueMock;
+  let lowQueue: QueueMock;
   let events: { sendMessage: jest.Mock };
   let qb: { update: jest.Mock; set: jest.Mock; where: jest.Mock; execute: jest.Mock };
+  let warnSpy: jest.SpyInstance;
 
   const payload: FlowDeletedPayload = {
     flowId: FLOW_ID,
@@ -76,9 +93,17 @@ describe('FlowDeletedTriggerConsumer', () => {
     lowQueue = makeQueueMock();
     lowQueue.name = 'runs-low';
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    consumer = new FlowDeletedTriggerConsumer(triggers as never, triggersRead as never, flowRunsRead as never, defaultQueue as never, highQueue as never, lowQueue as never, events as never);
+    consumer = new FlowDeletedTriggerConsumer(
+      triggers as unknown as Repository<Trigger>,
+      triggersRead as unknown as Repository<Trigger>,
+      flowRunsRead as unknown as Repository<FlowRun>,
+      defaultQueue as unknown as Queue,
+      highQueue as unknown as Queue,
+      lowQueue as unknown as Queue,
+      events as unknown as KFEventEmitterV2,
+    );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
-    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -242,6 +267,6 @@ describe('FlowDeletedTriggerConsumer', () => {
     }
 
     // A warn line is emitted for the failing remove.
-    expect(Logger.prototype.warn).toHaveBeenCalledWith('flow.deleted queue drain remove failed', expect.objectContaining({ flow_run_id: 'run-2', error: 'redis blip' }));
+    expect(warnSpy).toHaveBeenCalledWith('flow.deleted queue drain remove failed', expect.objectContaining({ flow_run_id: 'run-2', error: 'redis blip' }));
   });
 });
