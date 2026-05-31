@@ -14,14 +14,16 @@ const ALERT_ID = '22222222-2222-2222-2222-222222222222';
 const QUOTE_ID = '33333333-3333-3333-3333-333333333333';
 
 function build() {
-  const auditWrite = { save: jest.fn().mockResolvedValue(undefined) } as unknown as jest.Mocked<Repository<PlatformAuditLog>>;
-  const consumer = new MutationAuditConsumer(auditWrite);
+  const save = jest.fn() as jest.Mock<Promise<void>, [Partial<PlatformAuditLog>]>;
+  save.mockResolvedValue(undefined);
+  const auditWrite = { save };
+  const consumer = new MutationAuditConsumer(auditWrite as unknown as Repository<PlatformAuditLog>);
   return { consumer, auditWrite };
 }
 
-function saved(auditWrite: jest.Mocked<Repository<PlatformAuditLog>>) {
+function saved(auditWrite: { save: jest.Mock<Promise<void>, [Partial<PlatformAuditLog>]> }) {
   expect(auditWrite.save).toHaveBeenCalledTimes(1);
-  return auditWrite.save.mock.calls[0][0] as Partial<PlatformAuditLog>;
+  return auditWrite.save.mock.calls[0][0];
 }
 
 describe('MutationAuditConsumer', () => {

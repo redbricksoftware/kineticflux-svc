@@ -6,10 +6,12 @@ import { PlatformEventLogService } from '../services/platformEventLog.service.js
 
 describe('InternalPlatformEventController', () => {
   let ctrl: InternalPlatformEventController;
-  let svc: { record: jest.Mock };
+  let svc: { record: jest.Mock<Promise<void>, [{ eventName: string }]> };
 
   beforeEach(async () => {
-    svc = { record: jest.fn().mockResolvedValue(undefined) };
+    const record = jest.fn<Promise<void>, [{ eventName: string }]>();
+    record.mockResolvedValue(undefined);
+    svc = { record };
     const mod = await Test.createTestingModule({
       controllers: [InternalPlatformEventController],
       providers: [{ provide: PlatformEventLogService, useValue: svc }],

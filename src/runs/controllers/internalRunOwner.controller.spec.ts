@@ -30,7 +30,7 @@ describe('InternalRunOwnerController', () => {
   });
 
   it('InternalRunnerGuard is applied via @UseGuards', () => {
-    const guards = Reflect.getMetadata('__guards__', InternalRunOwnerController) ?? [];
+    const guards: unknown = Reflect.getMetadata('__guards__', InternalRunOwnerController) ?? [];
     expect(guards).toContain(InternalRunnerGuard);
   });
 

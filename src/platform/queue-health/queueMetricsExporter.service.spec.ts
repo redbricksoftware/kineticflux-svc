@@ -10,19 +10,18 @@ const mockMetrics: QueueMetric[] = [
 
 describe('QueueMetricsExporterService', () => {
   let service: QueueMetricsExporterService;
-  let queueMetrics: jest.Mocked<QueueMetricsService>;
+  let getMetrics: jest.Mock<Promise<QueueMetric[]>, []>;
 
   beforeEach(async () => {
-    const mockQueueMetricsService = {
-      getMetrics: jest.fn().mockResolvedValue(mockMetrics),
-    };
+    getMetrics = jest.fn<Promise<QueueMetric[]>, []>();
+    getMetrics.mockResolvedValue(mockMetrics);
+    const mockQueueMetricsService = { getMetrics };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }],
     }).compile();
 
     service = module.get<QueueMetricsExporterService>(QueueMetricsExporterService);
-    queueMetrics = module.get(QueueMetricsService);
   });
 
   afterEach(() => {
@@ -52,11 +51,11 @@ describe('QueueMetricsExporterService', () => {
 
     it('calls queueMetrics.getMetrics', async () => {
       await service.refresh();
-      expect(queueMetrics.getMetrics).toHaveBeenCalledTimes(1);
+      expect(getMetrics).toHaveBeenCalledTimes(1);
     });
 
     it('does not throw when queueMetrics.getMetrics rejects', async () => {
-      queueMetrics.getMetrics.mockRejectedValueOnce(new Error('BullMQ down'));
+      getMetrics.mockRejectedValueOnce(new Error('BullMQ down'));
       await expect(service.refresh()).resolves.toBeUndefined();
     });
   });

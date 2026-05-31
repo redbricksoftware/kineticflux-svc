@@ -2,18 +2,22 @@
 import { QueueMetricsService } from './queueMetrics.service.js';
 import type { Queue } from 'bullmq';
 
-function makeMockQueue(counts: Record<string, number>): Queue {
-  return {
-    getJobCounts: jest.fn().mockResolvedValue(counts),
-  } as unknown as Queue;
+interface MockQueue {
+  queue: Queue;
+  getJobCounts: jest.Mock;
+}
+
+function makeMockQueue(counts: Record<string, number>): MockQueue {
+  const getJobCounts = jest.fn().mockResolvedValue(counts);
+  return { queue: { getJobCounts } as unknown as Queue, getJobCounts };
 }
 
 describe('QueueMetricsService', () => {
   let service: QueueMetricsService;
-  let defaultQ: Queue;
-  let highQ: Queue;
-  let lowQ: Queue;
-  let usageRetryQ: Queue;
+  let defaultQ: MockQueue;
+  let highQ: MockQueue;
+  let lowQ: MockQueue;
+  let usageRetryQ: MockQueue;
 
   beforeEach(() => {
     defaultQ = makeMockQueue({ wait: 5, active: 2, delayed: 1, failed: 0 });
@@ -21,7 +25,7 @@ describe('QueueMetricsService', () => {
     lowQ = makeMockQueue({ wait: 0, active: 0, delayed: 4, failed: 2 });
     usageRetryQ = makeMockQueue({ wait: 3, active: 0, delayed: 0, failed: 7 });
 
-    service = new QueueMetricsService(defaultQ, highQ, lowQ, usageRetryQ);
+    service = new QueueMetricsService(defaultQ.queue, highQ.queue, lowQ.queue, usageRetryQ.queue);
   });
 
   it('returns metrics for all four queues', async () => {
@@ -57,7 +61,7 @@ describe('QueueMetricsService', () => {
   it('calls getJobCounts with wait, active, delayed, failed on each queue', async () => {
     await service.getMetrics();
     for (const q of [defaultQ, highQ, lowQ, usageRetryQ]) {
-      expect(q.getJobCounts as jest.Mock).toHaveBeenCalledWith('wait', 'active', 'delayed', 'failed');
+      expect(q.getJobCounts).toHaveBeenCalledWith('wait', 'active', 'delayed', 'failed');
     }
   });
 
@@ -70,7 +74,7 @@ describe('QueueMetricsService', () => {
 
   it('propagates errors from a failing queue', async () => {
     const failingQ = { getJobCounts: jest.fn().mockRejectedValue(new Error('Redis connection refused')) } as unknown as Queue;
-    const errorService = new QueueMetricsService(failingQ, highQ, lowQ, usageRetryQ);
+    const errorService = new QueueMetricsService(failingQ, highQ.queue, lowQ.queue, usageRetryQ.queue);
     await expect(errorService.getMetrics()).rejects.toThrow('Redis connection refused');
   });
 });

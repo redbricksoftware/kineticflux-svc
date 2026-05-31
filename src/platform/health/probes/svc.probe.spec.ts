@@ -2,18 +2,21 @@ import { SvcProbe } from './svc.probe.js';
 
 const originalEnv = process.env;
 
+let fetchMock: jest.Mock<Promise<{ status: number; ok: boolean }>, [string]>;
+
 beforeEach(() => {
   process.env = { ...originalEnv, PORT: '3000' };
-  globalThis.fetch = jest.fn();
+  fetchMock = jest.fn<Promise<{ status: number; ok: boolean }>, [string]>();
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
 });
 
 afterEach(() => {
   process.env = originalEnv;
-  (globalThis.fetch as jest.Mock).mockReset();
+  fetchMock.mockReset();
 });
 
 function mockFetch(status: number): void {
-  (globalThis.fetch as jest.Mock).mockResolvedValue({ status, ok: status >= 200 && status < 300 });
+  fetchMock.mockResolvedValue({ status, ok: status >= 200 && status < 300 });
 }
 
 describe('SvcProbe', () => {
@@ -37,7 +40,7 @@ describe('SvcProbe', () => {
     const p = new SvcProbe();
     const r = await p.probe();
     expect(r.status).toBe('up');
-    const fetchCall = (globalThis.fetch as jest.Mock).mock.calls[0][0] as string;
+    const fetchCall = fetchMock.mock.calls[0][0];
     expect(fetchCall).toContain(':3000/health');
   });
 
