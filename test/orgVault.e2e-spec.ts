@@ -37,6 +37,7 @@ import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.ser
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
+import { jsonBody, httpServer } from './helpers/http.js';
 
 // ---------------------------------------------------------------------------
 // Suite
@@ -56,7 +57,6 @@ describeVault('OrgVault happy-path (e2e)', () => {
 
   // Captured across steps
   let capturedToken: string;
-  let capturedShares: string[];
   const createdSecretRefIds: string[] = [];
   let flowRunId: string;
 
@@ -79,7 +79,7 @@ describeVault('OrgVault happy-path (e2e)', () => {
     admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
 
     // Seed a FlowRun so resolve-secrets can look it up.
-    const flowGraph = (fixture.flow as any).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const flowGraph = (fixture.flow as { data?: unknown }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const savedRun = await ds.getRepository(FlowRun).save(
       ds.getRepository(FlowRun).create({
         organizationId: fixture.org.organizationId,
@@ -117,7 +117,7 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 1 — Initialize vault with 3-of-5 recovery shares
   // ---------------------------------------------------------------------------
   it('step 1: POST /vault/initialize — creates vault + returns generatedToken + 5 shares', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({
@@ -125,16 +125,16 @@ describeVault('OrgVault happy-path (e2e)', () => {
       });
 
     expect(res.status).toBe(201);
-    expect(res.body.status).toBe('ACTIVE');
-    expect(res.body.kekVersion).toBe(1);
-    expect(res.body.sharesGenerated).toBe(5);
-    expect(Array.isArray(res.body.recoveryShares)).toBe(true);
-    expect(res.body.recoveryShares).toHaveLength(5);
-    expect(typeof res.body.generatedToken).toBe('string');
-    expect((res.body.generatedToken as string).length).toBeGreaterThanOrEqual(32);
+    const body = jsonBody<{ status: string; kekVersion: number; sharesGenerated: number; recoveryShares: string[]; generatedToken: string }>(res);
+    expect(body.status).toBe('ACTIVE');
+    expect(body.kekVersion).toBe(1);
+    expect(body.sharesGenerated).toBe(5);
+    expect(Array.isArray(body.recoveryShares)).toBe(true);
+    expect(body.recoveryShares).toHaveLength(5);
+    expect(typeof body.generatedToken).toBe('string');
+    expect(body.generatedToken.length).toBeGreaterThanOrEqual(32);
 
-    capturedToken = res.body.generatedToken as string;
-    capturedShares = res.body.recoveryShares as string[];
+    capturedToken = body.generatedToken;
 
     // Verify row in DB
     const vaultRow = await ds.getRepository(OrganizationVault).findOneOrFail({
@@ -157,14 +157,15 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 2: create 3 SecretRefs — each row has migrationState=PHASE2 and non-null wrappedDek', async () => {
     for (let i = 0; i < 3; i++) {
-      const res = await request(app.getHttpServer())
+      const res = await request(httpServer(app))
         .post(`/organizations/${fixture.org.organizationId}/secret-refs`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .send({ name: `e2e-secret-${i}`, kind: SecretKindENUM.API_KEY, value: `plaintext-value-${i}` });
 
       expect(res.status).toBe(201);
-      expect(res.body.secretRefId).toBeTruthy();
-      createdSecretRefIds.push(res.body.secretRefId as string);
+      const body = jsonBody<{ secretRefId: string }>(res);
+      expect(body.secretRefId).toBeTruthy();
+      createdSecretRefIds.push(body.secretRefId);
     }
 
     // Verify DB rows
@@ -180,10 +181,10 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 3 — Lock vault
   // ---------------------------------------------------------------------------
   it('step 3: POST /vault/lock — evicts cache, returns { locked: true }', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/lock`).set('Authorization', `Bearer ${admin.accessToken}`).send({});
 
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('LOCKED');
+    expect(jsonBody<{ status: string }>(res).status).toBe('LOCKED');
 
     // Cache should be cold
     const cached = kDerivedCache.getForKekVersion(fixture.org.organizationId, 1);
@@ -194,20 +195,20 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 4 — Create SecretRef while locked → 409
   // ---------------------------------------------------------------------------
   it('step 4: create SecretRef while vault locked → 409 VAULT_LOCKED', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'locked-attempt', kind: SecretKindENUM.GENERIC, value: 'value' });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'locked-attempt', kind: SecretKindENUM.GENERIC, value: 'value' });
 
     expect(res.status).toBe(409);
-    expect(JSON.stringify(res.body)).toContain('VAULT_LOCKED');
+    expect(JSON.stringify(jsonBody<unknown>(res))).toContain('VAULT_LOCKED');
   });
 
   // ---------------------------------------------------------------------------
   // Step 5 — Verify-token → repopulates cache
   // ---------------------------------------------------------------------------
   it('step 5: POST /vault/verify-token — repopulates K_derived cache', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/verify-token`).set('Authorization', `Bearer ${admin.accessToken}`).send({ orgToken: capturedToken });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/verify-token`).set('Authorization', `Bearer ${admin.accessToken}`).send({ orgToken: capturedToken });
 
     expect(res.status).toBe(200);
-    expect(res.body.valid).toBe(true);
+    expect(jsonBody<{ valid: boolean }>(res).valid).toBe(true);
 
     // Cache should be warm again
     const cached = kDerivedCache.getForKekVersion(fixture.org.organizationId, 1);
@@ -219,13 +220,13 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 6 — Create another SecretRef after unlock → PHASE2
   // ---------------------------------------------------------------------------
   it('step 6: create SecretRef after unlock → PHASE2', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/secret-refs`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .send({ name: 'post-unlock-secret', kind: SecretKindENUM.GENERIC, value: 'unlocked-value' });
 
     expect(res.status).toBe(201);
-    const refId = res.body.secretRefId as string;
+    const refId = jsonBody<{ secretRefId: string }>(res).secretRefId;
     createdSecretRefIds.push(refId);
 
     const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: refId } });
@@ -237,13 +238,14 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 7 — Resolve secrets via internal endpoint
   // ---------------------------------------------------------------------------
   it('step 7: POST /internal/runs/:runId/resolve-secrets → plaintext map', async () => {
-    const res = await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
+    const res = await request(httpServer(app)).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
 
     expect([200, 201]).toContain(res.status);
-    expect(res.body.secrets).toBeDefined();
+    const body = jsonBody<{ secrets: Record<string, string> }>(res);
+    expect(body.secrets).toBeDefined();
     for (const id of createdSecretRefIds) {
-      expect(typeof res.body.secrets[id]).toBe('string');
-      expect((res.body.secrets[id] as string).length).toBeGreaterThan(0);
+      expect(typeof body.secrets[id]).toBe('string');
+      expect(body.secrets[id].length).toBeGreaterThan(0);
     }
   });
 
@@ -251,13 +253,14 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 8 — Rotate vault
   // ---------------------------------------------------------------------------
   it('step 8: POST /vault/rotate — bumps kekVersion and returns success', async () => {
-    const res = await request(app.getHttpServer()).post(`/organizations/${fixture.org.organizationId}/vault/rotate`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedToken });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/rotate`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedToken });
 
     expect(res.status).toBe(200);
-    expect(res.body.kekVersion).toBe(2);
-    expect(typeof res.body.generatedToken).toBe('string');
+    const body = jsonBody<{ kekVersion: number; generatedToken: string }>(res);
+    expect(body.kekVersion).toBe(2);
+    expect(typeof body.generatedToken).toBe('string');
 
-    capturedToken = res.body.generatedToken as string;
+    capturedToken = body.generatedToken;
 
     // Verify DB kekVersion bumped
     const vaultRow = await ds.getRepository(OrganizationVault).findOneOrFail({
@@ -271,11 +274,12 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 9: resolve-secrets post-rotation → still returns plaintext', async () => {
     // After rotation, all refs should have kekVersion=2; cache should hold new K_derived.
-    const res = await request(app.getHttpServer()).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
+    const res = await request(httpServer(app)).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
 
     expect([200, 201]).toContain(res.status);
+    const body = jsonBody<{ secrets: Record<string, string> }>(res);
     for (const id of createdSecretRefIds) {
-      expect(typeof res.body.secrets[id]).toBe('string');
+      expect(typeof body.secrets[id]).toBe('string');
     }
   });
 
@@ -284,8 +288,8 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 10: vault/status + secret-refs list responses do not leak wrappedDek / canary ciphertext', async () => {
     const [statusRes, listRes] = await Promise.all([
-      request(app.getHttpServer()).get(`/organizations/${fixture.org.organizationId}/vault/status`).set('Authorization', `Bearer ${admin.accessToken}`),
-      request(app.getHttpServer()).get(`/organizations/${fixture.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${admin.accessToken}`),
+      request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/vault/status`).set('Authorization', `Bearer ${admin.accessToken}`),
+      request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${admin.accessToken}`),
     ]);
 
     const sensitivePatterns = [
@@ -296,7 +300,7 @@ describeVault('OrgVault happy-path (e2e)', () => {
     ];
 
     for (const res of [statusRes, listRes]) {
-      const body = JSON.stringify(res.body);
+      const body = JSON.stringify(jsonBody<unknown>(res));
       for (const pattern of sensitivePatterns) {
         expect(body).not.toMatch(pattern);
       }
