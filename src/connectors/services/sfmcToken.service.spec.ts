@@ -7,9 +7,15 @@ const MOCK_CLIENT_SECRET = 'testclientsecret';
 const MOCK_ACCESS_TOKEN = 'mock_access_token_abc123';
 const MOCK_REST_INSTANCE_URL = 'https://mc0123456789.rest.marketingcloudapis.com';
 
+// Minimal fetch response: the service only reads ok/status/json.
+type FetchStubResponse = Pick<Response, 'ok' | 'status'> & { json: () => Promise<unknown> };
+function stubResponse(r: FetchStubResponse): Response {
+  return r as unknown as Response;
+}
+
 describe('SfmcTokenService', () => {
   let service: SfmcTokenService;
-  let fetchSpy: jest.SpyInstance;
+  let fetchSpy: jest.SpyInstance<Promise<Response>, Parameters<typeof fetch>>;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -43,16 +49,19 @@ describe('SfmcTokenService', () => {
 
   describe('mintToken', () => {
     it('returns accessToken and restInstanceUrl on success', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          token_type: 'Bearer',
-          expires_in: 1200,
-          rest_instance_url: MOCK_REST_INSTANCE_URL + '/',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              access_token: MOCK_ACCESS_TOKEN,
+              token_type: 'Bearer',
+              expires_in: 1200,
+              rest_instance_url: MOCK_REST_INSTANCE_URL + '/',
+            }),
         }),
-      } as Response);
+      );
 
       const result = await service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
@@ -60,49 +69,54 @@ describe('SfmcTokenService', () => {
       // Trailing slash should be stripped
       expect(result.restInstanceUrl).toBe(MOCK_REST_INSTANCE_URL);
 
-      // Verify the correct token URL was called
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `https://${MOCK_SUBDOMAIN}.auth.marketingcloudapis.com/v2/token`,
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
-        }),
-      );
+      // Verify the correct token URL was called with a POST + JSON headers.
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+      expect(calledUrl).toBe(`https://${MOCK_SUBDOMAIN}.auth.marketingcloudapis.com/v2/token`);
+      expect(calledInit?.method).toBe('POST');
+      const headers = calledInit?.headers as Record<string, string> | undefined;
+      expect(headers?.['Content-Type']).toBe('application/json');
 
       // Verify client_secret is NOT in the URL (it's in the JSON body)
-      const [calledUrl] = fetchSpy.mock.calls[0] as [string, ...unknown[]];
-      expect(calledUrl).not.toContain(MOCK_CLIENT_SECRET);
+      expect(typeof calledUrl).toBe('string');
+      expect(calledUrl as string).not.toContain(MOCK_CLIENT_SECRET);
     });
 
     it('throws on 401 auth failure', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({
-          error: 'invalid_client',
-          error_description: 'Invalid client credentials',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 401,
+          json: () =>
+            Promise.resolve({
+              error: 'invalid_client',
+              error_description: 'Invalid client credentials',
+            }),
         }),
-      } as Response);
+      );
 
       await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('401');
     });
 
     it('throws when access_token is missing from response', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ token_type: 'Bearer' }), // missing access_token
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ token_type: 'Bearer' }), // missing access_token
+        }),
+      );
 
       await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('missing access_token');
     });
 
     it('throws when rest_instance_url is missing from response', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ access_token: MOCK_ACCESS_TOKEN }), // missing rest_instance_url
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ access_token: MOCK_ACCESS_TOKEN }), // missing rest_instance_url
+        }),
+      );
 
       await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('missing rest_instance_url');
     });
@@ -116,25 +130,30 @@ describe('SfmcTokenService', () => {
 
   describe('testCredentials', () => {
     it('returns ok: true on successful token mint', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          rest_instance_url: MOCK_REST_INSTANCE_URL,
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              access_token: MOCK_ACCESS_TOKEN,
+              rest_instance_url: MOCK_REST_INSTANCE_URL,
+            }),
         }),
-      } as Response);
+      );
 
       const result = await service.testCredentials(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result).toEqual({ ok: true });
     });
 
     it('returns ok: false with user-friendly reason on auth failure', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: 'invalid_client' }),
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 401,
+          json: () => Promise.resolve({ error: 'invalid_client' }),
+        }),
+      );
 
       const result = await service.testCredentials(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);

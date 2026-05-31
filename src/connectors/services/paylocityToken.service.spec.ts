@@ -5,9 +5,15 @@ const MOCK_CLIENT_ID = 'testclientid';
 const MOCK_CLIENT_SECRET = 'testclientsecret';
 const MOCK_ACCESS_TOKEN = 'mock_access_token_abc123';
 
+// Minimal fetch response: the service only reads ok/status/json.
+type FetchStubResponse = Pick<Response, 'ok' | 'status'> & { json: () => Promise<unknown> };
+function stubResponse(r: FetchStubResponse): Response {
+  return r as unknown as Response;
+}
+
 describe('PaylocityTokenService', () => {
   let service: PaylocityTokenService;
-  let fetchSpy: jest.SpyInstance;
+  let fetchSpy: jest.SpyInstance<Promise<Response>, Parameters<typeof fetch>>;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -26,66 +32,72 @@ describe('PaylocityTokenService', () => {
 
   describe('mintToken', () => {
     it('returns access token on success', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          token_type: 'Bearer',
-          expires_in: 3600,
-          scope: 'WebLinkAPI',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              access_token: MOCK_ACCESS_TOKEN,
+              token_type: 'Bearer',
+              expires_in: 3600,
+              scope: 'WebLinkAPI',
+            }),
         }),
-      } as Response);
+      );
 
       const result = await service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(result).toBe(MOCK_ACCESS_TOKEN);
 
-      // Verify the correct token URL was called
-      expect(fetchSpy).toHaveBeenCalledWith(
-        'https://api.paylocity.com/IdentityServer/connect/token',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Content-Type': 'application/x-www-form-urlencoded',
-          }),
-        }),
-      );
+      // Verify the correct token URL was called with a POST + form headers.
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+      expect(calledUrl).toBe('https://api.paylocity.com/IdentityServer/connect/token');
+      expect(calledInit?.method).toBe('POST');
+      const headers = calledInit?.headers as Record<string, string> | undefined;
+      expect(headers?.['Content-Type']).toBe('application/x-www-form-urlencoded');
 
       // Verify client_secret is NOT in the URL (it's in the Authorization header)
-      const [calledUrl] = fetchSpy.mock.calls[0] as [string, ...unknown[]];
-      expect(calledUrl).not.toContain(MOCK_CLIENT_SECRET);
+      expect(typeof calledUrl).toBe('string');
+      expect(calledUrl as string).not.toContain(MOCK_CLIENT_SECRET);
     });
 
     it('throws a user-friendly error on 401 auth failure', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({
-          error: 'invalid_client',
-          error_description: 'Invalid client credentials',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 401,
+          json: () =>
+            Promise.resolve({
+              error: 'invalid_client',
+              error_description: 'Invalid client credentials',
+            }),
         }),
-      } as Response);
+      );
 
       await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/invalid|credentials/i);
     });
 
     it('throws when access_token is missing from response', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ token_type: 'Bearer' }), // missing access_token
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ token_type: 'Bearer' }), // missing access_token
+        }),
+      );
 
       await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('missing access_token');
     });
 
     it('throws on non-401 HTTP error', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        json: async () => ({}),
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 500,
+          json: () => Promise.resolve({}),
+        }),
+      );
 
       await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('HTTP 500');
     });
@@ -99,25 +111,30 @@ describe('PaylocityTokenService', () => {
 
   describe('testCredentials', () => {
     it('returns ok: true on successful token mint', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          token_type: 'Bearer',
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              access_token: MOCK_ACCESS_TOKEN,
+              token_type: 'Bearer',
+            }),
         }),
-      } as Response);
+      );
 
       const result = await service.testCredentials(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result).toEqual({ ok: true });
     });
 
     it('returns ok: false with user-friendly reason on 401 auth failure', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: 'invalid_client' }),
-      } as Response);
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 401,
+          json: () => Promise.resolve({ error: 'invalid_client' }),
+        }),
+      );
 
       const result = await service.testCredentials(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
       expect(result.ok).toBe(false);
