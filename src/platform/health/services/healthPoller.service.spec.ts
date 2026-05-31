@@ -14,7 +14,7 @@ import type { HealthTransitionWriterService } from './healthTransitionWriter.ser
 function makeLockRedis(): Redis {
   const store = new Map<string, { value: string; expiresAt: number }>();
 
-  const set = jest.fn(async (key: string, value: string, ...args: unknown[]): Promise<'OK' | null> => {
+  const set = jest.fn((key: string, value: string, ...args: unknown[]): Promise<'OK' | null> => {
     const hasNX = args.includes('NX');
     const pxIdx = args.indexOf('PX');
     const ttl = pxIdx !== -1 ? (args[pxIdx + 1] as number) : 0;
@@ -24,12 +24,12 @@ function makeLockRedis(): Redis {
       const existing = store.get(key);
       if (existing && existing.expiresAt > Date.now()) {
         // Key is held and not expired — NX refuses
-        return null;
+        return Promise.resolve(null);
       }
     }
 
     store.set(key, { value, expiresAt });
-    return 'OK';
+    return Promise.resolve('OK');
   }) as unknown as Redis['set'];
 
   return { set } as unknown as Redis;
@@ -39,14 +39,19 @@ function fakeProbe(id: string, status: 'up' | 'down'): HealthProbe {
   return { id, kind: 'service', displayName: id, probe: jest.fn().mockResolvedValue({ status }) };
 }
 
+// Plain jest.Mock bags so `expect(state.x)` / `expect(writer.x)` don't trip
+// unbound-method; cast to the real services at the constructor boundary.
+type StateMock = { recordProbe: jest.Mock };
+type WriterMock = { write: jest.Mock };
+
 describe('HealthPollerService', () => {
-  let state: jest.Mocked<HealthStateService>;
-  let writer: jest.Mocked<HealthTransitionWriterService>;
+  let state: StateMock;
+  let writer: WriterMock;
   let redis: Redis;
 
   beforeEach(() => {
-    state = { recordProbe: jest.fn().mockResolvedValue(null) } as any;
-    writer = { write: jest.fn() } as any;
+    state = { recordProbe: jest.fn().mockResolvedValue(null) };
+    writer = { write: jest.fn() };
     redis = makeLockRedis();
   });
 
@@ -56,10 +61,10 @@ describe('HealthPollerService', () => {
 
     const probe = fakeProbe('a', 'up');
     const registry = new HealthProbeRegistry([probe]);
-    const svc = new HealthPollerService(registry, state, writer, redis, 'me');
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, redis, 'me');
     await svc.runOnce();
 
-    expect(probe.probe).not.toHaveBeenCalled();
+    expect((probe as unknown as { probe: jest.Mock }).probe).not.toHaveBeenCalled();
   });
 
   it('runs all probes in parallel when leader and forwards transitions', async () => {
@@ -73,10 +78,10 @@ describe('HealthPollerService', () => {
 
     const probe = fakeProbe('a', 'up');
     const registry = new HealthProbeRegistry([probe]);
-    const svc = new HealthPollerService(registry, state, writer, redis, 'me');
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, redis, 'me');
     await svc.runOnce();
 
-    expect(probe.probe).toHaveBeenCalled();
+    expect((probe as unknown as { probe: jest.Mock }).probe).toHaveBeenCalled();
     expect(writer.write).toHaveBeenCalledTimes(1);
   });
 
@@ -90,13 +95,17 @@ describe('HealthPollerService', () => {
       probe: () => new Promise(() => {}),
     };
     const registry = new HealthProbeRegistry([hang]);
-    const svc = new HealthPollerService(registry, state, writer, redis, 'me');
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, redis, 'me');
 
     const p = svc.runOnce();
     await jest.advanceTimersByTimeAsync(5_500);
     await p;
 
-    expect(state.recordProbe).toHaveBeenCalledWith('h', expect.objectContaining({ status: 'down', errorSummary: expect.stringMatching(/timed out/) }), expect.any(Date));
+    const [entityId, result, atTs] = state.recordProbe.mock.calls[0] as [string, { status?: unknown; errorSummary?: unknown }, unknown];
+    expect(entityId).toBe('h');
+    expect(result.status).toBe('down');
+    expect(result.errorSummary).toMatch(/timed out/);
+    expect(atTs).toBeInstanceOf(Date);
 
     jest.useRealTimers();
   });
