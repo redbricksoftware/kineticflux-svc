@@ -1,6 +1,12 @@
 import { GoneException, UnauthorizedException } from '@nestjs/common';
-import { WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
+import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import type { TriggerSignatureService } from './triggerSignature.service.js';
+import type { WebhookDeliveryService } from './webhookDelivery.service.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const baseArgs: WebhookIngressArgs = {
   flowId: 'flow-1',
@@ -44,7 +50,18 @@ function makeSvc(
   const events = overrides.events ?? { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
   return {
-    svc: new WebhookIngressService(triggersRead as any, triggers as any, secretRefsRead as any, flowsRead as any, flowVersionsRead as any, vault as any, enqueue as any, signatures as any, delivery as any, events as any),
+    svc: new WebhookIngressService(
+      triggersRead as unknown as Repository<Trigger>,
+      triggers as unknown as Repository<Trigger>,
+      secretRefsRead as unknown as Repository<SecretRef>,
+      flowsRead as unknown as Repository<Flow>,
+      flowVersionsRead as unknown as Repository<FlowVersion>,
+      vault as unknown as VaultClient,
+      enqueue as unknown as RunsEnqueueService,
+      signatures as unknown as TriggerSignatureService,
+      delivery as unknown as WebhookDeliveryService,
+      events as unknown as KFEventEmitterV2,
+    ),
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
     flowVersionsRead: flowVersionsRead as { findOne: jest.Mock },
@@ -69,7 +86,6 @@ function makeHappyTrigger() {
 const FLOW_ID_HAPPY = 'flow-1';
 const TRIGGER_ID_HAPPY = 'trigger-1';
 const RUN_ID_HAPPY = 'run-1';
-const ORG_ID_HAPPY = 'org-1';
 
 describe('WebhookIngressService — triggerId threading', () => {
   it('passes trigger.triggerId to enqueue', async () => {
