@@ -6,8 +6,10 @@
  * L2 audit logging, and that the PLATFORM_ADMIN permission decorator is applied.
  */
 import { Test, TestingModule } from '@nestjs/testing';
+import { Logger } from '@nestjs/common';
 import { Readable } from 'node:stream';
 import { Reflector } from '@nestjs/core';
+import type { Request, Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator.js';
 import { EvalSvcProxyController } from './eval-svc-proxy.controller.js';
@@ -15,17 +17,20 @@ import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function makeReq(
-  overrides: Partial<{
-    method: string;
-    path: string;
-    query: Record<string, string>;
-    body: unknown;
-    on: jest.Mock;
-    headers: Record<string, string>;
-    user: { sub: string };
-  }>,
-): any {
+// The proxy controller only reads a handful of fields off the Express Request /
+// Response; build minimal stubs and widen once to the real DI type rather than
+// stubbing the full Express surface.
+type ReqOverrides = Partial<{
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: unknown;
+  on: jest.Mock;
+  headers: Record<string, string>;
+  user: { sub: string };
+}>;
+
+function makeReq(overrides: ReqOverrides): Request {
   return {
     method: 'GET',
     path: '/admin/eval-svc/test-cases',
@@ -35,30 +40,47 @@ function makeReq(
     on: jest.fn(),
     user: { sub: 'user-123' },
     ...overrides,
-  };
+  } as unknown as Request;
 }
 
-function makeRes(): any {
-  const res: any = {
-    _headers: {} as Record<string, string>,
+// Captured stub state alongside the Response: assertions read `_status` etc.,
+// while the value is also injectable as a real `Response`.
+interface ResStub {
+  _headers: Record<string, string>;
+  _status: number;
+  _body: unknown;
+  _ended: boolean;
+  setHeader: jest.Mock;
+  flushHeaders: jest.Mock;
+  status: jest.Mock;
+  json: jest.Mock;
+  write: jest.Mock;
+  end: jest.Mock;
+  writableEnded: boolean;
+}
+
+function makeRes(): Response & ResStub {
+  const res: ResStub = {
+    _headers: {},
     _status: 0,
-    _body: undefined as unknown,
+    _body: undefined,
     _ended: false,
-    setHeader: jest.fn((key: string, val: string) => {
-      res._headers[key] = val;
-    }),
+    setHeader: jest.fn(),
     flushHeaders: jest.fn(),
-    status: jest.fn().mockReturnThis(),
+    status: jest.fn(),
     json: jest.fn(),
     write: jest.fn(),
     end: jest.fn(),
     writableEnded: false,
   };
+  res.setHeader.mockImplementation((key: string, val: string) => {
+    res._headers[key] = val;
+  });
   res.status.mockImplementation((code: number) => {
     res._status = code;
     return res;
   });
-  return res;
+  return res as unknown as Response & ResStub;
 }
 
 function makeFakeStream(): Readable & { pipe: jest.Mock } {
@@ -71,7 +93,9 @@ function makeFakeStream(): Readable & { pipe: jest.Mock } {
 
 describe('EvalSvcProxyController', () => {
   let controller: EvalSvcProxyController;
-  let proxyService: jest.Mocked<EvalSvcProxyService>;
+  // `forward`/`forwardStream` exposed as plain jest.Mock handles so
+  // `expect(proxyService.forward)` does not trip unbound-method.
+  let proxyService: EvalSvcProxyService & { forward: jest.Mock; forwardStream: jest.Mock };
 
   beforeEach(async () => {
     // Use small env values so tests run quickly.
@@ -94,7 +118,7 @@ describe('EvalSvcProxyController', () => {
     }).compile();
 
     controller = module.get(EvalSvcProxyController);
-    proxyService = module.get(EvalSvcProxyService);
+    proxyService = module.get<EvalSvcProxyService & { forward: jest.Mock; forwardStream: jest.Mock }>(EvalSvcProxyService);
   });
 
   afterEach(() => {
@@ -107,7 +131,7 @@ describe('EvalSvcProxyController', () => {
   // ─── Decorator presence ────────────────────────────────────────────────
 
   it('has PLATFORM_ADMIN on the controller class', () => {
-    const perms = Reflect.getMetadata(PERMISSIONS_KEY, EvalSvcProxyController);
+    const perms = Reflect.getMetadata(PERMISSIONS_KEY, EvalSvcProxyController) as PermissionENUM[];
     expect(perms).toContain(PermissionENUM.PLATFORM_ADMIN);
   });
 
@@ -189,7 +213,7 @@ describe('EvalSvcProxyController', () => {
 
   it('logs an audit line on POST', async () => {
     proxyService.forward.mockResolvedValue({ status: 201, data: {}, headers: {} });
-    const logSpy = jest.spyOn((controller as any).logger, 'log');
+    const logSpy = jest.spyOn((controller as unknown as { logger: Logger }).logger, 'log');
 
     const req = makeReq({ method: 'POST', path: '/admin/eval-svc/test-cases', user: { sub: 'admin-u1' } });
     const res = makeRes();
@@ -201,7 +225,7 @@ describe('EvalSvcProxyController', () => {
 
   it('logs an audit line on PATCH', async () => {
     proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
-    const logSpy = jest.spyOn((controller as any).logger, 'log');
+    const logSpy = jest.spyOn((controller as unknown as { logger: Logger }).logger, 'log');
 
     const req = makeReq({ method: 'PATCH', path: '/admin/eval-svc/test-cases/tc-1', user: { sub: 'admin-u2' } });
     const res = makeRes();
@@ -213,7 +237,7 @@ describe('EvalSvcProxyController', () => {
 
   it('does NOT log an audit line on GET', async () => {
     proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
-    const logSpy = jest.spyOn((controller as any).logger, 'log');
+    const logSpy = jest.spyOn((controller as unknown as { logger: Logger }).logger, 'log');
 
     const req = makeReq({ method: 'GET', path: '/admin/eval-svc/test-cases' });
     const res = makeRes();
@@ -227,7 +251,7 @@ describe('EvalSvcProxyController', () => {
 
   it('uses forwardStream for /runs/:id/events paths', async () => {
     const fakeStream = makeFakeStream();
-    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream as any, headers: {} } as any);
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
 
     const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
     const res = makeRes();
@@ -253,7 +277,7 @@ describe('EvalSvcProxyController', () => {
   });
 
   it('SSE: emits error frame and ends response on non-2xx from upstream', async () => {
-    proxyService.forwardStream.mockResolvedValue({ status: 503, data: new Readable({ read() {} }) as any, headers: {} } as any);
+    proxyService.forwardStream.mockResolvedValue({ status: 503, data: new Readable({ read() {} }), headers: {} });
 
     const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
     const res = makeRes();
@@ -271,8 +295,7 @@ describe('EvalSvcProxyController', () => {
     // connections that stay open (stream never ends in this test).
     const openStreams: Readable[] = [];
     proxyService.forwardStream.mockImplementation(() => {
-      const fakeStream = new Readable({ read() {} }) as any;
-      fakeStream.pipe = jest.fn();
+      const fakeStream = makeFakeStream();
       openStreams.push(fakeStream);
       return Promise.resolve({ status: 200, data: fakeStream, headers: {} });
     });
@@ -289,7 +312,8 @@ describe('EvalSvcProxyController', () => {
     await controller.proxyAll(makeSSEReq(), blockedRes);
 
     expect(blockedRes._status).toBe(429);
-    expect(blockedRes.json).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('limit') }));
+    const jsonArg = (blockedRes.json.mock.calls[0] as unknown[] | undefined)?.[0] as { message?: string };
+    expect(jsonArg.message).toContain('limit');
   });
 
   // ─── M2: SSE max-duration timer ──────────────────────────────────────
@@ -297,10 +321,10 @@ describe('EvalSvcProxyController', () => {
   it('destroys the stream and ends the response after max duration', async () => {
     jest.useFakeTimers();
 
-    const fakeStream = new Readable({ read() {} }) as any;
+    const fakeStream = new Readable({ read() {} }) as Readable & { pipe: jest.Mock; destroy: jest.Mock };
     fakeStream.pipe = jest.fn();
     fakeStream.destroy = jest.fn();
-    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} } as any);
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
 
     const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
     const res = makeRes();
@@ -333,9 +357,9 @@ describe('EvalSvcProxyController', () => {
 
     await controller.proxyAll(req, res);
 
-    const callArg = proxyService.forward.mock.calls[0][0];
-    expect(callArg).toHaveProperty('cookie', 'kf_refresh=tok; kf_session=sess');
-    expect(callArg).not.toHaveProperty('authorization');
-    expect(callArg).not.toHaveProperty('headers');
+    const forwardArg = (proxyService.forward.mock.calls[0] as unknown[] | undefined)?.[0] as Record<string, unknown>;
+    expect(forwardArg).toHaveProperty('cookie', 'kf_refresh=tok; kf_session=sess');
+    expect(forwardArg).not.toHaveProperty('authorization');
+    expect(forwardArg).not.toHaveProperty('headers');
   });
 });
