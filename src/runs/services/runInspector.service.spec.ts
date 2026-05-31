@@ -40,7 +40,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: { outputs: { 'v-1': { hello: 'world' } } },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
       expect(runsReadRepo.findOne).toHaveBeenCalledWith({
         where: { flowRunId: 'fr-1', organizationId: 'org-1' },
@@ -53,7 +53,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: null,
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
       expect(out).toEqual({ output: null });
     });
@@ -63,7 +63,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: { outputs: { 'other-vertex': {} } },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
       expect(out).toEqual({ output: null });
     });
@@ -77,8 +77,8 @@ describe('RunInspectorService', () => {
   describe('getVertexInput (bug #6)', () => {
     const baseSnapshot = {
       nodes: [
-        { id: 'webhook-v', data: { componentId: 'generic.webhook_trigger', path: '/hook' } },
-        { id: 'log-v', data: { componentId: 'core.logger', level: 'info' } },
+        { id: 'webhook-v', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger', path: '/hook' } },
+        { id: 'log-v', position: { x: 0, y: 0 }, data: { componentId: 'core.logger', level: 'info' } },
       ],
       edges: [{ id: 'e1', source: 'webhook-v', sourceHandle: 'body', target: 'log-v', targetHandle: 'message' }],
     };
@@ -89,7 +89,7 @@ describe('RunInspectorService', () => {
         organizationId: 'org-1',
         flowSnapshot: baseSnapshot,
         result: { outputs: { 'webhook-v': { body: { customerId: 42 }, headers: { 'x-foo': '1' } } } },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexInput('org-1', 'fr-1', 'log-v');
       expect(out.input).toEqual({
         level: 'info',
@@ -102,11 +102,11 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         flowSnapshot: {
-          nodes: [{ id: 'v-1', data: { componentId: 'core.logger', __handles: { foo: 1 }, level: 'warn' } }],
+          nodes: [{ id: 'v-1', position: { x: 0, y: 0 }, data: { componentId: 'core.logger', __handles: { foo: 1 }, level: 'warn' } }],
           edges: [],
         },
         result: { outputs: {} },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexInput('org-1', 'fr-1', 'v-1');
       expect(out.input).toEqual({ level: 'warn' });
     });
@@ -117,13 +117,13 @@ describe('RunInspectorService', () => {
         organizationId: 'org-1',
         flowSnapshot: {
           nodes: [
-            { id: 'a', data: { componentId: 'x.src' } },
-            { id: 'b', data: { componentId: 'x.dest', url: 'https://static' } },
+            { id: 'a', position: { x: 0, y: 0 }, data: { componentId: 'x.src' } },
+            { id: 'b', position: { x: 0, y: 0 }, data: { componentId: 'x.dest', url: 'https://static' } },
           ],
           edges: [{ id: 'e1', source: 'a', sourceHandle: 'body', target: 'b', targetHandle: 'url' }],
         },
         result: { outputs: { a: { body: 'https://wired' } } },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexInput('org-1', 'fr-1', 'b');
       expect(out.input).toEqual({ url: 'https://wired' });
     });
@@ -134,7 +134,7 @@ describe('RunInspectorService', () => {
         organizationId: 'org-1',
         flowSnapshot: baseSnapshot,
         result: { outputs: {} },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexInput('org-1', 'fr-1', 'log-v');
       expect(out.input).toEqual({ level: 'info' });
     });
@@ -145,7 +145,7 @@ describe('RunInspectorService', () => {
         organizationId: 'org-1',
         flowSnapshot: baseSnapshot,
         result: { outputs: {} },
-      });
+      } as unknown as FlowRun);
       const out = await service.getVertexInput('org-1', 'fr-1', 'ghost-v');
       expect(out.input).toBeNull();
     });
@@ -163,7 +163,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         error: err,
-      });
+      } as unknown as FlowRun);
       const out = await service.getError('org-1', 'fr-1');
       expect(out).toEqual({ error: err });
     });
@@ -173,7 +173,7 @@ describe('RunInspectorService', () => {
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         error: null,
-      });
+      } as unknown as FlowRun);
       const out = await service.getError('org-1', 'fr-1');
       expect(out).toEqual({ error: null });
     });

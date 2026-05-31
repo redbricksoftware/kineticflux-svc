@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
-import type { Repository } from 'typeorm';
+import type { Repository, UpdateResult } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsReconcilerService } from './runsReconciler.service.js';
 
@@ -111,7 +111,7 @@ describe('RunsReconcilerService', () => {
     const run1 = makeRun({ flowRunId: 'fr-stale-1', organizationId: 'org-1' });
     const run2 = makeRun({ flowRunId: 'fr-stale-2', organizationId: 'org-2' });
     queryBuilder.getMany.mockResolvedValueOnce([run1, run2]);
-    runsRepo.update.mockResolvedValue({ affected: 1 });
+    runsRepo.update.mockResolvedValue({ affected: 1 } as unknown as UpdateResult);
 
     const result = await service.reconcileStaleRunningRuns();
 
@@ -126,7 +126,7 @@ describe('RunsReconcilerService', () => {
     const staleRun = makeRun();
     queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
     // Simulate worker advancing the row to terminal before our update
-    runsRepo.update.mockResolvedValueOnce({ affected: 0 });
+    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
 
     const result = await service.reconcileStaleRunningRuns();
 

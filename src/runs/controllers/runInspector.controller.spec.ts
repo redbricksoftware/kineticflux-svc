@@ -47,7 +47,7 @@ describe('RunInspectorController', () => {
 
   it('routes carry FLOW_READ permission decorator', () => {
     const reflector = new Reflector();
-    const proto = RunInspectorController.prototype as unknown as Record<string, object>;
+    const proto = RunInspectorController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     const outputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getVertexOutput);
     const inputPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getVertexInput);
     const errorPerms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getError);

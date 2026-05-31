@@ -29,7 +29,7 @@ describe('RunsRerunService', () => {
     service = moduleRef.get(RunsRerunService);
   });
 
-  const original: FlowRun = {
+  const original = {
     flowRunId: 'fr-orig',
     organizationId: 'org-1',
     flowId: 'flow-1',
@@ -49,7 +49,7 @@ describe('RunsRerunService', () => {
     startedAt: null,
     finishedAt: null,
     heartbeatAt: null,
-  };
+  } as unknown as FlowRun;
 
   it('creates a new FlowRun with parentFlowRunId + MANUAL_RERUN, inputs copied from parent', async () => {
     runsReadRepo.findOne.mockResolvedValueOnce(original);

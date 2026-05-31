@@ -16,6 +16,7 @@ function buildConnector(overrides: Partial<Connector> = {}): Connector {
     category: ConnectorCategoryENUM.HRIS,
     icon: 'adp-logo',
     authType: ConnectorAuthTypeENUM.MTLS_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.MTLS_OAUTH2],
     docsUrl: 'https://developers.adp.com/',
     status: ConnectorStatusENUM.GA,
     deprecationNote: null,

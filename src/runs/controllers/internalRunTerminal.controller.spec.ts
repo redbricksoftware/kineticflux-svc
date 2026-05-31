@@ -114,7 +114,7 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('forwards optional fields as null when omitted', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as FlowRun['flow'] }));
+    runsRepo.findOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as unknown as FlowRun['flow'] }));
     await controller.postTerminal(flowRunId, {
       organizationId,
       flowId,

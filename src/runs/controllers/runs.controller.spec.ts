@@ -91,7 +91,7 @@ describe('RunsController', () => {
 
   it('GET /flow-filter-options is guarded by FLOW_READ permission', () => {
     const reflector = new Reflector();
-    const proto = RunsController.prototype as unknown as Record<string, object>;
+    const proto = RunsController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     const permissions = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.listFlowFilterOptions);
     expect(permissions).toContain(PermissionENUM.FLOW_READ);
   });

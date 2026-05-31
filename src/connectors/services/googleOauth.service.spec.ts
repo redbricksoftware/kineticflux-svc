@@ -195,7 +195,7 @@ describe('GoogleOauthService', () => {
 
     it('claims the nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
       const { svc, redis } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) } as unknown as Response);
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       // We don't care about the outcome of the exchange — we only care that the
@@ -281,7 +281,7 @@ describe('GoogleOauthService', () => {
         ok: true,
         status: 200,
         json: () => Promise.resolve({ access_token: 'ya29.a0', /* no refresh_token */ scope: 'openid' }),
-      });
+      } as unknown as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
@@ -292,7 +292,7 @@ describe('GoogleOauthService', () => {
 
     it('throws GOOGLE_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve('bad gateway'), json: () => Promise.resolve({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve('bad gateway'), json: () => Promise.resolve({}) } as unknown as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
@@ -348,7 +348,7 @@ describe('GoogleOauthService', () => {
 
     it('throws GOOGLE_OAUTH_REFRESH_FAILED on non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 401, text: () => Promise.resolve('{"error":"invalid_grant"}'), json: () => Promise.resolve({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 401, text: () => Promise.resolve('{"error":"invalid_grant"}'), json: () => Promise.resolve({}) } as unknown as Response);
       await expect(svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' })).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_REFRESH_FAILED' } });
     });
 
@@ -358,7 +358,7 @@ describe('GoogleOauthService', () => {
         ok: true,
         status: 200,
         json: () => Promise.resolve({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }),
-      });
+      } as unknown as Response);
       await expect(svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' })).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_REFRESH_FAILED' } });
     });
   });

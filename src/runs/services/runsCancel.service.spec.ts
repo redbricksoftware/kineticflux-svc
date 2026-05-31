@@ -3,7 +3,7 @@ import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { Repository, UpdateResult } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsCancelService } from './runsCancel.service.js';
 
@@ -52,7 +52,7 @@ describe('RunsCancelService', () => {
     queues['runs-low'].remove.mockReset();
     events.sendMessage.mockReset();
 
-    runsRepo = { update: jest.fn(() => Promise.resolve({ affected: 1 }) as never) };
+    runsRepo = { update: jest.fn(() => Promise.resolve({ affected: 1 } as unknown as UpdateResult)) as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'update'>>['update'] };
     runsReadRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -165,7 +165,7 @@ describe('RunsCancelService', () => {
         flow: { flowId, name: 'Demo Flow' } as never,
       }),
     );
-    runsRepo.update.mockResolvedValueOnce({ affected: 1 });
+    runsRepo.update.mockResolvedValueOnce({ affected: 1 } as unknown as UpdateResult);
 
     await service.cancel(organizationId, flowRunId);
 

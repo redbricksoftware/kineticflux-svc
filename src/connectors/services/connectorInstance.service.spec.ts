@@ -11,6 +11,12 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
+import { MarketoTokenService } from './marketoToken.service.js';
+import { PaypalTokenService } from './paypalToken.service.js';
+import { SfmcTokenService } from './sfmcToken.service.js';
+import { PaylocityTokenService } from './paylocityToken.service.js';
+import { CventTokenService } from './cventToken.service.js';
+import { CoupaTokenService } from './coupaToken.service.js';
 
 // Minimal value-object stub; the SUT never reads embedded standardFields.
 const EMPTY_STANDARD_FIELDS = {} as unknown as StandardFields;
@@ -368,7 +374,35 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     }),
   } as unknown as DataSource;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, secretRefRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource);
+  // The token-minting services are only exercised by their respective authType
+  // dispatch arms. Tests that don't hit Marketo/PayPal/SFMC/Paylocity/Cvent/Coupa
+  // paths work correctly with minimal no-op stubs.
+  const marketoToken = {} as unknown as MarketoTokenService;
+  const paypalToken = {} as unknown as PaypalTokenService;
+  const sfmcToken = {} as unknown as SfmcTokenService;
+  const paylocityToken = {} as unknown as PaylocityTokenService;
+  const cventToken = {} as unknown as CventTokenService;
+  const coupaToken = {} as unknown as CoupaTokenService;
+
+  const svc = new ConnectorInstanceService(
+    instanceRead,
+    instanceWrite,
+    connectorRead,
+    secretRefRead,
+    flowVersionRead,
+    usageRead,
+    events,
+    secretRefService,
+    googleOauth,
+    connectorRegistry,
+    marketoToken,
+    paypalToken,
+    sfmcToken,
+    paylocityToken,
+    cventToken,
+    coupaToken,
+    dataSource,
+  );
   return { svc, instanceRead, instanceWrite, connectorRead, flowVersionRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource };
 }
 
@@ -423,7 +457,7 @@ describe('ConnectorInstanceService', () => {
     it('creates and returns the instance with correct fields', async () => {
       const { svc, instanceWrite } = build([], [buildConnector()]);
       instanceWrite.findOne.mockResolvedValue(null); // no existing
-      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID };
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION };
       const result = await svc.create(ORG_A, dto, ACTOR);
       expect(instanceWrite.save).toHaveBeenCalled();
       expect(result.connectorInstanceId).toBeDefined();
@@ -432,33 +466,33 @@ describe('ConnectorInstanceService', () => {
     it('emits connectorInstance.created with correct payload', async () => {
       const { svc, instanceWrite, events } = build([], [buildConnector()]);
       instanceWrite.findOne.mockResolvedValue(null);
-      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance' };
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await svc.create(ORG_A, dto, ACTOR);
       expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ organizationId: ORG_A, actorUserId: ACTOR }));
     });
 
     it('throws ConflictException when name already exists in org', async () => {
       const { svc } = build([buildInstance()], [buildConnector()]);
-      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'Production ADP' };
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'Production ADP', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('throws NotFoundException when connector does not exist', async () => {
       const { svc } = build([], []);
-      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance' };
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('throws ConflictException when connector is DEPRECATED', async () => {
       const deprecated = buildConnector({ status: ConnectorStatusENUM.DEPRECATED });
       const { svc } = build([], [deprecated]);
-      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance' };
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('throws BadRequestException when name is blank', async () => {
       const { svc } = build([], [buildConnector()]);
-      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: '   ' };
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: '   ', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -470,6 +504,7 @@ describe('ConnectorInstanceService', () => {
           connectorId: SFTP_CONNECTOR_ID,
           name: 'New SFTP',
           credsJson: { host: 'sftp.example.com' }, // missing username + authMode
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       });
@@ -486,6 +521,7 @@ describe('ConnectorInstanceService', () => {
             authMode: 'password',
             password: 'hunter2',
           },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
         const result = await svc.create(ORG_A, dto, ACTOR);
         expect(result).toBeDefined();
@@ -504,6 +540,7 @@ describe('ConnectorInstanceService', () => {
             privateKey: '-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----',
             // passphrase missing → should reject
           },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       });
@@ -524,6 +561,7 @@ describe('ConnectorInstanceService', () => {
             connectorId: SFTP_CONNECTOR_ID,
             name: 'New SFTP',
             credsJson: { host: '10.0.0.1', username: 'svc', authMode: 'password', password: 'p' },
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
           await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
         });
@@ -535,6 +573,7 @@ describe('ConnectorInstanceService', () => {
             connectorId: SFTP_CONNECTOR_ID,
             name: 'New SFTP',
             credsJson: { host: 'sftp.example.com', username: 'svc', authMode: 'password', password: 'p' },
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
           const res = await svc.create(ORG_A, dto, ACTOR);
           expect(res).toBeDefined();
@@ -558,6 +597,7 @@ describe('ConnectorInstanceService', () => {
             connectorId: POSTGRES_CONNECTOR_ID,
             name: 'New Postgres',
             credsJson: { host: '10.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'true' },
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
           await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
         });
@@ -569,6 +609,7 @@ describe('ConnectorInstanceService', () => {
             connectorId: POSTGRES_CONNECTOR_ID,
             name: 'New Postgres',
             credsJson: { host: 'db.example.com', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'false' },
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
           const res = await svc.create(ORG_A, dto, ACTOR);
           expect(res).toBeDefined();
@@ -587,6 +628,7 @@ describe('ConnectorInstanceService', () => {
               connectorId: S3_CONNECTOR_ID,
               name: 'New S3',
               credsJson: { secretAccessKey: 'x'.repeat(40), region: 'us-east-1', bucket: 'b' },
+              environment: ConnectorEnvironmentENUM.PRODUCTION,
             },
             ACTOR,
           ),
@@ -608,6 +650,7 @@ describe('ConnectorInstanceService', () => {
                 region: 'us-east-1',
                 bucket: 'Bad_Bucket',
               },
+              environment: ConnectorEnvironmentENUM.PRODUCTION,
             },
             ACTOR,
           ),
@@ -628,6 +671,7 @@ describe('ConnectorInstanceService', () => {
               region: 'us-east-1',
               bucket: 'kineticflux-test',
             },
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
           },
           ACTOR,
         );
@@ -670,6 +714,7 @@ describe('ConnectorInstanceService', () => {
             name: 'Acme Zendesk OAuth2',
             credsJson: VALID_ZENDESK_OAUTH2_CREDS,
             authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
           },
           ACTOR,
         );
@@ -687,6 +732,7 @@ describe('ConnectorInstanceService', () => {
               name: 'Bad Zendesk',
               credsJson: { subdomain: '-badstart', accessToken: 'a'.repeat(20) },
               authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+              environment: ConnectorEnvironmentENUM.PRODUCTION,
             },
             ACTOR,
           ),
@@ -704,6 +750,7 @@ describe('ConnectorInstanceService', () => {
               name: 'Bad Zendesk',
               credsJson: { subdomain: 'acmedev', accessToken: 'short' },
               authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+              environment: ConnectorEnvironmentENUM.PRODUCTION,
             },
             ACTOR,
           ),
@@ -721,6 +768,7 @@ describe('ConnectorInstanceService', () => {
               name: 'Bad Zendesk',
               credsJson: { subdomain: 'acmedev' },
               authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+              environment: ConnectorEnvironmentENUM.PRODUCTION,
             },
             ACTOR,
           ),
@@ -1615,6 +1663,7 @@ describe('ConnectorInstanceService', () => {
           region: 'us-east-1',
           bucket: 'my-data',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       const result = await svc.create(ORG_A, dto, ACTOR);
@@ -1658,6 +1707,7 @@ describe('ConnectorInstanceService', () => {
           authMode: 'password',
           password: 'hunter2',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await svc.create(ORG_A, dto, ACTOR);
@@ -1695,6 +1745,7 @@ describe('ConnectorInstanceService', () => {
           authMode: 'ssh_key',
           privateKey: '-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await svc.create(ORG_A, dto, ACTOR);
@@ -1723,6 +1774,7 @@ describe('ConnectorInstanceService', () => {
           region: 'us-east-1',
           bucket: 'my-data',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
@@ -1742,6 +1794,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Prod Slack',
         credsJson: { botToken: 'xoxb-1234567890-1234567890-AbCdEfGhIjKlMnOpQrStUvWx' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       const result = await svc.create(ORG_A, dto, ACTOR);
@@ -1775,6 +1828,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Bad Slack',
         credsJson: { botToken: 'xoxp-this-is-a-user-token-not-a-bot-token' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid slack credentials/i, property: 'botToken' });
@@ -1793,6 +1847,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Bad Slack',
         credsJson: { botToken: '' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid slack credentials/i, property: 'botToken' });
@@ -1813,6 +1868,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Prod Stripe',
         credsJson: { apiKey: 'sk_test_4eC39HqLyjWDarjtT1zdp7dc' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       const result = await svc.create(ORG_A, dto, ACTOR);
@@ -1844,6 +1900,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Bad Stripe',
         credsJson: { apiKey: '' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid api key credentials/i, property: 'apiKey' });
@@ -1862,6 +1919,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Bad Stripe',
         credsJson: { apiKey: 'sk_test_valid', stowaway: 'should-be-rejected' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid api key credentials/i });
@@ -1890,6 +1948,7 @@ describe('ConnectorInstanceService', () => {
           privateKeyPem: VALID_PEM_KEY,
           tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       const result = await svc.create(ORG_A, dto, ACTOR);
@@ -1936,6 +1995,7 @@ describe('ConnectorInstanceService', () => {
           certificatePem: VALID_PEM_CERT,
           privateKeyPem: VALID_PEM_KEY,
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await svc.create(ORG_A, dto, ACTOR);
@@ -1962,6 +2022,7 @@ describe('ConnectorInstanceService', () => {
           certificatePem: 'this is not a PEM certificate at all, just some long random text that exceeds fifty chars',
           privateKeyPem: VALID_PEM_KEY,
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid adp credentials/i, property: 'certificatePem' });
@@ -1985,6 +2046,7 @@ describe('ConnectorInstanceService', () => {
           certificatePem: VALID_PEM_CERT,
           privateKeyPem: 'this is not a PEM private key at all, just some long random text that exceeds fifty chars',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid adp credentials/i, property: 'privateKeyPem' });
@@ -2009,6 +2071,7 @@ describe('ConnectorInstanceService', () => {
           privateKeyPem: VALID_PEM_KEY,
           tokenUrl: 'http://accounts.adp.com/auth/oauth/v2/token',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid adp credentials/i, property: 'tokenUrl' });
@@ -2025,6 +2088,7 @@ describe('ConnectorInstanceService', () => {
           connectorId: GENERIC_HTTP_CONNECTOR_ID,
           name: 'Public API',
           authType: ConnectorAuthTypeENUM.NONE,
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         const result = await svc.create(ORG_A, dto, ACTOR);
@@ -2048,6 +2112,7 @@ describe('ConnectorInstanceService', () => {
           connectorId: GENERIC_HTTP_CONNECTOR_ID,
           name: 'No-auth-type',
           credsJson: { token: 'abc' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /authType is required/i });
@@ -2063,6 +2128,7 @@ describe('ConnectorInstanceService', () => {
           name: 'Bad authType',
           authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, // not in allowedAuthTypes
           credsJson: {},
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /authType .* is not allowed/i });
@@ -2078,6 +2144,7 @@ describe('ConnectorInstanceService', () => {
           name: 'Stripe',
           authType: ConnectorAuthTypeENUM.BEARER,
           credsJson: { token: 'sk_test_abc123' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await svc.create(ORG_A, dto, ACTOR);
@@ -2106,6 +2173,7 @@ describe('ConnectorInstanceService', () => {
           name: 'Bad bearer',
           authType: ConnectorAuthTypeENUM.BEARER,
           credsJson: { token: '' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid generic_http credentials/i, property: 'token' });
@@ -2121,6 +2189,7 @@ describe('ConnectorInstanceService', () => {
           name: 'Basic API',
           authType: ConnectorAuthTypeENUM.BASIC,
           credsJson: { username: 'svc', password: 'hunter2' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await svc.create(ORG_A, dto, ACTOR);
@@ -2151,6 +2220,7 @@ describe('ConnectorInstanceService', () => {
           name: 'Key API',
           authType: ConnectorAuthTypeENUM.API_KEY,
           credsJson: { headerName: 'X-API-Key', value: 'sk_live_xyz' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await svc.create(ORG_A, dto, ACTOR);
@@ -2176,6 +2246,7 @@ describe('ConnectorInstanceService', () => {
           name: 'Bad header',
           authType: ConnectorAuthTypeENUM.API_KEY,
           credsJson: { headerName: 'X-API Key', value: 'abc' }, // space rejected
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid generic_http credentials/i, property: 'headerName' });
@@ -2196,6 +2267,7 @@ describe('ConnectorInstanceService', () => {
             tokenUrl: 'https://auth.example.com/oauth/token',
             scopes: 'read:foo write:bar',
           },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await svc.create(ORG_A, dto, ACTOR);
@@ -2238,6 +2310,7 @@ describe('ConnectorInstanceService', () => {
             clientSecret: 'app-secret-very-very-secret',
             tokenUrl: 'http://auth.example.com/oauth/token',
           },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         };
 
         await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { messagePattern: /invalid generic_http credentials/i, property: 'tokenUrl' });
@@ -2540,6 +2613,7 @@ describe('ConnectorInstanceService', () => {
           clientSecret: 'GOCSPX-shh-its-a-secret',
           refreshToken: '1//abcRefresh',
         },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await svc.create(ORG_A, dto, ACTOR);
@@ -2582,6 +2656,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: GOOGLE_CONNECTOR_ID,
         name: 'My Google',
         credsJson: { clientId: 'short-id-too-short', clientSecret: 'GOCSPX-short' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
       };
 
       await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
@@ -2623,6 +2698,7 @@ describe('ConnectorInstanceService', () => {
             certificatePem: VALID_PEM_CERT,
             privateKeyPem: VALID_PEM_KEY,
           },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
         },
         ACTOR,
       );

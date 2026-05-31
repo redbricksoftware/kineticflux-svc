@@ -2,7 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, GoneException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
-import { FlowRun, Flow, FlowVersion, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { AgentRuntimeService } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentContext } from './agentAuth.service.js';
@@ -54,7 +54,7 @@ const makeFlowVersion = (): FlowVersion =>
   ({
     flowVersionId: 'version-1',
     data: { nodes: [], edges: [] },
-  }) as FlowVersion;
+  }) as unknown as FlowVersion;
 
 // ---------------------------------------------------------------------------
 // Test suite
@@ -62,9 +62,9 @@ const makeFlowVersion = (): FlowVersion =>
 
 describe('AgentRuntimeService', () => {
   let svc: AgentRuntimeService;
-  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<unknown, [unknown, unknown]> }>;
-  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<unknown, [unknown]> }>;
-  let flowsRead: jest.Mocked<{ findOne: jest.Mock }>;
+  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]> }>;
+  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<Promise<FlowRun | null>, [unknown]> }>;
+  let flowsRead: jest.Mocked<{ findOne: jest.Mock<Promise<Flow | null>, [unknown]> }>;
   let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let qbMock: {
     update: jest.Mock;
@@ -83,9 +83,9 @@ describe('AgentRuntimeService', () => {
       execute: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 
-    flowRunsWrite = { findOne: jest.fn(), update: jest.fn<unknown, [unknown, unknown]>().mockResolvedValue({ affected: 1 }) };
-    flowRunsRead = { findOne: jest.fn<unknown, [unknown]>() };
-    flowsRead = { findOne: jest.fn() };
+    flowRunsWrite = { findOne: jest.fn(), update: jest.fn<Promise<{ affected: number }>, [unknown, unknown]>().mockResolvedValue({ affected: 1 }) };
+    flowRunsRead = { findOne: jest.fn<Promise<FlowRun | null>, [unknown]>() };
+    flowsRead = { findOne: jest.fn<Promise<Flow | null>, [unknown]>() };
     dsManager = {
       findOne: jest.fn(),
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
@@ -259,8 +259,9 @@ describe('AgentRuntimeService', () => {
   // -------------------------------------------------------------------------
 
   describe('applyTerminal', () => {
-    const successDto = { status: RunStatusENUM.SUCCEEDED, result: { out: 1 } };
-    const failedDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' } };
+    const successDto: RunTerminalDto = { status: RunStatusENUM.SUCCEEDED, result: { out: 1 } };
+    const failedDto: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' } };
+    const timedOutDto: RunTerminalDto = { status: RunStatusENUM.TIMED_OUT };
 
     it('writes terminal SUCCEEDED status and finishedAt', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
@@ -341,7 +342,7 @@ describe('AgentRuntimeService', () => {
     it('schedules retry for TIMED_OUT when attempt < maxRetries', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 2 }));
 
-      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.TIMED_OUT });
+      await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
       expect(flowRunsWrite.update).toHaveBeenCalledWith(
         { flowRunId: 'run-1', organizationId: 'org-1' },
@@ -355,7 +356,7 @@ describe('AgentRuntimeService', () => {
     it('emits run.timedOut on a terminal TIMED_OUT when retries exhausted (H13)', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 2 }));
 
-      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.TIMED_OUT });
+      await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
       expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
       expect(events.emit).toHaveBeenCalledWith('run.timedOut', expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));

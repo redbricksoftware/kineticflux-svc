@@ -162,13 +162,13 @@ describe('RunsEnqueueService', () => {
     mockTransactionEm = {
       save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-1' })),
       create: jest.fn((_entity: unknown, data: unknown) => data),
-    };
+    } as unknown as Partial<DataSource['manager']>;
     mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
     runsRepo = {
       create: jest.fn((x) => x as FlowRun),
       save: jest.fn((x) => Promise.resolve({ ...x, flowRunId: 'fr-1' }) as Promise<FlowRun>),
-    };
+    } as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
     runsReadRepo = {
       find: jest.fn(() => Promise.resolve([] as FlowRun[])),
     };
@@ -180,13 +180,13 @@ describe('RunsEnqueueService', () => {
           runsMaxConcurrent: 5,
         } as Organization),
       ),
-    };
+    } as unknown as jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
     flowReadRepo = {
       findOne: jest.fn(() => Promise.resolve(buildFlow())),
-    };
+    } as unknown as jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
     flowVersionReadRepo = {
       findOne: jest.fn(() => Promise.resolve(buildVersion())),
-    };
+    } as unknown as jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -326,7 +326,7 @@ describe('RunsEnqueueService', () => {
       organizationId: 'org-2',
       runsPriorityTier: RunPriorityTierENUM.HIGH,
       runsMaxConcurrent: 5,
-    });
+    } as unknown as Organization);
 
     await service.enqueue({
       organizationId: 'org-2',
@@ -485,7 +485,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: hashes,
           enqueuedAt: now,
-        },
+        } as unknown as FlowRun,
       ]);
 
       const result = await service.previewReuse({
@@ -510,7 +510,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: { ...hashes, A: 'stale-hash' },
           enqueuedAt: new Date(),
-        },
+        } as unknown as FlowRun,
       ]);
 
       const result = await service.previewReuse({
@@ -592,6 +592,7 @@ describe('RunsEnqueueService', () => {
       await service.enqueueRun({
         flowRunId: 'fr-enqueue-1',
         tier: RunPriorityTierENUM.DEFAULT,
+        enqueueNonce: 'nonce-enqueue-1',
       });
 
       expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: 'fr-enqueue-1' }, expect.objectContaining({ jobId: 'fr-enqueue-1' }));
@@ -601,6 +602,7 @@ describe('RunsEnqueueService', () => {
       await service.enqueueRun({
         flowRunId: 'fr-high-1',
         tier: RunPriorityTierENUM.HIGH,
+        enqueueNonce: 'nonce-high-1',
       });
 
       expect(queues['runs-high'].add).toHaveBeenCalledTimes(1);
@@ -667,7 +669,7 @@ describe('RunsEnqueueService', () => {
           result: { outputs: { A: { value: 1 }, B: { value: 2 } } },
           vertexConfigHashes: hashes,
           enqueuedAt: new Date('2026-05-04T00:00:00Z'),
-        },
+        } as unknown as FlowRun,
       ]);
 
       await service.enqueuePartial({

@@ -1,9 +1,15 @@
 import type { Repository } from 'typeorm';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, StandardFields } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+import { MarketoTokenService } from '../services/marketoToken.service.js';
+import { PaypalTokenService } from '../services/paypalToken.service.js';
+import { SfmcTokenService } from '../services/sfmcToken.service.js';
+import { PaylocityTokenService } from '../services/paylocityToken.service.js';
+import { CventTokenService } from '../services/cventToken.service.js';
+import { CoupaTokenService } from '../services/coupaToken.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -171,7 +177,19 @@ function build(
   // schema-driven location resolution inside `requireFieldFromMerged`.
   const registry = new ConnectorRegistryService();
 
-  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry);
+  // The token-minting services (Marketo, PayPal, SFMC, Paylocity, Cvent, Coupa)
+  // and flowRunRead are only exercised by their respective authType dispatch
+  // arms. The S3/SFTP tests in this file never reach those paths, so minimal
+  // no-op stubs satisfy the constructor signature.
+  const marketoToken = {} as unknown as MarketoTokenService;
+  const paypalToken = {} as unknown as PaypalTokenService;
+  const sfmcToken = {} as unknown as SfmcTokenService;
+  const paylocityToken = {} as unknown as PaylocityTokenService;
+  const cventToken = {} as unknown as CventTokenService;
+  const coupaToken = {} as unknown as CoupaTokenService;
+  const flowRunRead = {} as unknown as Repository<FlowRun>;
+
+  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken, flowRunRead);
   return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn };
 }
 

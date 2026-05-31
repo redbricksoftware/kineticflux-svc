@@ -26,9 +26,7 @@ describe('RunsQueryService', () => {
   });
 
   it('get() org-scopes the lookup', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce({
-      flowRunId: 'fr-1',
-    });
+    runsReadRepo.findOne.mockResolvedValueOnce({ flowRunId: 'fr-1' } as unknown as FlowRun);
     const out = await service.get('org-1', 'fr-1');
     expect(runsReadRepo.findOne).toHaveBeenCalledWith({
       where: { flowRunId: 'fr-1', organizationId: 'org-1' },
@@ -62,20 +60,32 @@ describe('RunsQueryService', () => {
     expect(out.flowVersionNumber).toBeUndefined();
   });
 
-  function makeListQb(): jest.Mocked<Partial<SelectQueryBuilder<FlowRun>>> {
+  // Precisely-typed query-builder mock so `.mock.calls` is type-safe without
+  // casts. The chainable methods return `this` (the mock); the bag is cast to
+  // SelectQueryBuilder at the createQueryBuilder seam by each caller.
+  type ListQbMock = {
+    select: jest.Mock<unknown, [string[]]>;
+    andWhere: jest.Mock<unknown, [string, Record<string, unknown>?]>;
+    orderBy: jest.Mock<unknown, [string, ('ASC' | 'DESC')?]>;
+    take: jest.Mock<unknown, [number]>;
+    skip: jest.Mock<unknown, [number]>;
+    getMany: jest.Mock<Promise<FlowRun[]>, []>;
+  };
+
+  function makeListQb(): ListQbMock {
     return {
-      select: jest.fn().mockReturnThis() as never,
-      andWhere: jest.fn().mockReturnThis() as never,
-      orderBy: jest.fn().mockReturnThis() as never,
-      take: jest.fn().mockReturnThis() as never,
-      skip: jest.fn().mockReturnThis() as never,
-      getMany: jest.fn().mockResolvedValue([]),
+      select: jest.fn<unknown, [string[]]>().mockReturnThis(),
+      andWhere: jest.fn<unknown, [string, Record<string, unknown>?]>().mockReturnThis(),
+      orderBy: jest.fn<unknown, [string, ('ASC' | 'DESC')?]>().mockReturnThis(),
+      take: jest.fn<unknown, [number]>().mockReturnThis(),
+      skip: jest.fn<unknown, [number]>().mockReturnThis(),
+      getMany: jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue([]),
     };
   }
 
   it('list() applies flowId, status, exhausted, limit, offset', async () => {
     const qb = makeListQb();
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
     await service.list('org-1', {
       flowId: 'flow-1',
@@ -97,12 +107,12 @@ describe('RunsQueryService', () => {
 
   it('list() projects scalar columns and excludes heavy jsonb blobs', async () => {
     const qb = makeListQb();
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
     await service.list('org-1', {});
 
     expect(qb.select).toHaveBeenCalledTimes(1);
-    const projected = (qb.select as jest.Mock<unknown, [string[]]>).mock.calls[0][0];
+    const projected = qb.select.mock.calls[0][0];
     // Scalars the Logs list renders are present.
     expect(projected).toContain('run.flowRunId');
     expect(projected).toContain('run.status');
@@ -116,7 +126,7 @@ describe('RunsQueryService', () => {
 
   it('list() defaults limit to 50 when omitted', async () => {
     const qb = makeListQb();
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
     await service.list('org-1', {});
     expect(qb.take).toHaveBeenCalledWith(50);
@@ -125,7 +135,7 @@ describe('RunsQueryService', () => {
 
   it('list() ignores exhausted=true when status is not FAILED', async () => {
     const qb = makeListQb();
-    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
     await service.list('org-1', {
       status: RunStatusENUM.SUCCEEDED,
@@ -152,7 +162,7 @@ describe('RunsQueryService', () => {
 
     it('returns active flows with deletedAt null', async () => {
       const qb = makeQb([{ flowId: 'f-1', name: 'Active', deletedAt: null }]);
-      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
       const result = await service.listFlowFilterOptions('org-1');
       expect(result).toHaveLength(1);
@@ -164,7 +174,7 @@ describe('RunsQueryService', () => {
     it('returns deleted flows with deletedAt as a Date instance', async () => {
       const deletedDate = new Date('2024-01-15T10:00:00.000Z');
       const qb = makeQb([{ flowId: 'f-2', name: 'Deleted', deletedAt: deletedDate }]);
-      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
       const result = await service.listFlowFilterOptions('org-1');
       expect(result).toHaveLength(1);
@@ -177,7 +187,7 @@ describe('RunsQueryService', () => {
         { flowId: 'f-active', name: 'Active', deletedAt: null },
         { flowId: 'f-deleted', name: 'Deleted', deletedAt: deletedDate },
       ]);
-      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
       const result = await service.listFlowFilterOptions('org-1');
       const byId = new Map(result.map((o) => [o.flowId, o]));
@@ -187,7 +197,7 @@ describe('RunsQueryService', () => {
 
     it('org-scopes the query via where clause with :orgId param', async () => {
       const qb = makeQb([]);
-      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
       await service.listFlowFilterOptions('org-abc');
 
@@ -196,7 +206,7 @@ describe('RunsQueryService', () => {
 
     it('joins against the Flow entity', async () => {
       const qb = makeQb([]);
-      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
       await service.listFlowFilterOptions('org-1');
 
@@ -207,7 +217,7 @@ describe('RunsQueryService', () => {
 
     it('returns empty array when no flows have runs', async () => {
       const qb = makeQb([]);
-      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
       const result = await service.listFlowFilterOptions('org-1');
       expect(result).toEqual([]);

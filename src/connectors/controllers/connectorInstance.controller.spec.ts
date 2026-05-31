@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
-import { ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller.js';
 import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
@@ -132,7 +132,7 @@ describe('ConnectorInstanceController', () => {
       // @nestjs/throttler stores limit + ttl under per-named-throttler keys:
       // `THROTTLER:LIMIT${name}` and `THROTTLER:TTL${name}` (name === 'default'
       // for the global throttler we ship with).
-      const proto: Record<string, unknown> = ConnectorInstanceController.prototype;
+      const proto = ConnectorInstanceController.prototype as unknown as Record<string, unknown>;
       const previewTestHandler = proto.previewTest as object;
       const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', previewTestHandler) as number;
       const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', previewTestHandler) as number;
@@ -144,7 +144,7 @@ describe('ConnectorInstanceController', () => {
   describe('create', () => {
     it('delegates to instanceService.create with the org id and actor', async () => {
       const { ctrl, instanceService, mockUser } = build();
-      const dto: CreateConnectorInstanceDTO = { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd', name: 'New ADP' };
+      const dto: CreateConnectorInstanceDTO = { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd', name: 'New ADP', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await ctrl.create(ORG_A, dto, mockUser);
       expect(instanceService.create).toHaveBeenCalledWith(ORG_A, dto, USER_ID);
     });

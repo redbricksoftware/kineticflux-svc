@@ -7,7 +7,7 @@ import * as argon2 from 'argon2';
 
 describe('AgentAuthService', () => {
   let svc: AgentAuthService;
-  let mockManager: { findOne: jest.Mock<unknown, [unknown, unknown]>; find: jest.Mock };
+  let mockManager: { findOne: jest.Mock<Promise<Agent | null>, [unknown, unknown]>; find: jest.Mock };
 
   const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     ({
@@ -23,7 +23,7 @@ describe('AgentAuthService', () => {
     }) as Agent;
 
   beforeEach(async () => {
-    mockManager = { findOne: jest.fn<unknown, [unknown, unknown]>(), find: jest.fn() };
+    mockManager = { findOne: jest.fn<Promise<Agent | null>, [unknown, unknown]>(), find: jest.fn() };
     const module = await Test.createTestingModule({
       providers: [AgentAuthService, { provide: DataSource, useValue: { manager: mockManager } }],
     }).compile();

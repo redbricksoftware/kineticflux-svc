@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service.js';
@@ -18,7 +19,7 @@ const S3_ENVELOPE: ResolvedConnectorCredentialsEnvelope = {
 };
 
 const SFTP_ENVELOPE: ResolvedConnectorCredentialsEnvelope = {
-  authType: 'SFTP' as ResolvedConnectorCredentialsEnvelope['authType'],
+  authType: ConnectorAuthTypeENUM.SFTP,
   creds: {
     host: 'sftp.example.com',
     username: 'svc',

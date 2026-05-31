@@ -160,7 +160,7 @@ describe('SlackOauthService', () => {
 
     it('claims the nonce via SET NX with a TTL covering STATE_TTL_MS (audit svc-Vuln-4)', async () => {
       const { svc, redis } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, text: () => Promise.resolve(''), json: () => Promise.resolve({}) } as unknown as Response);
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       await expect(svc.completeCallback('code', state)).rejects.toBeDefined();
@@ -194,7 +194,7 @@ describe('SlackOauthService', () => {
             bot_user_id: 'U-BOT',
             scope: 'chat:write,chat:write.public',
           }),
-      });
+      } as unknown as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
@@ -225,7 +225,7 @@ describe('SlackOauthService', () => {
         ok: true,
         status: 200,
         json: () => Promise.resolve({ ok: false, error: 'invalid_code' }),
-      });
+      } as unknown as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
@@ -236,7 +236,7 @@ describe('SlackOauthService', () => {
 
     it('throws SLACK_OAUTH_EXCHANGE_FAILED when fetch returns non-2xx', async () => {
       const { svc } = build();
-      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, json: () => Promise.resolve({}) });
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 502, json: () => Promise.resolve({}) } as unknown as Response);
 
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;

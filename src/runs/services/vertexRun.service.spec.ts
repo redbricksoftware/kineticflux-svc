@@ -55,13 +55,13 @@ describe('VertexRunService', () => {
       isActive: true,
       draftVersionId: 'v-1',
       publishedVersionId: 'v-1',
-    });
+    } as unknown as Flow);
     flowVersionReadRepo.findOne.mockResolvedValueOnce({
       flowVersionId: 'v-1',
       flowId: 'flow-1',
       versionNumber: 1,
       data,
-    });
+    } as unknown as FlowVersion);
 
     const out = await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
     expect(out).toEqual({ vertexId: 'v1', output: { value: 'hi' } });
@@ -109,13 +109,13 @@ describe('VertexRunService', () => {
       isActive: true,
       draftVersionId: 'v-1',
       publishedVersionId: 'v-1',
-    });
+    } as unknown as Flow);
     flowVersionReadRepo.findOne.mockResolvedValueOnce({
       flowVersionId: 'v-1',
       flowId: 'flow-1',
       versionNumber: 1,
       data,
-    });
+    } as unknown as FlowVersion);
 
     await service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-3');
 
@@ -144,7 +144,7 @@ describe('VertexRunService', () => {
       isActive: true,
       draftVersionId: 'v-1',
       publishedVersionId: 'v-1',
-    });
+    } as unknown as Flow);
     // Cross-org row exists but the WHERE now filters it out, so findOne returns null.
     flowVersionReadRepo.findOne.mockResolvedValueOnce(null);
 
