@@ -33,7 +33,8 @@ describe('update_connector_instance', () => {
   });
 
   it('happy path: forwards only defined fields and returns id+name+vendor', async () => {
-    const update = jest.fn().mockResolvedValue({
+    const update = jest.fn() as jest.Mock<Promise<unknown>, [string, string, Record<string, unknown>, string]>;
+    update.mockResolvedValue({
       connectorInstanceId: INSTANCE_ID,
       name: 'Renamed S3',
       connector: { vendor: 's3' },
@@ -86,7 +87,8 @@ describe('update_connector_instance', () => {
   });
 
   it('uses organizationId and actorUserId from ctx, not from args', async () => {
-    const update = jest.fn().mockResolvedValue({ connectorInstanceId: INSTANCE_ID, name: 'X', connector: { vendor: 'sftp' } });
+    const update = jest.fn() as jest.Mock<Promise<unknown>, [string, string, Record<string, unknown>, string]>;
+    update.mockResolvedValue({ connectorInstanceId: INSTANCE_ID, name: 'X', connector: { vendor: 'sftp' } });
     const ctx = buildCtx(update, 'org-scoped', 'actor-99');
     await updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx);
     expect(update.mock.calls[0][0]).toBe('org-scoped');

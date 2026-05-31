@@ -15,13 +15,13 @@ function makeFormSubmissionBlock(callId: string) {
   return { kind: 'form-submission', callId, values: {} };
 }
 
-function makeMsgRepoRead(message: unknown | null) {
+function makeMsgRepoRead(message: unknown) {
   return {
     findOne: jest.fn().mockResolvedValue(message),
   };
 }
 
-function makeConvRepoRead(conversation: unknown | null) {
+function makeConvRepoRead(conversation: unknown) {
   return {
     findOne: jest.fn().mockResolvedValue(conversation),
   };
@@ -51,7 +51,7 @@ function defaultConversation() {
   return { id: CONV_ID, organizationId: ORG_ID, flowId: FLOW_ID };
 }
 
-function makeService(message: unknown | null, conversation: unknown | null, secretRefs = makeSecretRefs()) {
+function makeService(message: unknown, conversation: unknown, secretRefs = makeSecretRefs()) {
   const events = makeEvents();
   const svc = new SecretFromFormService(secretRefs, events as never, makeMsgRepoRead(message) as never, makeConvRepoRead(conversation) as never);
   return { svc, events, secretRefs };
