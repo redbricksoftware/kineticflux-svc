@@ -8,7 +8,6 @@ import { McpAuditService } from './mcp-audit.service.js';
 const orgA = '00000000-0000-4000-8000-000000000001';
 const orgB = '00000000-0000-4000-8000-000000000002';
 const flowA = '00000000-0000-4000-8000-000000000010';
-const flowB = '00000000-0000-4000-8000-000000000020';
 
 function userWith(perms: PermissionENUM[], organizationId: string | null = orgA) {
   return { sub: 'u1', username: 'u1', tokenVersion: 1, userPermissions: [{ organizationId, permissions: perms }] };
@@ -32,7 +31,7 @@ const okTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefini
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
-  handler: async () => ({ ok: true }),
+  handler: () => Promise.resolve({ ok: true }),
   ...overrides,
 });
 
@@ -45,13 +44,13 @@ const flowTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefi
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   surface: 'flow',
-  handler: async () => ({ variables: [] }),
+  handler: () => Promise.resolve({ variables: [] }),
   ...overrides,
 });
 
-const memberOk = { isMember: async () => true };
-const memberDeny = { isMember: async () => false };
-const flowOwnerOk = (orgId: string) => ({ getOwningOrgId: async () => orgId });
+const memberOk = { isMember: () => Promise.resolve(true) };
+const memberDeny = { isMember: () => Promise.resolve(false) };
+const flowOwnerOk = (orgId: string) => ({ getOwningOrgId: () => Promise.resolve(orgId) });
 
 describe('McpToolDispatcher', () => {
   // Boot invariant
@@ -239,7 +238,7 @@ describe('McpToolDispatcher', () => {
         { provide: MCP_TOOLS_TOKEN, useValue: [flowTool()] },
         { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
         { provide: 'MembershipService', useValue: memberOk },
-        { provide: 'FlowsService', useValue: { getOwningOrgId: async () => orgB } },
+        { provide: 'FlowsService', useValue: { getOwningOrgId: () => Promise.resolve(orgB) } },
       ],
     }).compile();
     const d = m.get(McpToolDispatcher);
@@ -251,9 +250,7 @@ describe('McpToolDispatcher', () => {
   it('handler exception → ServerError(internal) with errorId; message scrubbed', async () => {
     const audit = fakeAudit();
     const throwingTool = okTool({
-      handler: async () => {
-        throw new Error('boom — secret config: 42');
-      },
+      handler: () => Promise.reject(new Error('boom — secret config: 42')),
     });
     const m = await Test.createTestingModule({
       providers: [
@@ -299,7 +296,7 @@ describe('McpToolDispatcher', () => {
     type Cyc = Record<string, unknown> & { ok: boolean; self?: Cyc };
     const cyc: Cyc = { ok: true };
     cyc.self = cyc;
-    const cyclicTool = okTool({ handler: async () => cyc });
+    const cyclicTool = okTool({ handler: () => Promise.resolve(cyc) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -322,7 +319,7 @@ describe('McpToolDispatcher', () => {
 
   it('output containing a "value" key triggers an assertion error (defensive)', async () => {
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: async () => ({ variables: [{ name: 'x', value: 'leak' }] }) });
+    const leakyTool = okTool({ handler: () => Promise.resolve({ variables: [{ name: 'x', value: 'leak' }] }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -341,7 +338,7 @@ describe('McpToolDispatcher', () => {
 
   it('output containing a nested "password" key → internal_error (forbidden key extension)', async () => {
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', password: 'p@ssw0rd' } }) });
+    const leakyTool = okTool({ handler: () => Promise.resolve({ user: { name: 'alice', password: 'p@ssw0rd' } }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -361,7 +358,7 @@ describe('McpToolDispatcher', () => {
 
   it('output containing a nested "token" key → internal_error (forbidden key extension)', async () => {
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: async () => ({ user: { name: 'alice', token: 'tok_abc123' } }) });
+    const leakyTool = okTool({ handler: () => Promise.resolve({ user: { name: 'alice', token: 'tok_abc123' } }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
