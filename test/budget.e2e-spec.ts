@@ -65,7 +65,23 @@ describe('Budget cap enforcement (e2e)', () => {
     ds = moduleRef.get(DataSource);
     jwt = moduleRef.get(JwtService);
 
-    const fixture = await seedOrgAndFlow(ds);
+    // Seed a flow with an LLM component so graphHasCostIncurringComponent returns
+    // true and the budget gate is exercised. Without a cost-incurring component,
+    // the gate is skipped and case 3 (canProceed=false → 422) never fires.
+    const fixture = await seedOrgAndFlow(ds, {
+      flowGraph: {
+        nodes: [
+          {
+            id: 'v-llm',
+            type: 'component',
+            position: { x: 0, y: 0 },
+            data: { componentId: 'kineticflux.llm' },
+          },
+        ],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    });
     orgId = fixture.org.organizationId;
     flowId = fixture.flow.flowId;
 

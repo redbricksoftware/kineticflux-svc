@@ -50,6 +50,7 @@ import {
   User,
   WebhookDelivery,
 } from '@kineticflux/shared-dto';
+import { ConnectorRateLimit } from '@kineticflux/shared-dto/rateLimits/ConnectorRateLimit.entity';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
@@ -72,6 +73,7 @@ export const ENTITIES = [
   Connector,
   ConnectorInstance,
   ConnectorInstanceUsage,
+  ConnectorRateLimit,
   Flow,
   FlowDependencyEdge,
   FlowRun,

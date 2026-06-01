@@ -91,30 +91,46 @@ describe('Platform audit log (e2e)', () => {
   });
 
   describe('PATCH /organizations/:orgId — externalOrgId audit entry', () => {
-    it('writes a platform_audit_logs row when externalOrgId changes (null → value)', async () => {
+    it('writes platform_audit_logs rows when externalOrgId changes (null → value)', async () => {
       const countBefore = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
 
       await request(httpServer(app)).patch(`/organizations/${targetOrgId}`).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).send({ externalOrgId: 'ACME-001' }).expect(200);
 
-      const rows = await ds.query<{ action: string; metadata: unknown; targetResourceType: string; targetOrgId: string }[]>(`SELECT * FROM platform_audit_logs WHERE "targetOrgId" = $1 ORDER BY "createdAt" DESC LIMIT 1`, [targetOrgId]);
+      // The PATCH writes TWO audit rows:
+      //  1. 'organization.updated' — the general org-field mutation log
+      //  2. 'platform.externalOrgId.updated' — the dedicated platform audit for this sensitive field
+      const rowsAfter = await ds.query<{ action: string; metadata: unknown; targetResourceType: string; targetOrgId: string }[]>(`SELECT * FROM platform_audit_logs WHERE "targetOrgId" = $1 ORDER BY "createdAt" DESC`, [targetOrgId]);
 
-      expect(rows.length).toBe(countBefore[0].n + 1);
-      expect(rows[0].action).toBe('platform.externalOrgId.updated');
-      expect(rows[0].metadata).toMatchObject({ from: null, to: 'ACME-001' });
-      expect(rows[0].targetResourceType).toBe('organization');
-      expect(rows[0].targetOrgId).toBe(targetOrgId);
+      expect(rowsAfter.length).toBe(countBefore[0].n + 2);
+
+      // Verify the dedicated externalOrgId audit row exists.
+      const externalOrgIdRow = rowsAfter.find((r) => r.action === 'platform.externalOrgId.updated');
+      expect(externalOrgIdRow).toBeDefined();
+      expect(externalOrgIdRow!.metadata).toMatchObject({ from: null, to: 'ACME-001' });
+      expect(externalOrgIdRow!.targetResourceType).toBe('organization');
+      expect(externalOrgIdRow!.targetOrgId).toBe(targetOrgId);
+
+      // Verify the general org-update audit row also exists.
+      const orgUpdatedRow = rowsAfter.find((r) => r.action === 'organization.updated');
+      expect(orgUpdatedRow).toBeDefined();
     });
 
-    it('is a no-op (no new audit entry) when PATCH sends the same externalOrgId', async () => {
+    it('writes only the general organization.updated row (not platform.externalOrgId.updated) when PATCH sends the same externalOrgId', async () => {
       // Previous test set externalOrgId to 'ACME-001'. Sending it again must
-      // not produce a second audit log row.
+      // NOT produce a new 'platform.externalOrgId.updated' row (value unchanged),
+      // but DOES produce a new 'organization.updated' row (the general mutation log).
       const countBefore = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
+      const externalOrgIdRowsBefore = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1 AND action = 'platform.externalOrgId.updated'`, [targetOrgId]);
 
       await request(httpServer(app)).patch(`/organizations/${targetOrgId}`).set('Authorization', `Bearer ${platformAdminWithOrgUpdate.accessToken}`).send({ externalOrgId: 'ACME-001' }).expect(200);
 
       const countAfter = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1`, [targetOrgId]);
+      const externalOrgIdRowsAfter = await ds.query<{ n: number }[]>(`SELECT COUNT(*)::int AS n FROM platform_audit_logs WHERE "targetOrgId" = $1 AND action = 'platform.externalOrgId.updated'`, [targetOrgId]);
 
-      expect(countAfter[0].n).toBe(countBefore[0].n);
+      // General org audit row is always written (1 new row total).
+      expect(countAfter[0].n).toBe(countBefore[0].n + 1);
+      // The dedicated externalOrgId audit row is NOT added (value unchanged).
+      expect(externalOrgIdRowsAfter[0].n).toBe(externalOrgIdRowsBefore[0].n);
     });
   });
 
@@ -126,10 +142,13 @@ describe('Platform audit log (e2e)', () => {
       expect(body.items).toBeDefined();
       expect(body.items.length).toBeGreaterThan(0);
 
-      const entry = body.items[0];
-      expect(entry.action).toBe('platform.externalOrgId.updated');
-      expect(entry.targetOrgId).toBe(targetOrgId);
-      expect(entry.metadata).toMatchObject({ to: 'ACME-001' });
+      // The PATCH wrote both 'organization.updated' and 'platform.externalOrgId.updated'.
+      // Find the dedicated platform audit row in the result set (don't assume it's first —
+      // both rows share the same createdAt within the same transaction).
+      const entry = body.items.find((i) => i.action === 'platform.externalOrgId.updated');
+      expect(entry).toBeDefined();
+      expect(entry!.targetOrgId).toBe(targetOrgId);
+      expect(entry!.metadata).toMatchObject({ to: 'ACME-001' });
     });
 
     it('returns a nextCursor field (envelope shape)', async () => {

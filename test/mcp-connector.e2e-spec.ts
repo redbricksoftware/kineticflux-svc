@@ -22,7 +22,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import { Connector, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, ConnectorInstance, PermissionENUM, RoleENUM, SecretAccessLog } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, ConnectorInstance, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
@@ -71,6 +71,13 @@ describe('MCP Connector (e2e)', () => {
   /** Track created ConnectorInstance ids for targeted cleanup. */
   const createdInstanceIds: string[] = [];
 
+  /**
+   * A seeded FlowRun used as the X-KF-Run-Id binding for internal credential
+   * resolution. The /resolved-credentials endpoint (G2 IDOR fix) derives the
+   * organization from the run, so we must supply a valid run id.
+   */
+  let testFlowRunId: string;
+
   beforeAll(async () => {
     process.env.SVC_INTERNAL_TOKEN = INTERNAL_TOKEN;
 
@@ -94,10 +101,34 @@ describe('MCP Connector (e2e)', () => {
     const row = await connectorRepo.findOne({ where: { vendor: 'mcp' } });
     if (!row) throw new Error('MCP connector not found in catalog — did the seed migration run?');
     mcpConnector = row;
+
+    // Seed a FlowRun for the X-KF-Run-Id header on the internal /resolved-credentials
+    // endpoint (G2 IDOR fix: svc derives org from the run id, not the URL).
+    const runRepo = ds.getRepository(FlowRun);
+    const run = await runRepo.save(
+      runRepo.create({
+        organizationId: fixture.org.organizationId,
+        flowId: fixture.flow.flowId,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 0,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      } as Partial<FlowRun>),
+    );
+    testFlowRunId = run.flowRunId;
   });
 
   afterAll(async () => {
     const orgId = fixture?.org?.organizationId;
+
+    // Delete the seeded FlowRun (seeded for X-KF-Run-Id binding).
+    if (testFlowRunId) {
+      await ds.getRepository(FlowRun).delete({ flowRunId: testFlowRunId });
+    }
 
     // Delete created connector instances first (FK child of secret_refs via RESTRICT).
     for (const id of createdInstanceIds) {
@@ -226,6 +257,7 @@ describe('MCP Connector (e2e)', () => {
         .get(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'GET', path))
+        .set('x-kf-run-id', testFlowRunId)
         .expect(200);
       const body = jsonBody<ResolvedCredsBody>(res);
 
@@ -252,6 +284,7 @@ describe('MCP Connector (e2e)', () => {
         .get(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'GET', path))
+        .set('x-kf-run-id', testFlowRunId)
         .expect(200);
       const body = jsonBody<ResolvedCredsBody>(res);
 
@@ -281,6 +314,8 @@ describe('MCP Connector (e2e)', () => {
         .get(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'GET', path))
+        // Must include a valid run-id header; without it the endpoint returns 400 instead of 404.
+        .set('x-kf-run-id', testFlowRunId)
         .expect(404);
     });
   });

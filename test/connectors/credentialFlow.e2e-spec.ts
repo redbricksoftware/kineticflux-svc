@@ -5,6 +5,9 @@ import { DataSource, type QueryDeepPartialEntity } from 'typeorm';
 import request from 'supertest';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = fileURLToPath(new URL('.', import.meta.url));
 import {
   Connector,
   ConnectorEnvironmentENUM,

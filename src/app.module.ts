@@ -57,6 +57,7 @@ import { SqsModule } from './connectors/sqs/sqs.module.js';
 import { KafkaModule } from './connectors/kafka/kafka.module.js';
 import { PubSubModule } from './connectors/pubsub/pubsub.module.js';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module.js';
+import { RateLimitsModule } from './rateLimits/rateLimits.module.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
 export { ENTITIES } from './entities.js';
@@ -182,6 +183,7 @@ export { ENTITIES } from './entities.js';
     KafkaModule,
     PubSubModule,
     PlatformSettingsModule,
+    RateLimitsModule,
   ],
   controllers: [AppController],
   providers: [

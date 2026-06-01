@@ -5,6 +5,9 @@ import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = fileURLToPath(new URL('.', import.meta.url));
 import { AppModule } from '../../src/app.module.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';

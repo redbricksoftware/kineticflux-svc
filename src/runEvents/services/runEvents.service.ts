@@ -5,7 +5,12 @@ import type { Response } from 'express';
 import type { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { RunEvent } from '@kineticflux/shared-dto';
-import { RUN_EVENTS_STREAM_KEY } from '@kineticflux/shared-dto/run-events';
+// Use the env-overridable constant from runEvents.constants so that
+// integration/e2e tests can redirect the stream key via RUN_EVENTS_STREAM_KEY
+// env var. The shared-dto export is hardcoded 'kf:run-events' — it does not
+// read from env, so using it here would cause the SSE endpoint to read from
+// the production stream even when tests isolate to ':e2e-test'.
+import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
@@ -74,7 +79,7 @@ export class RunEventsService {
       // Tradeoff: more entries scanned per connection vs simpler consumer
       // model + no pattern subscribe. Worst-case scan is bounded by the
       // shared stream's MAXLEN (default 100k entries).
-      const streamKey = SHARED_RUN_EVENTS_STREAM_KEY;
+      const streamKey = RUN_EVENTS_STREAM_KEY;
       // Default cursor is '0' — start from the beginning of the shared stream
       // and let the runId filter drop other runs' entries. The MAXLEN bound on
       // the shared stream caps the worst-case scan; in steady state the

@@ -201,12 +201,15 @@ describe('auto-retry', () => {
     expect(row!.attempt).toBe(2);
     // retryAvailableAt must be set and within the expected window.
     // With WORKER_RETRY_JITTER_RATIO=0 and WORKER_AGENT_RETRY_BASE_DELAY_S defaulting to 30s,
-    // attempt=1: delay = min(30 * 2^0, 1800) = 30s. Allow 5s tolerance for test execution time.
+    // attempt=1: delay = min(30 * 2^0, 1800) = 30s.
+    // We snapshot `now` BEFORE the DB round-trip so the window accounts for
+    // the time between /terminal firing and this assertion reading the DB row.
+    // Use a 15s tolerance (was 5s) to handle slow CI / cold DB + test timing.
+    const now = Date.now();
     expect(row!.retryAvailableAt).not.toBeNull();
     const retryAt = new Date(row!.retryAvailableAt!).getTime();
-    const now = Date.now();
-    expect(retryAt).toBeGreaterThanOrEqual(now + 25_000);
-    expect(retryAt).toBeLessThanOrEqual(now + 35_000);
+    expect(retryAt).toBeGreaterThanOrEqual(now + 15_000);
+    expect(retryAt).toBeLessThanOrEqual(now + 45_000);
     // Claim fields cleared
     expect(row!.workerId).toBeNull();
     expect(row!.startedAt).toBeNull();

@@ -10,7 +10,11 @@ import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
 
 const SWEEP_INTERVAL_S = parseInt(process.env.WORKER_AGENT_SWEEP_INTERVAL_S ?? '30', 10);
-const OFFLINE_TIMEOUT_S = parseInt(process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S ?? '300', 10);
+// Read as a getter so test environments can override WORKER_AGENT_OFFLINE_TIMEOUT_S
+// before the suite boots (the module-level const would be frozen at import time under ESM).
+function getOfflineTimeoutS(): number {
+  return parseInt(process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S ?? '300', 10);
+}
 
 @Injectable()
 export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
@@ -179,7 +183,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
   private async sweepOfflineRuns(connectedIds: string[]): Promise<void> {
     try {
-      const offlineThreshold = new Date(Date.now() - OFFLINE_TIMEOUT_S * 1000);
+      const offlineThreshold = new Date(Date.now() - getOfflineTimeoutS() * 1000);
 
       // Find runs queued for offline agents (agents NOT in the connected set)
       // We must exclude null executionTargetAgentId (those are for the regular runner)
@@ -219,7 +223,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           actorUserId: run.actorUserId ?? null,
         });
 
-        this.logger.warn(`Run ${run.flowRunId} failed — agent offline beyond ${OFFLINE_TIMEOUT_S}s threshold`, { flowRunId: run.flowRunId, org_id: run.organizationId });
+        this.logger.warn(`Run ${run.flowRunId} failed — agent offline beyond ${getOfflineTimeoutS()}s threshold`, { flowRunId: run.flowRunId, org_id: run.organizationId });
       }
     } catch (err) {
       this.logger.error('sweepOfflineRuns failed', { err });

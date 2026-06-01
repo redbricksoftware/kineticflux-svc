@@ -30,3 +30,35 @@ process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= 'kf:run-events:dlq:e2e-test';
 // eval-svc proxy module (svc/src/eval-svc/) — tests mock outbound calls with nock.
 process.env.EVAL_SVC_BASE_URL ??= 'http://eval-svc.test';
 process.env.EVAL_INTERNAL_TOKEN ??= 'eval-internal-test-token-with-enough-entropy';
+
+// ---------------------------------------------------------------------------
+// Cloud SDK credential-probe suppression (Class A pollution fix).
+//
+// AWS SDK v3, Azure SDK, and GCP SDK walk the credential provider chain at
+// request time. On a dev machine with no cloud config, AWS v3 probes the
+// instance-metadata endpoint (169.254.169.254) and the STS endpoint
+// (us-east-2.signin.aws.amazon.com). GCP probes metadata.google.internal.
+// These fire-and-forget probes race against test suites and, when nock
+// disables net-connect, produce unhandled-rejection NetConnectNotAllowedError
+// that crashes whichever suite is running at that instant.
+//
+// Setting dummy credential env vars eliminates the probe:
+//  AWS: AWS_EC2_METADATA_DISABLED=true plus dummy static credentials so the
+//       SDK never walks the provider chain past the env-vars provider.
+//  GCP: GCLOUD_PROJECT + GOOGLE_APPLICATION_CREDENTIALS (non-existent path)
+//       tell the ADC stack not to probe the metadata server.
+//  Azure: AZURE_TENANT_ID/CLIENT_ID/CLIENT_SECRET provide dummy SP creds so
+//         DefaultAzureCredential doesn't fall through to managed-identity.
+// ---------------------------------------------------------------------------
+process.env.AWS_EC2_METADATA_DISABLED ??= 'true';
+process.env.AWS_ACCESS_KEY_ID ??= 'test-aws-access-key-id';
+process.env.AWS_SECRET_ACCESS_KEY ??= 'test-aws-secret-access-key';
+process.env.AWS_REGION ??= 'us-east-1';
+process.env.GCLOUD_PROJECT ??= 'kineticflux-test';
+// A non-existent path prevents the file credential provider from loading while
+// still satisfying the "GOOGLE_APPLICATION_CREDENTIALS is set" check that
+// prevents the metadata-server probe.
+process.env.GOOGLE_APPLICATION_CREDENTIALS ??= '/dev/null/nonexistent-credentials.json';
+process.env.AZURE_TENANT_ID ??= 'test-azure-tenant-id';
+process.env.AZURE_CLIENT_ID ??= 'test-azure-client-id';
+process.env.AZURE_CLIENT_SECRET ??= 'test-azure-client-secret';

@@ -12,7 +12,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
-import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
+import { BudgetCheckDTO, BudgetVerdictDTO, BudgetRemainingDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 
 /** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
  *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
@@ -71,12 +71,13 @@ export class OrgTokenSvcController {
 
   @Get('balances')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Current budget verdict including remaining balances per period' })
+  @ApiOperation({ summary: 'Remaining budget balances per period (day/week/month/year)' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: BudgetVerdictDTO })
-  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<BudgetVerdictDTO> {
+  @ApiOkResponse({ description: 'BudgetRemainingDTO — remaining balance per period' })
+  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<BudgetRemainingDTO> {
     await this.assertOrgKnown(orgId);
-    return this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
+    const verdict = await this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
+    return verdict.remaining;
   }
 
   @Get('usage')

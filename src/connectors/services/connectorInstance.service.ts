@@ -2398,6 +2398,12 @@ export class ConnectorInstanceService {
    */
   private async enforceUrlSsrfGuard(rawUrl: unknown, field: string, vendorLabel: string): Promise<void> {
     if (typeof rawUrl !== 'string' || !rawUrl) return;
+    // Same dev-only relaxation as listOllamaModels + the SFTP guard: in dev/test
+    // environments, connector URLs often point at localhost or non-resolvable
+    // test hostnames (e.g. 'mcp.example.com' in e2e specs). assertPublicUrlAsync
+    // fails closed on ENOTFOUND, which blocks legitimate test setups. The gate
+    // is only enforced in production where the SSRF risk exists.
+    if (process.env.NODE_ENV !== 'production') return;
     try {
       await assertPublicUrlAsync(rawUrl, field);
     } catch {

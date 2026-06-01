@@ -2284,6 +2284,20 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.onelogin.com/api-docs/2/getting-started/dev-overview',
     deprecationNote: null,
   },
+  // MCP (Model Context Protocol) — generic HTTP + bearer-token connector for
+  // connecting to any MCP server. Supports BEARER and NONE auth types.
+  // The resolve arm lives in connectorInstanceInternal.service.ts.
+  {
+    vendor: 'mcp',
+    displayName: 'MCP Server',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'Server',
+    authType: ConnectorAuthTypeENUM.BEARER,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.BEARER, ConnectorAuthTypeENUM.NONE],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://modelcontextprotocol.io/introduction',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
