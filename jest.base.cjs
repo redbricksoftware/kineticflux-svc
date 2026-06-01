@@ -39,4 +39,13 @@ module.exports = {
   ],
   setupFiles: ['reflect-metadata'],
   setupFilesAfterEnv: ['<rootDir>/../test-support/jest-esm-globals.ts'],
+  // Recycle a worker once its heap passes 1GB. The full suite (340+ files, each
+  // loading Nest/TypeORM/shared-dto under the ESM VM) accumulates heap across the
+  // files a worker runs; on a 4-core CI runner (~3 workers, ~113 files each) one
+  // worker climbed to Node's ~2GB old-space cap and OOM-crashed (exit 134) even
+  // though it passed locally on a higher-core box. Recycling well below the cap
+  // bounds per-worker memory regardless of suite size or core count. (Heap-based,
+  // so it catches this V8-heap OOM; it would NOT catch pure-RSS bloat — see the
+  // googleapis subpath-import note.)
+  workerIdleMemoryLimit: '1024MB',
 };
