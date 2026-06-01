@@ -83,6 +83,14 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     process.env['COST_TRACKING_ENABLED'] = 'true';
     disableUpstreamNet();
 
+    // Pre-delete the e2e-isolated Redis stream BEFORE app boot so the consumer
+    // starts fresh (no stale events / consumer groups from previous test suites).
+    // Any previous suite's consumer that is still draining will get NOGROUP on
+    // its next XREADGROUP call and stop consuming from this stream.
+    const preCleanRedis = new (await import('ioredis')).default(process.env.REDIS_URL ?? 'redis://localhost:6379');
+    await preCleanRedis.del(RUN_EVENTS_STREAM_KEY).catch(() => {});
+    await preCleanRedis.quit().catch(() => {});
+
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
@@ -112,6 +120,15 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     await deleteSeededOrg(ds, orgId).catch(() => {
       /* best-effort */
     });
+    // Clean up the e2e-isolated Redis stream so stale events don't pollute
+    // subsequent suite runs. Without this, unprocessed entries from one run
+    // remain in the stream and can consume nock interceptors set for a future
+    // test, causing intermittent usageEventId=null failures in the full suite.
+    try {
+      await redis.del(RUN_EVENTS_STREAM_KEY);
+    } catch {
+      /* best-effort */
+    }
     await app?.close();
   });
 
