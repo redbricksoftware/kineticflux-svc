@@ -119,12 +119,15 @@ describe('Eval-svc proxy (e2e)', () => {
       //   - Authorization header is the INTERNAL token (user JWT is not leaked via Authorization)
       //   - Cookie header is forwarded so eval-svc can resolve runs.triggeredByUserId
       const fakeCookie = `kf_refresh=some-refresh-token; kf_session=sess-abc`;
-      nock(EVAL_SVC_BASE_URL).matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`).matchHeader('cookie', fakeCookie).get('/test-cases').reply(200, { items: [], nextCursor: null });
+      const scope = nock(EVAL_SVC_BASE_URL).matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`).matchHeader('cookie', fakeCookie).get('/test-cases').reply(200, { items: [], nextCursor: null });
 
       await request(httpServer(app)).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).set('Cookie', fakeCookie).expect(200);
 
-      // No pending mocks = nock matched both headers = both conditions satisfied
-      expect(nock.pendingMocks()).toHaveLength(0);
+      // scope.isDone() = nock matched BOTH the internal-token Authorization header
+      // and the forwarded Cookie header. We assert isDone() on this specific scope
+      // rather than pendingMocks()===0 because setup-env.ts registers persistent
+      // cloud-metadata IMDS suppressor interceptors that are always "pending".
+      expect(scope.isDone()).toBe(true);
     });
 
     it('forwards query params to eval-svc', async () => {
