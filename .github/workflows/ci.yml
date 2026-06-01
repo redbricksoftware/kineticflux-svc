@@ -19,16 +19,16 @@ env:
   npm_config_fetch_retry_maxtimeout: '120000'
   npm_config_fetch_timeout: '600000'
 
-# Scope note (2026-05-31): `check` job = lint + typecheck + build (all green).
-# Unit tests (`npm test`) are NOT yet in the gate: 6 smoke suites that boot the full
-# AppModule fail under jest ESM with `unable to determine transport target for
-# "pino-pretty"` (KFLoggerModule.forRoot loads the pretty transport, which the jest
-# ESM worker can't resolve). Fix the logger test-env config first, then add `npm test`
-# + a Postgres-backed e2e job (migration:run needs Postgres 18 for the baseline's
-# uuidv7() column defaults).
+# Scope note (2026-06-01): `check` job = lint + typecheck + build + unit test.
+# `npm test` is the unit tier (jest.config.cjs, `*.spec.ts`) — mock-based, no
+# Postgres/Redis/Vault, so it gates every push. The DB/infra-backed specs were
+# split into an integration tier (`*.int-spec.ts`, `npm run test:int`); a separate
+# Postgres-backed job for that tier is tracked as a follow-up (needs postgres:18 +
+# Redis services + a fresh `migration:run`, since the baseline's uuidv7() column
+# defaults and current connector enums require Postgres 18).
 jobs:
   check:
-    name: lint · typecheck · build
+    name: lint · typecheck · build · test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,3 +55,10 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      - name: Unit tests
+        # NODE_ENV=test: the unit tier is mock-only (no DB), but if a spec ever
+        # connects accidentally it must fail loud against a missing test DB, not
+        # silently reach a real one.
+        env:
+          NODE_ENV: test
+        run: npm test
