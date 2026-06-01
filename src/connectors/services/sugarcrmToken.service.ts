@@ -38,13 +38,7 @@ export class SugarcrmTokenService {
    * @returns The minted access token string
    * @throws BadRequestException on auth failure, network error, or unexpected response shape
    */
-  async mintToken(
-    instanceUrl: string,
-    username: string,
-    password: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<string> {
+  async mintToken(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string): Promise<string> {
     const tokenUrl = `${instanceUrl.replace(/\/$/, '')}/rest/v11/oauth2/token`;
     this.logger.log(`Minting SugarCRM access token for ${tokenUrl}`);
 
@@ -68,9 +62,7 @@ export class SugarcrmTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`SugarcrmTokenService: network error calling ${tokenUrl}`);
-      throw new BadRequestException(
-        `Unable to reach SugarCRM token endpoint at ${tokenUrl}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new BadRequestException(`Unable to reach SugarCRM token endpoint at ${tokenUrl}: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -85,35 +77,17 @@ export class SugarcrmTokenService {
       const error = typeof body.error === 'string' ? body.error : undefined;
       const errorMsg = typeof body.error_message === 'string' ? body.error_message : undefined;
 
-      if (
-        resp.status === 401 ||
-        (resp.status === 400 &&
-          (error === 'invalid_grant' || error === 'invalid_client' || error === 'need_login'))
-      ) {
-        throw new BadRequestException(
-          `SugarCRM credentials are invalid — verify the instance URL, username, and password.` +
-            (error ? ` (${error})` : '') +
-            (errorDesc ? `: ${errorDesc}` : '') +
-            (errorMsg ? `: ${errorMsg}` : ''),
-        );
+      if (resp.status === 401 || (resp.status === 400 && (error === 'invalid_grant' || error === 'invalid_client' || error === 'need_login'))) {
+        throw new BadRequestException(`SugarCRM credentials are invalid — verify the instance URL, username, and password.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : '') + (errorMsg ? `: ${errorMsg}` : ''));
       }
 
-      throw new BadRequestException(
-        `SugarCRM token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : '') +
-          (errorMsg ? `: ${errorMsg}` : ''),
-      );
+      throw new BadRequestException(`SugarCRM token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : '') + (errorMsg ? `: ${errorMsg}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new BadRequestException(
-        `SugarCRM token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new BadRequestException(`SugarCRM token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -127,13 +101,7 @@ export class SugarcrmTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    instanceUrl: string,
-    username: string,
-    password: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(instanceUrl, username, password, clientId, clientSecret);
       return { ok: true };
@@ -142,12 +110,7 @@ export class SugarcrmTokenService {
       // Redact any accidentally-included secret from the message
       const safeMsg = msg.replace(password, '[REDACTED]').replace(clientSecret || '', '[REDACTED]');
 
-      if (
-        safeMsg.toLowerCase().includes('invalid') ||
-        safeMsg.toLowerCase().includes('401') ||
-        safeMsg.toLowerCase().includes('unauthorized') ||
-        safeMsg.toLowerCase().includes('credentials are invalid')
-      ) {
+      if (safeMsg.toLowerCase().includes('invalid') || safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('credentials are invalid')) {
         return {
           ok: false,
           reason: 'Authentication failed — verify the Instance URL, username, and password are correct.',

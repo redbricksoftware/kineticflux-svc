@@ -1,6 +1,20 @@
 import { SugarcrmTokenService } from './sugarcrmToken.service.js';
 import { BadRequestException } from '@nestjs/common';
 
+/**
+ * Build a minimal fetch Response stub carrying only the fields the service reads
+ * (ok/status/json). The partial→Response cast lives here once (it is genuinely
+ * narrowing, so it is NOT an unnecessary assertion); call sites stay cast-free,
+ * and `json` returns an already-resolved promise so there is no needless `async`.
+ */
+function fetchJson(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.resolve(body),
+  } as unknown as Response;
+}
+
 const MOCK_INSTANCE_URL = 'https://acme.sugarondemand.com';
 const MOCK_USERNAME = 'admin';
 const MOCK_PASSWORD = 'super-secret-password-123';
@@ -23,23 +37,9 @@ describe('SugarcrmTokenService', () => {
 
   describe('mintToken', () => {
     it('returns access token on success', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          token_type: 'bearer',
-          expires_in: 3600,
-        }),
-      } as unknown as Response);
+      fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: MOCK_ACCESS_TOKEN, token_type: 'bearer', expires_in: 3600 }));
 
-      const token = await service.mintToken(
-        MOCK_INSTANCE_URL,
-        MOCK_USERNAME,
-        MOCK_PASSWORD,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-      );
+      const token = await service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(token).toBe(MOCK_ACCESS_TOKEN);
       // Verify the request goes to the right URL
@@ -54,75 +54,43 @@ describe('SugarcrmTokenService', () => {
     });
 
     it('throws BadRequestException on 401', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: 'invalid_grant', error_description: 'Authentication failure' }),
-      } as unknown as Response);
+      fetchSpy.mockResolvedValueOnce(fetchJson(401, { error: 'invalid_grant', error_description: 'Authentication failure' }));
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException on 400 invalid_grant', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        json: async () => ({ error: 'invalid_grant', error_description: 'Invalid credentials' }),
-      } as unknown as Response);
+      fetchSpy.mockResolvedValueOnce(fetchJson(400, { error: 'invalid_grant', error_description: 'Invalid credentials' }));
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException on network error', async () => {
       fetchSpy.mockRejectedValueOnce(new Error('ENOTFOUND acme.sugarondemand.com'));
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
     });
 
     it('throws when access_token is missing from response', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ token_type: 'bearer' }), // no access_token
-      } as unknown as Response);
+      fetchSpy.mockResolvedValueOnce(fetchJson(200, { token_type: 'bearer' })); // no access_token
 
-      await expect(
-        service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
     });
   });
 
   describe('testCredentials', () => {
     it('returns ok: true when mint succeeds', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ access_token: MOCK_ACCESS_TOKEN, token_type: 'bearer', expires_in: 3600 }),
-      } as unknown as Response);
+      fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: MOCK_ACCESS_TOKEN, token_type: 'bearer', expires_in: 3600 }));
 
-      const result = await service.testCredentials(
-        MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(result).toEqual({ ok: true });
     });
 
     it('returns ok: false when credentials are invalid', async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: 'invalid_grant', error_description: 'Authentication failure' }),
-      } as unknown as Response);
+      fetchSpy.mockResolvedValueOnce(fetchJson(401, { error: 'invalid_grant', error_description: 'Authentication failure' }));
 
-      const result = await service.testCredentials(
-        MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET,
-      );
+      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(result.ok).toBe(false);
       if (!result.ok) {

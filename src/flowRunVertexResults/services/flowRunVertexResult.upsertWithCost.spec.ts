@@ -7,10 +7,16 @@
  * synchronize, which avoids pulling in the full FlowRun entity relation
  * graph (Organization, Flow, User, Trigger …) for a focused unit of work.
  */
+import { randomUUID } from 'node:crypto';
 import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { DataSource, Repository } from 'typeorm';
-import { v4 as uuidv4 } from 'uuid';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
+
+// Test fixtures only need random v4 UUIDs; node:crypto.randomUUID is fully typed
+// and avoids importing uuid@14 directly (its exports map has no `types` condition,
+// which makes a bare `import from 'uuid'` resolve to `error` under nodenext —
+// breaking both tsc and typed-lint). shared-dto's own uuidv7 is unaffected.
+const uuidv4 = (): string => randomUUID();
 import { FlowRunVertexResultService, VertexResultUpsertInput, UsageResultInput } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 

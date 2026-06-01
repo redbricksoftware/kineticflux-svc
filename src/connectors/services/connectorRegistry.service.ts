@@ -393,7 +393,7 @@ export class ConnectorRegistryService {
     ['coupa', { schema: coupaCredentialSchema, testAdapter: coupaTestCredentials as unknown as TestAdapter }],
     ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: azureCosmosTestCredentials as unknown as TestAdapter }],
     ['domo', { schema: domoCredentialSchema, testAdapter: domoTestCredentials as unknown as TestAdapter }],
-    ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate as unknown as TestAdapter }],
+    ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate }],
     ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: zoominfoTestCredentials as unknown as TestAdapter }],
   ]);
 

@@ -41,14 +41,10 @@ export class ZoominfoTokenService {
    * SECURITY: privateKey flows directly into node:crypto.createSign — never
    * assigned to a log-visible variable.
    */
-  private buildClientJwt(
-    username: string,
-    clientId: string,
-    privateKey: string,
-  ): string {
+  private buildClientJwt(username: string, clientId: string, privateKey: string): string {
     const now = Math.floor(Date.now() / 1000);
     const iat = now - 60; // 60 s clock-skew tolerance
-    const exp = now + (5 * 60) - 60; // ~4 min validity
+    const exp = now + 5 * 60 - 60; // ~4 min validity
 
     const header = { typ: 'JWT', alg: 'RS256' };
     const payload = {
@@ -60,15 +56,14 @@ export class ZoominfoTokenService {
       exp,
     };
 
-    const b64url = (obj: object): string =>
-      Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const b64url = (obj: object): string => Buffer.from(JSON.stringify(obj)).toString('base64url');
 
     const signingInput = `${b64url(header)}.${b64url(payload)}`;
 
     // Key material flows directly into createSign — never stored in a var.
     const signer = createSign('RSA-SHA256');
     signer.update(signingInput);
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+
     const signature = signer.sign(privateKey, 'base64url');
 
     return `${signingInput}.${signature}`;
@@ -83,11 +78,7 @@ export class ZoominfoTokenService {
    * @returns The minted access token string (~60 min lifetime)
    * @throws BadRequestException on auth failure, signing failure, or network error
    */
-  async mintToken(
-    username: string,
-    clientId: string,
-    privateKey: string,
-  ): Promise<string> {
+  async mintToken(username: string, clientId: string, privateKey: string): Promise<string> {
     this.logger.log('Minting ZoomInfo PKI access token');
 
     let clientJwt: string;
@@ -95,9 +86,7 @@ export class ZoominfoTokenService {
       clientJwt = this.buildClientJwt(username, clientId, privateKey);
     } catch (err) {
       // Signing failure — most likely a malformed PEM key. Never include key material.
-      throw new BadRequestException(
-        `ZoomInfo: failed to sign the authentication JWT — verify the RSA private key is a valid unencrypted PEM. ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new BadRequestException(`ZoomInfo: failed to sign the authentication JWT — verify the RSA private key is a valid unencrypted PEM. ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let resp: Response;
@@ -114,12 +103,8 @@ export class ZoominfoTokenService {
       });
     } catch (err) {
       // Network error — log the URL without credentials
-      this.logger.warn(
-        `ZoominfoTokenService: network error calling ${ZoominfoTokenService.AUTH_URL}`,
-      );
-      throw new BadRequestException(
-        `Unable to reach ZoomInfo authentication endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      this.logger.warn(`ZoominfoTokenService: network error calling ${ZoominfoTokenService.AUTH_URL}`);
+      throw new BadRequestException(`Unable to reach ZoomInfo authentication endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -134,22 +119,16 @@ export class ZoominfoTokenService {
 
       if (resp.status === 401 || resp.status === 403) {
         throw new BadRequestException(
-          `ZoomInfo PKI credentials are invalid — verify that the username, client ID, and RSA private key are correct and that the public key is registered in the ZoomInfo Developers portal.` +
-            (message ? ` (${message})` : ''),
+          `ZoomInfo PKI credentials are invalid — verify that the username, client ID, and RSA private key are correct and that the public key is registered in the ZoomInfo Developers portal.` + (message ? ` (${message})` : ''),
         );
       }
 
-      throw new BadRequestException(
-        `ZoomInfo authentication endpoint returned HTTP ${resp.status}` +
-          (message ? `: ${message}` : ''),
-      );
+      throw new BadRequestException(`ZoomInfo authentication endpoint returned HTTP ${resp.status}` + (message ? `: ${message}` : ''));
     }
 
     if (typeof body.jwt !== 'string' || !body.jwt) {
       const message = typeof body.message === 'string' ? body.message : undefined;
-      throw new BadRequestException(
-        `ZoomInfo authentication response missing jwt field${message ? `: ${message}` : ''}`,
-      );
+      throw new BadRequestException(`ZoomInfo authentication response missing jwt field${message ? `: ${message}` : ''}`);
     }
 
     return body.jwt;

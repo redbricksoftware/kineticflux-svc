@@ -3355,13 +3355,7 @@ export class ConnectorInstanceInternalService {
     // Never persisted in Vault; generated on every resolve call.
     let accessToken: string;
     try {
-      accessToken = await this.sugarcrmToken.mintToken(
-        merged.instanceUrl,
-        merged.username,
-        merged.password,
-        clientId,
-        clientSecret,
-      );
+      accessToken = await this.sugarcrmToken.mintToken(merged.instanceUrl, merged.username, merged.password, clientId, clientSecret);
     } catch (err) {
       this.throwClassifiedMintError('SugarCRM', connectorInstanceId, err);
     }
@@ -3385,27 +3379,17 @@ export class ConnectorInstanceInternalService {
    * Fixed API base: https://api.zoominfo.com
    * NO SSRF guard needed — host is fixed to api.zoominfo.com.
    */
-  private async materialiseZoominfoPki(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedZoominfoPkiCredentials> {
+  private async materialiseZoominfoPki(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedZoominfoPkiCredentials> {
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.username !== 'string' || !merged.username) {
-      throw new BadRequestException(
-        `ZoomInfo ConnectorInstance ${connectorInstanceId} is missing username on metadata`,
-      );
+      throw new BadRequestException(`ZoomInfo ConnectorInstance ${connectorInstanceId} is missing username on metadata`);
     }
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `ZoomInfo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`ZoomInfo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.privateKey !== 'string' || !merged.privateKey) {
-      throw new BadRequestException(
-        `ZoomInfo vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`,
-      );
+      throw new BadRequestException(`ZoomInfo vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`);
     }
 
     // Mint a fresh access token JIT via PKI / JWT authentication.
@@ -3414,11 +3398,7 @@ export class ConnectorInstanceInternalService {
     // consumes it via node:crypto — it is never logged or included in error messages.
     let accessToken: string;
     try {
-      accessToken = await this.zoominfoToken.mintToken(
-        merged.username,
-        merged.clientId,
-        merged.privateKey,
-      );
+      accessToken = await this.zoominfoToken.mintToken(merged.username, merged.clientId, merged.privateKey);
     } catch (err) {
       this.throwClassifiedMintError('ZoomInfo', connectorInstanceId, err);
     }

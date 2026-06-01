@@ -22,8 +22,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 export class DomoTokenService {
   private readonly logger = new Logger(DomoTokenService.name);
 
-  private static readonly TOKEN_URL =
-    'https://api.domo.com/oauth/token?grant_type=client_credentials&scope=data%20user';
+  private static readonly TOKEN_URL = 'https://api.domo.com/oauth/token?grant_type=client_credentials&scope=data%20user';
 
   /**
    * Mint a fresh Domo client_credentials access token.
@@ -48,9 +47,7 @@ export class DomoTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`DomoTokenService: network error calling ${DomoTokenService.TOKEN_URL}`);
-      throw new BadRequestException(
-        `Unable to reach Domo token endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new BadRequestException(`Unable to reach Domo token endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -65,28 +62,16 @@ export class DomoTokenService {
       const error = typeof body.error === 'string' ? body.error : undefined;
 
       if (resp.status === 401 || (resp.status === 400 && error === 'invalid_grant')) {
-        throw new BadRequestException(
-          `Domo credentials are invalid — verify that the Client ID and Client Secret are correct.` +
-            (error ? ` (${error})` : '') +
-            (errorDesc ? `: ${errorDesc}` : ''),
-        );
+        throw new BadRequestException(`Domo credentials are invalid — verify that the Client ID and Client Secret are correct.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
       }
 
-      throw new BadRequestException(
-        `Domo token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new BadRequestException(`Domo token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new BadRequestException(
-        `Domo token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new BadRequestException(`Domo token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -100,10 +85,7 @@ export class DomoTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(clientId, clientSecret);
       return { ok: true };
