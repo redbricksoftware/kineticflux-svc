@@ -81,6 +81,7 @@ import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors
 import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mongodb-connection-string-credentials.dto';
 import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
 import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
+import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
@@ -137,6 +138,8 @@ const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new (
   [ConnectorAuthTypeENUM.DISCORD_WEBHOOK]: DiscordWebhookCredentialsDTO,
   [ConnectorAuthTypeENUM.SENDGRID_API_KEY]: SendgridCredentialsDTO,
   [ConnectorAuthTypeENUM.SUGARCRM_OAUTH2]: SugarcrmOAuth2CredentialsDTO,
+  // LDAP: url field uses @IsUrl with ldap/ldaps protocol restriction
+  [ConnectorAuthTypeENUM.LDAP_BIND]: LdapBindCredentialsDTO,
 };
 
 /**
@@ -2304,6 +2307,15 @@ export class ConnectorInstanceService {
         break;
       case 'kafka':
         await this.enforceKafkaBrokersSsrfGuard(credsJson.brokers);
+        break;
+      case 'ldap':
+        // LDAP url is tenant-supplied (ldap://host:port or ldaps://host:port).
+        // Rewrite to https:// so assertPublicUrlAsync can do DNS-resolving validation.
+        // Guard rejects private/loopback/link-local/metadata targets. (Wave-3 Batch 29b)
+        if (typeof credsJson.url === 'string' && credsJson.url) {
+          const normalised = credsJson.url.replace(/^ldaps?:\/\//i, 'https://');
+          await this.enforceUrlSsrfGuard(normalised, 'url', 'LDAP');
+        }
         break;
       default:
         break;

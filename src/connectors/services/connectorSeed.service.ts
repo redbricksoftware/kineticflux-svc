@@ -2236,6 +2236,24 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://anaplan.docs.apiary.io/',
     deprecationNote: null,
   },
+  {
+    vendor: 'ldap',
+    displayName: 'LDAP',
+    // OTHER category — matches existing identity/directory connectors (okta, auth0, jumpcloud).
+    // LDAP (Lightweight Directory Access Protocol) is used for user authentication and
+    // directory lookups in identity/IAM workflows. Simple bind over LDAP(S).
+    // url + bindDN live on instance.metadata; bindPassword lives in Vault.
+    // No JIT token mint — bindPassword reaches the runner directly.
+    // SSRF guard enforced in svc (enforceSchemaRegisteredUrlSsrfGuard) and runner (assertPublicHost).
+    // Cloud runner targets publicly-reachable LDAPS endpoints (e.g. JumpCloud ldap.jumpcloud.com:636).
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'Network',
+    authType: ConnectorAuthTypeENUM.LDAP_BIND,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.LDAP_BIND],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://ldap.com/learn-about-ldap/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

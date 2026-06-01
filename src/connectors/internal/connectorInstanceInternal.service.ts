@@ -895,6 +895,30 @@ export interface ResolvedAnaplanBasicCredentials {
 }
 
 /**
+ * Credential shape for an LDAP ConnectorInstance (authType=LDAP_BIND).
+ *
+ * Simple bind — the runner opens an `ldapts` Client against the url,
+ * performs a simple bind with bindDN + bindPassword, runs the action, and
+ * always unbinds in a finally block. No JIT token mint.
+ *
+ * url + bindDN come from instance.metadata (non-secret, type=text/url).
+ * bindPassword comes from Vault (type=password).
+ *
+ * NOTE: The cloud runner targets PUBLICLY-REACHABLE LDAPS endpoints.
+ * The SSRF guard in assertPublicHost (runner-side) and
+ * enforceSchemaRegisteredUrlSsrfGuard (svc-side) blocks private hosts.
+ *
+ * Resolved envelope:
+ * `{ authType: 'LDAP_BIND', creds: { url, bindDN, bindPassword } }`.
+ * The bindPassword MUST NOT appear in any log or error message.
+ */
+export interface ResolvedLdapBindCredentials {
+  readonly url: string;
+  readonly bindDN: string;
+  readonly bindPassword: string;
+}
+
+/**
  * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
  *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
@@ -1186,7 +1210,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   // password in Vault. accessToken is minted JIT via POST to fixed auth.anaplan.com endpoint.
   // Runner sends Authorization: AnaplanAuthToken {accessToken}.
   // Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
-  | { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC; creds: ResolvedAnaplanBasicCredentials };
+  | { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC; creds: ResolvedAnaplanBasicCredentials }
+  | { authType: ConnectorAuthTypeENUM.LDAP_BIND; creds: ResolvedLdapBindCredentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1276,6 +1301,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.SUGARCRM_OAUTH2,
   ConnectorAuthTypeENUM.ZOOMINFO_PKI,
   ConnectorAuthTypeENUM.ANAPLAN_BASIC,
+  ConnectorAuthTypeENUM.LDAP_BIND,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1822,6 +1848,13 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.ANAPLAN_BASIC) {
       const creds = await this.materialiseAnaplanBasic(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.LDAP_BIND) {
+      // LDAP simple bind: url + bindDN from metadata; bindPassword from Vault.
+      // No JIT token mint — bindPassword reaches the runner directly.
+      const creds = this.materialiseLdapBind(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.LDAP_BIND, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3478,5 +3511,34 @@ export class ConnectorInstanceInternalService {
       username: merged.username,
       accessToken,
     };
+  }
+
+  /**
+   * Resolve an LDAP simple-bind ConnectorInstance (authType=LDAP_BIND).
+   *
+   * url + bindDN come from instance.metadata (type=text/url, non-secret).
+   * bindPassword comes from the Vault payload (type=password, secret).
+   *
+   * No JIT token mint — bindPassword reaches the runner directly so it
+   * can perform the LDAP bind itself. This follows the API_KEY / direct-
+   * secret-pass-through pattern.
+   *
+   * SECURITY: bindPassword MUST NOT appear in any log or error message.
+   * Use the `requireFieldFromMerged` helper which only records the field
+   * key and storage location on failure.
+   */
+  private materialiseLdapBind(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedLdapBindCredentials {
+    const schema = this.connectorRegistry.getSchema('ldap');
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const url = requireFieldFromMerged(connectorInstanceId, schema, merged, 'url');
+    const bindDN = requireFieldFromMerged(connectorInstanceId, schema, merged, 'bindDN');
+    const bindPassword = requireFieldFromMerged(connectorInstanceId, schema, merged, 'bindPassword');
+
+    return { url, bindDN, bindPassword };
   }
 }
