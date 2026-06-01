@@ -21,7 +21,11 @@ export class FlowTemplateContextService {
     const parts: string[] = [];
     parts.push(`Template: ${tpl.name}`);
     if (tpl.aiSummary) parts.push(`Summary: ${tpl.aiSummary}`);
-    if (tpl.aiUsageNotes) parts.push(`Usage notes:\n${tpl.aiUsageNotes}`);
+    if (tpl.aiUsageNotes) {
+      const AI_USAGE_NOTES_MAX = 2000;
+      const notes = tpl.aiUsageNotes.length > AI_USAGE_NOTES_MAX ? `${tpl.aiUsageNotes.slice(0, AI_USAGE_NOTES_MAX)}...` : tpl.aiUsageNotes;
+      parts.push(`Usage notes:\n${notes}`);
+    }
     return parts.join('\n');
   }
 }

@@ -37,6 +37,7 @@ export class CanvasSummaryService {
       return `<var:${(v as { variableName: string }).variableName}>`;
     }
     if (typeof v === 'string' && v.length > 60) return `${v.slice(0, 57)}...`;
+    if (v !== null && typeof v === 'object') return JSON.stringify(v);
     return String(v);
   }
 }

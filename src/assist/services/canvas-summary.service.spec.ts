@@ -38,4 +38,20 @@ describe('CanvasSummaryService', () => {
     });
     expect(out).toContain('v-1.body -> v-2.channel');
   });
+
+  it('serializes plain object values as JSON, not [object Object] (#13d)', () => {
+    const out = svc.summarize({
+      nodes: [
+        {
+          id: 'v-1',
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: { componentId: 'http.request', headers: { 'Content-Type': 'application/json' } },
+        },
+      ],
+      edges: [],
+    });
+    expect(out).not.toContain('[object Object]');
+    expect(out).toContain('"Content-Type"');
+  });
 });
