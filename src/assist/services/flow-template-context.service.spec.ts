@@ -41,7 +41,7 @@ describe('FlowTemplateContextService', () => {
     // Confirm the content is at most 2000 chars + '...' after the 'Usage notes:\n' prefix
     const notesSection = result.split('Usage notes:\n')[1];
     expect(notesSection).toBeDefined();
-    expect(notesSection!.length).toBeLessThanOrEqual(2003); // 2000 + '...'
+    expect(notesSection.length).toBeLessThanOrEqual(2003); // 2000 + '...'
   });
 
   it('does not truncate aiUsageNotes when within the 2000-char cap', async () => {

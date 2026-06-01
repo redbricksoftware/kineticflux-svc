@@ -1114,9 +1114,7 @@ describe('AssistService — getOrCreateActive uses read replica (#13b)', () => {
     // greet() → getOrCreateActive() → findOne on the read replica
     await svcUnderTest.greet('org-1', 'flow-1', 'u-1');
 
-    expect(convRead.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1', flowId: 'flow-1' }) }),
-    );
+    expect(convRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-1', flowId: 'flow-1', archived: false } }));
     // The write repo's findOne must NOT be called for the existence check
     expect(convWrite.findOne).not.toHaveBeenCalled();
   });
