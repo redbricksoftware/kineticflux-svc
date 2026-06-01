@@ -83,7 +83,11 @@ function makeHappyTrigger() {
     organizationId: 'org-1',
     enabled: true,
     vertexId: 'v-1',
-    config: {},
+    // A succeed-path webhook with no signature requirement. The non-NONE
+    // default strategy hard-fails without a resolvable secret (H7, 3118d78);
+    // the secret-required behavior is covered by the dedicated H7 describe
+    // block below, so the happy trigger opts out explicitly.
+    config: { signatureStrategy: SignatureStrategyENUM.NONE },
     signingSecretRefId: null,
   };
 }

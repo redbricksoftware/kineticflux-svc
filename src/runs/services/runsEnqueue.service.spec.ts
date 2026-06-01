@@ -597,7 +597,9 @@ describe('RunsEnqueueService', () => {
         enqueueNonce: 'nonce-enqueue-1',
       });
 
-      expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: 'fr-enqueue-1' }, expect.objectContaining({ jobId: 'fr-enqueue-1' }));
+      // The job payload threads the replay-defense enqueueNonce alongside the
+      // flowRunId (see QueueDescriptor / b683afd); assert both reach the queue.
+      expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: 'fr-enqueue-1', enqueueNonce: 'nonce-enqueue-1' }, expect.objectContaining({ jobId: 'fr-enqueue-1' }));
     });
 
     it('enqueueRun routes HIGH tier to runs-high queue', async () => {

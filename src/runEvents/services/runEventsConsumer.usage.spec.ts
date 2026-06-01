@@ -11,7 +11,14 @@ import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import type { UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
-import { RunEventsConsumerService } from './runEventsConsumer.service.js';
+import { RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service.js';
+
+// Stream entry id is `<ms>-<seq>`. The consumer folds it into a strictly-
+// monotonic eventSeq via `ms*1e5 + seq` (parseEventSeqFromStreamId, commit
+// 024e198) to preserve within-ms ordering, so the expected eventSeq is derived
+// from the same helper rather than hardcoded as a magic 18-digit literal.
+const STREAM_ID = '1716249600123-0';
+const EVENT_SEQ = parseEventSeqFromStreamId(STREAM_ID);
 
 // ---------------------------------------------------------------------------
 // Helpers / mocks
@@ -80,8 +87,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
    * for a vertex-built event with LLM usage.
    */
   function makeEntry(event: RunEvent): [string, string[]] {
-    const streamId = '1716249600123-0'; // ms-seq; eventSeq = '1716249600123'
-    return [streamId, ['event', JSON.stringify(event)]];
+    return [STREAM_ID, ['event', JSON.stringify(event)]];
   }
 
   it('on event.usage present, computes costMicros locally AND POSTs to token-svc admin', async () => {
@@ -110,13 +116,13 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
         model: 'claude-sonnet-4-6',
         inputTokens: '100',
         outputTokens: '200',
-        idempotencyKey: 'fr-1:v-abc:1716249600123',
+        idempotencyKey: `fr-1:v-abc:${EVENT_SEQ}`,
         metadata: { flowRunId: 'fr-1', vertexId: 'v-abc' },
       }),
     );
     expect(results.upsertFromEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'vertex-built', runId: 'fr-1' }),
-      '1716249600123',
+      EVENT_SEQ,
       expect.objectContaining({
         costMicros: 3300n,
         usageEventId: 'evt-1',
@@ -146,7 +152,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     await consumer.processEntry(id, fields);
 
     // costMicros = 100 * 3 + 0 * 15 = 300
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), '1716249600123', expect.objectContaining({ costMicros: 300n, usageEventId: null }));
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ costMicros: 300n, usageEventId: null }));
     // Entry should still ACK (upsert succeeded, only token-svc failed)
     expect(redis.xack).toHaveBeenCalled();
   });

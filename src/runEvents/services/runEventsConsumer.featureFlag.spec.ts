@@ -10,7 +10,12 @@
  */
 import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
-import { RunEventsConsumerService } from './runEventsConsumer.service.js';
+import { RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service.js';
+
+// eventSeq folds the stream id `<ms>-<seq>` to `ms*1e5 + seq` (commit 024e198)
+// to keep within-ms ordering; derive the expected value from the same helper.
+const STREAM_ID = '1716249600000-0';
+const EVENT_SEQ = parseEventSeqFromStreamId(STREAM_ID);
 
 // ---------------------------------------------------------------------------
 // Helpers / mocks  (same shape as runEventsConsumer.usage.spec.ts)
@@ -57,7 +62,7 @@ function makeVertexBuiltEventWithUsage(): RunEvent {
 }
 
 function makeEntry(event: RunEvent): [string, string[]] {
-  return ['1716249600000-0', ['event', JSON.stringify(event)]];
+  return [STREAM_ID, ['event', JSON.stringify(event)]];
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +106,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
 
     expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
     // upsertFromEvent must still be called (row still written) but with usage=undefined
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built', runId: 'fr-flag-test' }), '1716249600000', undefined);
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built', runId: 'fr-flag-test' }), EVENT_SEQ, undefined);
     // Entry should still be ACKed (upsert succeeded)
     expect(redis.xack).toHaveBeenCalled();
   });
