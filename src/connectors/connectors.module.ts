@@ -59,6 +59,7 @@ import { DomoTokenService } from './services/domoToken.service.js';
 import { SugarcrmTokenService } from './services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from './services/zoominfoToken.service.js';
 import { AnaplanTokenService } from './services/anaplanToken.service.js';
+import { OneloginTokenService } from './services/oneloginToken.service.js';
 import { PinterestOauthController } from './controllers/pinterestOauth.controller.js';
 import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
@@ -133,6 +134,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PinterestOauthService,
     RingcentralOauthService,
     AdrollOauthService,
+    OneloginTokenService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -169,6 +171,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PinterestOauthService,
     RingcentralOauthService,
     AdrollOauthService,
+    OneloginTokenService,
     ConnectorRegistryService,
     MarketoTokenService,
     PaypalTokenService,

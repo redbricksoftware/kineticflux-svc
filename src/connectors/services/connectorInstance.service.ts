@@ -82,6 +82,7 @@ import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/c
 import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
 import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
 import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
+import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
@@ -140,6 +141,8 @@ const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new (
   [ConnectorAuthTypeENUM.SUGARCRM_OAUTH2]: SugarcrmOAuth2CredentialsDTO,
   // LDAP: url field uses @IsUrl with ldap/ldaps protocol restriction
   [ConnectorAuthTypeENUM.LDAP_BIND]: LdapBindCredentialsDTO,
+  // OneLogin: subdomain field uses @Matches regex (SSRF guard at DTO layer)
+  [ConnectorAuthTypeENUM.ONELOGIN_OAUTH2]: OneloginOAuth2CredentialsDTO,
 };
 
 /**
@@ -2315,6 +2318,17 @@ export class ConnectorInstanceService {
         if (typeof credsJson.url === 'string' && credsJson.url) {
           const normalised = credsJson.url.replace(/^ldaps?:\/\//i, 'https://');
           await this.enforceUrlSsrfGuard(normalised, 'url', 'LDAP');
+        }
+        break;
+      case 'onelogin':
+        // subdomain is tenant-supplied (e.g. `acme` for acme.onelogin.com).
+        // Construct the full host and validate via DNS-resolving guard to prevent
+        // SSRF through subdomain injection.
+        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          await this.enforceHostSsrfGuard(
+            `${credsJson.subdomain}.onelogin.com`,
+            'OneLogin',
+          );
         }
         break;
       default:

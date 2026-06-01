@@ -182,6 +182,7 @@ import { zoominfoCredentialSchema, zoominfoTestCredentials } from '@kineticflux/
 import { anaplanCredentialSchema, anaplanTestCredentials } from '@kineticflux/runner/dist/connectors/anaplan/index.js';
 import { ldapCredentialSchema, ldapTestCredentials } from '@kineticflux/runner/dist/connectors/ldap/index.js';
 import { adrollCredentialSchema, adrollTestCredentials } from '@kineticflux/runner/dist/connectors/adroll/index.js';
+import { oneloginCredentialSchema, oneloginTestCredentials } from '@kineticflux/runner/dist/connectors/onelogin/index.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
@@ -401,6 +402,7 @@ export class ConnectorRegistryService {
     ['anaplan', { schema: anaplanCredentialSchema, testAdapter: anaplanTestCredentials as unknown as TestAdapter }],
     ['ldap', { schema: ldapCredentialSchema, testAdapter: ldapTestCredentials }],
     ['adroll', { schema: adrollCredentialSchema, testAdapter: adrollTestCredentials as unknown as TestAdapter }],
+    ['onelogin', { schema: oneloginCredentialSchema, testAdapter: oneloginTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

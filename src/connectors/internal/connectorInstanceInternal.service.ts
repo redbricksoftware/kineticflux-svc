@@ -15,6 +15,7 @@ import { DomoTokenService } from '../services/domoToken.service.js';
 import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from '../services/zoominfoToken.service.js';
 import { AnaplanTokenService } from '../services/anaplanToken.service.js';
+import { OneloginTokenService } from '../services/oneloginToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -966,6 +967,25 @@ export interface ResolvedCoupaOAuth2Credentials {
 }
 
 /**
+ * OneLogin OAuth2 client_credentials (authType=ONELOGIN_OAUTH2). Three-field envelope:
+ * subdomain and clientId are non-secret (live on instance.metadata);
+ * clientSecret is type=password (lives in Vault);
+ * accessToken is minted JIT — never persisted in Vault.
+ *
+ * Token endpoint: POST https://{subdomain}.onelogin.com/auth/oauth2/v2/token
+ * Authorization: Basic base64("{clientId}:{clientSecret}")
+ *
+ * SSRF guard: subdomain is validated against /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]{2}$/i
+ * at both the DTO layer and inside OneloginTokenService.mintToken.
+ */
+export interface ResolvedOneloginOAuth2Credentials {
+  readonly subdomain: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
  * the right one off the discriminated envelope.
  */
@@ -1241,7 +1261,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   // accessToken and refreshToken live in Vault (OAuth2 handshake-minted). Access tokens expire
   // ~24 hours; refresh tokens are ~1 year rolling. Every API call also requires ?apikey={clientId}
   // (clientId stored non-secret on metadata, read by runner from the resolved envelope's metadata).
-  | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials }
+  | { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2; creds: ResolvedOneloginOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1333,6 +1354,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.ANAPLAN_BASIC,
   ConnectorAuthTypeENUM.LDAP_BIND,
   ConnectorAuthTypeENUM.ADROLL_OAUTH2,
+  ConnectorAuthTypeENUM.ONELOGIN_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1381,6 +1403,7 @@ export class ConnectorInstanceInternalService {
     private readonly sugarcrmToken: SugarcrmTokenService,
     private readonly zoominfoToken: ZoominfoTokenService,
     private readonly anaplanToken: AnaplanTokenService,
+    private readonly oneloginToken: OneloginTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1891,6 +1914,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.ADROLL_OAUTH2) {
       const creds = this.materialiseAdrollOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.ONELOGIN_OAUTH2) {
+      const creds = await this.materialiseOneloginOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3614,6 +3642,69 @@ export class ConnectorInstanceInternalService {
       advertisableEid: merged.advertisableEid,
       accessToken: merged.accessToken,
       refreshToken: merged.refreshToken,
+    };
+  }
+
+  /**
+   * OneLogin OAuth2 (client_credentials) materialiser.
+   *
+   * subdomain and clientId are non-secret → instance.metadata.
+   * clientSecret is type=password → Vault payload (parsed).
+   * accessToken is minted JIT — never persisted in Vault.
+   *
+   * Token endpoint: POST https://{subdomain}.onelogin.com/auth/oauth2/v2/token
+   * Authorization: Basic base64("{clientId}:{clientSecret}")
+   *
+   * SSRF guard: OneloginTokenService.mintToken validates the subdomain regex
+   * before constructing any URL (defense-in-depth alongside the svc
+   * enforceSchemaRegisteredUrlSsrfGuard case for 'onelogin').
+   */
+  private async materialiseOneloginOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedOneloginOAuth2Credentials> {
+    // subdomain and clientId are non-secret → instance.metadata
+    // clientSecret is type=password → Vault (parsed)
+    // Merge defensively; Vault wins on collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.subdomain !== 'string' || !merged.subdomain) {
+      throw new BadRequestException(
+        `OneLogin ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`,
+      );
+    }
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `OneLogin ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
+      );
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(
+        `OneLogin vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
+      );
+    }
+
+    // Mint a fresh access token JIT — tokens are valid for 10 hours but we mint
+    // fresh on every resolve call for simplicity. Never persisted in Vault.
+    // OneloginTokenService.mintToken applies the SSRF-guard regex on subdomain
+    // before constructing any URL.
+    let accessToken: string;
+    try {
+      accessToken = await this.oneloginToken.mintToken(
+        merged.subdomain,
+        merged.clientId,
+        merged.clientSecret,
+      );
+    } catch (err) {
+      this.throwClassifiedMintError('OneLogin', connectorInstanceId, err);
+    }
+
+    return {
+      subdomain: merged.subdomain,
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
     };
   }
 }

@@ -2272,6 +2272,18 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://ldap.com/learn-about-ldap/',
     deprecationNote: null,
   },
+  {
+    vendor: 'onelogin',
+    displayName: 'OneLogin',
+    // OTHER category — consistent with Okta, Auth0, JumpCloud (identity/IAM connectors).
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'UserCog',
+    authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ONELOGIN_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.onelogin.com/api-docs/2/getting-started/dev-overview',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
