@@ -6,6 +6,22 @@ import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
+
+/**
+ * Returns true iff the flow graph contains at least one component node whose
+ * manifest declares a costContract (LLM, agent, embedding, data-mapper, etc.).
+ * Only flows that are cost-incurring need to pass the budget gate.
+ */
+function graphHasCostIncurringComponent(data: unknown): boolean {
+  const nodes = (data as { nodes?: Array<{ type?: string; data?: { componentId?: string } }> } | null)?.nodes ?? [];
+  for (const n of nodes) {
+    if (n.type !== COMPONENT_NODE_TYPE) continue;
+    const id = n.data?.componentId;
+    if (id && MANIFEST_BY_ID.get(id)?.costContract != null) return true;
+  }
+  return false;
+}
+
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
@@ -128,7 +144,6 @@ export class RunsEnqueueService {
   ) {}
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
-    await this.budgetGate.assertCanProceed(input.organizationId);
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
     });
@@ -162,6 +177,11 @@ export class RunsEnqueueService {
     });
     if (!version) {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+    }
+
+    // Budget gate: only enforce for flows that actually incur LLM/AI cost.
+    if (graphHasCostIncurringComponent(version.data)) {
+      await this.budgetGate.assertCanProceed(input.organizationId);
     }
 
     // Artifact destination validation at enqueue time (§13.1 rule 2).
@@ -277,7 +297,6 @@ export class RunsEnqueueService {
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {
-    await this.budgetGate.assertCanProceed(input.organizationId);
     this.log.log(`enqueuePartial start org=${input.organizationId} flow=${input.flowId} target=${input.targetVertexId} reuse=${input.reuseStrategy ?? 'none'} actor=${input.actorUserId ?? '-'}`);
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
@@ -310,6 +329,11 @@ export class RunsEnqueueService {
     });
     if (!version) {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+    }
+
+    // Budget gate: only enforce for flows that actually incur LLM/AI cost.
+    if (graphHasCostIncurringComponent(version.data)) {
+      await this.budgetGate.assertCanProceed(input.organizationId);
     }
 
     const graphData = version.data;

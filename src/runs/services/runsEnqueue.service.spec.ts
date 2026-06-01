@@ -11,6 +11,7 @@ import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 
 const DRAFT_VERSION_ID = 'draft-version-id';
@@ -209,6 +210,7 @@ describe('RunsEnqueueService', () => {
           },
         },
         { provide: getDataSourceToken(), useValue: mockDataSource },
+        { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
       ],
     }).compile();
 
@@ -623,8 +625,24 @@ describe('RunsEnqueueService', () => {
   });
 
   describe('BudgetGate integration', () => {
+    // A flow with a cost-incurring LLM node — gate MUST fire.
+    // 'kineticflux.llm' carries costContract in ALL_MANIFESTS.
+    const LLM_FLOW_DATA = {
+      nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    // A flow with a non-cost component — gate must NOT fire.
+    // 'core.halt' has no costContract in ALL_MANIFESTS.
+    const NON_COST_FLOW_DATA = {
+      nodes: [{ id: 'n-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
     it('enqueue passes through when gate resolves (happy path)', async () => {
       budgetGateMock.assertCanProceed.mockResolvedValueOnce(undefined);
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: LLM_FLOW_DATA }));
 
       const run = await service.enqueue({
         organizationId: 'org-1',
@@ -646,11 +664,70 @@ describe('RunsEnqueueService', () => {
         message: 'Monthly budget cap reached',
       });
       budgetGateMock.assertCanProceed.mockRejectedValueOnce(exception);
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: LLM_FLOW_DATA }));
 
       await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(BudgetExceededException);
 
       // No FlowRun row should be created
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('skips assertCanProceed for an LLM-free flow (enqueue)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: NON_COST_FLOW_DATA }));
+
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      });
+
+      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    it('calls assertCanProceed for a flow containing an LLM component (enqueue)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: LLM_FLOW_DATA }));
+
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      });
+
+      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+    });
+
+    it('skips assertCanProceed for an LLM-free flow (enqueuePartial)', async () => {
+      const graphData = {
+        nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'v-halt',
+      });
+
+      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    it('calls assertCanProceed for enqueuePartial flow containing an LLM component', async () => {
+      const graphData = {
+        nodes: [{ id: 'v-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'v-llm',
+      });
+
+      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
     });
   });
 
