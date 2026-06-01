@@ -4,6 +4,7 @@ import { AddRolePermissionUniqueConstraint1780235860000 } from './1780235860000-
 import { FixAgentDefaultToUuidv7_1780235861000 } from './1780235861000-FixAgentDefaultToUuidv7.js';
 import { AddRefreshTokenSessionUserIdIndex1780235862000 } from './1780235862000-AddRefreshTokenSessionUserIdIndex.js';
 import { AddRecentConnectorAuthTypes1780235863000 } from './1780235863000-AddRecentConnectorAuthTypes.js';
+import { AddAdrollOneloginAuthTypes1780235864000 } from './1780235864000-AddAdrollOneloginAuthTypes.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -18,4 +19,5 @@ export const MIGRATIONS = [
   FixAgentDefaultToUuidv7_1780235861000,
   AddRefreshTokenSessionUserIdIndex1780235862000,
   AddRecentConnectorAuthTypes1780235863000,
+  AddAdrollOneloginAuthTypes1780235864000,
 ];
