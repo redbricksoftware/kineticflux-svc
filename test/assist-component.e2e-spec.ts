@@ -100,6 +100,8 @@ describe('Component Assist (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
+        writePolicy: jest.fn().mockResolvedValue(undefined),
       })
       // Override the string-token binding ComponentAssistService consumes so
       // we can flip `assistEnabled` on demand. Real ComponentService stays

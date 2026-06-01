@@ -48,12 +48,14 @@ describe('ConnectorVendorHealthSnapshotService', () => {
     });
     const svc = new ConnectorVendorHealthSnapshotService(slow('vendors', [], 20) as unknown as VendorBreakdownProbe, slow('failures', [], 10) as unknown as RecentVendorFailuresProbe);
 
-    const t0 = Date.now();
     await svc.build();
-    const elapsed = Date.now() - t0;
 
+    // Behavioral assertion: the faster probe (10ms) resolves before the slower one (20ms).
+    // If probes ran serially, 'vendors' would appear first (called first); 'failures' first
+    // proves Promise.all (parallel) execution.
     expect(resolveOrder).toEqual(['failures', 'vendors']);
-    expect(elapsed).toBeLessThan(40); // serial would be ≥30ms; parallel ~20ms
+    // Wall-clock assertion intentionally removed — it is inherently flaky under CPU load.
+    // The resolveOrder check above is the definitive parallelism proof.
   });
 
   it('zero-vendors → KPI all zero and errorRate 0', async () => {

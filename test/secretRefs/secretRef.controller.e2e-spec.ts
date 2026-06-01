@@ -33,6 +33,8 @@ describe('SecretRef CRUD (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
+        writePolicy: jest.fn().mockResolvedValue(undefined),
       })
       .compile();
 

@@ -106,7 +106,7 @@ describe('Assist Config (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
-  let vaultMock: { write: jest.Mock; read: jest.Mock; delete: jest.Mock };
+  let vaultMock: { write: jest.Mock; read: jest.Mock; delete: jest.Mock; writePolicy: jest.Mock };
 
   // Platform-level actor
   let platformAdmin: PlatformAdminUser;
@@ -125,6 +125,8 @@ describe('Assist Config (e2e)', () => {
       write: jest.fn().mockResolvedValue(undefined),
       read: jest.fn().mockResolvedValue('fake-api-key-value'),
       delete: jest.fn().mockResolvedValue(undefined),
+      // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
+      writePolicy: jest.fn().mockResolvedValue(undefined),
     };
 
     const module = await Test.createTestingModule({ imports: [AppModule] })
@@ -175,6 +177,7 @@ describe('Assist Config (e2e)', () => {
     vaultMock.write.mockClear();
     vaultMock.read.mockClear();
     vaultMock.delete.mockClear();
+    vaultMock.writePolicy.mockClear();
   });
 
   // ─── 1. GET /admin/assist-config: hasApiKey false on first read ─────────────

@@ -158,6 +158,8 @@ describe('Webhook run-status polling (e2e)', () => {
         }),
         read: jest.fn((path: string) => Promise.resolve(secretByPath.get(path) ?? '')),
         delete: jest.fn(() => Promise.resolve()),
+        // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
+        writePolicy: jest.fn(() => Promise.resolve()),
       })
       .compile();
 

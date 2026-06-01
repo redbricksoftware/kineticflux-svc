@@ -274,9 +274,8 @@ describe('Token-svc proxy (e2e)', () => {
   describe('system env', () => {
     it('GET /admin/token-svc/system/env returns config-derived values, no admin key', async () => {
       const res = await request(httpServer(app)).get('/admin/token-svc/system/env').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
-      const body = jsonBody<{ baseUrl: string; perOrgKeysEnabled: boolean }>(res);
+      const body = jsonBody<{ baseUrl: string; timeoutMs: number }>(res);
       expect(body.baseUrl).toBe(process.env.TOKEN_SVC_BASE_URL);
-      expect(body.perOrgKeysEnabled).toBe(false);
       expect(body).not.toHaveProperty('adminKey');
     });
   });

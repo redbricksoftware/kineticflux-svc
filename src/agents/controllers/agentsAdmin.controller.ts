@@ -48,6 +48,7 @@ export class AgentsAdminController {
   }
 
   @Post(':agentId/regenerate-registration-token')
+  @HttpCode(200)
   @ApiOperation({ summary: 'Regenerate the one-time registration token for an agent' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
@@ -69,6 +70,7 @@ export class AgentsAdminController {
   }
 
   @Post(':agentId/rotate-session-token')
+  @HttpCode(200)
   @ApiOperation({ summary: 'Rotate the session token for an active agent' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
