@@ -13,6 +13,7 @@ import { CventTokenService } from '../services/cventToken.service.js';
 import { CoupaTokenService } from '../services/coupaToken.service.js';
 import { DomoTokenService } from '../services/domoToken.service.js';
 import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
+import { ZoominfoTokenService } from '../services/zoominfoToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -862,6 +863,22 @@ export interface ResolvedDomoOAuth2Credentials {
 }
 
 /**
+ * ZoomInfo PKI / JWT server-to-server authentication. Three-field envelope:
+ *   - username  — ZoomInfo account username — non-secret → instance.metadata
+ *   - clientId  — ZoomInfo API client ID — non-secret → instance.metadata
+ *   - accessToken — minted JIT during resolution — NOT persisted
+ *
+ * Auth flow: RS256-signed client JWT → POST /authenticate → { jwt } access token (~60 min).
+ * Fixed host api.zoominfo.com — NO SSRF guard needed.
+ * Vault stores only `{ privateKey }`. Instance metadata stores `{ username, clientId }`.
+ */
+export interface ResolvedZoominfoPkiCredentials {
+  readonly username: string;
+  readonly clientId: string;
+  readonly accessToken: string;
+}
+
+/**
  * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
  *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
@@ -1144,7 +1161,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // SugarCRM OAuth2 (password grant): instanceUrl + username + clientId on instance.metadata
   // (non-secret); password + clientSecret in Vault. accessToken minted JIT during resolution.
   // instanceUrl is user-supplied → SSRF-guarded at svc validate time + runner client factory.
-  | { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2; creds: ResolvedSugarcrmOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2; creds: ResolvedSugarcrmOAuth2Credentials }
+  // ZoomInfo PKI / JWT: username + clientId on instance.metadata (non-secret);
+  // privateKey in Vault. accessToken is minted JIT via RS256 JWT → POST /authenticate.
+  // Fixed host api.zoominfo.com — NO SSRF guard needed.
+  | { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI; creds: ResolvedZoominfoPkiCredentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1232,6 +1253,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY,
   ConnectorAuthTypeENUM.DOMO_OAUTH2,
   ConnectorAuthTypeENUM.SUGARCRM_OAUTH2,
+  ConnectorAuthTypeENUM.ZOOMINFO_PKI,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1278,6 +1300,7 @@ export class ConnectorInstanceInternalService {
     private readonly coupaToken: CoupaTokenService,
     private readonly domoToken: DomoTokenService,
     private readonly sugarcrmToken: SugarcrmTokenService,
+    private readonly zoominfoToken: ZoominfoTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1766,6 +1789,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.SUGARCRM_OAUTH2) {
       const creds = await this.materialiseSugarcrmOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.ZOOMINFO_PKI) {
+      const creds = await this.materialiseZoominfoPki(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3342,6 +3370,62 @@ export class ConnectorInstanceInternalService {
       instanceUrl: merged.instanceUrl,
       username: merged.username,
       clientId,
+      accessToken,
+    };
+  }
+
+  /**
+   * ZoomInfo PKI / JWT materialiser.
+   *
+   * username + clientId are non-secret → instance.metadata.
+   * privateKey is type=pem → Vault payload (parsed).
+   * accessToken is minted JIT via RS256 JWT → POST /authenticate — never persisted in Vault.
+   *
+   * Fixed authentication endpoint: https://api.zoominfo.com/authenticate
+   * Fixed API base: https://api.zoominfo.com
+   * NO SSRF guard needed — host is fixed to api.zoominfo.com.
+   */
+  private async materialiseZoominfoPki(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedZoominfoPkiCredentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.username !== 'string' || !merged.username) {
+      throw new BadRequestException(
+        `ZoomInfo ConnectorInstance ${connectorInstanceId} is missing username on metadata`,
+      );
+    }
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(
+        `ZoomInfo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
+      );
+    }
+    if (typeof merged.privateKey !== 'string' || !merged.privateKey) {
+      throw new BadRequestException(
+        `ZoomInfo vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`,
+      );
+    }
+
+    // Mint a fresh access token JIT via PKI / JWT authentication.
+    // Never persisted in Vault; generated on every resolve call.
+    // SECURITY: privateKey is passed directly to ZoominfoTokenService.mintToken which
+    // consumes it via node:crypto — it is never logged or included in error messages.
+    let accessToken: string;
+    try {
+      accessToken = await this.zoominfoToken.mintToken(
+        merged.username,
+        merged.clientId,
+        merged.privateKey,
+      );
+    } catch (err) {
+      this.throwClassifiedMintError('ZoomInfo', connectorInstanceId, err);
+    }
+
+    return {
+      username: merged.username,
+      clientId: merged.clientId,
       accessToken,
     };
   }

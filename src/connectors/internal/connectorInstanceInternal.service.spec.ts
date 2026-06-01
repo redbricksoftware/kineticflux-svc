@@ -12,6 +12,7 @@ import { CventTokenService } from '../services/cventToken.service.js';
 import { CoupaTokenService } from '../services/coupaToken.service.js';
 import { DomoTokenService } from '../services/domoToken.service.js';
 import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
+import { ZoominfoTokenService } from '../services/zoominfoToken.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -191,9 +192,10 @@ function build(
   const coupaToken = {} as unknown as CoupaTokenService;
   const domoToken = {} as unknown as DomoTokenService;
   const sugarcrmToken = {} as unknown as SugarcrmTokenService;
+  const zoominfoToken = {} as unknown as ZoominfoTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
-  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken, domoToken, sugarcrmToken, flowRunRead);
+  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken, domoToken, sugarcrmToken, zoominfoToken, flowRunRead);
   return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn };
 }
 
