@@ -14,6 +14,7 @@ import { CoupaTokenService } from '../services/coupaToken.service.js';
 import { DomoTokenService } from '../services/domoToken.service.js';
 import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from '../services/zoominfoToken.service.js';
+import { AnaplanTokenService } from '../services/anaplanToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -879,6 +880,21 @@ export interface ResolvedZoominfoPkiCredentials {
 }
 
 /**
+ * Anaplan Basic-auth JIT token minting. Two-field resolved envelope:
+ *   - username   — Anaplan account email — non-secret → instance.metadata
+ *   - accessToken — minted JIT via POST https://auth.anaplan.com/token/authenticate
+ *                  with Authorization: Basic base64(username:password) — NOT persisted.
+ *
+ * Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
+ * Vault stores only `{ password }`. Instance metadata stores `{ username }`.
+ * Runner sends: `Authorization: AnaplanAuthToken {accessToken}`.
+ */
+export interface ResolvedAnaplanBasicCredentials {
+  readonly username: string;
+  readonly accessToken: string;
+}
+
+/**
  * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
  *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
@@ -1165,7 +1181,12 @@ export type ResolvedConnectorCredentialsEnvelope =
   // ZoomInfo PKI / JWT: username + clientId on instance.metadata (non-secret);
   // privateKey in Vault. accessToken is minted JIT via RS256 JWT → POST /authenticate.
   // Fixed host api.zoominfo.com — NO SSRF guard needed.
-  | { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI; creds: ResolvedZoominfoPkiCredentials };
+  | { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI; creds: ResolvedZoominfoPkiCredentials }
+  // Anaplan Basic-auth JIT token mint: username on instance.metadata (non-secret);
+  // password in Vault. accessToken is minted JIT via POST to fixed auth.anaplan.com endpoint.
+  // Runner sends Authorization: AnaplanAuthToken {accessToken}.
+  // Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
+  | { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC; creds: ResolvedAnaplanBasicCredentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1254,6 +1275,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.DOMO_OAUTH2,
   ConnectorAuthTypeENUM.SUGARCRM_OAUTH2,
   ConnectorAuthTypeENUM.ZOOMINFO_PKI,
+  ConnectorAuthTypeENUM.ANAPLAN_BASIC,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1301,6 +1323,7 @@ export class ConnectorInstanceInternalService {
     private readonly domoToken: DomoTokenService,
     private readonly sugarcrmToken: SugarcrmTokenService,
     private readonly zoominfoToken: ZoominfoTokenService,
+    private readonly anaplanToken: AnaplanTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1794,6 +1817,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.ZOOMINFO_PKI) {
       const creds = await this.materialiseZoominfoPki(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.ANAPLAN_BASIC) {
+      const creds = await this.materialiseAnaplanBasic(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3406,6 +3434,48 @@ export class ConnectorInstanceInternalService {
     return {
       username: merged.username,
       clientId: merged.clientId,
+      accessToken,
+    };
+  }
+
+  /**
+   * Anaplan Basic-auth JIT token minting materialiser.
+   *
+   * username is non-secret → instance.metadata.
+   * password is type=password → Vault payload (parsed).
+   * accessToken is minted JIT via POST to https://auth.anaplan.com/token/authenticate
+   * using Authorization: Basic base64(username:password) — NEVER persisted in Vault.
+   *
+   * Fixed authentication endpoint: https://auth.anaplan.com/token/authenticate
+   * Fixed API base: https://api.anaplan.com/2/0
+   * NO SSRF guard needed — hosts are fixed to anaplan.com.
+   *
+   * SECURITY: password is passed directly to AnaplanTokenService.mintToken which
+   * consumes it inline — it is never logged or included in error messages.
+   */
+  private async materialiseAnaplanBasic(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedAnaplanBasicCredentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.username !== 'string' || !merged.username) {
+      throw new BadRequestException(`Anaplan ConnectorInstance ${connectorInstanceId} is missing username on metadata`);
+    }
+    if (typeof merged.password !== 'string' || !merged.password) {
+      throw new BadRequestException(`Anaplan vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
+    }
+
+    // Mint a fresh AnaplanAuthToken JIT — tokens are short-lived.
+    // Never persisted in Vault; generated on every resolve call.
+    // SECURITY: password is passed directly to AnaplanTokenService.mintToken which
+    // consumes it inline — it is never logged or included in error messages.
+    let accessToken: string;
+    try {
+      accessToken = await this.anaplanToken.mintToken(merged.username, merged.password);
+    } catch (err) {
+      this.throwClassifiedMintError('Anaplan', connectorInstanceId, err);
+    }
+
+    return {
+      username: merged.username,
       accessToken,
     };
   }

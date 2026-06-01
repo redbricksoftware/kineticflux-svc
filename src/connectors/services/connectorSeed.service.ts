@@ -2218,6 +2218,24 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://api.zoominfo.com/docs',
     deprecationNote: null,
   },
+  {
+    vendor: 'anaplan',
+    displayName: 'Anaplan',
+    // FINANCE category — Anaplan is an FP&A / connected planning platform used
+    // for financial planning, budgeting, forecasting, and supply chain planning.
+    // Uses Basic-auth JIT token minting: username + password → POST
+    // https://auth.anaplan.com/token/authenticate → AnaplanAuthToken.
+    // username lives on instance.metadata; password lives in Vault.
+    // accessToken is minted JIT during resolution.
+    // Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
+    category: ConnectorCategoryENUM.FINANCE,
+    icon: 'LineChart',
+    authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ANAPLAN_BASIC],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://anaplan.docs.apiary.io/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

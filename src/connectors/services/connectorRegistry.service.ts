@@ -179,6 +179,8 @@ import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineti
 import { domoCredentialSchema, domoTestCredentials } from '@kineticflux/runner/dist/connectors/domo/index.js';
 import { sugarcrmCredentialSchema, sugarcrmTestCredentials } from '@kineticflux/runner/dist/connectors/sugarcrm/index.js';
 import { zoominfoCredentialSchema, zoominfoTestCredentials } from '@kineticflux/runner/dist/connectors/zoominfo/index.js';
+import { anaplanCredentialSchema, anaplanTestCredentials } from '@kineticflux/runner/dist/connectors/anaplan/index.js';
+import { ldapCredentialSchema, ldapTestCredentials } from '@kineticflux/runner/dist/connectors/ldap/index.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
@@ -395,6 +397,8 @@ export class ConnectorRegistryService {
     ['domo', { schema: domoCredentialSchema, testAdapter: domoTestCredentials as unknown as TestAdapter }],
     ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate }],
     ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: zoominfoTestCredentials as unknown as TestAdapter }],
+    ['anaplan', { schema: anaplanCredentialSchema, testAdapter: anaplanTestCredentials as unknown as TestAdapter }],
+    ['ldap', { schema: ldapCredentialSchema, testAdapter: ldapTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

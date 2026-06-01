@@ -58,6 +58,7 @@ import { CoupaTokenService } from './services/coupaToken.service.js';
 import { DomoTokenService } from './services/domoToken.service.js';
 import { SugarcrmTokenService } from './services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from './services/zoominfoToken.service.js';
+import { AnaplanTokenService } from './services/anaplanToken.service.js';
 import { PinterestOauthController } from './controllers/pinterestOauth.controller.js';
 import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
@@ -125,6 +126,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     DomoTokenService,
     SugarcrmTokenService,
     ZoominfoTokenService,
+    AnaplanTokenService,
     PinterestOauthService,
     RingcentralOauthService,
     KFEventEmitterV2,
@@ -172,6 +174,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     DomoTokenService,
     SugarcrmTokenService,
     ZoominfoTokenService,
+    AnaplanTokenService,
   ],
 })
 export class ConnectorsModule {}
