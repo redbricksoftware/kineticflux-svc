@@ -86,10 +86,15 @@ type MockRepo<T extends import('typeorm').ObjectLiteral> = Repository<T> & {
 // Default: resolves (public host). Tests that specifically test private-host
 // blocking should override with mockRejectedValueOnce(new Error('host not allowed')).
 // Sec G6/G7 — replaces legacy prod-only isBlockedSsrfHostname.
+//
+// enforceUrlSsrfGuard uses assertPublicUrlAsync in production and assertPublicUrlSync
+// in non-production (to avoid ENOTFOUND on test DNS names). Tests that verify the
+// SSRF guard blocks private IPs must set up BOTH mocks accordingly.
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
+const assertPublicUrlSync = jest.fn();
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync,
-  assertPublicUrlSync: jest.fn(),
+  assertPublicUrlSync,
   isBlockedIp: jest.fn().mockReturnValue(false),
   normalizeNumericHost: jest.fn((h: string) => h),
   signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
@@ -418,6 +423,10 @@ describe('ConnectorInstanceService', () => {
   beforeEach(() => {
     assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
+    // assertPublicUrlSync is used by enforceUrlSsrfGuard in non-production env.
+    // Reset to no-throw (public host) by default; SSRF tests that expect blocking
+    // must also set assertPublicUrlSync.mockImplementationOnce(() => { throw ... }).
+    assertPublicUrlSync.mockReset();
   });
 
   // ─── listForOrg ───────────────────────────────────────────────────────────
@@ -2837,12 +2846,16 @@ describe('ConnectorInstanceService', () => {
       const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun');
       assertPublicUrlAsync.mockReset();
       assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+      // enforceUrlSsrfGuard uses assertPublicUrlSync in non-production; set up both.
+      assertPublicUrlSync.mockReset();
+      assertPublicUrlSync.mockImplementation(() => { throw new Error('host not allowed'); });
 
       await expect(svc.testInstance(ORG_A, INSTANCE_ID, { connectionString: 'mongodb://169.254.169.254:27017/db' })).rejects.toBeInstanceOf(BadRequestException);
       expect(validateAndRunSpy).not.toHaveBeenCalled();
       validateAndRunSpy.mockRestore();
       assertPublicUrlAsync.mockReset();
       assertPublicUrlAsync.mockResolvedValue(undefined);
+      assertPublicUrlSync.mockReset();
     });
 
     it('SSRF: rejects a OneLogin subdomain that smuggles a host via a URL fragment, even when it resolves publicly', async () => {
@@ -3319,10 +3332,13 @@ describe('credential host parsers', () => {
 describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
   beforeEach(() => {
     assertPublicUrlAsync.mockReset();
+    // enforceUrlSsrfGuard uses assertPublicUrlSync in non-production. Reset both.
+    assertPublicUrlSync.mockReset();
   });
 
   it('rejects a mongodb connectionString whose host resolves to a private/metadata address', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    assertPublicUrlSync.mockImplementation(() => { throw new Error('host not allowed'); });
     const connector = buildConnector({
       connectorId: '0a0a0a0a-m0ng-m0ng-m0ng-0a0a0a0a0a0a',
       vendor: 'mongodb',
@@ -3362,6 +3378,8 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
   it('guards EVERY kafka broker — a private host later in the list is still rejected', async () => {
     // First broker public (resolves), second broker private (rejects).
     assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('10.0.0.5') ? Promise.reject(new Error('blocked')) : Promise.resolve(undefined)));
+    // In non-production, assertPublicUrlSync is used; mirror the async mock.
+    assertPublicUrlSync.mockImplementation((url: string) => { if (url.includes('10.0.0.5')) throw new Error('host not allowed'); });
     const connector = buildConnector({
       connectorId: '0c0c0c0c-kafk-kafk-kafk-0c0c0c0c0c0c',
       vendor: 'kafka',
@@ -3381,6 +3399,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
 
   it('rejects a redis-streams private host (bare-host case)', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    assertPublicUrlSync.mockImplementation(() => { throw new Error('host not allowed'); });
     const connector = buildConnector({
       connectorId: '0d0d0d0d-redi-redi-redi-0d0d0d0d0d0d',
       vendor: 'redis-streams',
@@ -3399,7 +3418,10 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
   });
 
   it('rejects a salesforce loginUrl that resolves to a private address (URL case, was @IsUrl-only)', async () => {
+    // enforceUrlSsrfGuard uses assertPublicUrlAsync in production and assertPublicUrlSync
+    // in non-production. Set up both so the guard fires in the test environment.
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    assertPublicUrlSync.mockImplementation(() => { throw new Error('host not allowed'); });
     const connector = buildConnector({
       connectorId: '0e0e0e0e-sfdc-sfdc-sfdc-0e0e0e0e0e0e',
       vendor: 'salesforce',

@@ -83,7 +83,7 @@ import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connect
 import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
 import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
 import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { assertPublicUrlAsync, assertPublicUrlSync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -2398,14 +2398,17 @@ export class ConnectorInstanceService {
    */
   private async enforceUrlSsrfGuard(rawUrl: unknown, field: string, vendorLabel: string): Promise<void> {
     if (typeof rawUrl !== 'string' || !rawUrl) return;
-    // Same dev-only relaxation as listOllamaModels + the SFTP guard: in dev/test
-    // environments, connector URLs often point at localhost or non-resolvable
-    // test hostnames (e.g. 'mcp.example.com' in e2e specs). assertPublicUrlAsync
-    // fails closed on ENOTFOUND, which blocks legitimate test setups. The gate
-    // is only enforced in production where the SSRF risk exists.
-    if (process.env.NODE_ENV !== 'production') return;
+
+    // Same dev-only relaxation as listOllamaModels + the SFTP guard.
+    // assertPublicUrlAsync fails closed on ENOTFOUND (test DNS names like
+    // 'mcp.example.com' that don't resolve locally). In non-production we skip the
+    // DNS-resolving check but still run the sync literal-IP guard so tests that
+    // validate private-IP blocking still pass.
+    const isProduction = process.env.NODE_ENV === 'production';
+    const guard = isProduction ? assertPublicUrlAsync : (url: string, f: string) => Promise.resolve(assertPublicUrlSync(url, f));
+
     try {
-      await assertPublicUrlAsync(rawUrl, field);
+      await guard(rawUrl, field);
     } catch {
       throw new BadRequestException({
         message: `Invalid ${vendorLabel} credentials`,
