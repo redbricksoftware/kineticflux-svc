@@ -123,14 +123,16 @@ describe('AgentsService', () => {
       expect(expiryMs).toBeLessThanOrEqual(before + 61 * 60 * 1000);
     });
 
-    it('returns a cliCommand string containing the agentId and token', async () => {
+    it('cliCommand contains agentId and placeholder, NOT the live token (redaction-bypass guard, Option C)', async () => {
       agentsWrite.count.mockResolvedValue(0);
       agentsWrite.save.mockResolvedValue(makeAgent({ agentId: 'cli-agent' }));
 
       const result = await svc.create('org-1', { name: 'X' }, 'user-1');
 
       expect(result.cliCommand).toContain('cli-agent');
-      expect(result.cliCommand).toContain(result.registrationToken);
+      expect(result.cliCommand).toContain('<REGISTRATION_TOKEN>');
+      // The live OTT must NOT appear in cliCommand — only in registrationToken
+      expect(result.cliCommand).not.toContain(result.registrationToken);
     });
 
     it('enforces one-per-org: throws ConflictException if ACTIVE agent exists', async () => {
@@ -407,6 +409,18 @@ describe('AgentsService', () => {
 
       const whereArg = callArg<{ agentId: string; organizationId: string }>(agentsWrite.update, 0);
       expect(whereArg).toMatchObject({ agentId: 'agent-1', organizationId: 'org-1' });
+    });
+
+    it('cliCommand contains agentId and placeholder, NOT the live token (redaction-bypass guard, Option C)', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.PENDING_REGISTRATION }));
+      agentsWrite.update.mockResolvedValue({});
+
+      const result = await svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1');
+
+      expect(result.cliCommand).toContain('agent-1');
+      expect(result.cliCommand).toContain('<REGISTRATION_TOKEN>');
+      // The live OTT must NOT appear in cliCommand — only in registrationToken
+      expect(result.cliCommand).not.toContain(result.registrationToken);
     });
   });
 

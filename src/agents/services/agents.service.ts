@@ -66,7 +66,10 @@ export class AgentsService {
       agentId: agent.agentId,
       registrationToken: ott,
       registrationTokenExpiresAt: expiry,
-      cliCommand: `kf-agent register --agent-id ${agent.agentId} --token ${ott}`,
+      // Token is a placeholder — the live OTT lives only in `registrationToken`
+      // above. Embedding ott here would bypass name-based logger redaction since
+      // 'cliCommand' is not a recognised credential field name.
+      cliCommand: `kf-agent register --agent-id ${agent.agentId} --token <REGISTRATION_TOKEN>`,
     };
   }
 
@@ -140,7 +143,10 @@ export class AgentsService {
       agentId,
       registrationToken: ott,
       registrationTokenExpiresAt: expiry,
-      cliCommand: `kf-agent register --agent-id ${agentId} --token ${ott}`,
+      // Token is a placeholder — the live OTT lives only in `registrationToken`
+      // above. Embedding ott here would bypass name-based logger redaction since
+      // 'cliCommand' is not a recognised credential field name.
+      cliCommand: `kf-agent register --agent-id ${agentId} --token <REGISTRATION_TOKEN>`,
     };
   }
 
