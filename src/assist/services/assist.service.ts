@@ -541,7 +541,7 @@ export class AssistService {
   // ─── helpers ─────────────────────────────────────────────────────────────────
 
   private async getOrCreateActive(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversation> {
-    const existing = await this.convRepo.findOne({
+    const existing = await this.convRepoRead.findOne({
       where: { organizationId: orgId, flowId, archived: false },
     });
     if (existing) return existing;

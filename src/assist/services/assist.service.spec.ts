@@ -1073,3 +1073,51 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
     expect(result).toMatchObject({ provider: 'OLLAMA', baseUrl: 'http://localhost:11434' });
   });
 });
+
+// ─── getOrCreateActive read-replica isolation (#13b) ─────────────────────────
+
+describe('AssistService — getOrCreateActive uses read replica (#13b)', () => {
+  it('existence check in getOrCreateActive queries convRepoRead, not convRepo (write)', async () => {
+    const convWrite = {
+      findOne: jest.fn(),
+      save: jest.fn().mockResolvedValue({ id: 'c-new', organizationId: 'org-1', flowId: 'flow-1', createdByUserId: 'u-1', greeted: false, archived: false, createdAt: new Date(), updatedAt: new Date() }),
+    };
+    const convRead = {
+      findOne: jest.fn().mockResolvedValue(null), // nothing found → triggers create path
+    };
+    const msgWrite = {
+      save: jest.fn().mockResolvedValue({ id: 'm-1', conversationId: 'c-new', organizationId: 'org-1', role: AssistMessageRoleENUM.ASSISTANT, blocks: [], createdAt: new Date(), inputTokens: null, outputTokens: null, costUsd: null, modelId: null }),
+    };
+    const msgRead = { find: jest.fn().mockResolvedValue([]) };
+    const eventEmitter = { emit: jest.fn() };
+
+    const svcUnderTest = new AssistService(
+      convWrite as unknown as Repository<AssistConversation>, // convRepo (write)
+      convRead as unknown as Repository<AssistConversation>, // convRepoRead
+      msgWrite as unknown as Repository<AssistMessage>, // msgRepo (write)
+      msgRead as unknown as Repository<AssistMessage>, // msgRepoRead
+      eventEmitter as unknown as KFEventEmitterV2,
+      {} as unknown as CostCalculatorService,
+      {} as unknown as CanvasSummaryService,
+      fakeFlowTemplateContext(),
+      {} as unknown as AssistStreamService,
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+    );
+
+    // greet() → getOrCreateActive() → findOne on the read replica
+    await svcUnderTest.greet('org-1', 'flow-1', 'u-1');
+
+    expect(convRead.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ organizationId: 'org-1', flowId: 'flow-1' }) }),
+    );
+    // The write repo's findOne must NOT be called for the existence check
+    expect(convWrite.findOne).not.toHaveBeenCalled();
+  });
+});
