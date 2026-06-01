@@ -2322,9 +2322,21 @@ export class ConnectorInstanceService {
         break;
       case 'onelogin':
         // subdomain is tenant-supplied (e.g. `acme` for acme.onelogin.com).
-        // Construct the full host and validate via DNS-resolving guard to prevent
-        // SSRF through subdomain injection.
+        // Validate the subdomain FORMAT before building the host. The testInstance
+        // path reaches this guard before the DTO @Matches pass runs, so an
+        // unvalidated value like `evil.com#` would concatenate to
+        // `evil.com#.onelogin.com`, which `new URL` parses as host `evil.com`
+        // (the `.onelogin.com` suffix becomes a fragment) — silently bypassing the
+        // *.onelogin.com trust anchor (onelogin-secrev P1). Regex mirrors the DTO
+        // @Matches + runner ONELOGIN_SUBDOMAIN_RE.
         if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]{2}$/i.test(credsJson.subdomain)) {
+            throw new BadRequestException({
+              code: 'INVALID_ONELOGIN_SUBDOMAIN',
+              message:
+                'OneLogin subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).',
+            });
+          }
           await this.enforceHostSsrfGuard(
             `${credsJson.subdomain}.onelogin.com`,
             'OneLogin',

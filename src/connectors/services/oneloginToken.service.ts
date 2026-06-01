@@ -36,6 +36,19 @@ import { Injectable, Logger } from '@nestjs/common';
 /** Regex that validates a OneLogin tenant subdomain (SSRF guard). */
 const ONELOGIN_SUBDOMAIN_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]{2}$/i;
 
+/**
+ * Strip any secret material from an error before it is surfaced in a thrown
+ * message: the literal clientSecret plus any `Basic`/`Bearer` header value a
+ * pathological transport error might embed. (onelogin-secrev P2)
+ */
+function redactOneloginSecret(err: unknown, clientSecret: string): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw
+    .split(clientSecret)
+    .join('[REDACTED]')
+    .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9+/=._-]+/gi, '$1 [REDACTED]');
+}
+
 @Injectable()
 export class OneloginTokenService {
   private readonly logger = new Logger(OneloginTokenService.name);
@@ -64,7 +77,10 @@ export class OneloginTokenService {
     }
 
     const url = this.tokenUrl(subdomain);
-    this.logger.log(`Minting OneLogin token for subdomain=${subdomain}`);
+    // DEBUG, not INFO: this fires once per resolve (i.e. per flow run per OneLogin
+    // component) — at INFO it is pure volume-proportional log noise (subdomain is
+    // non-secret). (onelogin-secrev P2)
+    this.logger.debug(`Minting OneLogin token for subdomain=${subdomain}`);
 
     let resp: Response;
     try {
@@ -79,10 +95,9 @@ export class OneloginTokenService {
       });
     } catch (err) {
       this.logger.warn(`OneloginTokenService: network error calling ${url}`);
-      throw new Error(
-        `Unable to reach OneLogin token endpoint: ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
+      throw new Error(`Unable to reach OneLogin token endpoint: ${redactOneloginSecret(err, clientSecret)}`, {
+        cause: err,
+      });
     }
 
     let body: Record<string, unknown> = {};
@@ -141,6 +156,13 @@ export class OneloginTokenService {
    * A successful token mint proves subdomain, clientId, and clientSecret are
    * all valid. Token is discarded after the test.
    *
+   * NOTE: not currently wired to a production route — the authoritative
+   * credential test is the runner testAdapter (`oneloginTestCredentials`), which
+   * also probes `GET /api/2/users`. This method is kept as the integration point
+   * for a future svc-side dedicated test endpoint; if it is ever wired up, add an
+   * API probe so a valid client pair against a resolvable-but-non-OneLogin
+   * subdomain is rejected. (onelogin-secrev P2)
+   *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
   async testCredentials(
@@ -152,9 +174,8 @@ export class OneloginTokenService {
       await this.mintToken(subdomain, clientId, clientSecret);
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Redact any accidentally-included secret from the message
-      const safeMsg = msg.replace(clientSecret, '[REDACTED]');
+      // Redact the secret AND any Basic/Bearer header value from the message.
+      const safeMsg = redactOneloginSecret(err, clientSecret);
 
       if (safeMsg.toLowerCase().includes('invalid onelogin subdomain')) {
         return {

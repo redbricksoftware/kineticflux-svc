@@ -2845,6 +2845,50 @@ describe('ConnectorInstanceService', () => {
       assertPublicUrlAsync.mockResolvedValue(undefined);
     });
 
+    it('SSRF: rejects a OneLogin subdomain that smuggles a host via a URL fragment, even when it resolves publicly', async () => {
+      // testInstance reaches the SSRF guard before the DTO @Matches pass. The guard
+      // builds `${subdomain}.onelogin.com`; an unvalidated `evil.com#` parses to host
+      // `evil.com` (a real public host assertPublicUrlAsync would ALLOW), silently
+      // bypassing the *.onelogin.com trust anchor. The regex pre-check must reject it
+      // before any host construction or adapter dispatch — so DNS resolving fine for
+      // evil.com must NOT matter. (onelogin-secrev P1)
+      const oneloginConnector = buildConnector({
+        connectorId: 'onelogin-test-conn-0000-000000000000',
+        vendor: 'onelogin',
+        authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.ONELOGIN_OAUTH2],
+      });
+      const oneloginInstance = {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_A,
+        connectorId: oneloginConnector.connectorId,
+        name: 'My OneLogin',
+        secretRefId: SECRET_REF_ID,
+        authType: null,
+        enabled: true,
+        lastUsedAt: null,
+        // subdomain arrives via the malicious patch below — metadata content is
+        // irrelevant to the guard (it only reads credsJson.subdomain).
+        metadata: {},
+        connector: oneloginConnector,
+        standardFields: EMPTY_STANDARD_FIELDS,
+      } as ConnectorInstance;
+      const { svc, secretRefService, connectorRegistry } = build([oneloginInstance], [oneloginConnector]);
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ clientSecret: 'shh' }));
+      const validateAndRunSpy = jest.spyOn(connectorRegistry, 'validateAndRun');
+      // Public host: simulate `evil.com` resolving fine — the regex, NOT the DNS
+      // guard, must be what rejects this.
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+
+      await expect(
+        svc.testInstance(ORG_A, INSTANCE_ID, { subdomain: 'evil.com#' }),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_ONELOGIN_SUBDOMAIN' } });
+      expect(validateAndRunSpy).not.toHaveBeenCalled();
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+      validateAndRunSpy.mockRestore();
+    });
+
     it('loads vault, merges empty patch, and calls validateAndRun with merged credsJson', async () => {
       const stripeInstance = buildStripeInstance();
       const { svc, secretRefService, connectorRegistry } = build([stripeInstance], [buildStripeConnector()]);
