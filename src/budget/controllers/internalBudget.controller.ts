@@ -1,4 +1,4 @@
-import { Controller, Get, NotFoundException, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -32,7 +32,7 @@ export class InternalBudgetController {
 
   @Get(':flowRunId/budget-check')
   @ApiOperation({ summary: 'Balance-only budget verdict for a run (runner worker only)' })
-  async budgetCheck(@Param('flowRunId') flowRunId: string): Promise<BudgetVerdictDTO> {
+  async budgetCheck(@Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<BudgetVerdictDTO> {
     const run = await this.flowRunRead.findOne({
       where: { flowRunId },
       comment: '@cross-org: bootstrap lookup of org from runId (budget-check)',
