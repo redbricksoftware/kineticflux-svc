@@ -66,27 +66,15 @@ process.env.AZURE_CLIENT_SECRET ??= 'test-azure-client-secret';
 // ---------------------------------------------------------------------------
 // Persistent nock interceptors for cloud metadata probes (Snowflake SDK).
 //
-// The Snowflake SDK (pulled in by the Snowflake connector) calls detectPlatforms
-// at import time, probing ALL THREE cloud IMDS endpoints with fire-and-forget
-// HTTP calls. These probes cannot be suppressed by env vars (the SDK uses its
-// own HTTP client, ignoring AWS_EC2_METADATA_DISABLED etc.). When a test suite
-// calls nock.disableNetConnect(), these probes land as unhandled-rejection
-// NetConnectNotAllowedError that crashes whichever test suite happens to be
-// running at the same instant.
+// The Snowflake SDK's detectPlatforms probes ALL THREE cloud IMDS endpoints
+// at import time (169.254.169.254 for AWS/Azure, metadata.google.internal for
+// GCP). Env var suppression doesn't help — the SDK uses its own HTTP client.
+// When nock.disableNetConnect() is active, these probes throw
+// NetConnectNotAllowedError and crash the current test suite.
 //
-// We install process-level unhandledRejection suppression specifically for
-// known cloud metadata URLs so they don't crash the running test. This is
-// narrowly scoped to known IMDS/metadata hostnames only.
-// ---------------------------------------------------------------------------
-
-// The Snowflake SDK fires HTTP probes to cloud metadata endpoints at import
-// time (detectPlatforms in platform_detection.ts). These fire-and-forget
-// probes produce NetConnectNotAllowedError when nock's disableNetConnect
-// is active, crashing the test suite.
-//
-// Mitigation: install persistent nock interceptors for these endpoints.
-// To survive nock.cleanAll() calls from individual suites, we wrap nock's
-// cleanAll to re-install the suppressors automatically.
+// Fix: persistent nock interceptors that return empty responses so probes
+// complete gracefully. nock.cleanAll() is wrapped to re-register them after
+// each suite's teardown.
 // ---------------------------------------------------------------------------
 import nock from 'nock';
 
