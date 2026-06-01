@@ -919,6 +919,30 @@ export interface ResolvedLdapBindCredentials {
 }
 
 /**
+ * AdRoll (NextRoll) OAuth2 credential shape (authType=ADROLL_OAUTH2).
+ *
+ * advertisableEid is non-secret → lives on instance.metadata (discovered via
+ * GET /api/v1/organization/get_advertisables immediately after the OAuth token
+ * exchange). accessToken and refreshToken (type=password) live in Vault.
+ *
+ * Key quirk: every NextRoll API call also requires ?apikey={clientId}. The
+ * clientId is stored in instance.metadata (non-secret) and is the platform
+ * OAuth app's client_id (NOT the client_secret). The runner reads it from
+ * instance.metadata and appends it to every request.
+ *
+ * Access tokens expire ~24 hours; refresh tokens ~1 year (rolling).
+ * v1 deferred-refresh: stale token forces re-connect via OAuth modal.
+ *
+ * Resolved envelope:
+ * `{ authType: 'ADROLL_OAUTH2', creds: { advertisableEid, accessToken, refreshToken } }`.
+ */
+export interface ResolvedAdrollOAuth2Credentials {
+  readonly advertisableEid: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+}
+
+/**
  * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
  *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
@@ -1211,7 +1235,13 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Runner sends Authorization: AnaplanAuthToken {accessToken}.
   // Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
   | { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC; creds: ResolvedAnaplanBasicCredentials }
-  | { authType: ConnectorAuthTypeENUM.LDAP_BIND; creds: ResolvedLdapBindCredentials };
+  | { authType: ConnectorAuthTypeENUM.LDAP_BIND; creds: ResolvedLdapBindCredentials }
+  // AdRoll OAuth2 (authorization-code): three-field envelope — advertisableEid lives on
+  // instance.metadata (discovered from GET /api/v1/organization/get_advertisables post-exchange);
+  // accessToken and refreshToken live in Vault (OAuth2 handshake-minted). Access tokens expire
+  // ~24 hours; refresh tokens are ~1 year rolling. Every API call also requires ?apikey={clientId}
+  // (clientId stored non-secret on metadata, read by runner from the resolved envelope's metadata).
+  | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1302,6 +1332,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.ZOOMINFO_PKI,
   ConnectorAuthTypeENUM.ANAPLAN_BASIC,
   ConnectorAuthTypeENUM.LDAP_BIND,
+  ConnectorAuthTypeENUM.ADROLL_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1855,6 +1886,11 @@ export class ConnectorInstanceInternalService {
       // No JIT token mint — bindPassword reaches the runner directly.
       const creds = this.materialiseLdapBind(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.LDAP_BIND, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.ADROLL_OAUTH2) {
+      const creds = this.materialiseAdrollOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3536,5 +3572,48 @@ export class ConnectorInstanceInternalService {
     const bindPassword = requireFieldFromMerged(connectorInstanceId, schema, merged, 'bindPassword');
 
     return { url, bindDN, bindPassword };
+  }
+
+  /**
+   * Materialise AdRoll (NextRoll) OAuth2 credentials.
+   *
+   * advertisableEid is non-secret → lives on instance.metadata (written by the OAuth
+   * callback after calling GET /api/v1/organization/get_advertisables). accessToken and
+   * refreshToken (type=password) live in Vault. Merge defensively; Vault wins on any
+   * collision so a regression that double-stores a token can never leak the metadata copy.
+   *
+   * Note: clientId (also stored in metadata as the ?apikey= param) is NOT included in the
+   * resolved credentials envelope because the runner reads ADROLL_CLIENT_ID from the
+   * platform env var directly. The metadata copy is only a convenience for UX display.
+   */
+  private materialiseAdrollOAuth2(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): ResolvedAdrollOAuth2Credentials {
+    // metadata first, Vault overwrites on any collision (defense-in-depth).
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.advertisableEid !== 'string' || !merged.advertisableEid) {
+      throw new BadRequestException(
+        `AdRoll OAuth2 ConnectorInstance ${connectorInstanceId} is missing advertisableEid on metadata`,
+      );
+    }
+    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
+      throw new BadRequestException(
+        `AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
+      );
+    }
+    if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
+      throw new BadRequestException(
+        `AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
+      );
+    }
+
+    return {
+      advertisableEid: merged.advertisableEid,
+      accessToken: merged.accessToken,
+      refreshToken: merged.refreshToken,
+    };
   }
 }

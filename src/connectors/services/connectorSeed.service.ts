@@ -2237,6 +2237,24 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'adroll',
+    displayName: 'AdRoll',
+    // CRM_SALES category — AdRoll (NextRoll) is a leading digital advertising
+    // and retargeting platform used for display, social, and email retargeting
+    // campaigns. Tightly integrated with CRM and marketing automation workflows.
+    // Authorization-code OAuth2 via services.adroll.com (single scope 'all').
+    // Post-exchange: primary advertisable EID discovered via NextRoll API.
+    // accessToken + refreshToken live in Vault; advertisableEid + clientId in metadata.
+    // Every API call requires both Bearer token + ?apikey={clientId} query param.
+    category: ConnectorCategoryENUM.CRM_SALES,
+    icon: 'Megaphone',
+    authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ADROLL_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://apidocs.nextroll.com/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'ldap',
     displayName: 'LDAP',
     // OTHER category — matches existing identity/directory connectors (okta, auth0, jumpcloud).

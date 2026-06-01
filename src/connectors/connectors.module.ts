@@ -63,6 +63,8 @@ import { PinterestOauthController } from './controllers/pinterestOauth.controlle
 import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
 import { RingcentralOauthService } from './services/ringcentralOauth.service.js';
+import { AdrollOauthController } from './controllers/adrollOauth.controller.js';
+import { AdrollOauthService } from './services/adrollOauth.service.js';
 
 // FlowRun (read arm only is used) — the internal credential-resolution endpoint
 // derives the caller's org from the run named in X-KF-Run-Id (G2 IDOR fix).
@@ -92,6 +94,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     LinkedinOauthController,
     PinterestOauthController,
     RingcentralOauthController,
+    AdrollOauthController,
     CredentialSchemaController,
     CredentialTestController,
   ],
@@ -129,6 +132,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     AnaplanTokenService,
     PinterestOauthService,
     RingcentralOauthService,
+    AdrollOauthService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -164,6 +168,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     LinkedinOauthService,
     PinterestOauthService,
     RingcentralOauthService,
+    AdrollOauthService,
     ConnectorRegistryService,
     MarketoTokenService,
     PaypalTokenService,
