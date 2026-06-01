@@ -1,5 +1,5 @@
 import { AssistStreamService, SseSink, createSseSink } from './assist-stream.service.js';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistStreamEvent, AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 class FakeSink implements SseSink {
   events: string[] = [];
@@ -36,6 +36,13 @@ describe('AssistStreamService', () => {
     svc.emitDone(sink, 'msg-1');
     expect(sink.events.at(-1)).toContain('done');
     expect(sink.closed).toBe(true);
+  });
+
+  it('emitWarning emits a warning event', () => {
+    const events: AssistStreamEvent[] = [];
+    const sink = { emit: (e: AssistStreamEvent) => events.push(e), close: () => {} };
+    new AssistStreamService().emitWarning(sink, 'm1', 'BUDGET_WARNING', 'Approaching cap');
+    expect(events[0]).toEqual({ type: 'warning', messageId: 'm1', code: 'BUDGET_WARNING', message: 'Approaching cap' });
   });
 });
 

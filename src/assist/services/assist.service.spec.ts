@@ -14,6 +14,7 @@ import { ASSIST_EVENTS } from '../events/assist.events.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
+import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -85,10 +86,10 @@ type ComponentAIMetadataServiceP = P[13];
 type ConnectorInstanceServiceP = P[14];
 type ConnectorRegistryServiceP = P[16];
 
-// Constructs a fully-stubbed AssistService (all 17 deps null) for tests that only
+// Constructs a fully-stubbed AssistService (all 18 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 17 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 18 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -268,6 +269,7 @@ describe('AssistService — greet/load/reset', () => {
       {} as unknown as ConnectorInstanceServiceP, // unused
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP, // unused
+      null as unknown as BudgetGate,
     );
   });
 
@@ -327,6 +329,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
+        null as unknown as BudgetGate,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -353,6 +356,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
+        null as unknown as BudgetGate,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -387,6 +391,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
+        null as unknown as BudgetGate,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -413,6 +418,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
+        null as unknown as BudgetGate,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -479,6 +485,7 @@ describe('AssistService — sendUserMessage', () => {
       return Promise.resolve({ affected: row ? 1 : 0 });
     };
 
+    const failOpenBudgetGate = { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate;
     svc = new AssistService(
       repos.conv as unknown as Repository<AssistConversation>,
       repos.conv as unknown as Repository<AssistConversation>,
@@ -497,6 +504,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
+      failOpenBudgetGate,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -594,6 +602,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
+      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -917,6 +926,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
+      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
     );
 
     const anthropicMock2 = {
@@ -1008,6 +1018,7 @@ describe('AssistService — config resolver gates', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
+      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
     );
   });
 
@@ -1045,6 +1056,116 @@ describe('AssistService — config resolver gates', () => {
     expect(logged).not.toMatch(/apiKey.*length/i);
     expect(logged).toMatch(/apiKeyPresent=true/);
     logSpy.mockRestore();
+  });
+});
+
+// ─── Budget gate tests ────────────────────────────────────────────────────────
+
+describe('AssistService — sendUserMessage budget gate', () => {
+  let repos: ReturnType<typeof fakeRepoFactory>;
+  const events: Array<{ name: string; payload: unknown }> = [];
+  const eventEmitter = {
+    emit: (name: string, payload: unknown) => {
+      events.push({ name, payload });
+      return true;
+    },
+  };
+
+  const anthropicMock: {
+    messages: { stream: jest.Mock<unknown, [{ messages: unknown[]; model?: string }]> };
+  } = {
+    messages: { stream: jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]> },
+  };
+
+  function fakeSink() {
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    return {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+  }
+
+  // Minimal trivial anthropic stream that ends immediately
+  function trivialStream() {
+    return asyncIterable([
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
+      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+    ]);
+  }
+
+  function buildSvc(budgetGateMock: { verdict: jest.Mock }) {
+    repos = fakeRepoFactory();
+    events.length = 0;
+    anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
+
+    const msg = repos.msg as unknown as {
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+
+    const svc = new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      budgetGateMock as unknown as BudgetGate,
+    );
+    spyBuildClient(svc, anthropicMock);
+    return svc;
+  }
+
+  it('(a) canProceed:false → emits SSE error with BUDGET_EXCEEDED and never opens anthropic stream', async () => {
+    const budgetGate = { verdict: jest.fn().mockResolvedValue({ configured: true, canProceed: false, warningTriggered: false, blockedBy: 'MONTH' }) };
+    const svc = buildSvc(budgetGate);
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+    const errorEvent = sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_EXCEEDED');
+    expect(errorEvent).toBeDefined();
+    expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
+    expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  it('(b) warningTriggered:true,canProceed:true → exactly one warning event then proceeds', async () => {
+    const budgetGate = { verdict: jest.fn().mockResolvedValue({ configured: true, canProceed: true, warningTriggered: true, blockedBy: null }) };
+    const svc = buildSvc(budgetGate);
+    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+    const warningEvents = sink.events.filter((e) => e.type === 'warning');
+    expect(warningEvents).toHaveLength(1);
+    expect(warningEvents[0]).toMatchObject({ type: 'warning', code: 'BUDGET_WARNING' });
+    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+    expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  it('(c) null verdict (fail-open) → no BUDGET_EXCEEDED error, proceeds normally', async () => {
+    const budgetGate = { verdict: jest.fn().mockResolvedValue(null) };
+    const svc = buildSvc(budgetGate);
+    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+    const errorEvents = sink.events.filter((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_EXCEEDED');
+    expect(errorEvents).toHaveLength(0);
+    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+    expect(sink.events.at(-1)?.type).toBe('done');
   });
 });
 
@@ -1109,6 +1230,7 @@ describe('AssistService — getOrCreateActive uses read replica (#13b)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
+      null as unknown as BudgetGate,
     );
 
     // greet() → getOrCreateActive() → findOne on the read replica

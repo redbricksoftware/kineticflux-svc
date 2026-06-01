@@ -29,6 +29,7 @@ import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 
@@ -108,6 +109,7 @@ export class AssistService {
     @Inject('ConnectorInstanceService') private readonly connectorInstanceService: ConnectorInstanceServiceLike,
     private readonly assistConfig: AssistConfigService,
     @Inject('ConnectorRegistryService') private readonly connectorRegistry: ConnectorRegistryServiceLike,
+    private readonly budgetGate: BudgetGate,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -274,7 +276,18 @@ export class AssistService {
 
     // Tool dispatch loop
     let pendingMessages = this.toAnthropicMessages(allMsgs);
+    let warnedThisMessage = false;
     for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
+      const budgetVerdict = await this.budgetGate.verdict(orgId);
+      if (budgetVerdict && budgetVerdict.configured && !budgetVerdict.canProceed) {
+        this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', `${budgetVerdict.blockedBy ?? 'Budget'} cap reached — assistant paused.`);
+        this.stream.emitDone(sink, assistantMsg.id);
+        return;
+      }
+      if (budgetVerdict && budgetVerdict.warningTriggered && !warnedThisMessage) {
+        this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
+        warnedThisMessage = true;
+      }
       this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
       const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
       const stream = anthropic.messages.stream({

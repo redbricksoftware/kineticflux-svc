@@ -16,6 +16,7 @@ import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { ConnectorInstanceService } from '../connectors/services/connectorInstance.service.js';
 import { ConnectorRegistryService } from '../connectors/services/connectorRegistry.service.js';
 import { CostModule } from '../cost/cost.module.js';
+import { BudgetModule } from '../budget/budget.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { AssistController } from './controllers/assist.controller.js';
 import { SecretsFromFormController } from './controllers/secrets-from-form.controller.js';
@@ -41,6 +42,7 @@ import { SecretFromFormService } from './services/secret-from-form.service.js';
     forwardRef(() => AssistConfigModule),
     ConnectorsModule,
     CostModule,
+    BudgetModule,
   ],
   controllers: [AssistController, SecretsFromFormController],
   providers: [

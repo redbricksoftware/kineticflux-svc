@@ -41,6 +41,10 @@ export class AssistStreamService {
     sink.emit({ type: 'error', messageId, code, message });
   }
 
+  emitWarning(sink: SseSink, messageId: string, code: string, message: string): void {
+    sink.emit({ type: 'warning', messageId, code, message });
+  }
+
   emitDone(sink: SseSink, messageId: string): void {
     sink.emit({ type: 'done', messageId });
     sink.close();
