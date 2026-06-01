@@ -934,13 +934,18 @@ export interface ResolvedLdapBindCredentials {
  * Access tokens expire ~24 hours; refresh tokens ~1 year (rolling).
  * v1 deferred-refresh: stale token forces re-connect via OAuth modal.
  *
+ * SECURITY (adroll-secrev P2): the ~1-year refresh token lives in Vault but is
+ * deliberately NOT included in the runner-facing envelope — the runner never
+ * refreshes in v1, so exporting it would only widen the blast radius of a runner
+ * compromise. When token-refresh ships (v2) it stays svc-side behind a dedicated
+ * endpoint.
+ *
  * Resolved envelope:
- * `{ authType: 'ADROLL_OAUTH2', creds: { advertisableEid, accessToken, refreshToken } }`.
+ * `{ authType: 'ADROLL_OAUTH2', creds: { advertisableEid, accessToken } }`.
  */
 export interface ResolvedAdrollOAuth2Credentials {
   readonly advertisableEid: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 /**
@@ -1256,10 +1261,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
   | { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC; creds: ResolvedAnaplanBasicCredentials }
   | { authType: ConnectorAuthTypeENUM.LDAP_BIND; creds: ResolvedLdapBindCredentials }
-  // AdRoll OAuth2 (authorization-code): three-field envelope — advertisableEid lives on
+  // AdRoll OAuth2 (authorization-code): two-field runner envelope — advertisableEid lives on
   // instance.metadata (discovered from GET /api/v1/organization/get_advertisables post-exchange);
-  // accessToken and refreshToken live in Vault (OAuth2 handshake-minted). Access tokens expire
-  // ~24 hours; refresh tokens are ~1 year rolling. Every API call also requires ?apikey={clientId}
+  // accessToken and refreshToken live in Vault (OAuth2 handshake-minted), but only the accessToken
+  // is forwarded to the runner (the ~1-year refresh token stays svc-side — adroll-secrev P2).
+  // Access tokens expire ~24 hours. Every API call also requires ?apikey={clientId}
   // (clientId stored non-secret on metadata, read by runner from the resolved envelope's metadata).
   | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials }
   | { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2; creds: ResolvedOneloginOAuth2Credentials };
@@ -3632,6 +3638,9 @@ export class ConnectorInstanceInternalService {
         `AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
       );
     }
+    // Validate the refresh token is present (confirms a complete OAuth handshake
+    // was persisted) but do NOT forward it to the runner — see the P2 note on
+    // ResolvedAdrollOAuth2Credentials. It stays Vault-side for v2 refresh.
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
       throw new BadRequestException(
         `AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
@@ -3641,7 +3650,6 @@ export class ConnectorInstanceInternalService {
     return {
       advertisableEid: merged.advertisableEid,
       accessToken: merged.accessToken,
-      refreshToken: merged.refreshToken,
     };
   }
 

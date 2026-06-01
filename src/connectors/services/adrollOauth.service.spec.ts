@@ -198,16 +198,18 @@ describe('AdrollOauthService', () => {
       redis.set.mockResolvedValue(null);
       const validState = mintState({ organizationId: ORG, userId: USER });
 
-      // Mock fetch so exchange doesn't fail before we get to the Redis check
-      stubFetch({
-        ok: true,
-        json: () =>
-          Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'all' }),
-      });
+      // fetch must NOT be reached: state validation (incl. the single-use nonce
+      // claim) gates ALL downstream I/O, so the replay is rejected before any
+      // code exchange. Install a tracking mock and assert it stays untouched —
+      // this enforces the ordering invariant against a future refactor that
+      // might move the nonce claim after exchangeCode (adroll-secrev P3).
+      const fetchSpy = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
+      global.fetch = fetchSpy;
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'OAUTH_STATE_REPLAYED' },
       });
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
 
