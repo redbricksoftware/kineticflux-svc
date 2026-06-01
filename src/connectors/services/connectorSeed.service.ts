@@ -2184,6 +2184,23 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.domo.com/portal/8ba8b31a75e44-domo-apis',
     deprecationNote: null,
   },
+  {
+    vendor: 'sugarcrm',
+    displayName: 'SugarCRM',
+    // CRM_SALES category — SugarCRM is a customer relationship management platform
+    // for managing accounts, contacts, leads, opportunities, and cases.
+    // Uses OAuth2 password grant (server-to-server, no browser flow). instanceUrl is
+    // per-customer (SugarCloud or self-hosted) — SSRF-guarded at validate time.
+    // instanceUrl + username + clientId live on instance.metadata; password +
+    // clientSecret live in Vault. accessToken is minted JIT during resolution.
+    category: ConnectorCategoryENUM.CRM_SALES,
+    icon: 'Users',
+    authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SUGARCRM_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://support.sugarcrm.com/Documentation/Sugar_Developer/Sugar_Developer_Guide/Integration/Web_Services/REST_API/',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

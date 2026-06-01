@@ -12,6 +12,7 @@ import { PaylocityTokenService } from '../services/paylocityToken.service.js';
 import { CventTokenService } from '../services/cventToken.service.js';
 import { CoupaTokenService } from '../services/coupaToken.service.js';
 import { DomoTokenService } from '../services/domoToken.service.js';
+import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -821,6 +822,27 @@ export interface ResolvedCventOAuth2Credentials {
 }
 
 /**
+ * SugarCRM OAuth2 (password grant). Four-field envelope:
+ *   - instanceUrl — non-secret → instance.metadata (SSRF-guarded at validate time)
+ *   - username    — non-secret → instance.metadata
+ *   - clientId    — non-secret → instance.metadata (default 'sugar')
+ *   - accessToken — minted JIT during resolution — NOT persisted
+ *
+ * Token endpoint: POST {instanceUrl}/rest/v11/oauth2/token
+ * Body: { grant_type: 'password', client_id, client_secret, username, password, platform: 'base' }
+ *
+ * SSRF guard on instanceUrl enforced at svc validate time (enforceSchemaRegisteredUrlSsrfGuard)
+ * and in the runner client factory (assertPublicUrl).
+ * Vault stores: `{ password, clientSecret? }`. Instance metadata stores: `{ instanceUrl, username, clientId }`.
+ */
+export interface ResolvedSugarcrmOAuth2Credentials {
+  readonly instanceUrl: string;
+  readonly username: string;
+  readonly clientId: string;
+  readonly accessToken: string;
+}
+
+/**
  * Domo data-platform OAuth2 (client_credentials grant). Three-field envelope:
  *   - clientId — non-secret → instance.metadata
  *   - clientSecret — type=password → Vault (SecretRef)
@@ -1118,7 +1140,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Domo OAuth2 (client_credentials): two-field envelope — clientId lives on instance.metadata
   // (non-secret); clientSecret lives in Vault. accessToken is minted JIT during resolution
   // (NOT persisted in Vault). Fixed host api.domo.com — NO SSRF guard needed.
-  | { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2; creds: ResolvedDomoOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2; creds: ResolvedDomoOAuth2Credentials }
+  // SugarCRM OAuth2 (password grant): instanceUrl + username + clientId on instance.metadata
+  // (non-secret); password + clientSecret in Vault. accessToken minted JIT during resolution.
+  // instanceUrl is user-supplied → SSRF-guarded at svc validate time + runner client factory.
+  | { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2; creds: ResolvedSugarcrmOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1205,6 +1231,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
   ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY,
   ConnectorAuthTypeENUM.DOMO_OAUTH2,
+  ConnectorAuthTypeENUM.SUGARCRM_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1250,6 +1277,7 @@ export class ConnectorInstanceInternalService {
     private readonly cventToken: CventTokenService,
     private readonly coupaToken: CoupaTokenService,
     private readonly domoToken: DomoTokenService,
+    private readonly sugarcrmToken: SugarcrmTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1733,6 +1761,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.DOMO_OAUTH2) {
       const creds = await this.materialiseDomoOAuth2(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.SUGARCRM_OAUTH2) {
+      const creds = await this.materialiseSugarcrmOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3259,6 +3292,56 @@ export class ConnectorInstanceInternalService {
     return {
       clientId: merged.clientId,
       clientSecret: merged.clientSecret,
+      accessToken,
+    };
+  }
+
+  /**
+   * SugarCRM OAuth2 (password grant) materialiser.
+   *
+   * instanceUrl + username + clientId are non-secret → instance.metadata.
+   * password is type=password → Vault payload (parsed).
+   * clientSecret is type=password → Vault payload (parsed, optional — defaults to '').
+   * accessToken is minted JIT — never persisted in Vault.
+   *
+   * Token endpoint: POST {instanceUrl}/rest/v11/oauth2/token
+   * SSRF guard on instanceUrl: enforced at svc validate time via enforceSchemaRegisteredUrlSsrfGuard.
+   */
+  private async materialiseSugarcrmOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedSugarcrmOAuth2Credentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.instanceUrl !== 'string' || !merged.instanceUrl) {
+      throw new BadRequestException(`SugarCRM ConnectorInstance ${connectorInstanceId} is missing instanceUrl on metadata`);
+    }
+    if (typeof merged.username !== 'string' || !merged.username) {
+      throw new BadRequestException(`SugarCRM ConnectorInstance ${connectorInstanceId} is missing username on metadata`);
+    }
+    if (typeof merged.password !== 'string' || !merged.password) {
+      throw new BadRequestException(`SugarCRM vault secret for ConnectorInstance ${connectorInstanceId} is missing password`);
+    }
+
+    const clientId = typeof merged.clientId === 'string' && merged.clientId ? merged.clientId : 'sugar';
+    const clientSecret = typeof merged.clientSecret === 'string' ? merged.clientSecret : '';
+
+    // Mint a fresh access token JIT — tokens are short-lived.
+    // Never persisted in Vault; generated on every resolve call.
+    let accessToken: string;
+    try {
+      accessToken = await this.sugarcrmToken.mintToken(
+        merged.instanceUrl,
+        merged.username,
+        merged.password,
+        clientId,
+        clientSecret,
+      );
+    } catch (err) {
+      this.throwClassifiedMintError('SugarCRM', connectorInstanceId, err);
+    }
+
+    return {
+      instanceUrl: merged.instanceUrl,
+      username: merged.username,
+      clientId,
       accessToken,
     };
   }

@@ -80,6 +80,7 @@ import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/cr
 import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
 import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mongodb-connection-string-credentials.dto';
 import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
+import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
@@ -135,6 +136,7 @@ const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new (
   [ConnectorAuthTypeENUM.TWILIO]: TwilioCredentialsDTO,
   [ConnectorAuthTypeENUM.DISCORD_WEBHOOK]: DiscordWebhookCredentialsDTO,
   [ConnectorAuthTypeENUM.SENDGRID_API_KEY]: SendgridCredentialsDTO,
+  [ConnectorAuthTypeENUM.SUGARCRM_OAUTH2]: SugarcrmOAuth2CredentialsDTO,
 };
 
 /**
@@ -2273,6 +2275,9 @@ export class ConnectorInstanceService {
         break;
       case 'docusign':
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'DocuSign');
+        break;
+      case 'sugarcrm':
+        await this.enforceUrlSsrfGuard(credsJson.instanceUrl, 'instanceUrl', 'SugarCRM');
         break;
       case 'zoho-crm':
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zoho CRM');

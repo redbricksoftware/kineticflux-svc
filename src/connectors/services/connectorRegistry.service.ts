@@ -177,6 +177,7 @@ import { cventCredentialSchema, cventTestCredentials } from '@kineticflux/runner
 import { coupaCredentialSchema, coupaTestCredentials } from '@kineticflux/runner/dist/connectors/coupa/index.js';
 import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineticflux/runner/dist/connectors/azure-cosmos-db/index.js';
 import { domoCredentialSchema, domoTestCredentials } from '@kineticflux/runner/dist/connectors/domo/index.js';
+import { sugarcrmCredentialSchema, sugarcrmTestCredentials } from '@kineticflux/runner/dist/connectors/sugarcrm/index.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
@@ -391,6 +392,7 @@ export class ConnectorRegistryService {
     ['coupa', { schema: coupaCredentialSchema, testAdapter: coupaTestCredentials as unknown as TestAdapter }],
     ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: azureCosmosTestCredentials as unknown as TestAdapter }],
     ['domo', { schema: domoCredentialSchema, testAdapter: domoTestCredentials as unknown as TestAdapter }],
+    ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
@@ -766,4 +768,13 @@ async function shopwareTestWithSsrfGate(fields: Record<string, unknown>): Promis
     if (block) return block;
   }
   return shopwareTestCredentials(fields as unknown as Parameters<typeof shopwareTestCredentials>[0]);
+}
+
+async function sugarcrmTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const instanceUrl = fields.instanceUrl;
+  if (typeof instanceUrl === 'string' && instanceUrl) {
+    const block = await assertUrlField(instanceUrl, 'instanceUrl');
+    if (block) return block;
+  }
+  return sugarcrmTestCredentials(fields as unknown as Parameters<typeof sugarcrmTestCredentials>[0]);
 }
