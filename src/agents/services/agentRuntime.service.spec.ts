@@ -5,6 +5,7 @@ import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { AgentRuntimeService } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { AgentStatusENUM } from '@kineticflux/shared-dto';
 
@@ -75,6 +76,7 @@ describe('AgentRuntimeService', () => {
   };
   // Plain jest.Mock so `expect(events.emit)` does not trip unbound-method.
   let events: { emit: jest.Mock };
+  let gate: { verdict: jest.Mock };
 
   beforeEach(async () => {
     qbMock = {
@@ -92,6 +94,7 @@ describe('AgentRuntimeService', () => {
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
     events = { emit: jest.fn() };
+    gate = { verdict: jest.fn() };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -104,6 +107,7 @@ describe('AgentRuntimeService', () => {
           useValue: { manager: dsManager },
         },
         { provide: KFEventEmitterV2, useValue: events },
+        { provide: BudgetGate, useValue: gate },
       ],
     }).compile();
 
@@ -376,6 +380,38 @@ describe('AgentRuntimeService', () => {
 
       const opts = flowRunsRead.findOne.mock.calls[0][0] as { where?: { organizationId?: unknown } };
       expect(opts.where?.organizationId).toBe('org-1');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // budgetCheck
+  // -------------------------------------------------------------------------
+
+  describe('budgetCheck', () => {
+    it('budgetCheck returns the gate verdict for the run org', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      gate.verdict.mockResolvedValueOnce({ configured: true, canProceed: false, warningTriggered: false, blockedBy: 'YEAR', currency: 'USD', estimatedCostCents: '0', remaining: {} });
+      const v = await svc.budgetCheck('run-1', agentCtx);
+      expect(v.canProceed).toBe(false);
+    });
+
+    it('budgetCheck returns synthetic allow when verdict is null', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      gate.verdict.mockResolvedValueOnce(null);
+      const v = await svc.budgetCheck('run-1', agentCtx);
+      expect(v.canProceed).toBe(true);
+    });
+
+    it('scopes the budget check to the run org (not a caller-supplied value)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+      gate.verdict.mockResolvedValueOnce(null);
+      await svc.budgetCheck('run-1', agentCtx);
+      expect(gate.verdict).toHaveBeenCalledWith('org-1');
+    });
+
+    it('throws NotFoundException when run not found or not bound to agent', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+      await expect(svc.budgetCheck('run-1', agentCtx)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });

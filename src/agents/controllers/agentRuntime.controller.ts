@@ -42,4 +42,10 @@ export class AgentRuntimeController {
   terminal(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() dto: RunTerminalDto, @Req() req: RequestWithAgent) {
     return this.runtime.applyTerminal(id, req.agent, dto);
   }
+
+  @Get(':flowRunId/budget-check')
+  @ApiOperation({ summary: 'Balance-only budget verdict for a run (on-prem agent)' })
+  budgetCheck(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: RequestWithAgent) {
+    return this.runtime.budgetCheck(id, req.agent);
+  }
 }

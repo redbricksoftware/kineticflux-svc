@@ -12,9 +12,10 @@ import { AgentRegisterController } from './controllers/agentRegister.controller.
 import { AgentRuntimeController } from './controllers/agentRuntime.controller.js';
 import { AgentDispatcherService } from './services/agentDispatcher.service.js';
 import { AgentStreamController } from './controllers/agentStream.controller.js';
+import { BudgetModule } from '../budget/budget.module.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read')],
+  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'), BudgetModule],
   providers: [AgentAuthService, AgentsService, AgentRuntimeService, AgentBearerGuard, KFEventEmitterV2, AgentDispatcherService],
   controllers: [AgentsAdminController, AgentRegisterController, AgentRuntimeController, AgentStreamController],
   exports: [AgentAuthService, AgentsService, AgentRuntimeService, AgentBearerGuard, AgentDispatcherService],

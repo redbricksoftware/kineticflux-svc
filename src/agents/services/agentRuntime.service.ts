@@ -2,10 +2,22 @@
 import { Injectable, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
+import type { BudgetVerdictDTO } from '@kineticflux/shared-dto';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunSnapshotDto, RunSnapshotFlowRunDto, RunSnapshotFlowDto, RunSnapshotActorContextDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
+
+const AGENT_BUDGET_ALLOW: BudgetVerdictDTO = {
+  configured: false,
+  canProceed: true,
+  warningTriggered: false,
+  blockedBy: null,
+  currency: 'USD',
+  estimatedCostCents: '0',
+  remaining: { day: null, week: null, month: null, year: '0' },
+};
 
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
@@ -21,7 +33,27 @@ export class AgentRuntimeService {
     @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
     @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
+    private readonly gate: BudgetGate,
   ) {}
+
+  // ---------------------------------------------------------------------------
+  // resolveRunOrg — security-critical: validates run belongs to agent's org
+  // ---------------------------------------------------------------------------
+
+  private async resolveRunOrg(flowRunId: string, agentCtx: AgentContext): Promise<string> {
+    const flowRun = await this.flowRunsRead.findOne({
+      where: {
+        flowRunId,
+        executionTargetAgentId: agentCtx.agentId,
+        organizationId: agentCtx.organizationId,
+      },
+      select: { flowRunId: true, organizationId: true },
+    });
+    if (!flowRun) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+    return flowRun.organizationId;
+  }
 
   // ---------------------------------------------------------------------------
   // getSnapshot
@@ -232,5 +264,14 @@ export class AgentRuntimeService {
       status: dto.status,
       actorUserId: flowRun.actorUserId ?? null,
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // budgetCheck
+  // ---------------------------------------------------------------------------
+
+  async budgetCheck(flowRunId: string, agent: AgentContext): Promise<BudgetVerdictDTO> {
+    const orgId = await this.resolveRunOrg(flowRunId, agent);
+    return (await this.gate.verdict(orgId)) ?? AGENT_BUDGET_ALLOW;
   }
 }
