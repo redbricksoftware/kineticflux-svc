@@ -398,7 +398,7 @@ export class ConnectorRegistryService {
     ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate }],
     ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: zoominfoTestCredentials as unknown as TestAdapter }],
     ['anaplan', { schema: anaplanCredentialSchema, testAdapter: anaplanTestCredentials as unknown as TestAdapter }],
-    ['ldap', { schema: ldapCredentialSchema, testAdapter: ldapTestCredentials as unknown as TestAdapter }],
+    ['ldap', { schema: ldapCredentialSchema, testAdapter: ldapTestCredentials }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

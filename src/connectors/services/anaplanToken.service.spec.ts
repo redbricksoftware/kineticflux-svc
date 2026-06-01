@@ -1,6 +1,20 @@
 import { AnaplanTokenService } from './anaplanToken.service.js';
 import { BadRequestException } from '@nestjs/common';
 
+/**
+ * Build a minimal fetch Response stub carrying only the fields the service reads
+ * (ok/status/json). The partial→Response cast lives here once (it is genuinely
+ * narrowing, so it is NOT an unnecessary assertion); call sites stay cast-free,
+ * and `json` returns an already-resolved promise so there is no needless `async`.
+ */
+function fetchJson(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.resolve(body),
+  } as unknown as Response;
+}
+
 describe('AnaplanTokenService', () => {
   let service: AnaplanTokenService;
   let fetchSpy: jest.SpyInstance;
@@ -19,16 +33,7 @@ describe('AnaplanTokenService', () => {
   // ---------------------------------------------------------------------------
 
   it('mints a token on success (HTTP 200 with tokenInfo)', async () => {
-    fetchSpy.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        tokenInfo: {
-          tokenValue: 'test-anaplan-token-abc123',
-          expiresAt: Date.now() + 3_600_000,
-        },
-      }),
-    } as Response);
+    fetchSpy.mockResolvedValueOnce(fetchJson(200, { tokenInfo: { tokenValue: 'test-anaplan-token-abc123', expiresAt: Date.now() + 3_600_000 } }));
 
     const token = await service.mintToken('user@example.com', 'secret-password');
     expect(token).toBe('test-anaplan-token-abc123');
@@ -39,13 +44,7 @@ describe('AnaplanTokenService', () => {
   // ---------------------------------------------------------------------------
 
   it('throws BadRequestException with user-friendly message on 401', async () => {
-    fetchSpy.mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: async () => ({
-        status: { code: 'INVALID_CREDENTIALS', message: 'Invalid username or password' },
-      }),
-    } as Response);
+    fetchSpy.mockResolvedValue(fetchJson(401, { status: { code: 'INVALID_CREDENTIALS', message: 'Invalid username or password' } }));
 
     let caughtMessage = '';
     try {
@@ -65,13 +64,7 @@ describe('AnaplanTokenService', () => {
   // ---------------------------------------------------------------------------
 
   it('throws BadRequestException on non-401 HTTP error (500)', async () => {
-    fetchSpy.mockResolvedValue({
-      ok: false,
-      status: 500,
-      json: async () => ({
-        status: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
-      }),
-    } as Response);
+    fetchSpy.mockResolvedValue(fetchJson(500, { status: { code: 'INTERNAL_ERROR', message: 'Internal server error' } }));
 
     let caughtMessage = '';
     try {
@@ -108,14 +101,8 @@ describe('AnaplanTokenService', () => {
   // ---------------------------------------------------------------------------
 
   it('throws BadRequestException when tokenValue is missing in response', async () => {
-    fetchSpy.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        tokenInfo: { expiresAt: Date.now() + 3_600_000 },
-        // tokenValue intentionally absent
-      }),
-    } as Response);
+    // tokenValue intentionally absent
+    fetchSpy.mockResolvedValue(fetchJson(200, { tokenInfo: { expiresAt: Date.now() + 3_600_000 } }));
 
     let caughtMessage = '';
     try {
@@ -135,11 +122,7 @@ describe('AnaplanTokenService', () => {
   it('never includes the password in error messages (401 path)', async () => {
     const sensitivePassword = 'super-secret-password-XYZ';
 
-    fetchSpy.mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: async () => ({ status: { message: 'Unauthorized' } }),
-    } as Response);
+    fetchSpy.mockResolvedValue(fetchJson(401, { status: { message: 'Unauthorized' } }));
 
     let caughtMessage = '';
     try {

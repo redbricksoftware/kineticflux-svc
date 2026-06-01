@@ -55,9 +55,7 @@ export class AnaplanTokenService {
     } catch (err) {
       // Network error — log the URL without credentials
       this.logger.warn(`AnaplanTokenService: network error calling ${AnaplanTokenService.AUTH_URL}`);
-      throw new BadRequestException(
-        `Unable to reach Anaplan authentication endpoint: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new BadRequestException(`Unable to reach Anaplan authentication endpoint: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     let body: Record<string, unknown> = {};
@@ -71,35 +69,22 @@ export class AnaplanTokenService {
       // Extract a user-facing error message from the response body.
       // Anaplan returns { status: { code, message } } on error — never include
       // the password in error messages.
-      const statusBlock = body.status != null && typeof body.status === 'object'
-        ? (body.status as Record<string, unknown>)
-        : {};
+      const statusBlock = body.status != null && typeof body.status === 'object' ? (body.status as Record<string, unknown>) : {};
       const statusMsg = typeof statusBlock.message === 'string' ? statusBlock.message : undefined;
 
       if (resp.status === 401) {
-        throw new BadRequestException(
-          `Anaplan credentials are invalid — verify the username and password are correct.` +
-            (statusMsg ? ` Anaplan error: ${statusMsg}` : ''),
-        );
+        throw new BadRequestException(`Anaplan credentials are invalid — verify the username and password are correct.` + (statusMsg ? ` Anaplan error: ${statusMsg}` : ''));
       }
 
-      throw new BadRequestException(
-        `Anaplan authentication endpoint returned HTTP ${resp.status}` +
-          (statusMsg ? `: ${statusMsg}` : ''),
-      );
+      throw new BadRequestException(`Anaplan authentication endpoint returned HTTP ${resp.status}` + (statusMsg ? `: ${statusMsg}` : ''));
     }
 
     // Extract tokenValue from { tokenInfo: { tokenValue, expiresAt, ... } }
-    const tokenInfo = body.tokenInfo != null && typeof body.tokenInfo === 'object'
-      ? (body.tokenInfo as Record<string, unknown>)
-      : {};
+    const tokenInfo = body.tokenInfo != null && typeof body.tokenInfo === 'object' ? (body.tokenInfo as Record<string, unknown>) : {};
     const tokenValue = tokenInfo.tokenValue;
 
     if (typeof tokenValue !== 'string' || !tokenValue) {
-      throw new BadRequestException(
-        'Anaplan authentication response did not include a tokenValue — ' +
-          'verify the account has API access enabled.',
-      );
+      throw new BadRequestException('Anaplan authentication response did not include a tokenValue — ' + 'verify the account has API access enabled.');
     }
 
     return tokenValue;

@@ -3527,11 +3527,7 @@ export class ConnectorInstanceInternalService {
    * Use the `requireFieldFromMerged` helper which only records the field
    * key and storage location on failure.
    */
-  private materialiseLdapBind(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedLdapBindCredentials {
+  private materialiseLdapBind(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedLdapBindCredentials {
     const schema = this.connectorRegistry.getSchema('ldap');
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
