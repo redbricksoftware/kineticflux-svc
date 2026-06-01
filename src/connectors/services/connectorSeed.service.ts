@@ -2201,6 +2201,23 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://support.sugarcrm.com/Documentation/Sugar_Developer/Sugar_Developer_Guide/Integration/Web_Services/REST_API/',
     deprecationNote: null,
   },
+  {
+    vendor: 'zoominfo',
+    displayName: 'ZoomInfo',
+    // CRM_SALES category — ZoomInfo is a B2B intelligence platform for enriching
+    // contact and company records with firmographic data, contact information,
+    // and intent signals. Used alongside CRM systems for sales and marketing workflows.
+    // Uses PKI / JWT server-to-server authentication (RS256 signed JWT, no browser flow).
+    // username + clientId live on instance.metadata; privateKey lives in Vault.
+    // accessToken is minted JIT during resolution. Fixed host api.zoominfo.com — no SSRF guard needed.
+    category: ConnectorCategoryENUM.CRM_SALES,
+    icon: 'user-search',
+    authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.ZOOMINFO_PKI],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://api.zoominfo.com/docs',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()

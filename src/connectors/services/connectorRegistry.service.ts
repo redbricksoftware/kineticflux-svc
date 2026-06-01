@@ -178,6 +178,7 @@ import { coupaCredentialSchema, coupaTestCredentials } from '@kineticflux/runner
 import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineticflux/runner/dist/connectors/azure-cosmos-db/index.js';
 import { domoCredentialSchema, domoTestCredentials } from '@kineticflux/runner/dist/connectors/domo/index.js';
 import { sugarcrmCredentialSchema, sugarcrmTestCredentials } from '@kineticflux/runner/dist/connectors/sugarcrm/index.js';
+import { zoominfoCredentialSchema, zoominfoTestCredentials } from '@kineticflux/runner/dist/connectors/zoominfo/index.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
@@ -393,6 +394,7 @@ export class ConnectorRegistryService {
     ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: azureCosmosTestCredentials as unknown as TestAdapter }],
     ['domo', { schema: domoCredentialSchema, testAdapter: domoTestCredentials as unknown as TestAdapter }],
     ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate as unknown as TestAdapter }],
+    ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: zoominfoTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
