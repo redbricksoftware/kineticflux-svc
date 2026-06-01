@@ -53,6 +53,10 @@ describe('body-limit configuration (M1)', () => {
   });
 
   it('scopes the wider cap to exactly the HMAC-authed ingress prefixes', () => {
-    expect([...WEBHOOK_INGRESS_PREFIXES]).toEqual(['/webhooks', '/triggers/github/events', '/triggers/zendesk/events']);
+    expect([...WEBHOOK_INGRESS_PREFIXES]).toEqual(['/webhooks', '/triggers/github/events', '/triggers/zendesk/events', '/triggers/slack/events']);
+  });
+
+  it('includes the Slack Events ingress path in the webhook body-size cap', () => {
+    expect(WEBHOOK_INGRESS_PREFIXES).toContain('/triggers/slack/events');
   });
 });

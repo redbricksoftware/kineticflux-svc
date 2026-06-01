@@ -54,7 +54,7 @@ export function resolveTrustProxy(raw: string | undefined): boolean | number | s
  * per-trigger default. Mounted ahead of the global JSON parser in `main.ts`
  * (Express runs path-scoped middleware first, so the larger limit wins here).
  */
-export const WEBHOOK_INGRESS_PREFIXES = ['/webhooks', '/triggers/github/events', '/triggers/zendesk/events'] as const;
+export const WEBHOOK_INGRESS_PREFIXES = ['/webhooks', '/triggers/github/events', '/triggers/zendesk/events', '/triggers/slack/events'] as const;
 
 /** Global (non-webhook) JSON body cap — matches the documented per-trigger default. */
 export const GLOBAL_JSON_BODY_LIMIT = '1mb';
