@@ -60,7 +60,7 @@ export class AssistConfigService {
       throw new ForbiddenException('ASSIST_PLATFORM_CONFIGURE required');
     }
 
-    const existing = await this.platformRepo.findOne({ where: {} });
+    const existing = await this.platformRepoRead.findOne({ where: {} });
     let vaultPath = existing?.apiKeyVaultPath ?? null;
 
     if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {

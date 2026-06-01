@@ -174,6 +174,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       events,
       vault,
       platformRepo,
+      platformRepoRead,
     };
   }
 
@@ -211,6 +212,16 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   it('rejects when actor lacks ASSIST_PLATFORM_CONFIGURE', async () => {
     const { svc } = buildSvc({ existing: null });
     await expect(svc.updatePlatformConfig(actorUserId, [], { apiKey: 'sk-ant-1' })).rejects.toThrow(ForbiddenException);
+  });
+
+  it('reads existing config from the read replica, not the write repo (#13c)', async () => {
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+    const { svc, platformRepo, platformRepoRead } = buildSvc({ existing });
+
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-4-6' });
+
+    expect(platformRepoRead.findOne).toHaveBeenCalled();
+    expect(platformRepo.findOne).not.toHaveBeenCalled();
   });
 });
 
@@ -394,11 +405,14 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       findOne: jest.fn().mockResolvedValue(null),
       save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     };
+    const platformRepoRead: { findOne: jest.Mock } = {
+      findOne: jest.fn().mockResolvedValue(null),
+    };
     const vault: { write: jest.Mock } = { write: jest.fn() };
     const events: { emit: jest.Mock } = { emit: jest.fn() };
     const svc = new AssistConfigService(
       platformRepo as unknown as Repository<AssistPlatformConfig>,
-      null as unknown as Repository<AssistPlatformConfig>,
+      platformRepoRead as unknown as Repository<AssistPlatformConfig>,
       null as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
