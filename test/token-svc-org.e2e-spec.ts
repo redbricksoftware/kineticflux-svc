@@ -14,14 +14,6 @@ import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 
-/** Balances response (remaining-by-period) derived from a no-estimate check. */
-interface Balances {
-  day: string | null;
-  week: string | null;
-  month: string | null;
-  year: string | null;
-}
-
 describe('Token-svc proxy — org-self routes (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
@@ -86,7 +78,16 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
         remaining: { day: '100', week: '700', month: '3000', year: '10000000' },
       });
     const res = await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/balances`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
-    expect(jsonBody<Balances>(res)).toEqual({ day: '100', week: '700', month: '3000', year: '10000000' });
+    // /balances returns the FULL budget verdict — the token-svc-ui OrgBudgetStatus
+    // panel reads .remaining, .currency, and .warningTriggered off this response.
+    expect(jsonBody<BudgetVerdictDTO>(res)).toEqual({
+      canProceed: true,
+      warningTriggered: false,
+      blockedBy: null,
+      currency: 'USD',
+      estimatedCostCents: '0',
+      remaining: { day: '100', week: '700', month: '3000', year: '10000000' },
+    });
   });
 
   it('GET /organizations/:orgId/token-svc/usage forwards pagination', async () => {

@@ -12,7 +12,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
-import { BudgetCheckDTO, BudgetVerdictDTO, BudgetRemainingDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
+import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 
 /** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
  *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
@@ -71,13 +71,16 @@ export class OrgTokenSvcController {
 
   @Get('balances')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Remaining budget balances per period (day/week/month/year)' })
+  @ApiOperation({ summary: 'Current budget verdict including remaining balances per period' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ description: 'BudgetRemainingDTO — remaining balance per period' })
-  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<BudgetRemainingDTO> {
+  @ApiOkResponse({ type: BudgetVerdictDTO })
+  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<BudgetVerdictDTO> {
     await this.assertOrgKnown(orgId);
-    const verdict = await this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
-    return verdict.remaining;
+    // Returns the full verdict (canProceed/currency/warningTriggered/remaining): the
+    // token-svc-ui OrgBudgetStatus panel consumes .remaining, .currency, and
+    // .warningTriggered off this response. Do NOT narrow to verdict.remaining —
+    // that breaks the UI (svc e2e + token-svc-ui mocks would not catch it).
+    return this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
   }
 
   @Get('usage')
